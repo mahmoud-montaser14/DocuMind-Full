@@ -17,6 +17,7 @@ router = APIRouter(prefix="/agent", tags=["problem3-agent"])
 class ChatRequest(BaseModel):
     session_id: str
     message: str
+    free: bool = False
 
 
 @router.post("/chat")
@@ -29,4 +30,5 @@ def chat(req: ChatRequest):
                             detail="session_id must not be empty.")
     trace_id = new_trace_id()
     with Timer("chat", trace_id):
-        return handle_message(req.session_id.strip(), req.message)
+        return handle_message(req.session_id.strip(), req.message,
+                              free=req.free)

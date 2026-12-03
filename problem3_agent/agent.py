@@ -109,6 +109,7 @@ class AgentState(TypedDict, total=False):
     # Transient (supplied fresh each turn).
     message: str
     force_error: bool
+    free: bool
     trace_id: str
     trace: list
     intent: str
@@ -287,10 +288,31 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
     lower = text.lower()
     session_topic = session.get("last_topic") or ""
 
-    if lower in _GREETINGS or re.match(
-            r"^(hi|hello|hey|good (morning|afternoon|evening))\b", lower) \
-            or _AR_GREETING_RE.match(lower):
+    # A greeting only wins when the message IS a greeting. A leading
+    # "hello" / "السلام عليكم" followed by a real request ("explain
+    # gravity", "اشرح لي...") is that request, not a greeting (bug
+    # found 2026-12-03: "السلام عليكم هل من الممكن ان تشرح لي..."
+    # came back greeting and the question was never answered).
+    # The remainder after the greeting prefix decides: empty, or
+    # with no intent signal (e.g. "hi there", "السلام عليكم ورحمة
+    # الله وبركاته"), stays a greeting; anything else falls through
+    # to the intent checks below.
+    if lower in _GREETINGS:
         return "greeting", "", "message is a greeting"
+    greet = re.match(
+        r"^(hi|hello|hey|good (morning|afternoon|evening))\b", lower) \
+        or _AR_GREETING_RE.match(lower)
+    if greet:
+        rest = lower[greet.end():].strip(" \t،,.!?؟")
+        # A greeting continuation ("ورحمة الله وبركاته") is still a
+        # greeting, not a topic: strip it before deciding.
+        for cont in ("ورحمة الله وبركاته", "ورحمة الله", "وبركاته"):
+            if rest.startswith(cont):
+                rest = rest[len(cont):].strip(" \t،,.!?؟")
+                break
+        if not rest or (not _has_strong_intent(rest)
+                        and not extract_topic(rest)):
+            return "greeting", "", "message is a greeting"
     topic = extract_topic(text)
 
     # Strong intent keywords first: a quiz/plan/explain request beats
@@ -826,6 +848,16 @@ def _node_route(state: dict) -> dict:
     trace = _new_trace(state)
     clean = state["message"]
     session = state  # the graph state IS the session
+    if state.get("free"):
+        # Free chat: no router at all — no greeting trap, no
+        # clarification, no "unknown". The message is answered
+        # directly by the free node (the unified chat screen's
+        # mode). The tutor section never sets this flag.
+        trace.add("free_chat",
+                  "free chat: no router — the message is answered "
+                  "directly, whatever it is")
+        return {"intent": "free_chat", "topic": "",
+                "router": "free", "trace": trace.steps}
     pending = state.get("pending_clarification")
     intent = topic = reason = None
     router_used = "keyword"
@@ -946,6 +978,87 @@ def _node_unknown(state: dict) -> dict:
         "reply": reply,
         "trace": trace.steps,
     }
+
+
+def _node_free(state: dict) -> dict:
+    """Free chat: answer the message directly with one LLM call —
+    no router, no verification, no clarification, no topic
+    restriction. If the student greets and asks something, the
+    prompt tells the model to greet back briefly and then answer,
+    not stop at the greeting. A source note is offered as context
+    when one matches the message, but the answer is never limited
+    to it and is always labelled ungrounded (grounded False) —
+    this is a free answer from the model's knowledge, not a
+    verified tutor answer. Without an LLM key the node says so
+    honestly instead of inventing an answer."""
+    trace = _new_trace(state)
+    clean = state["message"]
+    ar = is_arabic(clean)
+    note = retrieve_note(clean)
+    if note is not None:
+        trace.add("free_note",
+                  f"a source note exists for '{note['key']}', so it "
+                  "is offered as context — the answer is still free, "
+                  "not limited to it")
+    system = (
+        "You are a friendly, helpful study assistant chatting with "
+        "a student. Reply in the same language as the student "
+        "(Arabic or English). If the student greets you, greet them "
+        "back briefly and then answer their question — do not stop "
+        "at the greeting. Answer any question directly and helpfully. "
+        "If you genuinely cannot understand what the student means "
+        "— for example the message is garbled from speech "
+        "transcription — ask them briefly what they meant; that is "
+        "fine, do not guess at an answer you are unsure of. "
+        "Never refuse for lack of a study note, never ask the "
+        "student to pick a topic first, and never say you can only "
+        "do study plans, explanations, or quizzes. If the student "
+        "asks for a quiz, include a few questions in your answer. "
+        "If a study note is provided below, you may use it when it "
+        "is relevant, but you are not limited to it. Keep the "
+        "answer clear and reasonably short.")
+    if note is not None:
+        system += (f"\nStudy note ({note['key']}):\n{note['text']}")
+    history = list(state.get("history") or [])[-6:]
+    messages = ([{"role": "system", "content": system}]
+                + [{"role": h.get("role", "user"),
+                    "content": h.get("content", "")}
+                   for h in history]
+                + [{"role": "user", "content": clean}])
+    free_data = {"grounded": False,
+                 "source": note["key"] if note is not None else None,
+                 "verified": False}
+    if not llm.available():
+        trace.add("free_no_llm",
+                  "free chat needs the LLM, which is not available")
+        reply = ("الشات الحر محتاج اتصال بالنموذج اللغوي، وهو مش "
+                 "متاح دلوقتي. جرّب تسأل المدرّس العادي أو ارفع "
+                 "مستند واسأل عنه.") if ar else \
+            ("Free chat needs the language model, which is not "
+             "available right now. Try the regular tutor, or "
+             "upload a document and ask about it.")
+        return {"tool": "free_chat", "mode": "rule-based-fallback",
+                "data": {"free_chat": free_data}, "reply": reply,
+                "trace": trace.steps}
+    try:
+        trace.add("free_chat",
+                  "one direct LLM call, no router or verification")
+        reply = llm.chat(messages, temperature=0.0, max_tokens=1024)
+    except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
+        trace.add("free_failed",
+                  f"the free LLM call failed ({exc}); saying so "
+                  "instead of inventing an answer")
+        reply = ("حصلت مشكلة وأنا بجاوب — جرّب تاني.") if ar else \
+            ("Something went wrong while answering — please try again.")
+        return {"tool": "free_chat", "mode": "rule-based-fallback",
+                "data": {"free_chat": free_data}, "reply": reply,
+                "trace": trace.steps}
+    updates = {"tool": "free_chat", "mode": "free",
+               "data": {"free_chat": free_data}, "reply": reply,
+               "trace": trace.steps}
+    if note is not None:
+        updates["last_topic"] = canonical_topic(note["key"])
+    return updates
 
 
 def _node_clarify(state: dict) -> dict:
@@ -1380,6 +1493,7 @@ def _build_graph():
     builder.add_node("greet", _node_greet)
     builder.add_node("unknown_reply", _node_unknown)
     builder.add_node("clarify_reply", _node_clarify)
+    builder.add_node("do_free", _node_free)
     builder.add_node("do_study_plan", _node_study_plan)
     builder.add_node("do_explain", _node_explain)
     builder.add_node("do_quiz", _node_quiz)
@@ -1390,13 +1504,15 @@ def _build_graph():
         "greeting": "greet",
         "unknown": "unknown_reply",
         "clarify": "clarify_reply",
+        "free_chat": "do_free",
         "study_plan": "do_study_plan",
         "explain_topic": "do_explain",
         "generate_quiz": "do_quiz",
         "evaluate_answer": "do_grade",
     })
     for node in ("greet", "unknown_reply", "clarify_reply",
-                 "do_study_plan", "do_explain", "do_quiz", "do_grade"):
+                 "do_free", "do_study_plan", "do_explain", "do_quiz",
+                 "do_grade"):
         builder.add_edge(node, "finalize")
     builder.add_edge("finalize", END)
     return builder.compile(checkpointer=_SAVER)
@@ -1405,7 +1521,7 @@ def _build_graph():
 _GRAPH = _build_graph()
 
 
-def handle_message(session_id: str, message: str) -> dict:
+def handle_message(session_id: str, message: str, free: bool = False) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -1428,6 +1544,7 @@ def handle_message(session_id: str, message: str) -> dict:
             {"session_id": session_id,
              "message": clean,
              "force_error": force_error,
+             "free": free,
              "trace_id": trace_id,
              "trace": [],
              "intent": "",
@@ -1445,7 +1562,8 @@ def handle_message(session_id: str, message: str) -> dict:
     # turn produced neither (greeting, plan, clarification,
     # grading) — the badge is then hidden.
     data = final.get("data", {}) or {}
-    src = data.get("explanation") or data.get("quiz") or {}
+    src = data.get("explanation") or data.get("quiz") \
+        or data.get("free_chat") or {}
     grounding = {
         "grounded": src.get("grounded"),
         "source": src.get("source"),

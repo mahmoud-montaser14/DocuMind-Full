@@ -34,9 +34,10 @@ def _clean_sessions():
     clear_sessions()
 
 
-def _chat(session_id, message):
+def _chat(session_id, message, free=False):
     r = client.post("/agent/chat",
-                    json={"session_id": session_id, "message": message})
+                    json={"session_id": session_id, "message": message,
+                          "free": free})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -65,6 +66,8 @@ ROUTING_CASES = [
     ("make a quiz", "clarify"),
     ("hello", "greeting"),
     ("hi there", "greeting"),
+    ("Hi, can you explain gravity?", "explain_topic"),
+    ("Hello, quiz me on algebra", "generate_quiz"),
     ("asdfqwer", "unknown"),
     ("tell me a joke", "unknown"),
     ("photosynthesis", "clarify"),
@@ -1008,6 +1011,74 @@ def test_session_survives_restart_and_expires(monkeypatch):
     assert fresh["current_plan"] is None
     assert len(fresh["history"]) == 2
 
+
+# --- Free chat (unified chat screen) --------------------------------
+
+def _fake_free_chat(messages, temperature=0.0, max_tokens=1024,
+                    min_interval=None):
+    """Canned free-chat answer: echoes the user's last message so
+    the test proves the message reached the model untouched by any
+    router, and the system prompt carries the greeting instruction."""
+    assert any("greet them back" in m["content"]
+               for m in messages if m["role"] == "system")
+    assert any("ask them briefly what they meant" in m["content"]
+               for m in messages if m["role"] == "system")
+    return "FREE: " + messages[-1]["content"]
+
+
+def test_free_chat_skips_router(monkeypatch):
+    """The chat's free mode answers anything: a greeting followed
+    by a request is NOT trapped as a greeting and NOT clarified —
+    it goes straight to the model (intent free_chat, router free),
+    and the matching source note is offered as context while the
+    answer stays labelled ungrounded. The same message without
+    the free flag keeps the strict behaviour (explain_topic)."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_free_chat)
+    msg = "السلام عليكم هل من الممكن ان تشرح لي الجاذبية"
+    body = _chat("free-1", msg, free=True)
+    assert body["intent"] == "free_chat", body
+    assert body["router"] == "free", body
+    assert body["mode"] == "free", body
+    assert body["tool"] == "free_chat", body
+    assert body["reply"] == "FREE: " + msg, body
+    assert body["data"]["free_chat"]["source"] == "الجاذبية", body
+    assert body["grounding"]["grounded"] is False, body
+    assert body["grounding"]["verified"] is False, body
+    strict = _chat("free-1-strict", msg)
+    assert strict["intent"] == "explain_topic", strict
+
+
+def test_free_chat_unknown_topic(monkeypatch):
+    """A question with no source note at all still gets a free
+    answer — nothing is refused or clarified for lack of a note."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_free_chat)
+    body = _chat("free-2", "ما هي عاصمة فرنسا؟", free=True)
+    assert body["intent"] == "free_chat", body
+    assert body["reply"] == "FREE: ما هي عاصمة فرنسا؟", body
+    assert body["data"]["free_chat"]["source"] is None, body
+    assert body["grounding"]["grounded"] is False, body
+
+
+def test_free_chat_no_llm(monkeypatch):
+    """Without an LLM key the free chat says so honestly instead
+    of inventing an answer — and never calls the model."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: False)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("llm.chat must not be called")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _must_not_run)
+    body = _chat("free-3", "اشرح الجاذبية", free=True)
+    assert body["intent"] == "free_chat", body
+    assert body["mode"] == "rule-based-fallback", body
+    assert body["reply"], body
+
+
 def test_banks_cover_new_topics():
     """The new banks (mitosis, water cycle, periodic table,
     chemistry) are found by substring lookup, so a freely-phrased
@@ -1090,6 +1161,10 @@ ARABIC_ROUTING_CASES = [
     ("خطة للجاذبية", "study_plan", "الجاذبية"),
     ("مرحبا", "greeting", ""),
     ("السلام عليكم", "greeting", ""),
+    ("السلام عليكم ورحمة الله وبركاته", "greeting", ""),
+    ("مرحبا، اشرح الجاذبية", "explain_topic", "الجاذبية"),
+    ("السلام عليكم هل من الممكن ان تشرح لي اتعلم من معزز",
+     "explain_topic", "لي اتعلم من معزز"),
     ("اشرح", "clarify", ""),
     ("ساعدني أذاكر", "clarify", ""),
     ("xyz بالعربي", "unknown", ""),
