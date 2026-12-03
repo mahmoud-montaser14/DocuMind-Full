@@ -103,9 +103,6 @@
   .attach-bar .file-chip { background: var(--green-bg); color: var(--green-text); padding: 3px 10px; border-radius: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .msg .src-row { margin-top: 6px; }
   .msg .cite { font-size: .8rem; color: var(--muted); margin-top: 6px; }
-  .tutor-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
-  .tutor-chips button { border: 1px solid #D9D5C9; background: var(--surface); color: var(--text); padding: 5px 11px; border-radius: 20px; cursor: pointer; font-size: .85rem; }
-  .tutor-chips button:hover { background: var(--accent-soft); border-color: var(--accent); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { background: var(--green-bg); color: var(--green-text); padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
   .seg { border-inline-start: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
@@ -237,14 +234,13 @@
       <span id="tutor-doc" class="muted"></span>
       <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
     </div>
-    <div class="tutor-chips" id="tutor-chips"></div>
     <div class="chat" id="tutor-log" style="margin-top:12px"></div>
     <label for="tutor-input" data-i18n="tut_label_msg">Your message</label>
     <div class="composer">
       <input type="text" id="tutor-input" data-i18n-ph="tut_ph" placeholder="e.g. Explain mitosis — or: اشرح الجاذبية">
       <button type="button" class="icon-btn send" id="tutor-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="tut_send">Send</span></button>
     </div>
-    <div class="hint" data-i18n="tut_hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي” — or tap a topic above. Answers carry a badge: grounded in a source note, or not verified.</div>
+    <div class="hint" data-i18n="tut_hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي”. Answers carry a badge: grounded in a source note, or not verified.</div>
   </section>
 
   <!-- ============ 4 · Simplifier ============ -->
@@ -432,11 +428,13 @@ const I18N = {
     tut_doc_loaded: "Studying from “{name}” ({pages} pages)",
     tut_doc_removed: "Document removed — answers are back to the built-in notes.",
     tut_doc_uploading: "Uploading…",
+    tut_doc_too_big: "This PDF is {size} MB — the site accepts PDFs up to 4.5 MB. Try a smaller file.",
+    tut_doc_timeout: "The upload took too long (over 50 s) — the file may be too big or the connection too slow. Try a smaller PDF, or try again.",
     tut_doc_err: "Could not upload the PDF: ",
     tut_label_msg: "Your message",
     tut_ph: "e.g. Explain mitosis — or: اشرح الجاذبية",
     tut_send: "Send",
-    tut_hint: "Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي” — or tap a topic above. Answers carry a badge: grounded in a source note, or not verified.",
+    tut_hint: "Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي”. Answers carry a badge: grounded in a source note, or not verified.",
     tut_greeting: "Hi! I can help you study. Ask me for a study plan, an explanation, or a quiz — for example, “Explain mitosis”.",
     tut_new_session_msg: "New session started. Ask me to explain a topic, quiz you, or make a study plan.",
     tut_typing: "Typing…",
@@ -617,11 +615,13 @@ const I18N = {
     tut_doc_loaded: "بتذاكر من «{name}» ({pages} صفحة)",
     tut_doc_removed: "اتشال المستند — الردود رجعت للملاحظات المدمجة.",
     tut_doc_uploading: "جارٍ الرفع…",
+    tut_doc_too_big: "الـ PDF ده {size} ميجا — الموقع بيقبل ملفات لحد 4.5 ميجا. جرّب ملف أصغر.",
+    tut_doc_timeout: "الرفع خد وقت أطول من اللازم (أكتر من 50 ثانية) — ممكن الملف يكون كبير أو النت بطيء. جرّب PDF أصغر، أو حاول تاني.",
     tut_doc_err: "تعذّر رفع الـ PDF: ",
     tut_label_msg: "رسالتك",
     tut_ph: "مثال: اشرح الجاذبية — أو: Explain mitosis",
     tut_send: "إرسال",
-    tut_hint: "جرّب: «اشرح التمثيل الضوئي» أو «اختبرني في الانقسام الخلوي» — أو اضغط على موضوع بالأعلى. تحمل الإجابات شارة: موثّقة من ملاحظة، أو غير موثّقة.",
+    tut_hint: "جرّب: «اشرح التمثيل الضوئي» أو «اختبرني في الانقسام الخلوي». تحمل الإجابات شارة: موثّقة من ملاحظة، أو غير موثّقة.",
     tut_greeting: "مرحباً! أستطيع مساعدتك في الدراسة. اطلب خطة دراسة أو شرحاً أو اختباراً — مثلاً: «اشرح الانقسام الخلوي».",
     tut_new_session_msg: "بدأت جلسة جديدة. اطلب شرح موضوع أو اختباراً أو خطة دراسة.",
     tut_typing: "يكتب…",
@@ -677,7 +677,6 @@ function applyLang(lang) {
   $("lang-en").classList.toggle("active", uiLang === "en");
   $("lang-ar").classList.toggle("active", uiLang === "ar");
   renderHealth();
-  renderTutorChips();
   refreshTutorBadges();
   renderTutorDoc();
   refreshTypingLabels();
@@ -896,12 +895,6 @@ $("voice-enroll-btn").addEventListener("click", async () => {
 });
 
 /* ================= 3 · Tutor ================= */
-const TUTOR_TOPICS = [
-  ["Algebra", "الجبر"], ["Cells", "الخلية"], ["Chemistry", "الكيمياء"],
-  ["Evolution", "التطور"], ["Fractions", "الكسور"], ["Gravity", "الجاذبية"],
-  ["Mitosis", "الانقسام الخلوي"], ["Periodic table", "الجدول الدوري"],
-  ["Photosynthesis", "التمثيل الضوئي"], ["Water cycle", "دورة الماء"],
-];
 const isArabicText = (s) => /[\u0600-\u06FF]/.test(s || "");
 function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36); }
 let sessionId = newSessionId();
@@ -938,18 +931,34 @@ $("tutor-upload-btn").addEventListener("click", () => { $("tutor-file").click();
 $("tutor-file").addEventListener("change", async () => {
   const f = $("tutor-file").files[0];
   if (!f) return;
+  // The live site (Vercel) rejects request bodies over 4.5 MB, so a
+  // bigger file would upload for a long time and then fail — stop it
+  // here with a clear message instead of hanging on "Uploading…".
+  const MAX_TUTOR_PDF_BYTES = 4.5 * 1024 * 1024;
+  if (f.size > MAX_TUTOR_PDF_BYTES) {
+    addMsg("bot", t("tut_doc_too_big", { size: (f.size / 1024 / 1024).toFixed(1) }));
+    $("tutor-file").value = "";
+    return;
+  }
   $("tutor-doc").textContent = t("tut_doc_uploading");
   const fd = new FormData();
   fd.append("session_id", sessionId);
   fd.append("file", f);
+  // fetch() has no timeout of its own: without one, a slow upload
+  // or a slow server (cold start, big PDF) leaves the UI stuck on
+  // "Uploading…" forever. Give up after 50 s with a clear message;
+  // a retry hits a warm server and usually succeeds.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 50000);
   try {
-    const d = await api("/agent/upload", { method: "POST", body: fd });
+    const d = await api("/agent/upload", { method: "POST", body: fd, signal: ctrl.signal });
     tutorDoc = { title: d.title, pages: d.pages, doc_id: d.doc_id };
     renderTutorDoc();
   } catch (e) {
     renderTutorDoc();
-    addMsg("bot", t("tut_doc_err") + (e.message || String(e)));
+    addMsg("bot", e.name === "AbortError" ? t("tut_doc_timeout") : t("tut_doc_err") + (e.message || String(e)));
   } finally {
+    clearTimeout(timer);
     $("tutor-file").value = "";
   }
 });
@@ -1002,19 +1011,6 @@ function refreshTypingLabels() {
   document.querySelectorAll("#tutor-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
 }
 greetingEl = addMsg("bot", t("tut_greeting"));
-// Topic chips: one per note topic, English + Arabic label; tap to ask for an explanation in Arabic.
-function renderTutorChips() {
-  const chipsBox = $("tutor-chips");
-  chipsBox.innerHTML = "";
-  TUTOR_TOPICS.forEach(([en, ar]) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = en + " · " + ar;
-    b.addEventListener("click", () => sendTutor("اشرح " + ar));
-    chipsBox.appendChild(b);
-  });
-}
-renderTutorChips();
 async function sendTutor(msg) {
   msg = (msg || "").trim();
   if (!msg) return;

@@ -1136,6 +1136,17 @@ def test_tutor_upload_endpoints():
     assert r.json()["doc"] is None
 
 
+def test_tutor_upload_rejects_oversize_pdf():
+    """A PDF over the 10 MB server limit is rejected fast (400),
+    before any text extraction — the client also stops files over
+    the live site's 4.5 MB body cap before uploading."""
+    big = b"x" * (10 * 1024 * 1024 + 1)
+    r = client.post("/agent/upload", data={"session_id": "up-big"},
+                    files={"file": ("big.pdf", big, "application/pdf")})
+    assert r.status_code == 400, r.text
+    assert "10 MB" in r.json()["detail"]
+
+
 def test_session_doc_retrieval():
     """The session document grounds by token match; a question
     about the document itself falls back to its opening chunk;

@@ -1730,6 +1730,39 @@
     in 601 s (no failures). node --check OK; i18n audit
     clean (EN/AR); no extract references left in the page.
 
+### 41. Remove the tutor topic chips; fix the tutor PDF upload hanging on "Uploading…" (2026-12-03).
+    User reports, live on Vercel: (1) remove the topic chips
+    (الجبر، الخلية، …) from the tutor tab; (2) a PDF upload
+    stays on "جارٍ الرفع…" and never finishes.
+    Diagnosis of (2): the upload handler had no size pre-check
+    and no timeout — api() awaits fetch() forever. On Vercel a
+    big PDF either uploads slowly, or the function runs long
+    (cold start + pypdf extraction, 60 s cap) and is killed,
+    and the UI never leaves "Uploading…" in any case. The
+    endpoint itself was fine (verified live locally: small PDF
+    200, 11 MB PDF 400).
+    Changes (web/index.html only, plus one P3 test):
+    - Chips gone: the tutor-chips div, the TUTOR_TOPICS list,
+      renderTutorChips + both calls (load, applyLang), the
+      .tutor-chips CSS, and the "tap a topic above" line in
+      the tutor hint (EN + AR + static fallback). The curated
+      source notes stay — only the visible chips were removed;
+      the tutor still grounds in the notes and in an uploaded
+      PDF, and "اشرح …" still works typed.
+    - Upload: client-side size pre-check at 4.5 MB (Vercel's
+      request-body cap; the server allows 10 MB) with a clear
+      message naming the file's size; AbortController timeout
+      of 50 s on the upload fetch (Vercel kills functions at
+      60 s) with a clear timeout message; a retry hits a warm
+      server. New i18n keys tut_doc_too_big, tut_doc_timeout
+      (EN + AR).
+    Tests: P3 suite 126 passed, 6 skipped (new: oversize PDF
+    → 400 "larger than 10 MB"). Live smoke (local server):
+    served page has no chips div and no topic names, upload
+    button present, small PDF upload 200, 11 MB upload 400.
+    node --check OK; i18n audit clean (EN/AR). Local only,
+    NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
