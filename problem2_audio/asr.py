@@ -37,6 +37,13 @@ int8 weights, greedy decoding (beam_size=1) and word timestamps.
 - If faster-whisper is not installed, transcription raises
   ASRUnavailableError (the endpoint answers 503 with a plain
   message) instead of returning invented words.
+- Groq audio (see transcribe()): when the LLM endpoint IS Groq
+  (LLM_BASE_URL points at api.groq.com) with a usable key,
+  transcription goes to Groq's /audio/transcriptions with
+  whisper-large-v3-turbo — the same Groq key drives text and voice
+  — and falls back to the local model on any failure. Without the
+  Groq API the local model (WHISPER_MODEL, default small) is the
+  default, unchanged.
 """
 from __future__ import annotations
 
@@ -49,6 +56,8 @@ import tempfile
 import time
 import wave
 from pathlib import Path
+
+import httpx
 
 # Unclear thresholds, one per model — the threshold is model-specific
 # and must follow the model, not stay a single constant. Measured on
@@ -227,6 +236,49 @@ def model_name() -> str:
     return os.environ.get("WHISPER_MODEL", "small")
 
 
+# Groq audio: when the LLM endpoint IS Groq (LLM_BASE_URL points at
+# api.groq.com) with a usable key, transcription goes to Groq's
+# /audio/transcriptions with whisper-large-v3-turbo — the same Groq
+# key drives text and voice, and the call needs no local RAM (the
+# turbo model needs ~1.4 GB peak locally, which neither Vercel Hobby
+# nor the 2 GB server has). Any other endpoint — Gemini, OpenAI,
+# OmniRoute — or no key at all leaves ASR on the local faster-whisper
+# model (WHISPER_MODEL, default small). A Groq failure (rate limit,
+# outage, bad audio) falls back to local, so the upload never fails
+# just because the API is down. The model id is overridable with
+# GROQ_ASR_MODEL (e.g. whisper-large-v3 for max accuracy).
+GROQ_ASR_MODEL_DEFAULT = "whisper-large-v3-turbo"
+
+
+def groq_asr_model() -> str:
+    return os.environ.get("GROQ_ASR_MODEL",
+                          GROQ_ASR_MODEL_DEFAULT).strip() \
+        or GROQ_ASR_MODEL_DEFAULT
+
+
+def groq_asr_config() -> dict | None:
+    """{"base_url", "api_key", "model"} when Groq audio is usable,
+    else None. The check is the LLM config itself: the endpoint must
+    be Groq and the key usable (placeholders do not count)."""
+    from .llm import resolve_llm_config
+    config = resolve_llm_config()
+    if config is None:
+        return None
+    if "api.groq.com" not in config["base_url"]:
+        return None
+    return {"base_url": config["base_url"],
+            "api_key": config["api_key"],
+            "model": groq_asr_model()}
+
+
+# MIME types Groq's multipart upload accepts, by file suffix.
+_GROQ_AUDIO_MIME = {
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg", ".flac": "audio/flac", ".webm": "audio/webm",
+    ".mp4": "audio/mp4", ".mpeg": "audio/mpeg", ".mpga": "audio/mpeg",
+}
+
+
 # Fallback model cache for read-only filesystems (e.g. Vercel
 # serverless, where only /tmp is writable). The first run downloads
 # the weights; when the default Hugging Face cache cannot be
@@ -393,6 +445,82 @@ def transcribe_file(path: str, threshold: float | None = None) -> dict:
             "segments": segments,
             "transcription_time_s": round(time.monotonic() - t0, 4),
             "model": f"faster-whisper-{model_name()}"}
+
+
+def transcribe_via_groq(path: str, config: dict | None = None,
+                        threshold: float | None = None) -> dict:
+    """Transcribe one file with Groq's /audio/transcriptions
+    (OpenAI-compatible). Returns the same shape as transcribe_file:
+    {"transcript", "segments", "transcription_time_s", "model"} with
+    model "groq-<model id>".
+
+    response_format=verbose_json returns real segments with start/end
+    times (and avg_logprob when the provider sends it), so the notes
+    step, the unclear flags and diarization work exactly as with the
+    local model. When a segment carries no avg_logprob its confidence
+    is 0.0 and it is not flagged unclear — Groq's plain transcript
+    has no confidence to report, so nothing is invented. Raises
+    RuntimeError on any failure; the caller (transcribe) falls back
+    to the local model.
+    """
+    if config is None:
+        config = groq_asr_config()
+    if config is None:
+        raise RuntimeError("Groq ASR is not configured.")
+    threshold = active_threshold() if threshold is None else threshold
+    mime = _GROQ_AUDIO_MIME.get(Path(path).suffix.lower(),
+                                "application/octet-stream")
+    t0 = time.monotonic()
+    with open(path, "rb") as fh:
+        resp = httpx.post(
+            f"{config['base_url']}/audio/transcriptions",
+            headers={"Authorization": f"Bearer {config['api_key']}"},
+            files={"file": (Path(path).name, fh, mime)},
+            data={"model": config["model"],
+                  "response_format": "verbose_json"},
+            timeout=120.0)
+    try:
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Groq transcription failed ({exc}).") from exc
+    text = (data.get("text") or "").strip()
+    segments = []
+    for seg in data.get("segments") or []:
+        avg = seg.get("avg_logprob")
+        has_avg = isinstance(avg, (int, float))
+        confidence = round(math.exp(max(-10.0, avg)), 2) \
+            if has_avg else 0.0
+        segments.append({
+            "start_s": round(float(seg.get("start", 0.0)), 2),
+            "end_s": round(float(seg.get("end", 0.0)), 2),
+            "text": (seg.get("text") or "").strip(),
+            "confidence": confidence,
+            "unclear": (avg < threshold) if has_avg else False,
+            "words": [],
+        })
+    if not segments and text:
+        segments = [{"start_s": 0.0, "end_s": 0.0, "text": text,
+                     "confidence": 0.0, "unclear": False, "words": []}]
+    return {"transcript": text,
+            "segments": segments,
+            "transcription_time_s": round(time.monotonic() - t0, 4),
+            "model": f"groq-{config['model']}"}
+
+
+def transcribe(path: str, threshold: float | None = None) -> dict:
+    """Transcribe one file, preferring Groq's whisper-large-v3-turbo
+    when the Groq API is configured, else the local faster-whisper
+    model (WHISPER_MODEL, default small). A Groq failure falls back
+    to local — the upload never fails just because the API is down.
+    """
+    config = groq_asr_config()
+    if config is not None:
+        try:
+            return transcribe_via_groq(path, config, threshold)
+        except Exception:
+            pass
+    return transcribe_file(path, threshold)
 
 
 def _normalise(text: str) -> list[str]:

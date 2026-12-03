@@ -314,7 +314,7 @@ def _process_saved(saved_path: Path, name: str, saved_name: str,
                                   "plain transcription used."}
             if not separated:
                 try:
-                    result = asr.transcribe_file(str(saved_path))
+                    result = asr.transcribe(str(saved_path))
                 except asr.ASRUnavailableError as exc:
                     _drop_saved()
                     raise HTTPException(status_code=503, detail=str(exc)) from exc

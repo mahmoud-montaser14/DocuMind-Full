@@ -268,6 +268,143 @@ def test_sync_job_transcribes_real_audio(monkeypatch):
     assert elapsed < 60, elapsed
 
 
+# --- Groq ASR (whisper-large-v3-turbo) with local small fallback ---
+
+def _groq_env(monkeypatch):
+    """Groq configured as the LLM endpoint with a usable key."""
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+    monkeypatch.setenv("LLM_API_KEY", "test-groq-key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+
+class _FakeGroqResp:
+    def __init__(self, payload, status=200):
+        self._payload = payload
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._payload
+
+
+def _fake_groq_post(url, headers=None, files=None, data=None,
+                    timeout=None):
+    """Canned Groq verbose_json answer for the dialogue clip."""
+    assert url == ("https://api.groq.com/openai/v1/audio/transcriptions")
+    assert headers["Authorization"] == "Bearer test-groq-key"
+    assert data["model"] == "whisper-large-v3-turbo"
+    assert data["response_format"] == "verbose_json"
+    return _FakeGroqResp({
+        "text": "Good morning, let's start the review.",
+        "segments": [{"start": 0.0, "end": 2.5,
+                      "text": "Good morning, let's start the review.",
+                      "avg_logprob": -0.1}]})
+
+
+def test_groq_asr_used_when_configured(monkeypatch):
+    """With Groq as the LLM endpoint, transcription goes to Groq's
+    whisper-large-v3-turbo and the verbose_json segments are mapped
+    to the local shape (start/end, confidence from avg_logprob,
+    unclear from the active threshold)."""
+    _groq_env(monkeypatch)
+    monkeypatch.setattr("problem2_audio.asr.httpx.post", _fake_groq_post)
+    result = asr.transcribe(str(SAMPLES_2 / "dialogue.wav"))
+    assert result["model"] == "groq-whisper-large-v3-turbo", result
+    assert result["transcript"] == \
+        "Good morning, let's start the review.", result
+    assert len(result["segments"]) == 1, result
+    seg = result["segments"][0]
+    assert seg["start_s"] == 0.0 and seg["end_s"] == 2.5, seg
+    assert seg["confidence"] == 0.9, seg
+    assert seg["unclear"] is False, seg
+
+
+def test_groq_asr_plain_json_without_segments(monkeypatch):
+    """When the provider returns no segments, the whole transcript
+    becomes one clear segment so the notes step still works."""
+    _groq_env(monkeypatch)
+
+    def _plain(url, headers=None, files=None, data=None, timeout=None):
+        return _FakeGroqResp({"text": "Hello world."})
+
+    monkeypatch.setattr("problem2_audio.asr.httpx.post", _plain)
+    result = asr.transcribe(str(SAMPLES_2 / "dialogue.wav"))
+    assert result["model"] == "groq-whisper-large-v3-turbo", result
+    assert len(result["segments"]) == 1, result
+    assert result["segments"][0]["text"] == "Hello world.", result
+    assert result["segments"][0]["unclear"] is False, result
+
+
+def test_groq_asr_falls_back_to_local_on_failure(monkeypatch):
+    """A Groq failure (rate limit, outage) falls back to the local
+    model instead of failing the upload."""
+    _groq_env(monkeypatch)
+
+    def _failing(url, headers=None, files=None, data=None, timeout=None):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr("problem2_audio.asr.httpx.post", _failing)
+    local = {"transcript": "local transcript", "segments": [],
+             "transcription_time_s": 0.5, "model": "faster-whisper-small"}
+    monkeypatch.setattr("problem2_audio.asr.transcribe_file",
+                        lambda path, threshold=None: local)
+    result = asr.transcribe(str(SAMPLES_2 / "dialogue.wav"))
+    assert result == local, result
+
+
+def test_no_groq_config_uses_local(monkeypatch):
+    """Without the Groq API (no key, or a non-Groq endpoint) the
+    local model stays the default and Groq is never called."""
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    local = {"transcript": "local transcript", "segments": [],
+             "transcription_time_s": 0.5, "model": "faster-whisper-small"}
+    monkeypatch.setattr("problem2_audio.asr.transcribe_file",
+                        lambda path, threshold=None: local)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("Groq must not be called")
+
+    monkeypatch.setattr("problem2_audio.asr.httpx.post", _must_not_run)
+    assert asr.transcribe(str(SAMPLES_2 / "dialogue.wav")) == local
+    assert asr.groq_asr_config() is None
+
+
+def test_non_groq_endpoint_uses_local(monkeypatch):
+    """A Gemini endpoint with a key is not Groq: ASR stays local."""
+    monkeypatch.setenv(
+        "LLM_BASE_URL",
+        "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("LLM_API_KEY", "test-gemini-key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert asr.groq_asr_config() is None
+
+
+def test_sync_job_uses_groq_when_configured(monkeypatch):
+    """End to end (mic path): AUDIO_SYNC=1 with Groq configured
+    transcribes via Groq and labels the job groq-whisper-large-v3-turbo."""
+    _groq_env(monkeypatch)
+    monkeypatch.setenv("AUDIO_SYNC", "1")
+    monkeypatch.setattr("problem2_audio.asr.httpx.post", _fake_groq_post)
+    monkeypatch.setattr("problem2_audio.llm.available", lambda: False)
+    with open(SAMPLES_2 / "dialogue.wav", "rb") as fh:
+        r = client.post("/audio/jobs",
+                        files={"file": ("dialogue.wav", fh, "audio/wav")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "done", body
+    result = body["result"]
+    assert result["asr_model"] == "groq-whisper-large-v3-turbo", result
+    assert result["transcript"] == \
+        "Good morning, let's start the review.", result
+    assert "groq-whisper-large-v3-turbo" in result["mode"], result
+    assert len(result["segments"]) == 1, result
+
+
 def test_sync_flag_off_keeps_async_202(monkeypatch):
     """AUDIO_SYNC=0 keeps the old behaviour: 202 immediately and
     the background thread finishes the job."""
