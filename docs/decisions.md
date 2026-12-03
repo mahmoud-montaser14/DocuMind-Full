@@ -1635,6 +1635,23 @@
     معزز" → greeting + a clarifying question; strict POST
     without free → explain_topic/keyword/llm unchanged.
 
+### 39. UI cosmetic fixes: one title per view + compact sidebar health line (2026-12-03).
+    Reason: the post-push live check found the tool title twice
+    (topbar + section heading) and the sidebar health line
+    wrapping to two lines in Arabic.
+    Change (`web/index.html` only): removed the six section
+    `<h2>` headings — the topbar title (syncTopbar) is now the
+    only title per view; the section descriptions stay as intro
+    text. `renderHealth` is now one compact line (status +
+    model id, e.g. "الخادم يعمل · auto/best-coding"); the /docs
+    link and the "النموذج اللغوي:" label are gone from the
+    sidebar, and `#health` gets nowrap + ellipsis so a long
+    model id can never break the narrow sidebar. The `*_h`,
+    `health_llm`, `health_llm_on` and `health_docs` i18n keys
+    are now unused (kept in the dicts, harmless).
+    Verified: `node --check` OK; i18n audit — no missing keys;
+    page serves 200 locally. Live check after push pending.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

@@ -32,6 +32,7 @@
   nav#tabs button.active { background: var(--nav-active); font-weight: 600; }
   nav#tabs button.active svg { color: var(--accent); }
   .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; font-size: .82rem; color: var(--muted); }
+  #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #health .ok { color: #1d6b34; } #health .bad { color: #b3261e; }
   /* ---- main column + topbar ---- */
   .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -46,7 +47,6 @@
   main { flex: 1; width: 100%; }
   section.tool { display: none; max-width: 768px; margin: 0 auto; padding: 28px 20px 60px; }
   section.tool.active { display: block; }
-  section.tool h2 { margin: 0 0 6px; font-size: 1.45rem; font-weight: 700; letter-spacing: -.01em; }
   section.tool h3 { margin-top: 28px; font-size: 1.1rem; }
   .desc { color: var(--muted); margin: 0 0 18px; font-size: .95rem; }
   label { display: block; font-weight: 600; margin: 16px 0 6px; font-size: .95rem; }
@@ -167,7 +167,6 @@
 <main>
   <!-- ============ 0 · Chat ============ -->
   <section class="tool active" id="tool-chat">
-    <h2 data-i18n="chat_h">Chat</h2>
     <p class="desc" data-i18n="chat_desc">One chat for everything: ask your documents, extract an invoice, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.</p>
     <div class="chat" id="chat-log"></div>
     <div class="attach-bar" id="chat-attach" hidden>
@@ -186,7 +185,6 @@
 
   <!-- ============ 1 · RAG ============ -->
   <section class="tool" id="tool-rag">
-    <h2 data-i18n="rag_h">Document Q&amp;A (RAG)</h2>
     <p class="desc" data-i18n="rag_desc">Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
     <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each)</label>
     <input type="file" id="rag-files" accept=".pdf,.txt" multiple>
@@ -204,7 +202,6 @@
 
   <!-- ============ 2 · Extraction ============ -->
   <section class="tool" id="tool-extract">
-    <h2 data-i18n="ext_h">Invoice Extraction</h2>
     <p class="desc" data-i18n="ext_desc">Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.</p>
     <label for="extract-file" data-i18n="ext_label">Upload an invoice (.pdf / .txt)</label>
     <input type="file" id="extract-file" accept=".pdf,.txt">
@@ -214,7 +211,6 @@
 
   <!-- ============ 3 · Audio ============ -->
   <section class="tool" id="tool-audio">
-    <h2 data-i18n="aud_h">Audio Meeting Notes</h2>
     <p class="desc" data-i18n="aud_desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
     <label for="audio-file" data-i18n="aud_label_file">Upload audio (.wav / .mp3)</label>
     <input type="file" id="audio-file" accept=".wav,.mp3">
@@ -240,7 +236,6 @@
 
   <!-- ============ 4 · Tutor ============ -->
   <section class="tool" id="tool-tutor">
-    <h2 data-i18n="tut_h">Study Tutor</h2>
     <p class="desc" data-i18n="tut_desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
     <div class="row" style="margin-top:0">
       <span class="muted"><span data-i18n="tut_session">Session:</span> <code id="tutor-session"></code></span>
@@ -258,7 +253,6 @@
 
   <!-- ============ 5 · Simplifier ============ -->
   <section class="tool" id="tool-simplify">
-    <h2 data-i18n="sim_h">Text Simplifier</h2>
     <p class="desc" data-i18n="sim_desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
     <label for="simple-text" data-i18n="sim_label">Passage (max 2000 characters)</label>
     <textarea id="simple-text" maxlength="2000" data-i18n-ph="sim_ph" placeholder="Paste a passage here…"></textarea>
@@ -734,9 +728,8 @@ function renderHealth() {
   if (lastHealth === null) { el.innerHTML = esc(t("health_checking")); return; }
   if (lastHealth === false) { el.innerHTML = '<span class="bad">' + esc(t("health_down")) + '</span>'; return; }
   const h = lastHealth;
-  el.innerHTML = '<span class="ok">' + esc(t("health_ok")) + '</span> · ' + esc(t("health_llm")) + ': ' +
-    esc(h.llm_available ? t("health_llm_on", { model: h.llm_model }) : t("health_llm_off")) +
-    ' · <a href="/docs" style="color:var(--accent)">' + esc(t("health_docs")) + '</a>';
+  el.innerHTML = '<span class="ok">' + esc(t("health_ok")) + '</span> · ' +
+    esc(h.llm_available ? h.llm_model : t("health_llm_off"));
 }
 api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { lastHealth = false; renderHealth(); });
 
