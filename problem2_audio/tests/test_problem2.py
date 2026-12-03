@@ -767,6 +767,16 @@ def test_is_writable_dir_probes_nearest_existing_ancestor(tmp_path):
     assert asr._is_writable_dir(tmp_path) is True
 
 
+def test_is_writable_dir_rejects_read_only_mount():
+    """Regression (Vercel, 2026-12-03): /home there carries write
+    permission bits but is mounted read-only, so os.access(W_OK)
+    says writable and the first model download fails with EROFS.
+    A real write probe must catch it: /proc is a read-only
+    filesystem on Linux, so any path under it answers False."""
+    assert asr._is_writable_dir(Path("/proc/does-not-exist/deep")) is False
+    assert asr._is_writable_dir(Path("/proc")) is False
+
+
 def test_calibrated_threshold_small():
     """Live calibration for the default model: warmup measures the
     threshold from the calibration clip instead of trusting the

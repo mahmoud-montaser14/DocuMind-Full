@@ -245,16 +245,30 @@ def _default_hf_cache_dir() -> Path:
 
 def _is_writable_dir(path: Path) -> bool:
     """True when `path` can be created/written: walk up to the
-    nearest existing ancestor and ask the OS. A path under a
-    read-only mount or a read-only directory answers False; a
-    missing path under a writable parent answers True."""
-    probe = path
-    while not probe.exists():
-        parent = probe.parent
-        if parent == probe:  # reached the filesystem root
+    nearest existing ancestor and actually try to write a probe
+    file there. os.access(W_OK) is NOT enough: a directory can
+    carry write permission bits while its filesystem is mounted
+    read-only (Vercel's /home), so the permission check says
+    "writable" and the first real write fails with EROFS. Only
+    a real write proves it."""
+    probe_dir = path
+    while not probe_dir.exists():
+        parent = probe_dir.parent
+        if parent == probe_dir:  # reached the filesystem root
             return False
-        probe = parent
-    return os.access(probe, os.W_OK)
+        probe_dir = parent
+    if not probe_dir.is_dir():
+        return False
+    try:
+        fd, probe_path = tempfile.mkstemp(prefix=".write-probe-", dir=probe_dir)
+        try:
+            os.write(fd, b"x")
+        finally:
+            os.close(fd)
+        os.unlink(probe_path)
+        return True
+    except OSError:
+        return False
 
 
 def _download_root() -> str | None:
