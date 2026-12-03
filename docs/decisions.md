@@ -1518,6 +1518,123 @@
     verification false-positive measurement, Problem 4 live LLM
     rate.
 
+### 36. Problem 2: Groq whisper-large-v3-turbo for ASR when the Groq API is configured, local `small` stays the default (2026-12-03).
+    Reason: Mahmoud asked for something that understands Egyptian
+    Arabic, then for the most suitable model on Groq, then to wire
+    it in — with local `small` as the default when no API is
+    entered. Measured on his own 7.6 s Egyptian voice note
+    ("السلام عليكم هل تستطيع أن تشرح لي التعلم العميق؟"):
+    Groq turbo and large-v3 both transcribed it cleanly (1.1 s /
+    0.7 s); local `small` garbled the middle ("هل تصديق أنتشر
+    حليئة تعلم العميق", 6.7 s). Turbo is the pick: same transcript
+    as large-v3 on both the Egyptian clip and the English dialogue
+    clip, smaller/cheaper, and Groq's recommended transcription
+    model (published Arabic WER 14.15% vs 12.51% for large-v3 on
+    Common Voice 17, MSA-heavy; neither is Egyptian-specialised —
+    the best measured Egyptian model remains Cohere Transcribe
+    Arabic at 19.16% WER, which is NOT on Groq).
+    Change (`problem2_audio/asr.py`, `problem2_audio/app.py`):
+    new `asr.transcribe()` router — `groq_asr_config()` returns a
+    config only when the LLM endpoint IS Groq (LLM_BASE_URL points
+    at api.groq.com) with a usable key, reusing the same Groq key
+    for text and voice; `transcribe_via_groq()` posts to
+    {base_url}/audio/transcriptions with response_format=
+    verbose_json, so real segments with start/end times (and
+    avg_logprob when sent) map to the local segment shape and the
+    notes step, unclear flags and diarization work unchanged — a
+    plain-JSON answer with no segments becomes one clear segment
+    so notes still work; any Groq failure falls back to local
+    `transcribe_file()` instead of failing the upload. The model id
+    is overridable with GROQ_ASR_MODEL (default
+    whisper-large-v3-turbo). `app.py` now calls `asr.transcribe()`
+    on the plain path; the SepFormer-separated path stays local.
+    Result: Problem 2 suite **79 passed, 1 skipped** (was 73 + 1)
+    — 6 new tests: Groq used when configured (segments mapped,
+    confidence 0.9 from avg_logprob -0.1), plain-JSON single
+    segment, fallback to local on Groq failure, local when no key
+    or a non-Groq endpoint, and the sync endpoint labelling the job
+    groq-whisper-large-v3-turbo. Verified live (local server, Groq
+    surrogate, his clip converted to 16 kHz mono WAV as the chat
+    mic does — the endpoint accepts .wav/.mp3 only): POST
+    /audio/jobs returned done with asr_model
+    groq-whisper-large-v3-turbo, mode "groq-whisper-large-v3-turbo
+    + llm", the clean transcript, 2 segments, and a key point
+    ("User requested an explanation of deep learning"). Note:
+    production Vercel still points at OmniRoute, so ASR there stays
+    local `tiny` until the Groq switch (decision 33's pending
+    step) lands.
+
+### 37. Web UI redesigned ChatGPT/Claude-style: sidebar + topbar + centred chat column (2026-12-03, local only, NOT pushed).
+    Reason: Mahmoud asked for the interface to look like ChatGPT
+    and Claude. The old layout was a dark-blue header with tab
+    buttons on top and every tool inside a boxed white card.
+    Change (`web/index.html` only, no Python touched): warm paper
+    background (#FAF9F5, Claude) with a beige sidebar (#F0EEE6)
+    holding the DocuMind wordmark, a "New chat" button (clears
+    the chat log and starts a fresh chat session id) and the 6
+    tools as a vertical nav with inline SVG icons (ChatGPT
+    layout); a sticky topbar with the current tool name and the
+    English | عربي toggle; content in a centred 768 px column
+    with no card boxes; chat messages unboxed (user = soft
+    bubble, assistant = plain with a coral "D" avatar dot), the
+    composer is a rounded sticky bar (paperclip / mic / coral
+    round send as icon buttons — the labels stay as
+    visually-hidden i18n spans so the bilingual text and the
+    mic Stop label keep working); primary buttons are Claude
+    coral (#D97757). On mobile the sidebar becomes an overlay
+    drawer (hamburger in the topbar). The chat log no longer
+    scrolls internally — the page scrolls and `renderChatLog`
+    scrolls to the newest message when the chat is active.
+    The nav labels lost their "0 ·" numbers; new i18n key
+    `nav_new_chat` (EN "New chat" / AR "شات جديد").
+    Verified: `node --check` on the extracted inline script OK;
+    i18n audit — no missing keys in either language; page
+    serves 200 locally. Visual check BLOCKED from here: the
+    cloud browser cannot reach the local server (loopback
+    addresses are refused in its environment), and installing
+    a local headless Chromium failed 4 times (the CDN download
+    keeps dropping). So the new layout is structurally verified
+    but not yet seen rendered — it needs a preview deploy or a
+    post-push live check. Dark mode was NOT added (light paper
+    theme only) — possible next step if he wants it.
+
+### 38. Problem 3: free chat mode — the unified chat answers anything with no restrictions (2026-12-03, local only, NOT pushed).
+    Reason: Mahmoud asked that anything said in the chat gets a
+    free answer — a greeting plus a request should get the
+    greeting back and then the explanation, with no router
+    refusals or "pick a topic" gates. The tutor section stays
+    strict and grounded.
+    Change (`problem3_agent/app.py`, `problem3_agent/agent.py`,
+    `web/index.html`): new `free: bool = False` on POST
+    /agent/chat → `handle_message(..., free=free)` → graph
+    state `free` flag; `_node_route` maps free → intent
+    "free_chat", router "free", skipping all classification
+    (no keyword rules, no LLM router, no pending
+    clarification). New `_node_free` calls the LLM once
+    directly (temperature 0.0, max_tokens 1024; history = last
+    6 turns; a matching source note is offered as context but
+    never limits the answer; the system prompt says to reply
+    in the user's language, greet back briefly then answer,
+    never refuse for lack of a note — and, per his correction,
+    if a message is genuinely unclear, ask briefly what was
+    meant instead of guessing). Returns tool "free_chat",
+    mode "free", grounded False / verified False, so free
+    answers always carry the not-verified badge. No LLM key →
+    an honest message that free chat needs the model; LLM
+    exception → a short apology. The chat screen sends
+    `free: true` and labels the source "Free chat" / "شات حر"
+    (new i18n key `chat_src_free`); the tutor tab is untouched.
+    Result: Problem 3 suite **121 passed, 6 skipped** (was
+    118 + 6) — 3 new free tests (greeting+explain with note
+    source الجاذبية; unknown topic "ما هي عاصمة فرنسا؟" → free
+    answer, source None; no-LLM → honest message, llm.chat
+    never called). Verified live with Groq qwen/qwen3.8-27b:
+    greeting-only → natural greeting; "السلام عليكم ممكن تشرح
+    لي التعلم المعزز" → greeting + correct RL explanation;
+    France → "عاصمة فرنسا هي باريس"; the garbled "اتعلم من
+    معزز" → greeting + a clarifying question; strict POST
+    without free → explain_topic/keyword/llm unchanged.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
