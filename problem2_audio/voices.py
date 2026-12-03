@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,9 @@ import numpy as np
 from . import diarize
 
 VOICES_DIR = Path(__file__).resolve().parent / "voiceprints"
+# Fallback for read-only filesystems (e.g. Vercel serverless, where
+# only /tmp is writable).
+_TMP_VOICES_DIR = Path(tempfile.gettempdir()) / "documind-voiceprints"
 # Cosine similarity at or above this counts as the same voice.
 # Measured on the dialogue sample (see module docstring).
 MATCH_SIMILARITY = 0.35
@@ -47,9 +51,9 @@ def valid_name(name: str | None) -> bool:
     return bool(name) and bool(_NAME_RE.match(name))
 
 
-def _voiceprint_path(name: str) -> Path:
+def _voiceprint_path(name: str, directory: Path | None = None) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_\-]", "_", name)
-    return VOICES_DIR / f"{safe}.json"
+    return (directory or VOICES_DIR) / f"{safe}.json"
 
 
 def enroll(audio_path: str, name: str) -> str:
@@ -68,41 +72,51 @@ def enroll(audio_path: str, name: str) -> str:
     if emb is None or float(np.linalg.norm(emb)) == 0:
         raise ValueError(
             "Could not embed this audio: no usable speech in the clip.")
-    VOICES_DIR.mkdir(parents=True, exist_ok=True)
-    _voiceprint_path(name).write_text(json.dumps({
+    payload = json.dumps({
         "name": name,
         "embedding": [float(x) for x in emb],
-    }), encoding="utf-8")
-    return name
+    })
+    last_exc: Exception | None = None
+    for directory in (VOICES_DIR, _TMP_VOICES_DIR):
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            _voiceprint_path(name, directory).write_text(payload, encoding="utf-8")
+            return name
+        except OSError as exc:
+            last_exc = exc
+            continue
+    raise OSError(f"Could not store voiceprint for '{name}': {last_exc}")
 
 
 def list_voices() -> list[str]:
     """Enrolled names, sorted."""
-    if not VOICES_DIR.is_dir():
-        return []
-    names = []
-    for path in VOICES_DIR.glob("*.json"):
-        try:
-            names.append(json.loads(path.read_text(encoding="utf-8"))["name"])
-        except (ValueError, KeyError, OSError):
+    names: set[str] = set()
+    for directory in (VOICES_DIR, _TMP_VOICES_DIR):
+        if not directory.is_dir():
             continue
+        for path in directory.glob("*.json"):
+            try:
+                names.add(json.loads(path.read_text(encoding="utf-8"))["name"])
+            except (ValueError, KeyError, OSError):
+                continue
     return sorted(names)
 
 
 def load_voiceprints() -> dict[str, np.ndarray]:
     """{name: L2-normalised embedding} for every enrolled voice."""
     prints: dict[str, np.ndarray] = {}
-    if not VOICES_DIR.is_dir():
-        return prints
-    for path in VOICES_DIR.glob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            emb = np.asarray(data["embedding"], dtype=np.float64)
-            norm = np.linalg.norm(emb)
-            if emb.shape == (256,) and norm > 0:
-                prints[data["name"]] = emb / norm
-        except (ValueError, KeyError, OSError):
+    for directory in (VOICES_DIR, _TMP_VOICES_DIR):
+        if not directory.is_dir():
             continue
+        for path in directory.glob("*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                emb = np.asarray(data["embedding"], dtype=np.float64)
+                norm = np.linalg.norm(emb)
+                if emb.shape == (256,) and norm > 0:
+                    prints[data["name"]] = emb / norm
+            except (ValueError, KeyError, OSError):
+                continue
     return prints
 
 
@@ -112,8 +126,13 @@ def delete_voice(name: str) -> bool:
     a different name that sanitises to the same filename does not
     delete it (a corrupt file with no stored name is removed by
     its filename instead)."""
-    path = _voiceprint_path(name)
-    if not path.is_file():
+    path: Path | None = None
+    for directory in (VOICES_DIR, _TMP_VOICES_DIR):
+        candidate = _voiceprint_path(name, directory)
+        if candidate.is_file():
+            path = candidate
+            break
+    if path is None:
         return False
     try:
         stored = json.loads(path.read_text(encoding="utf-8")).get("name")

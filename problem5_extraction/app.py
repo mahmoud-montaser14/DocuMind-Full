@@ -16,6 +16,7 @@ See decision 8 in docs/decisions.md.
 from __future__ import annotations
 
 import secrets
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -32,6 +33,10 @@ MAX_FILENAME_ATTEMPTS = 10
 # Shared uploads folder at the repo root (parents[1] of this file's
 # folder), used by both problems — not one folder per problem.
 UPLOADS_DIR = Path(__file__).resolve().parents[1] / "uploads"
+# Fallback for read-only filesystems (e.g. Vercel serverless, where
+# only /tmp is writable). Extraction is stateless per request, so the
+# fallback fully works here: the file is read back in the same request.
+_TMP_UPLOADS_DIR = Path(tempfile.gettempdir()) / "documind-uploads"
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -79,23 +84,36 @@ def _save_upload_unique(filename: str, data: bytes) -> str:
     (up to MAX_FILENAME_ATTEMPTS tries). The file is opened with "xb"
     so an existing file can never be overwritten, even in a race.
     Returns the saved filename. Raises HTTP 500 if no unique name
-    could be allocated.
+    could be allocated. When the project directory is not writable
+    (read-only serverless filesystems), saves to the /tmp fallback
+    instead (see _TMP_UPLOADS_DIR).
     """
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    for _ in range(MAX_FILENAME_ATTEMPTS):
-        random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
-        saved_name = f"{random_number}_{filename}"
-        path = UPLOADS_DIR / saved_name
+    last_exc: Exception | None = None
+    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
         try:
-            with open(path, "xb") as fh:
-                fh.write(data)
-            return saved_name
-        except FileExistsError:
+            directory.mkdir(parents=True, exist_ok=True)
+            for _ in range(MAX_FILENAME_ATTEMPTS):
+                random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
+                saved_name = f"{random_number}_{filename}"
+                path = directory / saved_name
+                try:
+                    with open(path, "xb") as fh:
+                        fh.write(data)
+                    return saved_name
+                except FileExistsError:
+                    continue
+        except OSError as exc:
+            last_exc = exc
             continue
+    if last_exc is None:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not allocate a unique filename for '{filename}' after "
+                   f"{MAX_FILENAME_ATTEMPTS} attempts.",
+        )
     raise HTTPException(
         status_code=500,
-        detail=f"Could not allocate a unique filename for '{filename}' after "
-               f"{MAX_FILENAME_ATTEMPTS} attempts.",
+        detail=f"Could not save '{filename}': {last_exc}",
     )
 
 

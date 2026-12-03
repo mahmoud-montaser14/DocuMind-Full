@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -57,6 +58,11 @@ MAX_FILENAME_ATTEMPTS = 10
 # Shared uploads folder at the repo root (parents[1] of this file's
 # folder), used by both problems — not one folder per problem.
 UPLOADS_DIR = Path(__file__).resolve().parents[1] / "uploads"
+# Fallback for read-only filesystems (e.g. Vercel serverless, where
+# only /tmp is writable): uploads saved here are per-container and do
+# not survive cold starts, but the upload works and the file is indexed
+# in this container's memory.
+_TMP_UPLOADS_DIR = Path(tempfile.gettempdir()) / "documind-uploads"
 _loaded_files: set[str] = set()  # saved filenames currently indexed
 
 
@@ -105,23 +111,36 @@ def _save_upload_unique(filename: str, data: bytes) -> str:
     (up to MAX_FILENAME_ATTEMPTS tries). The file is opened with "xb"
     so an existing file can never be overwritten, even in a race.
     Returns the saved filename. Raises HTTP 500 if no unique name
-    could be allocated.
+    could be allocated. When the project directory is not writable
+    (read-only serverless filesystems), saves to the /tmp fallback
+    instead (see _TMP_UPLOADS_DIR).
     """
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    for _ in range(MAX_FILENAME_ATTEMPTS):
-        random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
-        saved_name = f"{random_number}_{filename}"
-        path = UPLOADS_DIR / saved_name
+    last_exc: Exception | None = None
+    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
         try:
-            with open(path, "xb") as fh:
-                fh.write(data)
-            return saved_name
-        except FileExistsError:
+            directory.mkdir(parents=True, exist_ok=True)
+            for _ in range(MAX_FILENAME_ATTEMPTS):
+                random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
+                saved_name = f"{random_number}_{filename}"
+                path = directory / saved_name
+                try:
+                    with open(path, "xb") as fh:
+                        fh.write(data)
+                    return saved_name
+                except FileExistsError:
+                    continue
+        except OSError as exc:
+            last_exc = exc
             continue
+    if last_exc is None:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not allocate a unique filename for '{filename}' after "
+                   f"{MAX_FILENAME_ATTEMPTS} attempts.",
+        )
     raise HTTPException(
         status_code=500,
-        detail=f"Could not allocate a unique filename for '{filename}' after "
-               f"{MAX_FILENAME_ATTEMPTS} attempts.",
+        detail=f"Could not save '{filename}': {last_exc}",
     )
 
 
@@ -145,12 +164,24 @@ def load_saved_uploads() -> dict:
     files_loaded = 0
     files_skipped: list[dict] = []
     chunks_indexed = 0
-    if not UPLOADS_DIR.exists():
+    # Where the files live: the project uploads/ when it exists (local
+    # runs and tests), otherwise the /tmp fallback (read-only serverless
+    # filesystems, where uploads/ can never be created). Never both:
+    # scanning /tmp alongside a real uploads/ would index stray files
+    # left there by other runs.
+    if UPLOADS_DIR.exists():
+        uploads_dirs = (UPLOADS_DIR,)
+    elif _TMP_UPLOADS_DIR.exists():
+        uploads_dirs = (_TMP_UPLOADS_DIR,)
+    else:
         logger.info("auto-load: no uploads/ folder yet, index stays empty")
         return {"files_loaded": 0, "files_skipped": [],
                 "chunks_indexed": 0, "total_chunks": 0}
-    for path in sorted(UPLOADS_DIR.iterdir(), key=lambda p: p.name):
-        if not path.is_file():
+    paths: list[Path] = []
+    for uploads_dir in uploads_dirs:
+        paths.extend(sorted(uploads_dir.iterdir(), key=lambda p: p.name))
+    for path in paths:
+        if not path.is_file() or path.name in _loaded_files:
             continue
         if path.suffix.lower() not in ALLOWED_UPLOAD_EXTENSIONS:
             files_skipped.append({

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import tempfile
 import threading
 import time
 import uuid
@@ -48,6 +49,11 @@ UPLOADS_DIR = Path(__file__).resolve().parents[1] / "uploads"
 # Async jobs are persisted here as one JSON file per job, so a
 # server restart no longer loses them (see _save_job).
 JOBS_DIR = Path(__file__).resolve().parent / "job_store"
+# Fallbacks for read-only filesystems (e.g. Vercel serverless, where
+# only /tmp is writable). Same-container upload -> poll works; the
+# records do not survive cold starts.
+_TMP_UPLOADS_DIR = Path(tempfile.gettempdir()) / "documind-uploads"
+_TMP_JOBS_DIR = Path(tempfile.gettempdir()) / "documind-job-store"
 
 # In-memory async jobs: {job_id: job record}. A cache over the
 # on-disk job_store — get_job loads from disk when a job is not in
@@ -59,27 +65,33 @@ _JOBS_LOCK = threading.Lock()
 def _save_job(job: dict) -> None:
     """Persist one job record to job_store/<job_id>.json. Best
     effort: a failed write never fails the upload, it only means
-    that job will not survive a restart."""
-    try:
-        JOBS_DIR.mkdir(parents=True, exist_ok=True)
-        (JOBS_DIR / f"{job['job_id']}.json").write_text(
-            json.dumps(job), encoding="utf-8")
-    except (OSError, TypeError, ValueError):
-        pass
+    that job will not survive a restart. On a read-only filesystem
+    the record goes to the /tmp fallback instead."""
+    for directory in (JOBS_DIR, _TMP_JOBS_DIR):
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"{job['job_id']}.json").write_text(
+                json.dumps(job), encoding="utf-8")
+            return
+        except (OSError, TypeError, ValueError):
+            continue
 
 
 def _load_job(job_id: str) -> dict | None:
-    """Load a job record from disk (and cache it in memory)."""
-    try:
-        path = JOBS_DIR / f"{job_id}.json"
+    """Load a job record from disk (and cache it in memory). Checks
+    the project job_store first, then the /tmp fallback."""
+    for directory in (JOBS_DIR, _TMP_JOBS_DIR):
+        path = directory / f"{job_id}.json"
         if not path.is_file():
+            continue
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return None
-        job = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(job, dict) or job.get("job_id") != job_id:
             return None
         return job
-    except (OSError, ValueError):
-        return None
+    return None
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -127,23 +139,36 @@ def _save_upload_unique(filename: str, data: bytes) -> str:
     (up to MAX_FILENAME_ATTEMPTS tries). The file is opened with "xb"
     so an existing file can never be overwritten, even in a race.
     Returns the saved filename. Raises HTTP 500 if no unique name
-    could be allocated.
+    could be allocated. When the project directory is not writable
+    (read-only serverless filesystems), saves to the /tmp fallback
+    instead (see _TMP_UPLOADS_DIR).
     """
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    for _ in range(MAX_FILENAME_ATTEMPTS):
-        random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
-        saved_name = f"{random_number}_{filename}"
-        path = UPLOADS_DIR / saved_name
+    last_exc: Exception | None = None
+    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
         try:
-            with open(path, "xb") as fh:
-                fh.write(data)
-            return saved_name
-        except FileExistsError:
+            directory.mkdir(parents=True, exist_ok=True)
+            for _ in range(MAX_FILENAME_ATTEMPTS):
+                random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
+                saved_name = f"{random_number}_{filename}"
+                path = directory / saved_name
+                try:
+                    with open(path, "xb") as fh:
+                        fh.write(data)
+                    return saved_name
+                except FileExistsError:
+                    continue
+        except OSError as exc:
+            last_exc = exc
             continue
+    if last_exc is None:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not allocate a unique filename for '{filename}' after "
+                   f"{MAX_FILENAME_ATTEMPTS} attempts.",
+        )
     raise HTTPException(
         status_code=500,
-        detail=f"Could not allocate a unique filename for '{filename}' after "
-               f"{MAX_FILENAME_ATTEMPTS} attempts.",
+        detail=f"Could not save '{filename}': {last_exc}",
     )
 
 
