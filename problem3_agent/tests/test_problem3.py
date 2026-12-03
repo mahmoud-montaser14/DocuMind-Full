@@ -749,7 +749,7 @@ def test_retrieval_finds_notes():
     match ('quantum physics' -> None)."""
     from problem3_agent.retrieval import list_note_topics, retrieve_note
 
-    assert len(list_note_topics()) == 10
+    assert len(list_note_topics()) == 20
     assert retrieve_note("mitosis and meiosis")["key"] == "mitosis"
     assert retrieve_note("What happens during the Calvin cycle?")["key"] \
         == "photosynthesis"
@@ -1046,3 +1046,334 @@ def test_probes_llm_router_live():
         body = _chat("live-unk", message)
         assert body["intent"] == "unknown", (message, body)
         clear_sessions()
+
+
+# --- Arabic support ---------------------------------------------------
+# Arabic notes are first-class: the same design as English — a
+# source note per topic, token-matching retrieval, keyword routing,
+# and explanations/quizzes in Arabic. The grounded path (note +
+# verification) is identical for both languages; only the reply
+# language changes.
+
+ARABIC_TOPICS = [
+    "الجبر", "الخلية", "الكيمياء", "التطور", "الكسور", "الجاذبية",
+    "الانقسام الخلوي", "الجدول الدوري", "التمثيل الضوئي", "دورة الماء",
+]
+
+ARABIC_RETRIEVAL_CASES = [
+    ("اشرح الانقسام الخلوي", "الانقسام الخلوي"),
+    ("ما هو الانقسام؟", "الانقسام الخلوي"),
+    ("اشرح لي الخلية", "الخلية"),
+    ("اشرح الخلايا", "الخلية"),
+    ("ما هي الجاذبية؟", "الجاذبية"),
+    ("اشرح التمثيل الضوئي", "التمثيل الضوئي"),
+    ("اختبرني في الكسور", "الكسور"),
+    ("ما هي دورة الماء؟", "دورة الماء"),
+    ("عرف الجبر", "الجبر"),
+    ("ما هو التطور؟", "التطور"),
+    ("اشرح الكيمياء", "الكيمياء"),
+    ("ما هو الجدول الدوري؟", "الجدول الدوري"),
+    ("اشرح الكسر", "الكسور"),
+    ("خطة للجاذبية", "الجاذبية"),
+    ("للجاذبية", "الجاذبية"),
+]
+
+ARABIC_ROUTING_CASES = [
+    ("اشرح الانقسام الخلوي", "explain_topic", "الانقسام الخلوي"),
+    ("ما هو الانقسام؟", "explain_topic", "الانقسام"),
+    ("اشرح الجدول الدوري", "explain_topic", "الجدول الدوري"),
+    ("عرف الجبر", "explain_topic", "الجبر"),
+    ("اختبرني في الكسور", "generate_quiz", "الكسور"),
+    ("امتحنني في الجاذبية", "generate_quiz", "الجاذبية"),
+    ("أسئلة عن التمثيل الضوئي", "generate_quiz", "التمثيل الضوئي"),
+    ("اعمل خطة دراسة للجاذبية 3 أيام", "study_plan", "الجاذبية"),
+    ("خطة للجاذبية", "study_plan", "الجاذبية"),
+    ("مرحبا", "greeting", ""),
+    ("السلام عليكم", "greeting", ""),
+    ("اشرح", "clarify", ""),
+    ("ساعدني أذاكر", "clarify", ""),
+    ("xyz بالعربي", "unknown", ""),
+]
+
+
+def test_arabic_notes_exist():
+    """All 10 Arabic notes exist, one per English topic, and are
+    non-empty text files with the same structure (definition,
+    key points, example, common mistake)."""
+    from problem3_agent.retrieval import list_note_topics
+
+    topics = list_note_topics()
+    assert len(topics) == 20
+    for topic in ARABIC_TOPICS:
+        assert topic in topics, topic
+    notes_dir = Path(__file__).resolve().parents[1] / "source_notes"
+    for topic in ARABIC_TOPICS:
+        note = notes_dir / f"{topic.replace(' ', '-')}.txt"
+        assert note.is_file(), note
+        text = note.read_text(encoding="utf-8")
+        assert len(text) > 200, note
+        assert "الخطأ الشائع" in text, note
+
+
+@pytest.mark.parametrize("message,expected", ARABIC_RETRIEVAL_CASES)
+def test_retrieval_finds_arabic_notes(message, expected):
+    """Arabic questions match the Arabic notes: exact topic, the
+    singular/plural pair (الكسر/الكسور), the cells/mitosis
+    tie-break (الخلايا -> الخلية, not الانقسام الخلوي), and the
+    لِـ + ال merge (للجاذبية -> الجاذبية)."""
+    from problem3_agent.retrieval import retrieve_note
+
+    note = retrieve_note(message)
+    assert note is not None, message
+    assert note["key"] == expected, (message, note["key"])
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("اشرح الثقوب السوداء", None),
+    ("quantum physics", None),
+])
+def test_retrieval_arabic_unknown_returns_none(message, expected):
+    from problem3_agent.retrieval import retrieve_note
+
+    assert retrieve_note(message) is expected
+
+
+@pytest.mark.parametrize("message,expected,topic", ARABIC_ROUTING_CASES)
+def test_routing_arabic(message, expected, topic):
+    """Arabic intent routing by keyword, same as English: اشرح/
+    ما هو -> explain, اختبرني/امتحنني/أسئلة -> quiz, خطة دراسة
+    -> plan, مرحبا/السلام عليكم -> greeting. The لِـ + ال merge
+    must not break the plan topic ('للجاذبية' -> 'الجاذبية')."""
+    intent, routed_topic, reason = classify_message(message, {})
+    assert intent == expected, (message, intent, reason)
+    assert routed_topic == topic, (message, routed_topic)
+
+
+def test_routing_english_unchanged_by_arabic():
+    """English routing is untouched by the Arabic keywords: the
+    original routing cases still pass (spot check of the risky
+    ones — bare topic, bare 'explain', greeting, unknown)."""
+    for message, expected in [
+            ("Explain photosynthesis to me", "explain_topic"),
+            ("Test me on algebra", "generate_quiz"),
+            ("hello", "greeting"),
+            ("asdfqwer", "unknown"),
+            ("photosynthesis", "clarify"),
+            ("explain", "clarify")]:
+        intent, _, _ = classify_message(message, {})
+        assert intent == expected, (message, intent)
+
+
+def test_arabic_greeting_and_unknown_replies():
+    """Greeting and unknown replies follow the message's language:
+    Arabic in, Arabic out; English in, English out."""
+    body = _chat("ar-g", "مرحبا")
+    assert body["intent"] == "greeting", body
+    assert "أهلاً" in body["reply"], body
+    body = _chat("ar-u", "xyz بالعربي")
+    assert body["intent"] == "unknown", body
+    assert "مش متأكد" in body["reply"], body
+    body = _chat("en-u", "asdfqwer")
+    assert body["intent"] == "unknown", body
+    assert "not sure" in body["reply"], body
+
+
+def test_arabic_explain_no_key_uses_arabic_template():
+    """No key, Arabic explain on a note topic: the deterministic
+    Arabic template, Arabic labels, mode rule-based-fallback, and
+    the grounding summary says language ar (grounded False —
+    the template is not the verified note)."""
+    body = _chat("ar-t", "اشرح الانقسام الخلوي")
+    assert body["intent"] == "explain_topic", body
+    assert body["mode"] == "rule-based-fallback", body
+    assert "باختصار" in body["reply"], body
+    assert "النقاط الأساسية" in body["reply"], body
+    assert "خطأ شائع" in body["reply"], body
+    assert body["grounding"]["language"] == "ar", body
+    assert body["grounding"]["grounded"] is False
+
+
+def test_arabic_quiz_no_key():
+    """No key, Arabic quiz on a note topic: the deterministic
+    Arabic generic quiz, numbered in Arabic, with the Arabic
+    answer instruction."""
+    body = _chat("ar-q", "اختبرني في الكسور")
+    assert body["intent"] == "generate_quiz", body
+    assert body["mode"] == "rule-based-fallback", body
+    assert "السؤال 1:" in body["reply"], body
+    assert "أجب بحرف الإجابة" in body["reply"], body
+    assert body["grounding"]["language"] == "ar", body
+
+
+def test_split_sentences_arabic():
+    """Arabic sentences split on . and ؟ so a multi-sentence
+    Arabic key point is verified sentence by sentence, not as
+    one un-splittable block."""
+    from problem3_agent.agent import _split_sentences
+
+    text = ("الانقسام الخلوي مهم. وهو يحدث للنمو؟ ويحدث أيضاً "
+            "للإصلاح.")
+    assert _split_sentences(text) == [
+        "الانقسام الخلوي مهم.",
+        "وهو يحدث للنمو؟",
+        "ويحدث أيضاً للإصلاح."]
+
+
+def _arabic_explain_fake():
+    """Stubbed Arabic explanation: answers the generation prompt
+    with an Arabic explanation taken from the Arabic mitosis note
+    and the verification prompt with all-supported verdicts.
+    Records every prompt so the test can check the note and the
+    language instruction were in it."""
+    import re
+    prompts = []
+
+    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+        prompt = messages[-1]["content"]
+        prompts.append(prompt)
+        if "supported by the source notes" in prompt:
+            n = len(re.findall(r"(?m)^\d+\. ", prompt))
+            return json.dumps({"verdicts": [True] * n})
+        assert "Explain the topic" in prompt, prompt[:80]
+        return json.dumps({
+            "definition": ("الانقسام الخلوي هو عملية تنقسم فيها "
+                           "خلية واحدة إلى خليتين متطابقتين."),
+            "key_points": [
+                "يحدث الانقسام الخلوي للنمو وإصلاح الأنسجة التالفة.",
+                "تستخدمه الخلايا للتكاثر في بعض الكائنات."],
+            "example": ("عندما تجرح إصبعك، تنقسم الخلايا "
+                        "بالانقسام الخلوي لتشكل خلايا جديدة وتغلق "
+                        "الجرح."),
+            "common_mistake": ("الانقسام الخلوي ليس الانقسام "
+                               "الاختزالي: الانقسام الاختزالي ينتج "
+                               "أربع خلايا مختلفة، أما الانقسام "
+                               "الخلوي فينتج خليتين متطابقتين.")})
+
+    _chat.prompts = prompts
+    return _chat
+
+
+def test_llm_explain_arabic_grounded_stubbed(monkeypatch):
+    """Arabic topic with an Arabic note: the prompt carries the
+    Arabic note and an 'in Arabic' instruction, the explanation
+    reports grounded=True with the Arabic note's key, verification
+    runs against the same note, and the reply uses Arabic labels
+    with the grounding summary saying ar."""
+    fake = _arabic_explain_fake()
+    monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    body = _chat("ar-g1", "اشرح الانقسام الخلوي")
+    assert body["intent"] == "explain_topic", body
+    assert body["mode"] == "llm", body
+    exp = body["data"]["explanation"]
+    assert exp["grounded"] is True
+    assert exp["source"] == "الانقسام الخلوي"
+    assert exp["verified"] is True
+    assert exp["dropped"] == 0
+    assert any("Source notes" in p for p in fake.prompts)
+    assert any("الانقسام الخلوي" in p for p in fake.prompts)
+    assert any("Write the explanation in Arabic" in p
+               for p in fake.prompts)
+    assert "llm_grounded" in [t["action"] for t in body["trace"]]
+    assert "llm_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "باختصار" in body["reply"], body
+    assert "النقاط الأساسية" in body["reply"], body
+    assert body["grounding"] == {
+        "grounded": True, "source": "الانقسام الخلوي",
+        "verified": True, "language": "ar"}, body
+
+
+def test_llm_explain_arabic_ungrounded_stubbed(monkeypatch):
+    """Arabic topic with no note: the explanation is generated
+    from the model's knowledge, in Arabic, labelled
+    grounded=False — and the prompt carries no note."""
+    fake = _arabic_explain_fake()
+    monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    body = _chat("ar-g2", "اشرح الثقوب السوداء")
+    assert body["intent"] == "explain_topic", body
+    assert body["mode"] == "llm", body
+    exp = body["data"]["explanation"]
+    assert exp["grounded"] is False
+    assert exp["source"] is None
+    assert exp["verified"] is False
+    assert not any("Source notes" in p for p in fake.prompts)
+    assert any("Write the explanation in Arabic" in p
+               for p in fake.prompts)
+    assert "llm_ungrounded" in [t["action"] for t in body["trace"]]
+    assert "llm_verify_explain" not in [t["action"] for t in body["trace"]]
+    assert "باختصار" in body["reply"], body
+    assert body["grounding"]["language"] == "ar", body
+
+
+def _arabic_quiz_fake(verify_answers=None):
+    quiz_json = json.dumps({"questions": [
+        {"question": "أين يحدث التمثيل الضوئي؟",
+         "options": ["الميتوكوندريا", "البلاستيدة الخضراء",
+                     "النواة", "الفجوة"],
+         "correct": 1,
+         "explanation": "البلاستيدات الخضراء تحتوي على الكلوروفيل."},
+        {"question": "ما الغاز الذي تمتصه النباتات؟",
+         "options": ["الأكسجين", "النيتروجين", "ثاني أكسيد الكربون",
+                     "الهيدروجين"],
+         "correct": 2, "explanation": "النباتات تمتص ثاني أكسيد الكربون."},
+        {"question": "ما الذي ينتجه التمثيل الضوئي؟",
+         "options": ["الجلوكوز", "البروتين", "الدهون", "الملح"],
+         "correct": 0, "explanation": "الجلوكوز هو الناتج."}]})
+
+    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+        prompt = messages[-1]["content"]
+        if "Write 3 multiple-choice" in prompt:
+            return quiz_json
+        if "Answer each multiple-choice" in prompt:
+            return json.dumps({"answers": verify_answers})
+        raise AssertionError(f"unexpected LLM call: {prompt[:80]!r}")
+
+    return _chat
+
+
+def test_llm_quiz_arabic_grounded_stubbed(monkeypatch):
+    """Arabic quiz on a note topic: the generation prompt carries
+    the Arabic note and an 'in Arabic' instruction, the quiz
+    reports grounded=True with the Arabic note's key, and the
+    reply asks the first question in Arabic."""
+    prompts = []
+
+    def _llm_chat(messages, temperature=0.0, max_tokens=1024,
+                  min_interval=None):
+        prompts.append(messages[-1]["content"])
+        return _arabic_quiz_fake(verify_answers=[1, 2, 0])(
+            messages, temperature, max_tokens, min_interval)
+
+    monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _llm_chat)
+    body = _chat("ar-q1", "اختبرني في التمثيل الضوئي")
+    assert body["intent"] == "generate_quiz", body
+    assert body["mode"] == "llm", body
+    quiz = body["data"]["quiz"]
+    assert quiz["grounded"] is True
+    assert quiz["source"] == "التمثيل الضوئي"
+    assert quiz["verified"] == 3
+    assert quiz["dropped"] == 0
+    assert any("Source notes" in p for p in prompts)
+    assert any("التمثيل الضوئي" in p for p in prompts)
+    assert any("Write the questions in Arabic" in p for p in prompts)
+    assert "السؤال 1:" in body["reply"], body
+    assert "أجب بحرف الإجابة" in body["reply"], body
+    assert body["grounding"]["language"] == "ar", body
+
+
+def test_llm_quiz_arabic_ungrounded_stubbed(monkeypatch):
+    """Arabic quiz on a topic with no note: grounded=False, the
+    prompts carry no note, and the questions are still Arabic."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _arabic_quiz_fake(verify_answers=[1, 2, 0]))
+    body = _chat("ar-q2", "اختبرني في الثقوب السوداء")
+    assert body["intent"] == "generate_quiz", body
+    assert body["mode"] == "llm", body
+    quiz = body["data"]["quiz"]
+    assert quiz["grounded"] is False
+    assert quiz["source"] is None
+    assert quiz["verified"] == 3
+    assert "السؤال 1:" in body["reply"], body

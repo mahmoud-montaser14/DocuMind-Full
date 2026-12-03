@@ -10,6 +10,9 @@
   header { background: #1a5276; color: #fff; padding: 18px 20px; }
   header h1 { margin: 0; font-size: 1.5rem; }
   header p { margin: 4px 0 0; opacity: .85; font-size: .95rem; }
+  .lang-toggle { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 8px; }
+  .lang-toggle button { border: 1px solid rgba(255,255,255,.6); background: transparent; color: #fff; padding: 5px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; }
+  .lang-toggle button.active { background: #fff; color: #1a5276; font-weight: 700; }
   #health { font-size: .85rem; margin-top: 8px; opacity: .9; }
   #health .ok { color: #8dffb0; } #health .bad { color: #ffb3b3; }
   nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px 0; max-width: 960px; margin: 0 auto; }
@@ -31,13 +34,13 @@
   .error { background: #fdecea; border: 1px solid #f5c6c2; color: #8a1f1a; padding: 10px 12px; border-radius: 6px; margin-top: 12px; white-space: pre-wrap; }
   .result { margin-top: 16px; }
   .card { border: 1px solid #dfe2e6; border-radius: 6px; padding: 12px 14px; margin-top: 10px; background: #fbfcfd; }
-  .badge { display: inline-block; font-size: .8rem; font-weight: 700; padding: 2px 8px; border-radius: 20px; margin-right: 6px; }
+  .badge { display: inline-block; font-size: .8rem; font-weight: 700; padding: 2px 8px; border-radius: 20px; margin-inline-end: 6px; }
   .badge.green { background: #e2f5e9; color: #1d6b34; }
   .badge.amber { background: #fff3cd; color: #7a5b00; }
   .badge.grey { background: #e8eaed; color: #444; }
   .badge.blue { background: #dbeafe; color: #1a5276; }
   table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: .95rem; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #e3e6e9; vertical-align: top; }
+  th, td { text-align: start; padding: 7px 8px; border-bottom: 1px solid #e3e6e9; vertical-align: top; }
   th { background: #f0f2f4; }
   .answer { white-space: pre-wrap; }
   .muted { color: #666; font-size: .9rem; }
@@ -45,130 +48,149 @@
   .msg { margin: 8px 0; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
   .msg.user { background: #dbeafe; margin-left: 40px; }
   .msg.bot { background: #eef0f2; margin-right: 40px; }
+  .msg[dir="rtl"] { text-align: right; }
+  .msg[dir="rtl"].user { margin-left: 0; margin-right: 40px; }
+  .msg[dir="rtl"].bot { margin-right: 0; margin-left: 40px; }
   .msg .meta { font-size: .8rem; color: #666; margin-top: 4px; }
+  .msg .g-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 1px 8px; border-radius: 20px; margin-top: 6px; }
+  .msg .g-badge.grounded { background: #e2f5e9; color: #1d6b34; }
+  .msg .g-badge.ungrounded { background: #fff3cd; color: #7a5b00; }
+  .msg.typing span.dot { display: inline-block; width: 6px; height: 6px; margin-inline-end: 3px; border-radius: 50%; background: #888; animation: blink 1.2s infinite; }
+  .msg.typing span.dot:nth-child(2) { animation-delay: .2s; }
+  .msg.typing span.dot:nth-child(3) { animation-delay: .4s; }
+  .msg.typing .typing-label { font-size: .85rem; color: #666; margin-inline-start: 4px; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .tutor-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+  .tutor-chips button { border: 1px solid #1a5276; background: #fff; color: #1a5276; padding: 5px 11px; border-radius: 20px; cursor: pointer; font-size: .85rem; }
+  .tutor-chips button:hover { background: #e2f5e9; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { background: #e2f5e9; color: #1d6b34; padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
-  .seg { border-left: 3px solid #1a5276; padding: 4px 10px; margin: 8px 0; }
-  .seg.unclear { border-left-color: #c98a00; background: #fff8e1; }
+  .seg { border-inline-start: 3px solid #1a5276; padding: 4px 10px; margin: 8px 0; }
+  .seg.unclear { border-inline-start-color: #c98a00; background: #fff8e1; }
   .seg .who { font-weight: 700; font-size: .85rem; color: #1a5276; }
   .seg .when { font-size: .8rem; color: #666; }
   details { margin-top: 10px; }
   details summary { cursor: pointer; font-weight: 600; }
   pre { background: #f0f2f4; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: .85rem; }
-  .counter { font-size: .85rem; color: #666; text-align: right; }
+  .counter { font-size: .85rem; color: #666; text-align: end; }
   footer { max-width: 960px; margin: 0 auto; padding: 0 20px 30px; color: #666; font-size: .85rem; }
 </style>
 </head>
 <body>
 <header>
+  <div class="lang-toggle" role="group" aria-label="Language / اللغة">
+    <button type="button" id="lang-en">English</button>
+    <button type="button" id="lang-ar">عربي</button>
+  </div>
   <h1>DocuMind</h1>
-  <p>Ask your documents, extract invoices, turn meetings into notes, study with a tutor, simplify text for young readers.</p>
+  <p data-i18n="header_sub">Ask your documents, extract invoices, turn meetings into notes, study with a tutor, simplify text for young readers.</p>
   <div id="health">Checking server…</div>
 </header>
 
 <nav id="tabs" aria-label="Tools">
-  <button data-tool="rag" class="active">1 · Document Q&amp;A</button>
-  <button data-tool="extract">2 · Invoice Extraction</button>
-  <button data-tool="audio">3 · Audio Meeting Notes</button>
-  <button data-tool="tutor">4 · Study Tutor</button>
-  <button data-tool="simplify">5 · Text Simplifier</button>
+  <button data-tool="rag" class="active" data-i18n="nav_rag">1 · Document Q&amp;A</button>
+  <button data-tool="extract" data-i18n="nav_extract">2 · Invoice Extraction</button>
+  <button data-tool="audio" data-i18n="nav_audio">3 · Audio Meeting Notes</button>
+  <button data-tool="tutor" data-i18n="nav_tutor">4 · Study Tutor</button>
+  <button data-tool="simplify" data-i18n="nav_simplify">5 · Text Simplifier</button>
 </nav>
 
 <main>
   <!-- ============ 1 · RAG ============ -->
   <section class="tool active" id="tool-rag">
-    <h2>Document Q&amp;A (RAG)</h2>
-    <p class="desc">Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
-    <label for="rag-files">Upload documents (.pdf / .txt, max 10 MB each)</label>
+    <h2 data-i18n="rag_h">Document Q&amp;A (RAG)</h2>
+    <p class="desc" data-i18n="rag_desc">Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
+    <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each)</label>
     <input type="file" id="rag-files" accept=".pdf,.txt" multiple>
     <div class="row">
-      <button class="primary" id="rag-upload-btn">Upload</button>
-      <button class="secondary" id="rag-docs-btn">Refresh document list</button>
+      <button class="primary" id="rag-upload-btn" data-i18n="rag_upload">Upload</button>
+      <button class="secondary" id="rag-docs-btn" data-i18n="rag_refresh_docs">Refresh document list</button>
     </div>
     <div id="rag-upload-result"></div>
     <div id="rag-docs"></div>
-    <label for="rag-question">Ask a question</label>
-    <input type="text" id="rag-question" placeholder="e.g. How many days of annual leave do employees get?">
-    <div class="row"><button class="primary" id="rag-ask-btn">Ask</button></div>
+    <label for="rag-question" data-i18n="rag_label_q">Ask a question</label>
+    <input type="text" id="rag-question" data-i18n-ph="rag_q_ph" placeholder="e.g. How many days of annual leave do employees get?">
+    <div class="row"><button class="primary" id="rag-ask-btn" data-i18n="rag_ask">Ask</button></div>
     <div id="rag-answer"></div>
   </section>
 
   <!-- ============ 2 · Extraction ============ -->
   <section class="tool" id="tool-extract">
-    <h2>Invoice Extraction</h2>
-    <p class="desc">Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.</p>
-    <label for="extract-file">Upload an invoice (.pdf / .txt)</label>
+    <h2 data-i18n="ext_h">Invoice Extraction</h2>
+    <p class="desc" data-i18n="ext_desc">Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.</p>
+    <label for="extract-file" data-i18n="ext_label">Upload an invoice (.pdf / .txt)</label>
     <input type="file" id="extract-file" accept=".pdf,.txt">
-    <div class="row"><button class="primary" id="extract-btn">Extract</button></div>
+    <div class="row"><button class="primary" id="extract-btn" data-i18n="ext_btn">Extract</button></div>
     <div id="extract-result"></div>
   </section>
 
   <!-- ============ 3 · Audio ============ -->
   <section class="tool" id="tool-audio">
-    <h2>Audio Meeting Notes</h2>
-    <p class="desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
-    <label for="audio-file">Upload audio (.wav / .mp3)</label>
+    <h2 data-i18n="aud_h">Audio Meeting Notes</h2>
+    <p class="desc" data-i18n="aud_desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
+    <label for="audio-file" data-i18n="aud_label_file">Upload audio (.wav / .mp3)</label>
     <input type="file" id="audio-file" accept=".wav,.mp3">
-    <label for="audio-participants">Participants (optional, comma-separated — helps spell owners' names right)</label>
-    <input type="text" id="audio-participants" placeholder="e.g. Sara, Omar">
-    <div class="row"><button class="primary" id="audio-btn">Transcribe</button></div>
-    <div class="hint">Transcription runs as a background job; this page polls until it is done. Long files take a while on first use while the speech model loads.</div>
+    <label for="audio-participants" data-i18n="aud_label_part">Participants (optional, comma-separated — helps spell owners' names right)</label>
+    <input type="text" id="audio-participants" data-i18n-ph="aud_part_ph" placeholder="e.g. Sara, Omar">
+    <div class="row"><button class="primary" id="audio-btn" data-i18n="aud_btn">Transcribe</button></div>
+    <div class="hint" data-i18n="aud_hint">Transcription runs as a background job; this page polls until it is done. Long files take a while on first use while the speech model loads.</div>
     <div id="audio-status"></div>
     <div id="audio-result"></div>
-    <h3 style="margin-top:28px">Enrolled voices</h3>
-    <p class="desc">Enrol a speaker once (one short clip of a single person speaking) and later uploads label that voice by name instead of SPEAKER_01.</p>
+    <h3 style="margin-top:28px" data-i18n="aud_voices_h">Enrolled voices</h3>
+    <p class="desc" data-i18n="aud_voices_desc">Enrol a speaker once (one short clip of a single person speaking) and later uploads label that voice by name instead of SPEAKER_01.</p>
     <div id="voices-list"></div>
-    <label for="voice-name">Name</label>
-    <input type="text" id="voice-name" placeholder="e.g. Sara">
-    <label for="voice-file">Voice clip (.wav / .mp3, one speaker)</label>
+    <label for="voice-name" data-i18n="aud_label_name">Name</label>
+    <input type="text" id="voice-name" data-i18n-ph="aud_name_ph" placeholder="e.g. Sara">
+    <label for="voice-file" data-i18n="aud_label_clip">Voice clip (.wav / .mp3, one speaker)</label>
     <input type="file" id="voice-file" accept=".wav,.mp3">
     <div class="row">
-      <button class="primary" id="voice-enroll-btn">Enrol voice</button>
-      <button class="secondary" id="voices-refresh-btn">Refresh list</button>
+      <button class="primary" id="voice-enroll-btn" data-i18n="aud_enrol">Enrol voice</button>
+      <button class="secondary" id="voices-refresh-btn" data-i18n="aud_refresh">Refresh list</button>
     </div>
     <div id="voice-result"></div>
   </section>
 
   <!-- ============ 4 · Tutor ============ -->
   <section class="tool" id="tool-tutor">
-    <h2>Study Tutor</h2>
-    <p class="desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
+    <h2 data-i18n="tut_h">Study Tutor</h2>
+    <p class="desc" data-i18n="tut_desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
     <div class="row" style="margin-top:0">
-      <span class="muted">Session: <code id="tutor-session"></code></span>
-      <button class="secondary" id="tutor-new-btn">New session</button>
+      <span class="muted"><span data-i18n="tut_session">Session:</span> <code id="tutor-session"></code></span>
+      <button class="secondary" id="tutor-new-btn" data-i18n="tut_new">New session</button>
     </div>
+    <div class="tutor-chips" id="tutor-chips"></div>
     <div class="chat" id="tutor-log" style="margin-top:12px"></div>
-    <label for="tutor-input">Your message</label>
-    <input type="text" id="tutor-input" placeholder="e.g. Explain mitosis — or: quiz me on the water cycle">
-    <div class="row"><button class="primary" id="tutor-send-btn">Send</button></div>
-    <div class="hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “Make a study plan for the water cycle”.</div>
+    <label for="tutor-input" data-i18n="tut_label_msg">Your message</label>
+    <input type="text" id="tutor-input" data-i18n-ph="tut_ph" placeholder="e.g. Explain mitosis — or: اشرح الجاذبية">
+    <div class="row"><button class="primary" id="tutor-send-btn" data-i18n="tut_send">Send</button></div>
+    <div class="hint" data-i18n="tut_hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي” — or tap a topic above. Answers carry a badge: grounded in a source note, or not verified.</div>
   </section>
 
   <!-- ============ 5 · Simplifier ============ -->
   <section class="tool" id="tool-simplify">
-    <h2>Text Simplifier</h2>
-    <p class="desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
-    <label for="simple-text">Passage (max 2000 characters)</label>
-    <textarea id="simple-text" maxlength="2000" placeholder="Paste a passage here…"></textarea>
+    <h2 data-i18n="sim_h">Text Simplifier</h2>
+    <p class="desc" data-i18n="sim_desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
+    <label for="simple-text" data-i18n="sim_label">Passage (max 2000 characters)</label>
+    <textarea id="simple-text" maxlength="2000" data-i18n-ph="sim_ph" placeholder="Paste a passage here…"></textarea>
     <div class="counter"><span id="simple-count">0</span> / 2000</div>
     <div class="row">
-      <label for="simple-age" style="margin:0">Age group</label>
+      <label for="simple-age" style="margin:0" data-i18n="sim_age">Age group</label>
       <select id="simple-age" style="width:auto">
         <option value="7-9" selected>7–9</option>
         <option value="10-12">10–12</option>
       </select>
-      <label style="margin:0"><input type="checkbox" id="simple-highlight" checked> Highlight key words</label>
+      <label style="margin:0"><input type="checkbox" id="simple-highlight" checked> <span data-i18n="sim_highlight">Highlight key words</span></label>
     </div>
     <div class="row">
-      <button class="primary" id="simple-btn">Simplify</button>
-      <button class="secondary" id="simple-sample-btn">Load sample passage</button>
+      <button class="primary" id="simple-btn" data-i18n="sim_btn">Simplify</button>
+      <button class="secondary" id="simple-sample-btn" data-i18n="sim_sample">Load sample passage</button>
     </div>
     <div id="simple-result"></div>
   </section>
 </main>
 
 <footer>
-  DocuMind — one demo server for the five problems. The language model is configured on the server (see <code>.env</code>); this page never sees or sends any API key.
+  <span data-i18n="footer_a">DocuMind — one demo server for the five problems. The language model is configured on the server (see </span><code>.env</code><span data-i18n="footer_b">); this page never sees or sends any API key.</span>
 </footer>
 
 <script>
@@ -176,12 +198,343 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+/* ================= i18n: Arabic / English UI =================
+   UI chrome only. Content (answers, transcripts, extracted values,
+   server messages, mode strings, file names) is never translated:
+   it follows the question / the audio / the document. */
+const I18N = {
+  en: {
+    title: "DocuMind — Document Q&A, Extraction, Audio Notes, Study Tutor, Simplifier",
+    header_sub: "Ask your documents, extract invoices, turn meetings into notes, study with a tutor, simplify text for young readers.",
+    health_checking: "Checking server…",
+    health_ok: "● Server OK",
+    health_llm: "LLM",
+    health_llm_on: "available ({model})",
+    health_llm_off: "not configured — fallback modes in use",
+    health_docs: "API docs",
+    health_down: "● Server not reachable",
+    nav_rag: "1 · Document Q&A",
+    nav_extract: "2 · Invoice Extraction",
+    nav_audio: "3 · Audio Meeting Notes",
+    nav_tutor: "4 · Study Tutor",
+    nav_simplify: "5 · Text Simplifier",
+    rag_h: "Document Q&A (RAG)",
+    rag_desc: "Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.",
+    rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each)",
+    rag_upload: "Upload",
+    rag_refresh_docs: "Refresh document list",
+    rag_label_q: "Ask a question",
+    rag_q_ph: "e.g. How many days of annual leave do employees get?",
+    rag_ask: "Ask",
+    rag_err_nofile: "Choose at least one .pdf or .txt file first.",
+    rag_uploading: "Uploading…",
+    rag_uploaded: "Uploaded {n} document(s), {c} chunks indexed (total {t}).",
+    rag_no_docs: "No documents indexed yet.",
+    rag_th_doc: "Document",
+    rag_th_chunks: "Chunks",
+    rag_docs_summary: "{n} document(s), {c} chunks.",
+    rag_err_noq: "Type a question first.",
+    rag_thinking: "Thinking…",
+    rag_badge_notfound: "Not found in documents",
+    rag_badge_answered: "Answered",
+    rag_understood: "Understood as: ",
+    rag_citations: "Citations",
+    rag_th_chunk: "Chunk",
+    rag_th_score: "Score",
+    rag_best: "Best match score: ",
+    ext_h: "Invoice Extraction",
+    ext_desc: "Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.",
+    ext_label: "Upload an invoice (.pdf / .txt)",
+    ext_btn: "Extract",
+    ext_err_nofile: "Choose a .pdf or .txt invoice first.",
+    ext_extracting: "Extracting…",
+    ext_inv_no: "Invoice number",
+    ext_date: "Date",
+    ext_seller: "Seller",
+    ext_buyer: "Buyer",
+    ext_total: "Total",
+    ext_currency: "Currency",
+    ext_items: "Line items",
+    ext_it_desc: "Description",
+    ext_it_qty: "Qty",
+    ext_it_price: "Unit price",
+    ext_missing: "Missing fields",
+    ext_missing_n: "{n} missing",
+    ext_warnings: "Consistency warnings",
+    ext_raw: "Raw JSON",
+    ext_null: "null",
+    aud_h: "Audio Meeting Notes",
+    aud_desc: "Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.",
+    aud_label_file: "Upload audio (.wav / .mp3)",
+    aud_label_part: "Participants (optional, comma-separated — helps spell owners' names right)",
+    aud_part_ph: "e.g. Sara, Omar",
+    aud_btn: "Transcribe",
+    aud_hint: "Transcription runs as a background job; this page polls until it is done. Long files take a while on first use while the speech model loads.",
+    aud_voices_h: "Enrolled voices",
+    aud_voices_desc: "Enrol a speaker once (one short clip of a single person speaking) and later uploads label that voice by name instead of SPEAKER_01.",
+    aud_label_name: "Name",
+    aud_name_ph: "e.g. Sara",
+    aud_label_clip: "Voice clip (.wav / .mp3, one speaker)",
+    aud_enrol: "Enrol voice",
+    aud_refresh: "Refresh list",
+    aud_err_nofile: "Choose a .wav or .mp3 file first.",
+    aud_uploading: "Uploading and queueing…",
+    aud_job_status: "Job {id} — {status}. Transcribing…",
+    aud_job_status2: "Job {id} — {status}",
+    aud_job_failed: "Job failed.",
+    aud_file_line: "File: {f} · {fmt} · {dur} · transcribed in {t} s",
+    aud_dur_unknown: "duration unknown",
+    aud_dur_s: "{s} s",
+    aud_asr_badge: "ASR: {m}",
+    aud_speakers: "Speakers:",
+    aud_no_speakers: "none detected",
+    aud_sep: "Overlap separation: {x}",
+    aud_sep_applied: "applied",
+    aud_transcript: "Transcript",
+    aud_empty: "(empty)",
+    aud_segments: "Segments",
+    aud_unclear: "unclear",
+    aud_notes: "Notes",
+    aud_keypoints: "Key points",
+    aud_decisions: "Decisions",
+    aud_actions: "Action items",
+    aud_act_action: "Action",
+    aud_act_owner: "Owner",
+    aud_act_due: "Due",
+    aud_followup: "Follow-up questions",
+    aud_no_voices: "No voices enrolled yet.",
+    aud_delete: "Delete",
+    aud_err_enrol: "Enter a name and choose a voice clip first.",
+    aud_enrolling: "Enrolling…",
+    aud_enrolled: "Voiceprint enrolled.",
+    tut_h: "Study Tutor",
+    tut_desc: "A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.",
+    tut_session: "Session:",
+    tut_new: "New session",
+    tut_label_msg: "Your message",
+    tut_ph: "e.g. Explain mitosis — or: اشرح الجاذبية",
+    tut_send: "Send",
+    tut_hint: "Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي” — or tap a topic above. Answers carry a badge: grounded in a source note, or not verified.",
+    tut_greeting: "Hi! I can help you study. Ask me for a study plan, an explanation, or a quiz — for example, “Explain mitosis”.",
+    tut_new_session_msg: "New session started. Ask me to explain a topic, quiz you, or make a study plan.",
+    tut_typing: "Typing…",
+    tut_badge_grounded: "✓ Grounded",
+    tut_badge_ungrounded: "⚠ Not verified — from the model's knowledge",
+    tut_meta_intent: "intent",
+    tut_meta_router: "router",
+    tut_meta_mode: "mode",
+    tut_meta_tool: "tool",
+    tut_error: "Error: ",
+    tut_no_reply: "(no reply)",
+    sim_h: "Text Simplifier",
+    sim_desc: "Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.",
+    sim_label: "Passage (max 2000 characters)",
+    sim_ph: "Paste a passage here…",
+    sim_age: "Age group",
+    sim_highlight: "Highlight key words",
+    sim_btn: "Simplify",
+    sim_sample: "Load sample passage",
+    sim_sample_loaded: "Sample loaded — press Simplify.",
+    sim_err_empty: "Paste a passage first (max 2000 characters).",
+    sim_simplifying: "Simplifying…",
+    sim_simplified: "Simplified",
+    sim_keywords: "Key words",
+    sim_reading: "Reading level: from {a} to {b}",
+    sim_readaloud: "Read-aloud script",
+    sim_sentences: "Sentences ({n})",
+    sim_original: "Original text",
+    footer_a: "DocuMind — one demo server for the five problems. The language model is configured on the server (see ",
+    footer_b: "); this page never sees or sends any API key.",
+    api_error: "Request failed: {status}"
+  },
+  ar: {
+    title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
+    header_sub: "اسأل مستنداتك، واستخرج الفواتير، وحوّل الاجتماعات إلى ملاحظات، وذاكر مع مدرّس، وبسّط النصوص للقرّاء الصغار.",
+    health_checking: "جارٍ فحص الخادم…",
+    health_ok: "● الخادم يعمل",
+    health_llm: "النموذج اللغوي",
+    health_llm_on: "متاح ({model})",
+    health_llm_off: "غير مضبوط — تعمل الأوضاع البديلة",
+    health_docs: "توثيق API",
+    health_down: "● الخادم غير متاح",
+    nav_rag: "1 · أسئلة المستندات",
+    nav_extract: "2 · استخراج الفواتير",
+    nav_audio: "3 · ملاحظات الاجتماعات الصوتية",
+    nav_tutor: "4 · المدرّس",
+    nav_simplify: "5 · مبسّط النصوص",
+    rag_h: "أسئلة المستندات (RAG)",
+    rag_desc: "ارفع ملفات PDF أو TXT ثم اسأل. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
+    rag_label_files: "ارفع المستندات (.pdf / .txt، حتى 10 ميجابايت لكل ملف)",
+    rag_upload: "رفع",
+    rag_refresh_docs: "تحديث قائمة المستندات",
+    rag_label_q: "اسأل سؤالاً",
+    rag_q_ph: "مثال: كم يوم إجازة سنوية يحصل عليها الموظفون؟",
+    rag_ask: "اسأل",
+    rag_err_nofile: "اختر ملف .pdf أو .txt واحداً على الأقل أولاً.",
+    rag_uploading: "جارٍ الرفع…",
+    rag_uploaded: "تم رفع {n} من المستندات، وفهرسة {c} مقطعاً (الإجمالي {t}).",
+    rag_no_docs: "لا توجد مستندات مفهرسة بعد.",
+    rag_th_doc: "المستند",
+    rag_th_chunks: "المقاطع",
+    rag_docs_summary: "{n} مستند، {c} مقطعاً.",
+    rag_err_noq: "اكتب سؤالاً أولاً.",
+    rag_thinking: "جارٍ التفكير…",
+    rag_badge_notfound: "غير موجود في المستندات",
+    rag_badge_answered: "تمت الإجابة",
+    rag_understood: "تم فهمه على أنه: ",
+    rag_citations: "الاستشهادات",
+    rag_th_chunk: "المقطع",
+    rag_th_score: "الدرجة",
+    rag_best: "أفضل درجة مطابقة: ",
+    ext_h: "استخراج الفواتير",
+    ext_desc: "ارفع فاتورة (PDF أو TXT، حتى 10 ميجابايت). تُحوَّل إلى JSON منظّم. القيم المفقودة تعود فارغة — ولا تُخمَّن أبداً.",
+    ext_label: "ارفع فاتورة (.pdf / .txt)",
+    ext_btn: "استخراج",
+    ext_err_nofile: "اختر فاتورة .pdf أو .txt أولاً.",
+    ext_extracting: "جارٍ الاستخراج…",
+    ext_inv_no: "رقم الفاتورة",
+    ext_date: "التاريخ",
+    ext_seller: "البائع",
+    ext_buyer: "المشتري",
+    ext_total: "الإجمالي",
+    ext_currency: "العملة",
+    ext_items: "البنود",
+    ext_it_desc: "الوصف",
+    ext_it_qty: "الكمية",
+    ext_it_price: "سعر الوحدة",
+    ext_missing: "الحقول المفقودة",
+    ext_missing_n: "{n} مفقود",
+    ext_warnings: "تحذيرات الاتساق",
+    ext_raw: "JSON الخام",
+    ext_null: "غير متوفر",
+    aud_h: "ملاحظات الاجتماعات الصوتية",
+    aud_desc: "ارفع تسجيل اجتماع (.wav / .mp3، حتى 25 ميجابايت، حتى 10 دقائق). ستحصل على تفريغ بأوقات ومتحدثين ونقاط رئيسية وقرارات ومهام. المقاطع غير الواضحة تُعلَّم ولا تُستخدم في الملاحظات.",
+    aud_label_file: "ارفع ملفاً صوتياً (.wav / .mp3)",
+    aud_label_part: "المشاركون (اختياري، مفصولون بفواصل — يساعد على كتابة أسماء المسؤولين بشكل صحيح)",
+    aud_part_ph: "مثال: سارة، عمر",
+    aud_btn: "فرّغ",
+    aud_hint: "يعمل التفريغ كمهمة في الخلفية؛ تستعلم هذه الصفحة حتى يكتمل. الملفات الطويلة تستغرق وقتاً في أول استخدام أثناء تحميل نموذج الكلام.",
+    aud_voices_h: "الأصوات المسجلة",
+    aud_voices_desc: "سجّل متحدثاً مرة واحدة (مقطع قصير لشخص واحد يتحدث) وستُسمّى الرفوعات اللاحقة ذلك الصوت باسمه بدلاً من SPEAKER_01.",
+    aud_label_name: "الاسم",
+    aud_name_ph: "مثال: سارة",
+    aud_label_clip: "مقطع صوتي (.wav / .mp3، متحدث واحد)",
+    aud_enrol: "سجّل الصوت",
+    aud_refresh: "تحديث القائمة",
+    aud_err_nofile: "اختر ملف .wav أو .mp3 أولاً.",
+    aud_uploading: "جارٍ الرفع والإدراج في القائمة…",
+    aud_job_status: "المهمة {id} — {status}. جارٍ التفريغ…",
+    aud_job_status2: "المهمة {id} — {status}",
+    aud_job_failed: "فشلت المهمة.",
+    aud_file_line: "الملف: {f} · ‏{fmt} · ‏{dur} · تم التفريغ في {t} ث",
+    aud_dur_unknown: "المدة غير معروفة",
+    aud_dur_s: "{s} ث",
+    aud_asr_badge: "التعرف الصوتي: {m}",
+    aud_speakers: "المتحدثون:",
+    aud_no_speakers: "لم يُكتشف أحد",
+    aud_sep: "فصل التداخل: {x}",
+    aud_sep_applied: "تم تطبيقه",
+    aud_transcript: "التفريغ",
+    aud_empty: "(فارغ)",
+    aud_segments: "المقاطع",
+    aud_unclear: "غير واضح",
+    aud_notes: "الملاحظات",
+    aud_keypoints: "النقاط الرئيسية",
+    aud_decisions: "القرارات",
+    aud_actions: "المهام",
+    aud_act_action: "المهمة",
+    aud_act_owner: "المسؤول",
+    aud_act_due: "الموعد",
+    aud_followup: "أسئلة للمتابعة",
+    aud_no_voices: "لا توجد أصوات مسجلة بعد.",
+    aud_delete: "حذف",
+    aud_err_enrol: "أدخل اسماً واختر مقطعاً صوتياً أولاً.",
+    aud_enrolling: "جارٍ التسجيل…",
+    aud_enrolled: "تم تسجيل البصمة الصوتية.",
+    tut_h: "المدرّس",
+    tut_desc: "مساعد للدراسة: اطلب منه شرح موضوع أو إعداد اختبار أو بناء خطة دراسة. الجلسات محفوظة على الخادم، فيستمر الاختبار عبر الرسائل.",
+    tut_session: "الجلسة:",
+    tut_new: "جلسة جديدة",
+    tut_label_msg: "رسالتك",
+    tut_ph: "مثال: اشرح الجاذبية — أو: Explain mitosis",
+    tut_send: "إرسال",
+    tut_hint: "جرّب: «اشرح التمثيل الضوئي» أو «اختبرني في الانقسام الخلوي» — أو اضغط على موضوع بالأعلى. تحمل الإجابات شارة: موثّقة من ملاحظة، أو غير موثّقة.",
+    tut_greeting: "مرحباً! أستطيع مساعدتك في الدراسة. اطلب خطة دراسة أو شرحاً أو اختباراً — مثلاً: «اشرح الانقسام الخلوي».",
+    tut_new_session_msg: "بدأت جلسة جديدة. اطلب شرح موضوع أو اختباراً أو خطة دراسة.",
+    tut_typing: "يكتب…",
+    tut_badge_grounded: "✓ موثّق",
+    tut_badge_ungrounded: "⚠ غير موثّق — من معرفة النموذج",
+    tut_meta_intent: "الهدف",
+    tut_meta_router: "الموجّه",
+    tut_meta_mode: "الوضع",
+    tut_meta_tool: "الأداة",
+    tut_error: "خطأ: ",
+    tut_no_reply: "(لا يوجد رد)",
+    sim_h: "مبسّط النصوص",
+    sim_desc: "أعد كتابة فقرة بجمل قصيرة وكلمات بسيطة للقرّاء الصغار. تُحفَظ الأرقام والأسماء كما هي تماماً. لا يُخزَّن شيء — يُبسَّط النص في الذاكرة فقط.",
+    sim_label: "الفقرة (حتى 2000 حرف)",
+    sim_ph: "الصق فقرة هنا…",
+    sim_age: "الفئة العمرية",
+    sim_highlight: "تمييز الكلمات المفتاحية",
+    sim_btn: "بسّط",
+    sim_sample: "تحميل فقرة نموذجية",
+    sim_sample_loaded: "تم تحميل النموذج — اضغط «بسّط».",
+    sim_err_empty: "الصق فقرة أولاً (حتى 2000 حرف).",
+    sim_simplifying: "جارٍ التبسيط…",
+    sim_simplified: "النص المبسّط",
+    sim_keywords: "الكلمات المفتاحية",
+    sim_reading: "مستوى القراءة: من {a} إلى {b}",
+    sim_readaloud: "نص القراءة بصوت عالٍ",
+    sim_sentences: "الجمل ({n})",
+    sim_original: "النص الأصلي",
+    footer_a: "دوكو مايند — خادم تجريبي واحد للمشكلات الخمس. النموذج اللغوي مضبوط على الخادم (انظر ",
+    footer_b: ")؛ هذه الصفحة لا ترى أي مفتاح API ولا ترسله.",
+    api_error: "فشل الطلب: {status}"
+  }
+};
+let uiLang = "en";
+function t(key, vars) {
+  let s = (I18N[uiLang] && I18N[uiLang][key]) || I18N.en[key] || key;
+  if (vars) for (const k in vars) s = s.split("{" + k + "}").join(String(vars[k]));
+  return s;
+}
+/* Last rendered state, so switching language re-renders it. */
+let lastHealth = null;   /* null = not loaded yet, false = failed, object = /health data */
+let lastRag = null, lastExtract = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
+let greetingEl = null;
+
+function applyLang(lang) {
+  uiLang = (lang === "ar") ? "ar" : "en";
+  try { localStorage.setItem("documind-lang", uiLang); } catch (e) { /* private mode */ }
+  document.documentElement.lang = uiLang;
+  document.documentElement.dir = uiLang === "ar" ? "rtl" : "ltr";
+  document.title = t("title");
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  $("lang-en").classList.toggle("active", uiLang === "en");
+  $("lang-ar").classList.toggle("active", uiLang === "ar");
+  renderHealth();
+  renderTutorChips();
+  refreshTutorBadges();
+  refreshTypingLabels();
+  refreshGreeting();
+  if (lastRag) renderRagAnswer(lastRag);
+  if (lastExtract) renderExtract(lastExtract);
+  if (lastAudio) renderAudio(lastAudio);
+  if (lastAudioStatus) renderAudioStatus(lastAudioStatus);
+  if (lastSimple) renderSimple(lastSimple);
+  loadDocs();
+  loadVoices();
+}
+$("lang-en").addEventListener("click", () => applyLang("en"));
+$("lang-ar").addEventListener("click", () => applyLang("ar"));
+
 async function api(path, options) {
   const res = await fetch(path, options);
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok) {
-    const detail = data && data.detail ? data.detail : ("Request failed: " + res.status);
+    const detail = data && data.detail ? data.detail : t("api_error", { status: res.status });
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
   return data;
@@ -203,26 +556,28 @@ document.querySelectorAll("#tabs button").forEach((btn) => {
 });
 
 /* ---- health ---- */
-api("/health").then((h) => {
-  $("health").innerHTML = '<span class="ok">● Server OK</span> · LLM: ' +
-    esc(h.llm_available ? "available (" + h.llm_model + ")" : "not configured — fallback modes in use") +
-    ' · <a href="/docs" style="color:#fff">API docs</a>';
-}).catch(() => {
-  $("health").innerHTML = '<span class="bad">● Server not reachable</span>';
-});
+function renderHealth() {
+  const el = $("health");
+  if (lastHealth === null) { el.innerHTML = esc(t("health_checking")); return; }
+  if (lastHealth === false) { el.innerHTML = '<span class="bad">' + esc(t("health_down")) + '</span>'; return; }
+  const h = lastHealth;
+  el.innerHTML = '<span class="ok">' + esc(t("health_ok")) + '</span> · ' + esc(t("health_llm")) + ': ' +
+    esc(h.llm_available ? t("health_llm_on", { model: h.llm_model }) : t("health_llm_off")) +
+    ' · <a href="/docs" style="color:#fff">' + esc(t("health_docs")) + '</a>';
+}
+api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { lastHealth = false; renderHealth(); });
 
 /* ================= 1 · RAG ================= */
 $("rag-upload-btn").addEventListener("click", async () => {
   const files = $("rag-files").files;
   const box = $("rag-upload-result");
-  if (!files.length) { box.innerHTML = '<div class="error">Choose at least one .pdf or .txt file first.</div>'; return; }
+  if (!files.length) { box.innerHTML = '<div class="error">' + esc(t("rag_err_nofile")) + '</div>'; return; }
   const fd = new FormData();
   for (const f of files) fd.append("files", f);
-  box.innerHTML = '<p class="muted">Uploading…</p>';
+  box.innerHTML = '<p class="muted">' + esc(t("rag_uploading")) + '</p>';
   try {
     const d = await api("/qa/upload", { method: "POST", body: fd });
-    box.innerHTML = '<div class="card">Uploaded ' + d.documents.length + ' document(s), ' +
-      esc(d.chunks_indexed) + ' chunks indexed (total ' + esc(d.total_chunks) + ').</div>';
+    box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>';
     loadDocs();
   } catch (e) { showError(box, e); }
 });
@@ -231,90 +586,107 @@ async function loadDocs() {
   const box = $("rag-docs");
   try {
     const d = await api("/qa/documents");
-    if (!d.documents.length) { box.innerHTML = '<p class="muted">No documents indexed yet.</p>'; return; }
-    box.innerHTML = '<table><tr><th>Document</th><th>Chunks</th></tr>' +
+    if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("rag_no_docs")) + '</p>'; return; }
+    box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th></tr>' +
       d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + "</td></tr>").join("") +
-      '</table><p class="muted">' + d.total_documents + ' document(s), ' + d.total_chunks + ' chunks.</p>';
+      '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
   } catch (e) { showError(box, e); }
 }
 $("rag-docs-btn").addEventListener("click", loadDocs);
 loadDocs();
 
+function renderRagAnswer(d) {
+  const box = $("rag-answer");
+  let html = '<div class="result"><div class="card">';
+  html += d.abstained ? badge(t("rag_badge_notfound"), "amber") : badge(t("rag_badge_answered"), "green");
+  html += badge(d.mode, "grey");
+  html += '<p class="answer">' + esc(d.answer) + '</p>';
+  if (d.rewritten_question) html += '<p class="muted">' + esc(t("rag_understood")) + esc(d.rewritten_question) + '</p>';
+  if (d.citations && d.citations.length) {
+    html += '<p><b>' + esc(t("rag_citations")) + '</b></p><table><tr><th>' + esc(t("rag_th_chunk")) + '</th><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_score")) + '</th></tr>' +
+      d.citations.map((c) => "<tr><td>" + esc(c.chunk_id) + "</td><td>" + esc(c.doc_id) + "</td><td>" + esc(c.score) + "</td></tr>").join("") + '</table>';
+  }
+  html += '<p class="muted">' + esc(t("rag_best")) + esc(d.best_score) + '</p></div></div>';
+  box.innerHTML = html;
+}
 $("rag-ask-btn").addEventListener("click", async () => {
   const q = $("rag-question").value.trim();
   const box = $("rag-answer");
-  if (!q) { box.innerHTML = '<div class="error">Type a question first.</div>'; return; }
-  box.innerHTML = '<p class="muted">Thinking…</p>';
+  if (!q) { box.innerHTML = '<div class="error">' + esc(t("rag_err_noq")) + '</div>'; return; }
+  box.innerHTML = '<p class="muted">' + esc(t("rag_thinking")) + '</p>';
   try {
     const d = await api("/qa/ask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ question: q }) });
-    let html = '<div class="result"><div class="card">';
-    html += d.abstained ? badge("Not found in documents", "amber") : badge("Answered", "green");
-    html += badge(d.mode, "grey");
-    html += '<p class="answer">' + esc(d.answer) + '</p>';
-    if (d.rewritten_question) html += '<p class="muted">Understood as: ' + esc(d.rewritten_question) + '</p>';
-    if (d.citations && d.citations.length) {
-      html += '<p><b>Citations</b></p><table><tr><th>Chunk</th><th>Document</th><th>Score</th></tr>' +
-        d.citations.map((c) => "<tr><td>" + esc(c.chunk_id) + "</td><td>" + esc(c.doc_id) + "</td><td>" + esc(c.score) + "</td></tr>").join("") + '</table>';
-    }
-    html += '<p class="muted">Best match score: ' + esc(d.best_score) + '</p></div></div>';
-    box.innerHTML = html;
+    lastRag = d;
+    renderRagAnswer(d);
   } catch (e) { showError(box, e); }
 });
 $("rag-question").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag-ask-btn").click(); });
 
 /* ================= 2 · Extraction ================= */
+function renderExtract(d) {
+  const box = $("extract-result");
+  const inv = d.invoice;
+  let html = '<div class="result"><div class="card">' + badge(d.mode, "blue") +
+    '<table>' +
+    row(t("ext_inv_no"), inv.invoice_number) + row(t("ext_date"), inv.invoice_date) +
+    row(t("ext_seller"), inv.seller_name) + row(t("ext_buyer"), inv.buyer_name) +
+    row(t("ext_total"), inv.total_amount == null ? null : inv.total_amount + (inv.currency ? " " + inv.currency : "")) +
+    row(t("ext_currency"), inv.currency) + '</table>';
+  if (inv.line_items && inv.line_items.length) {
+    html += '<p><b>' + esc(t("ext_items")) + '</b></p><table><tr><th>' + esc(t("ext_it_desc")) + '</th><th>' + esc(t("ext_it_qty")) + '</th><th>' + esc(t("ext_it_price")) + '</th></tr>' +
+      inv.line_items.map((it) => "<tr><td>" + esc(it.description) + "</td><td>" + esc(it.quantity) + "</td><td>" + esc(it.unit_price) + "</td></tr>").join("") + '</table>';
+  }
+  if (inv.missing_fields && inv.missing_fields.length)
+    html += '<p><b>' + esc(t("ext_missing")) + '</b> ' + badge(t("ext_missing_n", { n: inv.missing_fields.length }), "amber") + '</p><ul>' +
+      inv.missing_fields.map((m) => "<li>" + esc(m) + "</li>").join("") + '</ul>';
+  if (inv.consistency_warnings && inv.consistency_warnings.length)
+    html += '<p><b>' + esc(t("ext_warnings")) + '</b></p><ul>' +
+      inv.consistency_warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + '</ul>';
+  html += '<details><summary>' + esc(t("ext_raw")) + '</summary><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></details></div></div>';
+  box.innerHTML = html;
+  function row(k, v) { return "<tr><th>" + esc(k) + "</th><td>" + (v == null ? '<span class="muted">' + esc(t("ext_null")) + '</span>' : esc(v)) + "</td></tr>"; }
+}
 $("extract-btn").addEventListener("click", async () => {
   const f = $("extract-file").files[0];
   const box = $("extract-result");
-  if (!f) { box.innerHTML = '<div class="error">Choose a .pdf or .txt invoice first.</div>'; return; }
+  if (!f) { box.innerHTML = '<div class="error">' + esc(t("ext_err_nofile")) + '</div>'; return; }
   const fd = new FormData(); fd.append("file", f);
-  box.innerHTML = '<p class="muted">Extracting…</p>';
+  box.innerHTML = '<p class="muted">' + esc(t("ext_extracting")) + '</p>';
   try {
     const d = await api("/extract/upload", { method: "POST", body: fd });
-    const inv = d.invoice;
-    let html = '<div class="result"><div class="card">' + badge(d.mode, "blue") +
-      '<table>' +
-      row("Invoice number", inv.invoice_number) + row("Date", inv.invoice_date) +
-      row("Seller", inv.seller_name) + row("Buyer", inv.buyer_name) +
-      row("Total", inv.total_amount == null ? null : inv.total_amount + (inv.currency ? " " + inv.currency : "")) +
-      row("Currency", inv.currency) + '</table>';
-    if (inv.line_items && inv.line_items.length) {
-      html += '<p><b>Line items</b></p><table><tr><th>Description</th><th>Qty</th><th>Unit price</th></tr>' +
-        inv.line_items.map((it) => "<tr><td>" + esc(it.description) + "</td><td>" + esc(it.quantity) + "</td><td>" + esc(it.unit_price) + "</td></tr>").join("") + '</table>';
-    }
-    if (inv.missing_fields && inv.missing_fields.length)
-      html += '<p><b>Missing fields</b> ' + badge(inv.missing_fields.length + " missing", "amber") + '</p><ul>' +
-        inv.missing_fields.map((m) => "<li>" + esc(m) + "</li>").join("") + '</ul>';
-    if (inv.consistency_warnings && inv.consistency_warnings.length)
-      html += '<p><b>Consistency warnings</b></p><ul>' +
-        inv.consistency_warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + '</ul>';
-    html += '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></details></div></div>';
-    box.innerHTML = html;
+    lastExtract = d;
+    renderExtract(d);
   } catch (e) { showError(box, e); }
-  function row(k, v) { return "<tr><th>" + esc(k) + "</th><td>" + (v == null ? '<span class="muted">null</span>' : esc(v)) + "</td></tr>"; }
 });
 
 /* ================= 3 · Audio ================= */
 let audioPoll = null;
+function renderAudioStatus(s) {
+  const box = $("audio-status");
+  const line = s.transcribing ? t("aud_job_status", { id: s.job_id, status: s.status }) : t("aud_job_status2", { id: s.job_id, status: s.status });
+  box.innerHTML = '<p class="muted">' + esc(line) + '</p>';
+}
 $("audio-btn").addEventListener("click", async () => {
   const f = $("audio-file").files[0];
   const statusBox = $("audio-status"), box = $("audio-result");
-  if (!f) { showError(statusBox, new Error("Choose a .wav or .mp3 file first.")); return; }
+  if (!f) { showError(statusBox, new Error(t("aud_err_nofile"))); return; }
   const participants = $("audio-participants").value.split(",").map((s) => s.trim()).filter(Boolean);
   const fd = new FormData(); fd.append("file", f);
   if (participants.length) fd.append("participants", JSON.stringify(participants));
   $("audio-btn").disabled = true;
-  statusBox.innerHTML = '<p class="muted">Uploading and queueing…</p>'; box.innerHTML = "";
+  statusBox.innerHTML = '<p class="muted">' + esc(t("aud_uploading")) + '</p>'; box.innerHTML = "";
   try {
     const job = await api("/audio/jobs", { method: "POST", body: fd });
-    statusBox.innerHTML = '<p class="muted">Job ' + esc(job.job_id) + ' — ' + esc(job.status) + '. Transcribing…</p>';
+    lastAudioStatus = { job_id: job.job_id, status: job.status, transcribing: true };
+    renderAudioStatus(lastAudioStatus);
     if (audioPoll) clearInterval(audioPoll);
     audioPoll = setInterval(async () => {
       try {
         const j = await api("/audio/jobs/" + job.job_id);
-        statusBox.innerHTML = '<p class="muted">Job ' + esc(j.job_id) + ' — <b>' + esc(j.status) + '</b></p>';
-        if (j.status === "done") { clearInterval(audioPoll); $("audio-btn").disabled = false; renderAudio(j.result); }
-        if (j.status === "failed") { clearInterval(audioPoll); $("audio-btn").disabled = false; showError(statusBox, new Error(j.error || "Job failed.")); }
+        lastAudioStatus = { job_id: j.job_id, status: j.status, transcribing: j.status !== "done" && j.status !== "failed" };
+        renderAudioStatus(lastAudioStatus);
+        if (j.status === "done") { clearInterval(audioPoll); $("audio-btn").disabled = false; lastAudio = j.result; renderAudio(j.result); }
+        if (j.status === "failed") { clearInterval(audioPoll); $("audio-btn").disabled = false; showError(statusBox, new Error(j.error || t("aud_job_failed"))); }
       } catch (e) { clearInterval(audioPoll); $("audio-btn").disabled = false; showError(statusBox, e); }
     }, 2000);
   } catch (e) { $("audio-btn").disabled = false; showError(statusBox, e); }
@@ -322,39 +694,38 @@ $("audio-btn").addEventListener("click", async () => {
 
 function renderAudio(r) {
   const box = $("audio-result");
+  const dur = r.duration_s == null ? t("aud_dur_unknown") : t("aud_dur_s", { s: r.duration_s.toFixed(1) });
   let html = '<div class="result"><div class="card">' +
-    badge(r.mode, "blue") + badge("ASR: " + r.asr_model, "grey") +
+    badge(r.mode, "blue") + badge(t("aud_asr_badge", { m: r.asr_model }), "grey") +
     '<p>' + esc(r.message || "") + '</p>' +
-    '<p class="muted">File: ' + esc(r.filename) + ' · ' + esc(r.audio_format) + ' · ' +
-    (r.duration_s == null ? "duration unknown" : r.duration_s.toFixed(1) + " s") +
-    ' · transcribed in ' + esc(r.transcription_time_s) + ' s</p>';
+    '<p class="muted">' + esc(t("aud_file_line", { f: r.filename, fmt: r.audio_format, dur: dur, t: r.transcription_time_s })) + '</p>';
   if (r.diarization && r.diarization.enabled)
-    html += '<p><b>Speakers:</b> ' + esc((r.diarization.speakers || []).join(", ") || "none detected") + '</p>';
+    html += '<p><b>' + esc(t("aud_speakers")) + '</b> ' + esc((r.diarization.speakers || []).join(", ") || t("aud_no_speakers")) + '</p>';
   if (r.separation && r.separation.enabled)
-    html += '<p class="muted">Overlap separation: ' + esc(r.separation.error || "applied") + '</p>';
-  html += '<p><b>Transcript</b></p><p class="answer">' + esc(r.transcript || "(empty)") + '</p>';
+    html += '<p class="muted">' + esc(t("aud_sep", { x: r.separation.error || t("aud_sep_applied") })) + '</p>';
+  html += '<p><b>' + esc(t("aud_transcript")) + '</b></p><p class="answer">' + esc(r.transcript || t("aud_empty")) + '</p>';
   if (r.segments && r.segments.length) {
-    html += '<p><b>Segments</b></p>' + r.segments.map((s) =>
+    html += '<p><b>' + esc(t("aud_segments")) + '</b></p>' + r.segments.map((s) =>
       '<div class="seg' + (s.unclear ? " unclear" : "") + '">' +
       '<span class="who">' + esc(s.speaker || "") + '</span> ' +
       '<span class="when">' + (s.start != null ? Number(s.start).toFixed(1) + "s–" + Number(s.end).toFixed(1) + "s" : "") + '</span>' +
-      (s.unclear ? ' ' + badge("unclear", "amber") : "") +
+      (s.unclear ? ' ' + badge(t("aud_unclear"), "amber") : "") +
       '<div>' + esc(s.text || "") + '</div></div>').join("");
   }
   const n = r.notes || {};
-  html += '<p><b>Notes</b></p>';
+  html += '<p><b>' + esc(t("aud_notes")) + '</b></p>';
   if (n.summary) html += '<p>' + esc(n.summary) + '</p>';
   if (n.key_points && n.key_points.length)
-    html += '<p><b>Key points</b></p><ul>' + n.key_points.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
+    html += '<p><b>' + esc(t("aud_keypoints")) + '</b></p><ul>' + n.key_points.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
   if (n.decisions && n.decisions.length)
-    html += '<p><b>Decisions</b></p><ul>' + n.decisions.map((k) => "<li>" + esc(typeof k === "string" ? k : k.text || JSON.stringify(k)) + "</li>").join("") + '</ul>';
+    html += '<p><b>' + esc(t("aud_decisions")) + '</b></p><ul>' + n.decisions.map((k) => "<li>" + esc(typeof k === "string" ? k : k.text || JSON.stringify(k)) + "</li>").join("") + '</ul>';
   if (n.action_items && n.action_items.length)
-    html += '<p><b>Action items</b></p><table><tr><th>Action</th><th>Owner</th><th>Due</th></tr>' +
+    html += '<p><b>' + esc(t("aud_actions")) + '</b></p><table><tr><th>' + esc(t("aud_act_action")) + '</th><th>' + esc(t("aud_act_owner")) + '</th><th>' + esc(t("aud_act_due")) + '</th></tr>' +
       n.action_items.map((a) => "<tr><td>" + esc(a.text) + "</td><td>" + esc(a.owner || "—") + "</td><td>" + esc(a.due || "—") + "</td></tr>").join("") + '</table>';
   if (n.follow_up_questions && n.follow_up_questions.length)
-    html += '<p><b>Follow-up questions</b></p><ul>' + n.follow_up_questions.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
+    html += '<p><b>' + esc(t("aud_followup")) + '</b></p><ul>' + n.follow_up_questions.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
   if (n.reason) html += '<p class="muted">' + esc(n.reason) + '</p>';
-  html += '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(r, null, 2)) + '</pre></details></div></div>';
+  html += '<details><summary>' + esc(t("ext_raw")) + '</summary><pre>' + esc(JSON.stringify(r, null, 2)) + '</pre></details></div></div>';
   box.innerHTML = html;
 }
 
@@ -363,8 +734,8 @@ async function loadVoices() {
   try {
     const d = await api("/audio/voices");
     box.innerHTML = d.voices.length
-      ? '<ul>' + d.voices.map((v) => "<li>" + esc(v) + ' <button class="secondary" data-del="' + esc(v) + '">Delete</button></li>').join("") + '</ul>'
-      : '<p class="muted">No voices enrolled yet.</p>';
+      ? '<ul>' + d.voices.map((v) => "<li>" + esc(v) + ' <button class="secondary" data-del="' + esc(v) + '">' + esc(t("aud_delete")) + '</button></li>').join("") + '</ul>'
+      : '<p class="muted">' + esc(t("aud_no_voices")) + '</p>';
     box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
       try { await api("/audio/voices/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadVoices(); }
       catch (e) { showError($("voice-result"), e); }
@@ -377,17 +748,24 @@ $("voice-enroll-btn").addEventListener("click", async () => {
   const name = $("voice-name").value.trim();
   const f = $("voice-file").files[0];
   const box = $("voice-result");
-  if (!name || !f) { box.innerHTML = '<div class="error">Enter a name and choose a voice clip first.</div>'; return; }
+  if (!name || !f) { box.innerHTML = '<div class="error">' + esc(t("aud_err_enrol")) + '</div>'; return; }
   const fd = new FormData(); fd.append("name", name); fd.append("file", f);
-  box.innerHTML = '<p class="muted">Enrolling…</p>';
+  box.innerHTML = '<p class="muted">' + esc(t("aud_enrolling")) + '</p>';
   try {
     const d = await api("/audio/voices", { method: "POST", body: fd });
-    box.innerHTML = '<div class="card">' + esc(d.message || "Voiceprint enrolled.") + '</div>';
+    box.innerHTML = '<div class="card">' + esc(d.message || t("aud_enrolled")) + '</div>';
     loadVoices();
   } catch (e) { showError(box, e); }
 });
 
 /* ================= 4 · Tutor ================= */
+const TUTOR_TOPICS = [
+  ["Algebra", "الجبر"], ["Cells", "الخلية"], ["Chemistry", "الكيمياء"],
+  ["Evolution", "التطور"], ["Fractions", "الكسور"], ["Gravity", "الجاذبية"],
+  ["Mitosis", "الانقسام الخلوي"], ["Periodic table", "الجدول الدوري"],
+  ["Photosynthesis", "التمثيل الضوئي"], ["Water cycle", "دورة الماء"],
+];
+const isArabicText = (s) => /[\u0600-\u06FF]/.test(s || "");
 function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36); }
 let sessionId = newSessionId();
 $("tutor-session").textContent = sessionId;
@@ -395,39 +773,90 @@ $("tutor-new-btn").addEventListener("click", () => {
   sessionId = newSessionId();
   $("tutor-session").textContent = sessionId;
   $("tutor-log").innerHTML = "";
-  addMsg("bot", "New session started. Ask me to explain a topic, quiz you, or make a study plan.");
+  greetingEl = addMsg("bot", t("tut_new_session_msg"));
 });
-function addMsg(who, text, meta) {
+function badgeText(kind, source) {
+  if (kind === "grounded") return t("tut_badge_grounded") + (source ? " · " + source : "");
+  return t("tut_badge_ungrounded");
+}
+function addMsg(who, text, meta, badge) {
   const log = $("tutor-log");
   const div = document.createElement("div");
   div.className = "msg " + who;
-  div.innerHTML = esc(text) + (meta ? '<div class="meta">' + esc(meta) + '</div>' : "");
+  div.dir = isArabicText(text) ? "rtl" : "ltr";
+  let html = esc(text);
+  if (badge) html += '<div><span class="g-badge ' + badge.kind + '" data-g-kind="' + esc(badge.kind) + '" data-g-source="' + esc(badge.source || "") + '">' + esc(badgeText(badge.kind, badge.source)) + '</span></div>';
+  if (meta) html += '<div class="meta">' + esc(meta) + '</div>';
+  div.innerHTML = html;
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
+  return div;
 }
-addMsg("bot", "Hi! I can help you study. Ask me for a study plan, an explanation, or a quiz — for example, “Explain mitosis”.");
-
-$("tutor-send-btn").addEventListener("click", async () => {
+function refreshTutorBadges() {
+  document.querySelectorAll("#tutor-log .g-badge").forEach((el) => {
+    el.textContent = badgeText(el.dataset.gKind, el.dataset.gSource || "");
+  });
+}
+function refreshGreeting() {
+  const log = $("tutor-log");
+  if (greetingEl && log.children.length === 1 && log.children[0] === greetingEl) {
+    greetingEl.innerHTML = esc(t("tut_greeting"));
+    greetingEl.dir = isArabicText(t("tut_greeting")) ? "rtl" : "ltr";
+  }
+}
+function addTyping() {
+  const log = $("tutor-log");
+  const div = document.createElement("div");
+  div.className = "msg bot typing";
+  div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="typing-label">' + esc(t("tut_typing")) + '</span>';
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+function refreshTypingLabels() {
+  document.querySelectorAll("#tutor-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
+}
+greetingEl = addMsg("bot", t("tut_greeting"));
+// Topic chips: one per note topic, English + Arabic label; tap to ask for an explanation in Arabic.
+function renderTutorChips() {
+  const chipsBox = $("tutor-chips");
+  chipsBox.innerHTML = "";
+  TUTOR_TOPICS.forEach(([en, ar]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = en + " · " + ar;
+    b.addEventListener("click", () => sendTutor("اشرح " + ar));
+    chipsBox.appendChild(b);
+  });
+}
+renderTutorChips();
+async function sendTutor(msg) {
+  msg = (msg || "").trim();
+  if (!msg) return;
+  addMsg("user", msg);
+  const typing = addTyping();
+  try {
+    const d = await api("/agent/chat", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ session_id: sessionId, message: msg }) });
+    typing.remove();
+    const meta = [d.intent ? t("tut_meta_intent") + ": " + d.intent : "", d.router ? t("tut_meta_router") + ": " + d.router : "",
+      d.mode ? t("tut_meta_mode") + ": " + d.mode : "", d.tool ? t("tut_meta_tool") + ": " + d.tool : ""].filter(Boolean).join(" · ");
+    const g = d.grounding || (d.data && d.data.grounding) || {};
+    let badge = null;
+    if (g.grounded === true) badge = { kind: "grounded", source: g.source || "" };
+    else if (g.grounded === false) badge = { kind: "ungrounded", source: "" };
+    addMsg("bot", d.reply || t("tut_no_reply"), meta, badge);
+  } catch (e) {
+    typing.remove();
+    addMsg("bot", t("tut_error") + (e.message || String(e)));
+  }
+}
+$("tutor-send-btn").addEventListener("click", () => {
   const input = $("tutor-input");
   const msg = input.value.trim();
   if (!msg) return;
   input.value = "";
-  addMsg("user", msg);
-  addMsg("bot", "…");
-  try {
-    const d = await api("/agent/chat", { method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ session_id: sessionId, message: msg }) });
-    const log = $("tutor-log");
-    log.removeChild(log.lastChild); // remove the "…" placeholder
-    const meta = [d.intent ? "intent: " + d.intent : "", d.router ? "router: " + d.router : "",
-      d.mode ? "mode: " + d.mode : "", d.tool ? "tool: " + d.tool : ""].filter(Boolean).join(" · ");
-    addMsg("bot", d.reply || "(no reply)", meta);
-    if (d.data && d.data.grounded === false) addMsg("bot", "Note: this answer is not grounded in a source note — it comes from the model, so double-check it.");
-  } catch (e) {
-    const log = $("tutor-log");
-    if (log.lastChild) log.removeChild(log.lastChild);
-    addMsg("bot", "Error: " + (e.message || String(e)));
-  }
+  sendTutor(msg);
 });
 $("tutor-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tutor-send-btn").click(); });
 
@@ -439,29 +868,41 @@ $("simple-sample-btn").addEventListener("click", async () => {
     const d = await api("/learn/sample");
     $("simple-text").value = d.text;
     $("simple-count").textContent = d.text.length;
-    box.innerHTML = '<p class="muted">Sample loaded — press Simplify.</p>';
+    box.innerHTML = '<p class="muted">' + esc(t("sim_sample_loaded")) + '</p>';
   } catch (e) { showError(box, e); }
 });
+function renderSimple(d) {
+  const box = $("simple-result");
+  let html = '<div class="result"><div class="card">' + badge(d.mode, "green") +
+    '<p><b>' + esc(t("sim_simplified")) + '</b></p><p class="answer">' + esc(d.simplified_text) + '</p>';
+  if (d.key_words && d.key_words.length)
+    html += '<p><b>' + esc(t("sim_keywords")) + '</b></p><div class="chips">' + d.key_words.map((w) => '<span class="chip">' + esc(typeof w === "string" ? w : w.word || JSON.stringify(w)) + '</span>').join("") + '</div>';
+  html += '<p class="muted">' + esc(t("sim_reading", { a: d.reading_level_before, b: d.reading_level_after })) + '</p>';
+  if (d.read_aloud_script) html += '<details><summary>' + esc(t("sim_readaloud")) + '</summary><p class="answer">' + esc(d.read_aloud_script) + '</p></details>';
+  html += '<details><summary>' + esc(t("sim_sentences", { n: d.sentences.length })) + '</summary><ol>' +
+    d.sentences.map((s) => "<li>" + esc(s) + "</li>").join("") + '</ol></details>';
+  html += '<details><summary>' + esc(t("sim_original")) + '</summary><p class="answer">' + esc(d.original_text) + '</p></details></div></div>';
+  box.innerHTML = html;
+}
 $("simple-btn").addEventListener("click", async () => {
   const text = $("simple-text").value.trim();
   const box = $("simple-result");
-  if (!text) { box.innerHTML = '<div class="error">Paste a passage first (max 2000 characters).</div>'; return; }
-  box.innerHTML = '<p class="muted">Simplifying…</p>';
+  if (!text) { box.innerHTML = '<div class="error">' + esc(t("sim_err_empty")) + '</div>'; return; }
+  box.innerHTML = '<p class="muted">' + esc(t("sim_simplifying")) + '</p>';
   try {
     const d = await api("/learn/simplify", { method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({ text, age_group: $("simple-age").value, highlight_keywords: $("simple-highlight").checked }) });
-    let html = '<div class="result"><div class="card">' + badge(d.mode, "green") +
-      '<p><b>Simplified</b></p><p class="answer">' + esc(d.simplified_text) + '</p>';
-    if (d.key_words && d.key_words.length)
-      html += '<p><b>Key words</b></p><div class="chips">' + d.key_words.map((w) => '<span class="chip">' + esc(typeof w === "string" ? w : w.word || JSON.stringify(w)) + '</span>').join("") + '</div>';
-    html += '<p class="muted">Reading level: ' + esc(d.reading_level_before) + ' → ' + esc(d.reading_level_after) + '</p>';
-    if (d.read_aloud_script) html += '<details><summary>Read-aloud script</summary><p class="answer">' + esc(d.read_aloud_script) + '</p></details>';
-    html += '<details><summary>Sentences (' + d.sentences.length + ')</summary><ol>' +
-      d.sentences.map((s) => "<li>" + esc(s) + "</li>").join("") + '</ol></details>';
-    html += '<details><summary>Original text</summary><p class="answer">' + esc(d.original_text) + '</p></details></div></div>';
-    box.innerHTML = html;
+    lastSimple = d;
+    renderSimple(d);
   } catch (e) { showError(box, e); }
 });
+
+/* ---- language init: stored choice wins, default English ---- */
+(function initLang() {
+  let stored = null;
+  try { stored = localStorage.getItem("documind-lang"); } catch (e) { stored = null; }
+  applyLang(stored === "ar" ? "ar" : "en");
+})();
 </script>
 </body>
 </html>

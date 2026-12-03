@@ -27,7 +27,24 @@ KNOWN_TOPICS = [
     "periodic table",
     "chemistry",
     "mitosis",
+    # Arabic notes (the same ten topics, Arabic keys).
+    "التمثيل الضوئي",
+    "الخلية",
+    "الجبر",
+    "الجاذبية",
+    "التطور",
+    "الكسور",
+    "دورة الماء",
+    "الجدول الدوري",
+    "الكيمياء",
+    "الانقسام الخلوي",
 ]
+
+
+def is_arabic(text: str) -> bool:
+    """True when the text contains Arabic script. Used to pick the
+    reply language and the Arabic fallback templates."""
+    return bool(text) and re.search(r"[\u0600-\u06FF]", text) is not None
 
 
 def _bank_lookup(bank: dict, topic: str):
@@ -42,8 +59,11 @@ def _bank_lookup(bank: dict, topic: str):
 
 # Canonical topic for a raw topic string: the first known topic that
 # appears in it, otherwise the raw string itself (title-cased).
+# The لِـ + ال merge applies here too ("للجاذبية" is ل + الجاذبية):
+# normalise word-initial لل to ال before matching, so a topic the
+# LLM router phrases with a preposition still finds its bank.
 def canonical_topic(raw: str) -> str:
-    text = (raw or "").strip().lower()
+    text = re.sub(r"\bلل", "ال", (raw or "").strip().lower())
     for topic in KNOWN_TOPICS:
         if topic in text:
             return topic
@@ -59,6 +79,9 @@ def extract_topic(message: str) -> str:
     """
     text = (message or "").strip()
     lower = text.lower()
+    # Word-initial لل is the preposition لِـ merged with the article
+    # ("للجاذبية" = ل + الجاذبية): restore ال so known topics match.
+    lower = re.sub(r"\bلل", "ال", lower)
     for topic in KNOWN_TOPICS:
         if topic in lower:
             return topic
@@ -70,6 +93,21 @@ def extract_topic(message: str) -> str:
     if m:
         candidate = m.group(1).strip()
         if candidate and candidate not in {"a", "an", "the", "me", "my", "it"}:
+            return candidate
+    # Arabic intent + topic: "اشرح X", "ما هو X؟", "اختبرني في X" —
+    # X is Arabic words (letters U+0621-U+064A, so ؟ and ، do not
+    # stick to the last word).
+    m = re.search(
+        r"(?:ما هو|ما هي|ما هى|اشرح(?: لي)?|عرف|عرّف|شرح|علمني|"
+        r"فهمني|اختبرني في|امتحنني في|أسئلة عن|اسئلة عن)\s+"
+        r"([\u0621-\u064A][\u0621-\u064A ]{1,40}?)"
+        r"(?:\s*[؟?]\s*)?$",
+        lower,
+    )
+    if m:
+        candidate = m.group(1).strip()
+        candidate = re.sub(r"\s+(من فضلك|لو سمحت)$", "", candidate)
+        if candidate and candidate not in {"ال", "هذا", "هذه", "ذلك"}:
             return candidate
     m = re.search(
         r"(?:about|on|for|of|explain|study|quiz|plan)\s+"
@@ -88,16 +126,38 @@ def extract_topic(message: str) -> str:
                 "a", "an", "the", "me", "my", "it", "this", "that",
                 "them", "this one", "that one"}:
             return candidate
+    # Arabic preposition + topic: "أسئلة عن X", "خطة لـ X".
+    m = re.search(
+        r"(?:عن|حول|في|على|من)\s+"
+        r"([\u0621-\u064A][\u0621-\u064A ]{1,40}?)"
+        r"(?:\s+في|\s+على|\s*[؟?]\s*)?$",
+        lower,
+    )
+    if m:
+        candidate = m.group(1).strip()
+        candidate = re.sub(r"\s+(من فضلك|لو سمحت)$", "", candidate)
+        if candidate and candidate not in {
+                "هذا", "هذه", "ذلك", "تلك", "هذا الموضوع"}:
+            return candidate
     # A short bare message ("quantum computing") is itself the topic —
     # but only as a multi-word phrase: a single unknown word such as
     # "asdfqwer" is gibberish, not a topic. Single-word topics are
     # already caught above by the known-topic check.
-    words = re.sub(r"[^a-z ]", "", lower).strip()
+    words = re.sub(r"[^a-z\u0621-\u064A ]", "", lower).strip()
     _intent_words = {"make", "give", "help", "explain", "quiz", "plan",
                      "study", "test", "ask", "tell", "show", "need",
                      "want", "can", "you", "me", "i", "a", "an", "the",
                      "please", "for", "on", "about", "to", "do", "my",
-                     "create", "generate", "get", "start"}
+                     "create", "generate", "get", "start",
+                     "اشرح", "اختبر", "امتحن", "اسألني", "اسئلني",
+                     "خطة", "جدول", "ادرس", "علمني", "فهمني", "عرف",
+                     "شرح", "أسئلة", "اسئلة", "اختبار", "امتحان",
+                     "سؤال", "أعطني", "اعطني", "ممكن",
+                     # Vague-study words, not topics ("ساعدني أذاكر"
+                     # is a request with no topic, not a topic), and
+                     # language qualifiers ("بالعربي" = "in Arabic").
+                     "ساعدني", "أذاكر", "اذاكر", "أتعلم", "اتعلم",
+                     "أراجع", "اراجع", "مذاكرة", "بالعربي", "بالعربية"}
     if words and 2 <= len(words.split()) <= 4 and len(words) <= 40 \
             and not (set(words.split()) & _intent_words):
         return words
@@ -105,7 +165,8 @@ def extract_topic(message: str) -> str:
 
 
 def extract_days(message: str) -> int:
-    m = re.search(r"(\d+)\s*(?:days?|day)", (message or "").lower())
+    m = re.search(r"(\d+)\s*(?:days?|day|أيام|يوم)",
+                  (message or "").lower())
     if m:
         return max(1, min(int(m.group(1)), 14))
     return 3
@@ -115,6 +176,10 @@ def extract_level(message: str) -> str:
     lower = (message or "").lower()
     for level in ("beginner", "intermediate", "advanced"):
         if level in lower:
+            return level
+    for level, ar in (("beginner", "مبتدئ"), ("intermediate", "متوسط"),
+                      ("advanced", "متقدم")):
+        if ar in lower:
             return level
     return "beginner"
 
@@ -444,6 +509,26 @@ def explain_topic(topic: str) -> dict:
     bank = _bank_lookup(EXPLAIN_BANK, topic)
     if bank is not None:
         return {"topic": topic, **bank}
+    if is_arabic(topic):
+        # Arabic generic template: same shape as the English one,
+        # in Arabic — an Arabic topic with no bank still gets an
+        # Arabic answer, not an English template around an Arabic name.
+        return {
+            "topic": topic,
+            "definition": f"{topic} هو الموضوع الذي سألت عنه. ابدأ "
+                          "بتعلم مفرداته الأساسية، ثم أفكاره الرئيسية، "
+                          "ثم الأمثلة المحلولة.",
+            "key_points": [
+                f"تعلم المصطلحات الأساسية المستخدمة في {topic}.",
+                f"افهم الأفكار الرئيسية في {topic} وكيف ترتبط ببعضها.",
+                f"تدرّب على أمثلة عن {topic} وتحقق من إجاباتك.",
+            ],
+            "example": f"حل مثالاً محلولاً عن {topic} خطوة بخطوة، "
+                       "ثم جرّب مثالاً مشابهاً بنفسك.",
+            "common_mistake": f"المرور على {topic} بسرعة دون اختبار "
+                              "نفسك — اختبر نفسك بعد كل جزء بدلاً من "
+                              "إعادة القراءة فقط.",
+        }
     return {
         "topic": topic,
         "definition": f"{topic.title()} is the topic you asked about. "
@@ -705,6 +790,45 @@ def _generic_quiz(topic: str) -> list:
     method for the topic, not facts about it, so nothing is invented.
     """
     t = topic or "this topic"
+    if is_arabic(t):
+        return [
+            {
+                "question": f"ما أفضل خطوة أولى عند البدء في دراسة {t}؟",
+                "options": [
+                    "حفظ كل شيء مرة واحدة",
+                    "تعلم المصطلحات الأساسية والصورة الكبيرة أولاً",
+                    "البدء بأصعب الأسئلة",
+                    "إعادة قراءة الملاحظات فقط",
+                ],
+                "correct": 1,
+                "explanation": "المصطلحات الأساسية والصورة الكبيرة "
+                               "تجعل باقي الموضوع أسهل للفهم.",
+            },
+            {
+                "question": f"أي عادة دراسية تساعد أكثر على تذكر {t}؟",
+                "options": [
+                    "إعادة قراءة الصفحة نفسها مرات كثيرة",
+                    "اختبار نفسك من الذاكرة",
+                    "تظليل كل شيء",
+                    "المذاكرة ليلة الامتحان فقط",
+                ],
+                "correct": 1,
+                "explanation": "اختبار النفس من الذاكرة أفضل من "
+                               "إعادة القراءة للحفظ طويل المدى.",
+            },
+            {
+                "question": f"بعد دراسة {t}، ماذا تفعل أولاً؟",
+                "options": [
+                    "الانتقال لموضوع آخر دون رجوع",
+                    "اختبار نفسك ومراجعة ما أخطأت فيه",
+                    "التخلص من ملاحظاتك",
+                    "دراسة موضوع مختلف فوراً",
+                ],
+                "correct": 1,
+                "explanation": "اختبار سريع لنفسك يوضح ما ثبت في "
+                               "ذهنك وما يحتاج مراجعة أخرى.",
+            },
+        ]
     return [
         {
             "question": f"What is the best first step when you start studying {t}?",

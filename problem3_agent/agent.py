@@ -52,6 +52,7 @@ from .tools import (
     extract_level,
     extract_topic,
     generate_quiz,
+    is_arabic,
     study_plan,
 )
 
@@ -208,21 +209,35 @@ def clear_sessions() -> None:
 FORCE_ERROR_TOKEN = "[force-tool-error]"
 
 _GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon",
-              "good evening", "salam", "hiya", "yo"}
+              "good evening", "salam", "hiya", "yo",
+              "مرحبا", "مرحباً", "أهلا", "اهلا", "هلا", "السلام عليكم",
+              "سلام", "أهلاً", "اهلاً"}
+_AR_GREETING_RE = re.compile(
+    r"^(مرحبا|مرحباً|أهلا|اهلا|أهلاً|اهلاً|هلا|سلام|السلام عليكم)"
+    r"(?:\s|[،,.!?]|$)")
 _QUIZ_WORDS = ("quiz", "test me", "test myself", "test my",
                "mcq", "multiple choice", "practice questions",
                "practice on", "give me questions",
-               "ask me questions")
+               "ask me questions",
+               "اختبرني", "امتحنني", "اختبر", "امتحن", "أسئلة",
+               "اسئلة", "اختبار", "امتحان", "اسألني", "اسئلني",
+               "سؤال وجواب")
 _PLAN_WORDS = ("study plan", "study schedule", "schedule", "timetable",
                "roadmap", "study timetable", "revision plan", "make a plan",
                "prepare for", "get ready for", "plan for", "help me study",
                "i need a plan",
-               "plan to study", "study routine")
+               "plan to study", "study routine",
+               "خطة دراسة", "خطة مذاكرة", "خطة", "جدول دراسة",
+               "جدول مذاكرة", "جدول مراجعة", "استعد للامتحان",
+               "التحضير للامتحان", "خطة مراجعة")
 _EXPLAIN_WORDS = ("explain", "what is", "what are", "what's", "define",
                   "meaning of", "how does", "how do", "tell me about",
                   "teach me", "walk me through", "go over", "stuck on",
                   "why is", "why does",
-                  "why do")
+                  "why do",
+                  "اشرح", "اشرحي", "ما هو", "ما هي", "ما هى", "عرف",
+                  "عرّف", "شرح", "ما معنى", "كيف", "لماذا", "علمني",
+                  "فهمني", "ما الفرق")
 _ANSWER_RE = re.compile(
     r"^\s*([a-d]|[1-4])\s*[.)]?\s*$"
     r"|^\s*(option|answer|choice)\s+([a-d]|[1-4])\b"
@@ -273,7 +288,8 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
     session_topic = session.get("last_topic") or ""
 
     if lower in _GREETINGS or re.match(
-            r"^(hi|hello|hey|good (morning|afternoon|evening))\b", lower):
+            r"^(hi|hello|hey|good (morning|afternoon|evening))\b", lower) \
+            or _AR_GREETING_RE.match(lower):
         return "greeting", "", "message is a greeting"
     topic = extract_topic(text)
 
@@ -326,7 +342,8 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
         return ("clarify", topic,
                 "message names a topic but no clear intent — "
                 "I need to know what to do with it")
-    if re.search(r"\b(help|study|learn|revise)\b", lower):
+    if re.search(r"\b(help|study|learn|revise)\b", lower) or re.search(
+            r"ساعدني|أذاكر|اذاكر|أتعلم|اتعلم|أراجع|اراجع|مذاكرة", lower):
         return ("clarify", "",
                 "message is a vague study request with no topic "
                 "and no clear intent")
@@ -421,6 +438,10 @@ def _llm_classify(message: str, session: dict) -> tuple:
         "{\"intent\": \"explain_topic\", \"topic\": \"chemistry\"}\n"
         "- \"My history exam is next Monday and I'm lost\" -> "
         "{\"intent\": \"study_plan\", \"topic\": \"history\"}\n"
+        "- \"اشرح لي الجاذبية\" -> "
+        "{\"intent\": \"explain_topic\", \"topic\": \"الجاذبية\"}\n"
+        "- \"اختبرني في الكسور\" -> "
+        "{\"intent\": \"generate_quiz\", \"topic\": \"الكسور\"}\n"
         "- \"blorp\" -> {\"intent\": \"unknown\", \"topic\": null}\n"
         + "\n".join(c for c in context if c)
         + f"\nMessage: {message}")
@@ -477,6 +498,14 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
     the explanation is grounded in the note, not in the model's
     memory. Returns the explanation with 'grounded' (bool) and
     'source' (note key or None)."""
+    # Reply language follows the source: an Arabic note means an
+    # Arabic explanation (verified against the same Arabic note);
+    # with no note, the topic's own language decides, so an Arabic
+    # question gets an Arabic answer from the model's knowledge.
+    if note is not None:
+        lang = "Arabic" if is_arabic(note["text"]) else "English"
+    else:
+        lang = "Arabic" if is_arabic(topic) else "English"
     if note is not None:
         prompt = (
             "Explain the topic below for a student, using ONLY the "
@@ -485,7 +514,8 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
             "something, say so instead of inventing it. Return JSON "
             "with keys definition (string), key_points (list of "
             "strings), example (string), common_mistake (string); "
-            "keep it short.\n"
+            "keep it short. "
+            f"Write the explanation in {lang}.\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
             f"Topic: {topic}")
     else:
@@ -493,7 +523,8 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
             "Explain the topic below for a student. Return JSON with "
             "keys definition (string), key_points (list of strings), "
             "example (string), common_mistake (string). Do not "
-            "invent facts you are unsure of; keep it short.\n"
+            "invent facts you are unsure of; keep it short. "
+            f"Write the explanation in {lang}.\n"
             f"Topic: {topic}")
     data = _llm_json(prompt)
     for key in ("definition", "key_points", "example", "common_mistake"):
@@ -540,6 +571,13 @@ def _llm_quiz(topic: str, note: dict | None = None) -> dict:
     the questions must come ONLY from it — the quiz is grounded in
     the note. Returns the quiz with 'grounded' (bool) and 'source'
     (note key or None)."""
+    # Reply language follows the source, as in _llm_explain: an
+    # Arabic note means Arabic questions; with no note, the topic's
+    # own language decides.
+    if note is not None:
+        lang = "Arabic" if is_arabic(note["text"]) else "English"
+    else:
+        lang = "Arabic" if is_arabic(topic) else "English"
     if note is not None:
         prompt = (
             "Write 3 multiple-choice questions on the topic below "
@@ -548,7 +586,8 @@ def _llm_quiz(topic: str, note: dict | None = None) -> dict:
             "notes. Return JSON with key questions: a list of "
             "exactly 3 objects, each with question (string), options "
             "(list of exactly 4 strings), correct (0-based index, "
-            "0-3), explanation (string).\n"
+            "0-3), explanation (string). "
+            f"Write the questions in {lang}.\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
             f"Topic: {topic}")
     else:
@@ -557,7 +596,8 @@ def _llm_quiz(topic: str, note: dict | None = None) -> dict:
             "student. Return JSON with key questions: a list of exactly 3 "
             "objects, each with question (string), options (list of "
             "exactly 4 strings), correct (0-based index, 0-3), "
-            "explanation (string). Do not invent facts you are unsure of."
+            "explanation (string). Do not invent facts you are unsure of. "
+            f"Write the questions in {lang}."
             "\nTopic: " + topic)
     data = _llm_json(prompt)
     questions = data.get("questions")
@@ -618,12 +658,17 @@ def _verify_quiz(quiz: dict, note: dict | None = None) -> dict:
     return quiz
 
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"“])")
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[.!?؟])\s+(?=[A-Z0-9\"“\u0600-\u06FF])")
 
 
 def _split_sentences(text: str) -> list:
     """Split short explanation text into sentences (a definition or
-    key point is usually one sentence; a key point can be two)."""
+    key point is usually one sentence; a key point can be two).
+    Works for English and Arabic: Arabic sentences end with . or ؟
+    and start with an Arabic letter, so both are in the split
+    pattern — without them a multi-sentence Arabic key point would
+    be verified as one un-splittable block."""
     return [s.strip() for s in
             _SENTENCE_SPLIT_RE.split((text or "").strip()) if s.strip()]
 
@@ -711,6 +756,18 @@ def _format_plan(plan: dict) -> str:
 
 
 def _format_explanation(exp: dict) -> str:
+    """Render an explanation as text. Labels follow the
+    explanation's language: an Arabic explanation gets Arabic
+    labels, so the reply reads as one language, not a mix."""
+    if is_arabic(exp.get("definition") or "") \
+            or is_arabic(exp.get("topic") or ""):
+        lines = [f"{exp['topic']} — باختصار:",
+                 f"\n{exp['definition']}",
+                 "\nالنقاط الأساسية:"]
+        lines += [f"  - {p}" for p in exp["key_points"]]
+        lines.append(f"\nمثال: {exp['example']}")
+        lines.append(f"\nخطأ شائع: {exp['common_mistake']}")
+        return "\n".join(lines)
     lines = [f"{exp['topic'].title()} — in short:",
              f"\n{exp['definition']}",
              "\nKey points:"]
@@ -721,6 +778,12 @@ def _format_explanation(exp: dict) -> str:
 
 
 def _format_question(question: dict, number: int) -> str:
+    if is_arabic(question.get("question") or ""):
+        lines = [f"السؤال {number}: {question['question']}"]
+        for i, opt in enumerate(question["options"]):
+            lines.append(f"  {chr(97 + i)}) {opt}")
+        lines.append("أجب بحرف الإجابة (a أو b أو c أو d).")
+        return "\n".join(lines)
     lines = [f"Question {number}: {question['question']}"]
     for i, opt in enumerate(question["options"]):
         lines.append(f"  {chr(97 + i)}) {opt}")
@@ -849,11 +912,18 @@ def _route_to_node(state: dict) -> str:
 def _node_greet(state: dict) -> dict:
     trace = _new_trace(state)
     trace.add("greeting", "no tool needed for a greeting")
+    if is_arabic(state.get("message") or ""):
+        reply = ("أهلاً! أقدر أساعدك في المذاكرة. اطلب مني خطة "
+                 "دراسة أو شرح موضوع أو اختبار — مثلاً: 'اعمل خطة "
+                 "دراسة للتمثيل الضوئي لمدة 3 أيام' أو 'اشرح "
+                 "الجاذبية' أو 'اختبرني في الجبر'.")
+    else:
+        reply = ("Hi! I can help you study. Ask me for a study "
+                 "plan, an explanation, or a quiz — for example: "
+                 "'Make a study plan for photosynthesis over 3 "
+                 "days', 'Explain gravity', or 'Quiz me on algebra'.")
     return {
-        "reply": ("Hi! I can help you study. Ask me for a study "
-                  "plan, an explanation, or a quiz — for example: "
-                  "'Make a study plan for photosynthesis over 3 "
-                  "days', 'Explain gravity', or 'Quiz me on algebra'."),
+        "reply": reply,
         "trace": trace.steps,
     }
 
@@ -861,12 +931,19 @@ def _node_greet(state: dict) -> dict:
 def _node_unknown(state: dict) -> dict:
     trace = _new_trace(state)
     trace.add("unknown", "no intent matched, so no tool is selected")
+    if is_arabic(state.get("message") or ""):
+        reply = ("مش متأكد قصدك إيه بالظبط. أقدر أعمل خطة دراسة، "
+                 "أو أشرح موضوع، أو أعملك اختبار، أو أصحح إجابتك "
+                 "في الاختبار. جرّب حاجة زي 'اشرح التمثيل الضوئي' "
+                 "أو 'اختبرني في الكسور'.")
+    else:
+        reply = ("I am not sure what you mean by that. I can make "
+                 "a study plan, explain a topic, quiz you, or check "
+                 "your answer to a quiz question. Try something "
+                 "like 'Explain photosynthesis' or 'Quiz me on "
+                 "fractions'.")
     return {
-        "reply": ("I am not sure what you mean by that. I can make "
-                  "a study plan, explain a topic, quiz you, or check "
-                  "your answer to a quiz question. Try something "
-                  "like 'Explain photosynthesis' or 'Quiz me on "
-                  "fractions'."),
+        "reply": reply,
         "trace": trace.steps,
     }
 
@@ -890,27 +967,40 @@ def _node_clarify(state: dict) -> dict:
     trace.add("clarify",
               "intent or topic is missing, so I ask what is "
               "needed instead of guessing")
+    ar = is_arabic(clean)
     if topic:
-        reply = (f"You mentioned {topic} — what would you like "
-                 "me to do with it? I can make a study plan, "
-                 "explain it, or quiz you on it.")
+        reply = (f"ذكرت {topic} — تحب أعمل معاه إيه؟ أقدر أعمل "
+                 "خطة دراسة أو أشرحه أو أختبرك فيه.") if ar else \
+            (f"You mentioned {topic} — what would you like "
+             "me to do with it? I can make a study plan, "
+             "explain it, or quiz you on it.")
     elif pending_intent == "generate_quiz":
-        reply = ("Sure — a quiz on what topic? Tell me the "
-                 "topic, for example 'photosynthesis', and I "
-                 "will make the quiz.")
+        reply = ("تمام — اختبار في إيه؟ قولي الموضوع، مثلاً "
+                 "'التمثيل الضوئي'، وأنا أعمل الاختبار.") if ar else \
+            ("Sure — a quiz on what topic? Tell me the "
+             "topic, for example 'photosynthesis', and I "
+             "will make the quiz.")
     elif pending_intent == "study_plan":
-        reply = ("Sure — a study plan for what topic, and over "
-                 "how many days? For example: 'photosynthesis, "
-                 "3 days'.")
+        reply = ("تمام — خطة دراسة لإيه، ولمدة كام يوم؟ مثلاً: "
+                 "'التمثيل الضوئي، 3 أيام'.") if ar else \
+            ("Sure — a study plan for what topic, and over "
+             "how many days? For example: 'photosynthesis, "
+             "3 days'.")
     elif pending_intent == "explain_topic":
-        reply = ("What topic should I explain? Tell me the "
-                 "topic, for example 'photosynthesis'.")
+        reply = ("أشرح إيه؟ قولي الموضوع، مثلاً 'التمثيل "
+                 "الضوئي'.") if ar else \
+            ("What topic should I explain? Tell me the "
+             "topic, for example 'photosynthesis'.")
     else:
-        reply = ("I would love to help you study — but I need "
-                 "a bit more. What topic are you studying, and "
-                 "what should I do: make a plan, explain it, or "
-                 "quiz you? For example: 'Help me study "
-                 "photosynthesis'.")
+        reply = ("أحب أساعدك في المذاكرة — بس محتاج أعرف أكتر. "
+                 "بتذاكر إيه، وعايزني أعمل إيه: خطة ولا شرح ولا "
+                 "اختبار؟ مثلاً: 'ساعدني أذاكر التمثيل الضوئي'.") \
+            if ar else \
+            ("I would love to help you study — but I need "
+             "a bit more. What topic are you studying, and "
+             "what should I do: make a plan, explain it, or "
+             "quiz you? For example: 'Help me study "
+             "photosynthesis'.")
     return {"pending_clarification": pending,
             "data": {"pending_clarification": pending},
             "reply": reply, "trace": trace.steps}
@@ -1162,9 +1252,12 @@ def _node_quiz(state: dict) -> dict:
             "last_topic": canonical_topic(topic),
             "last_tool": "generate_quiz",
             "data": {"quiz": quiz},
-            "reply": (f"Here is your quiz on {quiz['topic']} "
-                      f"({len(quiz['questions'])} questions):\n\n"
-                      + _format_question(quiz["questions"][0], 1)),
+            "reply": ((f"إليك اختبارك في {quiz['topic']} "
+                      f"({len(quiz['questions'])} أسئلة):\n\n")
+                      if is_arabic(quiz["questions"][0].get("question") or "")
+                      else (f"Here is your quiz on {quiz['topic']} "
+                            f"({len(quiz['questions'])} questions):\n\n"))
+                      + _format_question(quiz["questions"][0], 1),
             "trace": trace.steps,
         }
     except ToolError as exc:
@@ -1346,6 +1439,20 @@ def handle_message(session_id: str, message: str) -> dict:
              "data": {}},
             config)
 
+    # Grounding summary for the UI badge: whether this turn's
+    # explanation or quiz came from a verified source note or
+    # from the model's knowledge. All three are None when the
+    # turn produced neither (greeting, plan, clarification,
+    # grading) — the badge is then hidden.
+    data = final.get("data", {}) or {}
+    src = data.get("explanation") or data.get("quiz") or {}
+    grounding = {
+        "grounded": src.get("grounded"),
+        "source": src.get("source"),
+        "verified": src.get("verified"),
+        "language": "ar" if is_arabic(final.get("reply", "")) else "en",
+    }
+
     return {
         "trace_id": trace_id,
         "session_id": session_id,
@@ -1358,5 +1465,6 @@ def handle_message(session_id: str, message: str) -> dict:
         "trace": final.get("trace", []),
         "steps": len(final.get("trace", [])),
         "max_steps": MAX_STEPS,
-        "data": final.get("data", {}),
+        "data": data,
+        "grounding": grounding,
     }
