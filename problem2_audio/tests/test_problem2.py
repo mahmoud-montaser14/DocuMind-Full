@@ -11,6 +11,7 @@ empty / silence) never need the model and always run.
 import io
 import re
 import sys
+import tempfile
 import time
 import wave
 from pathlib import Path
@@ -222,6 +223,67 @@ def test_async_job_rejects_bad_file_without_creating_job():
     r = client.post("/audio/jobs",
                     files={"file": ("notes.txt", b"hello", "text/plain")})
     assert r.status_code == 400
+
+
+def test_sync_job_returns_completed_job(monkeypatch):
+    """AUDIO_SYNC=1: POST /audio/jobs transcribes in the request
+    and returns 200 with the finished job — no polling needed.
+    Silence is used so no ASR run is needed (and so this test
+    runs even where the model cannot load)."""
+    monkeypatch.setenv("AUDIO_SYNC", "1")
+    with open(SAMPLES_2 / "silence.wav", "rb") as fh:
+        r = client.post("/audio/jobs",
+                        files={"file": ("silence.wav", fh, "audio/wav")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "done", body
+    assert body["result"]["transcript"] == ""
+    assert body["result"]["notes"]["key_points"] == []
+    # Polling the same job returns the same finished record.
+    got = client.get(f"/audio/jobs/{body['job_id']}")
+    assert got.status_code == 200, got.text
+    assert got.json()["status"] == "done", got.json()
+
+
+def test_sync_job_transcribes_real_audio(monkeypatch):
+    """AUDIO_SYNC=1 with real speech: one request returns the
+    completed job with a real transcript, key points and a
+    decision — the same result polling would return."""
+    _needs_asr()
+    monkeypatch.setenv("AUDIO_SYNC", "1")
+    t0 = time.monotonic()
+    with open(SAMPLES_2 / "dialogue.wav", "rb") as fh:
+        r = client.post("/audio/jobs",
+                        files={"file": ("dialogue.wav", fh, "audio/wav")})
+    elapsed = time.monotonic() - t0
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "done", body
+    result = body["result"]
+    assert "Atlas" in result["transcript"], result
+    assert result["notes"]["key_points"], result
+    assert result["notes"]["decisions"], result
+    joined = " ".join(result["notes"]["key_points"]).lower()
+    assert "15 december" in joined, result["notes"]
+    assert elapsed < 60, elapsed
+
+
+def test_sync_flag_off_keeps_async_202(monkeypatch):
+    """AUDIO_SYNC=0 keeps the old behaviour: 202 immediately and
+    the background thread finishes the job."""
+    monkeypatch.setenv("AUDIO_SYNC", "0")
+    with open(SAMPLES_2 / "silence.wav", "rb") as fh:
+        r = client.post("/audio/jobs",
+                        files={"file": ("silence.wav", fh, "audio/wav")})
+    assert r.status_code == 202, r.text
+    assert r.json()["status"] == "queued"
+    job_id = r.json()["job_id"]
+    for _ in range(50):
+        time.sleep(0.2)
+        got = client.get(f"/audio/jobs/{job_id}")
+        if got.json()["status"] == "done":
+            break
+    assert got.json()["status"] == "done", got.json()
 
 
 def test_mp3_duration_comes_from_ffprobe():
@@ -669,6 +731,40 @@ def test_derive_threshold_rule():
     assert asr._derive_threshold(-0.140, -0.205) is None
     assert asr._derive_threshold(-0.20, -0.25) is None  # gap 0.05
     assert asr._derive_threshold(-0.20, -0.32) == -0.26  # gap 0.12
+
+
+def test_download_root_defaults_to_none(monkeypatch, tmp_path):
+    """Local case: the default HF cache is writable, so _load_model
+    gets download_root=None and faster-whisper uses its normal
+    cache, unchanged."""
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.setattr(asr, "_default_hf_cache_dir",
+                        lambda: tmp_path / "huggingface")
+    assert asr._download_root() is None
+
+
+def test_download_root_uses_hf_home(monkeypatch):
+    """HF_HOME set (e.g. HF_HOME=/tmp on Vercel) wins: it is used
+    as the download root even when the default cache is writable."""
+    monkeypatch.setenv("HF_HOME", "/tmp")
+    assert asr._download_root() == "/tmp"
+
+
+def test_download_root_falls_back_when_cache_not_writable(monkeypatch):
+    """Read-only filesystem case: when the default HF cache dir
+    cannot be written, the first-run download goes to
+    /tmp/documind-whisper instead of failing."""
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.setattr(asr, "_is_writable_dir", lambda path: False)
+    assert asr._download_root() == str(asr._TMP_MODEL_CACHE_DIR)
+    assert asr._TMP_MODEL_CACHE_DIR.parent == Path(tempfile.gettempdir())
+
+
+def test_is_writable_dir_probes_nearest_existing_ancestor(tmp_path):
+    """A missing path under a writable parent is writable; a path
+    under an existing directory answers from that directory."""
+    assert asr._is_writable_dir(tmp_path / "missing" / "deep") is True
+    assert asr._is_writable_dir(tmp_path) is True
 
 
 def test_calibrated_threshold_small():

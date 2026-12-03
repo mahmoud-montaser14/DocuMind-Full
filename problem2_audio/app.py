@@ -12,7 +12,10 @@ content validation (empty / corrupted / truncated / too long) -> save
 same request: POST /audio/upload returns the full result. For long
 files there is also an asynchronous route (POST /audio/jobs returns
 202 with a job_id; GET /audio/jobs/{job_id} polls for the result),
-so a 10-minute file never holds a request open.
+so a 10-minute file never holds a request open. With AUDIO_SYNC=1
+the jobs route transcribes in the request instead (200 with the
+finished job) — for serverless hosts where the background thread
+never runs because the function is frozen after the response.
 
 Transcription is real: faster-whisper (open-source Whisper, `small`
 model, CPU, greedy decoding, word timestamps — see asr.py) reads the
@@ -24,6 +27,7 @@ Nothing is ever invented from audio the model could not recognise.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import tempfile
 import threading
@@ -32,6 +36,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 
 from . import asr, diarize, separate, voices
 from .audio import AudioValidationError, validate_audio
@@ -60,6 +65,31 @@ _TMP_JOBS_DIR = Path(tempfile.gettempdir()) / "documind-job-store"
 # memory, so jobs survive a restart.
 _JOBS: dict[str, dict] = {}
 _JOBS_LOCK = threading.Lock()
+
+
+def _audio_sync_enabled() -> bool:
+    """True when AUDIO_SYNC=1: POST /audio/jobs transcribes in the
+    request instead of queueing a background thread. Serverless
+    hosts (Vercel) freeze the function after the response, so the
+    thread never runs there — the sync path is the only way an
+    audio job completes on such a host. Unset (or anything but
+    1/true/yes) keeps the async behaviour exactly as before."""
+    return os.environ.get("AUDIO_SYNC", "").strip().lower() in {
+        "1", "true", "yes"}
+
+
+def _saved_upload_path(saved_name: str) -> Path:
+    """Where an uploaded file actually lives: the shared uploads/
+    folder first, then the /tmp fallback (read-only filesystems).
+    _save_upload_unique can save to either and only returns the
+    name, so the job worker must look in both — otherwise a job
+    on a read-only filesystem would transcribe a path that does
+    not exist."""
+    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
+        path = directory / saved_name
+        if path.is_file():
+            return path
+    return UPLOADS_DIR / saved_name
 
 
 def _save_job(job: dict) -> None:
@@ -396,7 +426,7 @@ def _run_job(job_id: str) -> None:
     with _JOBS_LOCK:
         job["status"] = "processing"
     _save_job(job)
-    saved_path = UPLOADS_DIR / job["saved_as"]
+    saved_path = _saved_upload_path(job["saved_as"])
     try:
         result = _process_saved(
             saved_path, job["filename"], job["saved_as"],
@@ -454,7 +484,7 @@ async def upload(file: UploadFile = File(...),
     names = _parse_json_field(speaker_names, "speaker_names", "dict")
     name, saved_name, audio_format, duration_s, is_silent, data = \
         await _accept_upload(file)
-    saved_path = UPLOADS_DIR / saved_name
+    saved_path = _saved_upload_path(saved_name)
     # A file that passes validation but cannot be decoded or
     # transcribed is a failed upload: _process_saved removes it
     # again so a broken file never lingers in uploads/ pretending
@@ -475,7 +505,12 @@ async def create_job(file: UploadFile = File(...),
     of holding the /audio/upload request open. Jobs are persisted
     to disk (job_store/), so they survive a server restart.
     Accepts the same optional `participants` and `speaker_names`
-    form fields as /audio/upload."""
+    form fields as /audio/upload. With AUDIO_SYNC=1 the job is
+    transcribed in this request instead (serverless hosts freeze
+    the function after the response, so the background thread
+    would never run there) and the finished job is returned with
+    200 — the same record polling would return, including a
+    "failed" status with an error when transcription fails."""
     roster = _parse_json_field(participants, "participants", "list")
     names = _parse_json_field(speaker_names, "speaker_names", "dict")
     name, saved_name, audio_format, duration_s, is_silent, data = \
@@ -489,6 +524,11 @@ async def create_job(file: UploadFile = File(...),
     with _JOBS_LOCK:
         _JOBS[job_id] = job
     _save_job(job)
+    if _audio_sync_enabled():
+        _run_job(job_id)
+        with _JOBS_LOCK:
+            job = _JOBS[job_id]
+        return JSONResponse(status_code=200, content=job)
     thread = threading.Thread(target=_run_job, args=(job_id,),
                               daemon=True)
     thread.start()

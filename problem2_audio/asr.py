@@ -227,6 +227,53 @@ def model_name() -> str:
     return os.environ.get("WHISPER_MODEL", "small")
 
 
+# Fallback model cache for read-only filesystems (e.g. Vercel
+# serverless, where only /tmp is writable). The first run downloads
+# the weights; when the default Hugging Face cache cannot be
+# written, the download needs somewhere else to go.
+_TMP_MODEL_CACHE_DIR = Path(tempfile.gettempdir()) / "documind-whisper"
+
+
+def _default_hf_cache_dir() -> Path:
+    """The Hugging Face cache dir faster-whisper would use by
+    default: $HF_HUB_CACHE when set, else ~/.cache/huggingface."""
+    override = os.environ.get("HF_HUB_CACHE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".cache" / "huggingface"
+
+
+def _is_writable_dir(path: Path) -> bool:
+    """True when `path` can be created/written: walk up to the
+    nearest existing ancestor and ask the OS. A path under a
+    read-only mount or a read-only directory answers False; a
+    missing path under a writable parent answers True."""
+    probe = path
+    while not probe.exists():
+        parent = probe.parent
+        if parent == probe:  # reached the filesystem root
+            return False
+        probe = parent
+    return os.access(probe, os.W_OK)
+
+
+def _download_root() -> str | None:
+    """download_root for WhisperModel, or None for the HF default.
+
+    - HF_HOME set (the operator's choice, e.g. HF_HOME=/tmp on
+      Vercel) -> use it as the download root.
+    - Otherwise, when the default HF cache dir is not writable
+      (read-only serverless filesystem) -> /tmp/documind-whisper.
+    - Otherwise None: the normal local cache is used, unchanged.
+    """
+    hf_home = os.environ.get("HF_HOME", "").strip()
+    if hf_home:
+        return hf_home
+    if _is_writable_dir(_default_hf_cache_dir()):
+        return None
+    return str(_TMP_MODEL_CACHE_DIR)
+
+
 def available() -> bool:
     """True when faster-whisper can be imported (model load is lazy)."""
     try:
@@ -248,7 +295,8 @@ def _load_model():
             "in requirements.txt to enable transcription.") from exc
     try:
         _model = WhisperModel(model_name(), device="cpu",
-                              compute_type="int8")
+                              compute_type="int8",
+                              download_root=_download_root())
     except Exception as exc:
         raise ASRUnavailableError(
             f"Could not load the Whisper model '{model_name()}': {exc}. "
