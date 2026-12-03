@@ -37,7 +37,10 @@ from problem1_rag.app import load_saved_uploads, router as qa_router
 from problem2_audio.app import router as audio_router
 from problem3_agent.app import router as agent_router
 from problem4_inclusive.app import router as learn_router
-from problem5_extraction.app import router as extract_router
+# NOTE (decision 40): the invoice-extraction UI and endpoint were
+# removed at the user's request. The problem5_extraction package
+# stays in the repo (portfolio code + tests) but is no longer
+# mounted in the web app.
 
 
 @asynccontextmanager
@@ -55,7 +58,6 @@ app.include_router(qa_router)
 app.include_router(audio_router)
 app.include_router(agent_router)
 app.include_router(learn_router)
-app.include_router(extract_router)
 
 
 @app.get("/health")

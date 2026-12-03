@@ -1593,10 +1593,13 @@
     cloud browser cannot reach the local server (loopback
     addresses are refused in its environment), and installing
     a local headless Chromium failed 4 times (the CDN download
-    keeps dropping). So the new layout is structurally verified
-    but not yet seen rendered — it needs a preview deploy or a
-    post-push live check. Dark mode was NOT added (light paper
-    theme only) — possible next step if he wants it.
+    keeps dropping). UPDATE 2026-12-03 ~21:22 EET: verified live
+    after the push — the new layout renders correctly (sidebar,
+    topbar, centred column, composer), RTL both ways, New chat
+    works, no breakage at 1919x998; the cosmetic notes found
+    then were fixed as decision 39 and verified live ~21:28 EET.
+    Dark mode was NOT added (light paper theme only) — possible
+    next step if he wants it.
 
 ### 38. Problem 3: free chat mode — the unified chat answers anything with no restrictions (2026-12-03, local only, NOT pushed).
     Reason: Mahmoud asked that anything said in the chat gets a
@@ -1651,6 +1654,81 @@
     are now unused (kept in the dicts, harmless).
     Verified: `node --check` OK; i18n audit — no missing keys;
     page serves 200 locally. Live check after push pending.
+
+### 40. Remove invoice extraction from the web app; tutor PDF upload; free chat sees attached documents (2026-12-03).
+    User requests, one batch: (1) remove the invoice slot
+    entirely; (2) let the tutor accept a PDF and ground its
+    answers in it; (3) the chat's free mode must SEE an attached
+    document and give an opinion on it — his screenshot showed
+    the chat answering "I couldn't find this in the uploaded
+    documents" to "اي رايك في دا" on his CV.
+    Root cause of (3): sendChat's attached-doc branch displayed
+    the /qa/ask answer even when abstained, never falling back
+    to the tutor like routeText does — and even the fallback
+    could not see the document, because the free chat only got
+    the message text.
+    Changes:
+    - Invoice removal: nav button, section, renderExtract +
+      extract-btn handler, lastExtract, looksLikeInvoice,
+      renderExtractText, chatSourceLabel extract entry, the
+      chat's invoice branch, header_sub/chat_desc mentions —
+      all gone from web/index.html; main.py no longer mounts
+      the extract router (the problem5_extraction package and
+      its tests stay in the repo, unmounted). JS section
+      comments renumbered (5 tools now).
+    - RAG abstention now returns `retrieved`: the top-5
+      retrieved chunks with text, so a caller can show the
+      document to the model. The RAG section itself still
+      shows only the honest abstention.
+    - Free chat accepts optional `context` + `context_source`
+      (ChatRequest / handle_message / AgentState transient):
+      _node_free answers using ONLY that context and returns
+      grounded True with source = the file name. The chat's
+      sendChat doc branch and routeText now fall back to the
+      free chat WITH the retrieved chunks on abstention — the
+      abstention is never the final chat answer.
+    - Tutor PDF: new problem3_agent/session_docs.py (pypdf
+      extraction, one active document per session in memory,
+      ~1500-char chunks, token matching reused from
+      retrieval.py; a question about the document itself is
+      grounded in its opening chunk). POST /agent/upload
+      (PDF, max 10 MB), GET /agent/doc, DELETE /agent/doc.
+      _node_explain/_node_quiz ground in the session document
+      first, then the curated notes; the explain cache key
+      gains the document id. classify_message: "لخص/ملخص/
+      summarize" are explain words, and an explanation request
+      with no topic but an uploaded document uses the document
+      as the topic. Tutor tab: upload button + file name line
+      + remove button (i18n EN/AR), re-rendered on language
+      switch and new session.
+    - Live smoke (local server, Groq qwen/qwen3.8-27b) caught
+      two tutor-doc bugs the stub tests could not: the model
+      was asked to explain the request phrase ("لخص الملف")
+      instead of the document, so verification dropped the
+      core and the template answered. Fixed: the LLM prompt's
+      Topic is the document's file name when the note is a
+      document (the reply language still follows the user's
+      question — an Arabic question about an English CV gets
+      an Arabic summary), and when verification drops a core
+      part of a document-grounded explanation the generated
+      explanation is kept unverified (grounded, not verified)
+      instead of the template, which says nothing about the
+      document. Verified live: "لخص الملف" on his CV returns
+      an Arabic summary (GPA 3.52, freelance since 2023,
+      skills), grounded in CV.pdf. The free chat returned a
+      real grounded Arabic opinion on the CV ("السيرة الذاتية
+      ... قوية ومناسبة لمنصب مهندس ذكاء اصطناعي"). The chat
+      badge strips the RAG store's random numeric file-name
+      prefix ("25204002_CV.pdf" shows as "CV.pdf").
+      POST /extract/upload now gets 405 from the static mount
+      (no extraction runs).
+    Tests: 5 new (P1 abstention retrieved chunks; upload
+    endpoints incl. non-PDF 400; session-doc retrieval;
+    explain grounded in the uploaded doc with a stubbed LLM;
+    free chat with context grounded in the file name).
+    Full suite: P1+P2+P3+P4+P5 **348 passed, 10 skipped**
+    in 601 s (no failures). node --check OK; i18n audit
+    clean (EN/AR); no extract references left in the page.
 
 ## Limitations
 

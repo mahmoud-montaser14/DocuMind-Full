@@ -447,9 +447,18 @@ async def ask(req: AskRequest):
     if not is_answerable(results):
         logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
                     trace_id, best, RELEVANCE_THRESHOLD)
+        # The chat's free fallback answers from the document: the
+        # top retrieved chunks ride along (text included) so the
+        # free chat can see the document instead of hitting the
+        # same dead end. The RAG section itself still shows only
+        # the honest abstention.
         return {"trace_id": trace_id, "answer": "I couldn't find this in the uploaded documents.",
                 "abstained": True, "best_score": round(best, 3),
                 "citations": [], "mode": "abstention",
+                "retrieved": [{"doc_id": r["doc_id"],
+                               "chunk_id": r["chunk_id"],
+                               "score": round(r["combined_score"], 3),
+                               "text": r["text"]} for r in results],
                 "rewritten_question": rewritten_question}
 
     citations = [{"chunk_id": r["chunk_id"], "doc_id": r["doc_id"],

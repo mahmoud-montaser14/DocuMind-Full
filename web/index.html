@@ -135,7 +135,7 @@
     <span class="logo">D</span>
     <span class="brand-text">
       <h1>DocuMind</h1>
-      <p data-i18n="header_sub">Ask your documents, extract invoices, turn meetings into notes, study with a tutor, simplify text for young readers.</p>
+      <p data-i18n="header_sub">Ask your documents, turn meetings into notes, study with a tutor, simplify text for young readers.</p>
     </span>
   </div>
   <button type="button" class="new-chat-btn" id="chat-new-btn">
@@ -145,7 +145,6 @@
   <nav id="tabs" aria-label="Tools">
     <button data-tool="chat" class="active"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span data-i18n="nav_chat">Chat</span></button>
     <button data-tool="rag"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-i18n="nav_rag">Document Q&amp;A</span></button>
-    <button data-tool="extract"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2h14v20l-2.3-1.5L14.4 22l-2.4-1.5L9.6 22l-2.3-1.5L5 22z"/><line x1="9" y1="7" x2="15" y2="7"/><line x1="9" y1="11" x2="15" y2="11"/></svg><span data-i18n="nav_extract">Invoice Extraction</span></button>
     <button data-tool="audio"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg><span data-i18n="nav_audio">Audio Meeting Notes</span></button>
     <button data-tool="tutor"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_tutor">Study Tutor</span></button>
     <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
@@ -167,7 +166,7 @@
 <main>
   <!-- ============ 0 · Chat ============ -->
   <section class="tool active" id="tool-chat">
-    <p class="desc" data-i18n="chat_desc">One chat for everything: ask your documents, extract an invoice, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.</p>
+    <p class="desc" data-i18n="chat_desc">One chat for everything: ask your documents, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.</p>
     <div class="chat" id="chat-log"></div>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
@@ -200,16 +199,7 @@
     <div id="rag-answer"></div>
   </section>
 
-  <!-- ============ 2 · Extraction ============ -->
-  <section class="tool" id="tool-extract">
-    <p class="desc" data-i18n="ext_desc">Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.</p>
-    <label for="extract-file" data-i18n="ext_label">Upload an invoice (.pdf / .txt)</label>
-    <input type="file" id="extract-file" accept=".pdf,.txt">
-    <div class="row"><button class="primary" id="extract-btn" data-i18n="ext_btn">Extract</button></div>
-    <div id="extract-result"></div>
-  </section>
-
-  <!-- ============ 3 · Audio ============ -->
+  <!-- ============ 2 · Audio ============ -->
   <section class="tool" id="tool-audio">
     <p class="desc" data-i18n="aud_desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
     <label for="audio-file" data-i18n="aud_label_file">Upload audio (.wav / .mp3)</label>
@@ -234,12 +224,18 @@
     <div id="voice-result"></div>
   </section>
 
-  <!-- ============ 4 · Tutor ============ -->
+  <!-- ============ 3 · Tutor ============ -->
   <section class="tool" id="tool-tutor">
     <p class="desc" data-i18n="tut_desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
     <div class="row" style="margin-top:0">
       <span class="muted"><span data-i18n="tut_session">Session:</span> <code id="tutor-session"></code></span>
       <button class="secondary" id="tutor-new-btn" data-i18n="tut_new">New session</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button class="secondary" id="tutor-upload-btn" type="button" data-i18n="tut_upload">Upload a PDF to study from</button>
+      <input type="file" id="tutor-file" accept=".pdf" hidden>
+      <span id="tutor-doc" class="muted"></span>
+      <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
     </div>
     <div class="tutor-chips" id="tutor-chips"></div>
     <div class="chat" id="tutor-log" style="margin-top:12px"></div>
@@ -251,7 +247,7 @@
     <div class="hint" data-i18n="tut_hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي” — or tap a topic above. Answers carry a badge: grounded in a source note, or not verified.</div>
   </section>
 
-  <!-- ============ 5 · Simplifier ============ -->
+  <!-- ============ 4 · Simplifier ============ -->
   <section class="tool" id="tool-simplify">
     <p class="desc" data-i18n="sim_desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
     <label for="simple-text" data-i18n="sim_label">Passage (max 2000 characters)</label>
@@ -284,13 +280,13 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 /* ================= i18n: Arabic / English UI =================
-   UI chrome only. Content (answers, transcripts, extracted values,
+   UI chrome only. Content (answers, transcripts,
    server messages, mode strings, file names) is never translated:
    it follows the question / the audio / the document. */
 const I18N = {
   en: {
     title: "DocuMind — Document Q&A, Extraction, Audio Notes, Study Tutor, Simplifier",
-    header_sub: "Ask your documents, extract invoices, turn meetings into notes, study with a tutor, simplify text for young readers.",
+    header_sub: "Ask your documents, turn meetings into notes, study with a tutor, simplify text for young readers.",
     health_checking: "Checking server…",
     health_ok: "● Server OK",
     health_llm: "LLM",
@@ -306,7 +302,7 @@ const I18N = {
     nav_chat: "Chat",
     nav_new_chat: "New chat",
     chat_h: "Chat",
-    chat_desc: "One chat for everything: ask your documents, extract an invoice, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.",
+    chat_desc: "One chat for everything: ask your documents, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.",
     chat_ph: "Type a message…",
     chat_send: "Send",
     chat_attach: "Attach",
@@ -428,9 +424,15 @@ const I18N = {
     aud_enrolling: "Enrolling…",
     aud_enrolled: "Voiceprint enrolled.",
     tut_h: "Study Tutor",
-    tut_desc: "A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.",
+    tut_desc: "A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Upload a PDF and its answers are grounded in it. Sessions are kept on the server, so a quiz continues across messages.",
     tut_session: "Session:",
     tut_new: "New session",
+    tut_upload: "Upload a PDF to study from",
+    tut_doc_remove: "Remove",
+    tut_doc_loaded: "Studying from “{name}” ({pages} pages)",
+    tut_doc_removed: "Document removed — answers are back to the built-in notes.",
+    tut_doc_uploading: "Uploading…",
+    tut_doc_err: "Could not upload the PDF: ",
     tut_label_msg: "Your message",
     tut_ph: "e.g. Explain mitosis — or: اشرح الجاذبية",
     tut_send: "Send",
@@ -469,7 +471,7 @@ const I18N = {
   },
   ar: {
     title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
-    header_sub: "اسأل مستنداتك، واستخرج الفواتير، وحوّل الاجتماعات إلى ملاحظات، وذاكر مع مدرّس، وبسّط النصوص للقرّاء الصغار.",
+    header_sub: "اسأل مستنداتك، وحوّل الاجتماعات إلى ملاحظات، وذاكر مع مدرّس، وبسّط النصوص للقرّاء الصغار.",
     health_checking: "جارٍ فحص الخادم…",
     health_ok: "● الخادم يعمل",
     health_llm: "النموذج اللغوي",
@@ -485,7 +487,7 @@ const I18N = {
     nav_chat: "الشات",
     nav_new_chat: "شات جديد",
     chat_h: "الشات",
-    chat_desc: "شات واحد لكل شيء: اسأل مستنداتك، أو استخرج فاتورة، أو فرّغ صوتاً، أو ذاكر مع المدرّس، أو بسّط نصاً. أرفق ملفاً أو سجّل صوتك — والشات يوجّهه للأداة الصحيحة.",
+    chat_desc: "شات واحد لكل شيء: اسأل مستنداتك، أو فرّغ صوتاً، أو ذاكر مع المدرّس، أو بسّط نصاً. أرفق ملفاً أو سجّل صوتك — والشات يوجّهه للأداة الصحيحة.",
     chat_ph: "اكتب رسالة…",
     chat_send: "إرسال",
     chat_attach: "إرفاق",
@@ -607,9 +609,15 @@ const I18N = {
     aud_enrolling: "جارٍ التسجيل…",
     aud_enrolled: "تم تسجيل البصمة الصوتية.",
     tut_h: "المدرّس",
-    tut_desc: "مساعد للدراسة: اطلب منه شرح موضوع أو إعداد اختبار أو بناء خطة دراسة. الجلسات محفوظة على الخادم، فيستمر الاختبار عبر الرسائل.",
+    tut_desc: "مساعد للدراسة: اطلب منه شرح موضوع أو إعداد اختبار أو بناء خطة دراسة. ارفع PDF وستكون إجاباته مبنية عليه. الجلسات محفوظة على الخادم، فيستمر الاختبار عبر الرسائل.",
     tut_session: "الجلسة:",
     tut_new: "جلسة جديدة",
+    tut_upload: "ارفع PDF عشان تذاكر منه",
+    tut_doc_remove: "إزالة",
+    tut_doc_loaded: "بتذاكر من «{name}» ({pages} صفحة)",
+    tut_doc_removed: "اتشال المستند — الردود رجعت للملاحظات المدمجة.",
+    tut_doc_uploading: "جارٍ الرفع…",
+    tut_doc_err: "تعذّر رفع الـ PDF: ",
     tut_label_msg: "رسالتك",
     tut_ph: "مثال: اشرح الجاذبية — أو: Explain mitosis",
     tut_send: "إرسال",
@@ -655,7 +663,7 @@ function t(key, vars) {
 }
 /* Last rendered state, so switching language re-renders it. */
 let lastHealth = null;   /* null = not loaded yet, false = failed, object = /health data */
-let lastRag = null, lastExtract = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
+let lastRag = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
 let greetingEl = null;
 
 function applyLang(lang) {
@@ -671,13 +679,13 @@ function applyLang(lang) {
   renderHealth();
   renderTutorChips();
   refreshTutorBadges();
+  renderTutorDoc();
   refreshTypingLabels();
   refreshGreeting();
   renderChatLog();
   refreshChatComposer();
   refreshChatTypingLabels();
   if (lastRag) renderRagAnswer(lastRag);
-  if (lastExtract) renderExtract(lastExtract);
   if (lastAudio) renderAudio(lastAudio);
   if (lastAudioStatus) renderAudioStatus(lastAudioStatus);
   if (lastSimple) renderSimple(lastSimple);
@@ -788,44 +796,7 @@ $("rag-ask-btn").addEventListener("click", async () => {
 });
 $("rag-question").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag-ask-btn").click(); });
 
-/* ================= 2 · Extraction ================= */
-function renderExtract(d) {
-  const box = $("extract-result");
-  const inv = d.invoice;
-  let html = '<div class="result"><div class="card">' + badge(d.mode, "blue") +
-    '<table>' +
-    row(t("ext_inv_no"), inv.invoice_number) + row(t("ext_date"), inv.invoice_date) +
-    row(t("ext_seller"), inv.seller_name) + row(t("ext_buyer"), inv.buyer_name) +
-    row(t("ext_total"), inv.total_amount == null ? null : inv.total_amount + (inv.currency ? " " + inv.currency : "")) +
-    row(t("ext_currency"), inv.currency) + '</table>';
-  if (inv.line_items && inv.line_items.length) {
-    html += '<p><b>' + esc(t("ext_items")) + '</b></p><table><tr><th>' + esc(t("ext_it_desc")) + '</th><th>' + esc(t("ext_it_qty")) + '</th><th>' + esc(t("ext_it_price")) + '</th></tr>' +
-      inv.line_items.map((it) => "<tr><td>" + esc(it.description) + "</td><td>" + esc(it.quantity) + "</td><td>" + esc(it.unit_price) + "</td></tr>").join("") + '</table>';
-  }
-  if (inv.missing_fields && inv.missing_fields.length)
-    html += '<p><b>' + esc(t("ext_missing")) + '</b> ' + badge(t("ext_missing_n", { n: inv.missing_fields.length }), "amber") + '</p><ul>' +
-      inv.missing_fields.map((m) => "<li>" + esc(m) + "</li>").join("") + '</ul>';
-  if (inv.consistency_warnings && inv.consistency_warnings.length)
-    html += '<p><b>' + esc(t("ext_warnings")) + '</b></p><ul>' +
-      inv.consistency_warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + '</ul>';
-  html += '<details><summary>' + esc(t("ext_raw")) + '</summary><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></details></div></div>';
-  box.innerHTML = html;
-  function row(k, v) { return "<tr><th>" + esc(k) + "</th><td>" + (v == null ? '<span class="muted">' + esc(t("ext_null")) + '</span>' : esc(v)) + "</td></tr>"; }
-}
-$("extract-btn").addEventListener("click", async () => {
-  const f = $("extract-file").files[0];
-  const box = $("extract-result");
-  if (!f) { box.innerHTML = '<div class="error">' + esc(t("ext_err_nofile")) + '</div>'; return; }
-  const fd = new FormData(); fd.append("file", f);
-  box.innerHTML = '<p class="muted">' + esc(t("ext_extracting")) + '</p>';
-  try {
-    const d = await api("/extract/upload", { method: "POST", body: fd });
-    lastExtract = d;
-    renderExtract(d);
-  } catch (e) { showError(box, e); }
-});
-
-/* ================= 3 · Audio ================= */
+/* ================= 2 · Audio ================= */
 let audioPoll = null;
 function renderAudioStatus(s) {
   const box = $("audio-status");
@@ -924,7 +895,7 @@ $("voice-enroll-btn").addEventListener("click", async () => {
   } catch (e) { showError(box, e); }
 });
 
-/* ================= 4 · Tutor ================= */
+/* ================= 3 · Tutor ================= */
 const TUTOR_TOPICS = [
   ["Algebra", "الجبر"], ["Cells", "الخلية"], ["Chemistry", "الكيمياء"],
   ["Evolution", "التطور"], ["Fractions", "الكسور"], ["Gravity", "الجاذبية"],
@@ -939,8 +910,56 @@ $("tutor-new-btn").addEventListener("click", () => {
   sessionId = newSessionId();
   $("tutor-session").textContent = sessionId;
   $("tutor-log").innerHTML = "";
+  tutorDoc = null;
+  renderTutorDoc();
   greetingEl = addMsg("bot", t("tut_new_session_msg"));
 });
+/* ---- Tutor document: one PDF per session, grounding answers ---- */
+let tutorDoc = null;
+function renderTutorDoc() {
+  const line = $("tutor-doc");
+  const rm = $("tutor-doc-remove");
+  if (tutorDoc) {
+    line.textContent = t("tut_doc_loaded", { name: tutorDoc.title, pages: tutorDoc.pages });
+    rm.hidden = false;
+  } else {
+    line.textContent = "";
+    rm.hidden = true;
+  }
+}
+async function refreshTutorDoc() {
+  try {
+    const d = await api("/agent/doc?session_id=" + encodeURIComponent(sessionId));
+    tutorDoc = d.doc || null;
+  } catch (e) { tutorDoc = null; }
+  renderTutorDoc();
+}
+$("tutor-upload-btn").addEventListener("click", () => { $("tutor-file").click(); });
+$("tutor-file").addEventListener("change", async () => {
+  const f = $("tutor-file").files[0];
+  if (!f) return;
+  $("tutor-doc").textContent = t("tut_doc_uploading");
+  const fd = new FormData();
+  fd.append("session_id", sessionId);
+  fd.append("file", f);
+  try {
+    const d = await api("/agent/upload", { method: "POST", body: fd });
+    tutorDoc = { title: d.title, pages: d.pages, doc_id: d.doc_id };
+    renderTutorDoc();
+  } catch (e) {
+    renderTutorDoc();
+    addMsg("bot", t("tut_doc_err") + (e.message || String(e)));
+  } finally {
+    $("tutor-file").value = "";
+  }
+});
+$("tutor-doc-remove").addEventListener("click", async () => {
+  try { await api("/agent/doc?session_id=" + encodeURIComponent(sessionId), { method: "DELETE" }); } catch (e) { /* already gone */ }
+  tutorDoc = null;
+  renderTutorDoc();
+  addMsg("bot", t("tut_doc_removed"));
+});
+refreshTutorDoc();
 function badgeText(kind, source) {
   if (kind === "grounded") return t("tut_badge_grounded") + (source ? " · " + source : "");
   return t("tut_badge_ungrounded");
@@ -1030,7 +1049,7 @@ $("tutor-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("
    One chat over the existing APIs. No new backend: the chat is a
    UI orchestrator. Routing:
    - image attached -> friendly phase-2 message, never sent.
-   - document attached -> invoice? /extract/upload : upload + /qa/ask.
+   - document attached -> upload + /qa/ask (abstain -> free chat with the retrieved chunks as context).
    - audio attached -> /audio/jobs (transcript shown, then routed as text).
    - no attachment -> simplify intent? /learn/simplify : docs exist?
      /qa/ask (abstain/error -> tutor) : /agent/chat (shared session).
@@ -1056,15 +1075,12 @@ const fileExt = (name) => { const i = (name || "").lastIndexOf("."); return i < 
 const isImageFile = (f) => CHAT_IMG_EXTS.includes(fileExt(f.name));
 const isDocFile = (f) => CHAT_DOC_EXTS.includes(fileExt(f.name));
 const isAudioFile = (f) => CHAT_AUDIO_EXTS.includes(fileExt(f.name));
-const looksLikeInvoice = (file, text) =>
-  /invoice/i.test(file ? file.name : "") || /فاتورة/.test(file ? file.name : "") ||
-  /extract|invoice|استخرج|استخراج|فاتورة/i.test(text || "");
 const isSimplifyAsk = (text) =>
   /(^|[\s"'«»(])(بسّط|بسط|simplify)(?=$|[\s"'»\)\.,!?])/i.test(text || "") || /سهّل/.test(text || "");
 
 function chatSourceLabel(source) {
   return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), free: t("chat_src_free"), simplify: t("chat_src_simplify"),
-    extract: t("chat_src_extract"), transcript: t("chat_src_transcript") }[source] || "";
+    transcript: t("chat_src_transcript") }[source] || "";
 }
 function renderChatLog() {
   const log = $("chat-log");
@@ -1267,12 +1283,35 @@ async function transcribeAudioFile(file) {
 }
 
 /* ---- routing over the existing endpoints ---- */
-async function askTutorChat(text) {
+/* The top retrieved chunks of an abstained /qa/ask, as document
+   context for the free chat: the model can finally SEE the
+   attached document and answer about it instead of abstaining
+   again. Top 3 chunks, capped, with their source file names. */
+function ragContext(d) {
+  const chunks = (d && d.retrieved) || [];
+  if (!chunks.length) return null;
+  const text = chunks.slice(0, 3).map((r) => r.text || "").filter(Boolean).join("\n\n").slice(0, 8000);
+  if (!text) return null;
+  const source = [...new Set(chunks.slice(0, 3).map((r) =>
+    // The RAG store keys documents by their saved file name,
+    // which carries a random numeric prefix ("25204002_CV.pdf");
+    // the badge shows the original file name instead.
+    (r.doc_id || "").replace(/^\d+_/, "")).filter(Boolean))].join(", ");
+  return { text, source: source || null };
+}
+async function askTutorChat(text, context) {
   /* The chat is free: no router, no restrictions — the model
      answers anything (and greets back before explaining). The
-     tutor section keeps the strict grounded behaviour. */
+     tutor section keeps the strict grounded behaviour. When
+     context is given (a document the student asked about), the
+     answer is grounded in it. */
+  const body = { session_id: chatTutorSession, message: text, free: true };
+  if (context) {
+    body.context = context.text;
+    if (context.source) body.context_source = context.source;
+  }
   const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: chatTutorSession, message: text, free: true }) });
+    body: JSON.stringify(body) });
   const g = d.grounding || (d.data && d.data.grounding) || {};
   const meta = [d.intent, d.router, d.mode, d.tool].filter(Boolean).join(" · ");
   addChatMsg("bot", d.reply || t("tut_no_reply"), {
@@ -1298,29 +1337,16 @@ async function routeText(text) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
         return;
       }
-      /* Abstained: the documents don't cover it — fall through to the tutor. */
+      /* Abstained: the documents don't cover it as a factual
+         question — fall through to the free chat WITH the
+         retrieved chunks, so it can see the document and answer
+         about it (an opinion, a summary) instead of abstaining
+         again. */
+      await askTutorChat(text, ragContext(d));
+      return;
     } catch (e) { /* ask failed (e.g. no documents): fall through to the tutor. */ }
   }
   await askTutorChat(text);
-}
-function renderExtractText(name, d) {
-  const inv = d.invoice || {};
-  const lines = [t("chat_extracted", { name })];
-  const field = (label, v) => { if (v != null && v !== "") lines.push(label + ": " + v); };
-  field(t("ext_inv_no"), inv.invoice_number);
-  field(t("ext_date"), inv.invoice_date);
-  field(t("ext_seller"), inv.seller_name);
-  field(t("ext_buyer"), inv.buyer_name);
-  if (inv.total_amount != null) field(t("ext_total"), inv.total_amount + (inv.currency ? " " + inv.currency : ""));
-  if (inv.line_items && inv.line_items.length)
-    lines.push(t("ext_items") + " (" + inv.line_items.length + "): " +
-      inv.line_items.map((it) => (it.description || "") + " × " + (it.quantity == null ? "?" : it.quantity) + " @ " + (it.unit_price == null ? "?" : it.unit_price)).join("; "));
-  if (inv.missing_fields && inv.missing_fields.length)
-    lines.push(t("ext_missing") + ": " + inv.missing_fields.join(", "));
-  if (inv.consistency_warnings && inv.consistency_warnings.length)
-    lines.push(t("ext_warnings") + ": " + inv.consistency_warnings.join("; "));
-  if (lines.length === 1) lines.push(t("ext_null"));
-  return lines.join("\n");
 }
 async function sendChat() {
   if (chatBusy) return;
@@ -1362,15 +1388,6 @@ async function sendChat() {
       return;
     }
     if (file && isDocFile(file)) {
-      if (looksLikeInvoice(file, text)) {
-        const fd = new FormData(); fd.append("file", file);
-        let d;
-        try { d = await api("/extract/upload", { method: "POST", body: fd }); }
-        catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); return; }
-        typing.remove();
-        addChatMsg("bot", renderExtractText(file.name, d), { source: "extract", meta: d.mode || null });
-        return;
-      }
       const fd = new FormData(); fd.append("files", file);
       let up;
       try { up = await api("/qa/upload", { method: "POST", body: fd }); }
@@ -1384,9 +1401,17 @@ async function sendChat() {
       try {
         const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: text }) });
-        t2.remove();
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
-      } catch (e) { t2.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
+        if (!d.abstained) {
+          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+        } else {
+          /* The RAG abstention is never the final answer in the
+             chat: the free chat answers instead, with the
+             retrieved chunks as context so it can see the
+             document the student asked about. */
+          await askTutorChat(text, ragContext(d));
+        }
+      } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
+      finally { t2.remove(); }
       return;
     }
     /* No attachment: route the text. */
@@ -1402,7 +1427,7 @@ async function sendChat() {
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
 $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send-btn").click(); });
 
-/* ================= 5 · Simplifier ================= */
+/* ================= 4 · Simplifier ================= */
 $("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });
 $("simple-sample-btn").addEventListener("click", async () => {
   const box = $("simple-result");

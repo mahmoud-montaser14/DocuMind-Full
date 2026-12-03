@@ -1,6 +1,7 @@
 """Problem 3 tests — run from inside problem3_agent/ or from the
 repo root: pytest -q (no LLM key needed; fallback paths)."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -1077,6 +1078,157 @@ def test_free_chat_no_llm(monkeypatch):
     assert body["intent"] == "free_chat", body
     assert body["mode"] == "rule-based-fallback", body
     assert body["reply"], body
+
+
+# --- Tutor document upload (decision 40) ---------------------------
+
+def _make_text_pdf(text):
+    """A minimal one-page PDF whose text layer says `text`
+    (ASCII only), with a correct xref table."""
+    stream = f"BT /F1 18 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream
+        + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
+
+
+def test_tutor_upload_endpoints():
+    """Upload a PDF, read it back, reject a non-PDF, delete it."""
+    pdf = _make_text_pdf(
+        "Photosynthesis converts sunlight into energy.")
+    r = client.post("/agent/upload", data={"session_id": "up-1"},
+                    files={"file": ("notes.pdf", pdf,
+                                    "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == "notes.pdf"
+    assert r.json()["pages"] == 1
+    assert r.json()["chars"] > 0
+
+    r = client.get("/agent/doc", params={"session_id": "up-1"})
+    assert r.status_code == 200, r.text
+    assert r.json()["doc"]["title"] == "notes.pdf"
+
+    r = client.post("/agent/upload", data={"session_id": "up-1"},
+                    files={"file": ("notes.txt", b"hello", "text/plain")})
+    assert r.status_code == 400
+
+    r = client.delete("/agent/doc", params={"session_id": "up-1"})
+    assert r.json()["removed"] is True
+    r = client.get("/agent/doc", params={"session_id": "up-1"})
+    assert r.json()["doc"] is None
+
+
+def test_session_doc_retrieval():
+    """The session document grounds by token match; a question
+    about the document itself falls back to its opening chunk;
+    a non-matching topic with no fallback finds nothing."""
+    from problem3_agent.session_docs import (
+        retrieve_session_note, store_session_doc)
+    store_session_doc(
+        "ret-1", "notes.pdf",
+        "Photosynthesis converts sunlight into energy. Plants use "
+        "chlorophyll to capture light.\n\nMitosis divides one cell "
+        "into two identical daughter cells.")
+    note = retrieve_session_note("ret-1", "Explain mitosis")
+    assert note is not None and note["key"] == "notes.pdf", note
+    assert "Mitosis" in note["text"]
+    note = retrieve_session_note("ret-1", "Summarize this",
+                                 allow_first_chunk=True)
+    assert note is not None and "Photosynthesis" in note["text"]
+    assert retrieve_session_note("no-such-session",
+                                 "Explain mitosis") is None
+    assert retrieve_session_note("ret-1", "Explain gravity") is None
+
+
+def _fake_doc_chat(messages, temperature=0.0, max_tokens=1024,
+                   min_interval=None):
+    """Canned explain + verify: the explanation comes from the
+    document chunk, and every sentence verifies against it."""
+    prompt = "\n".join(m["content"] for m in messages)
+    if "verdicts" in prompt:
+        n = sum(1 for line in prompt.splitlines()
+                if re.match(r"^\d+\. ", line))
+        assert n > 0
+        return json.dumps({"verdicts": [True] * n})
+    assert "Explain the topic below" in prompt
+    return json.dumps({
+        "definition": "Photosynthesis converts sunlight into energy.",
+        "key_points": ["Plants use chlorophyll to capture light."],
+        "example": "A leaf in sunlight makes glucose.",
+        "common_mistake": "Photosynthesis is not respiration.",
+    })
+
+
+def test_explain_grounded_in_uploaded_doc(monkeypatch):
+    """A tutor session with an uploaded PDF answers from it:
+    'summarize the file' explains the document, grounded in its
+    file name and verified against its text — not from the
+    built-in notes and not ungrounded."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_doc_chat)
+    pdf = _make_text_pdf(
+        "Photosynthesis converts sunlight into energy. Plants use "
+        "chlorophyll to capture light.")
+    r = client.post("/agent/upload", data={"session_id": "doc-1"},
+                    files={"file": ("notes.pdf", pdf,
+                                    "application/pdf")})
+    assert r.status_code == 200, r.text
+    body = _chat("doc-1", "لخص الملف")
+    assert body["intent"] == "explain_topic", body
+    assert body["grounding"]["grounded"] is True, body
+    assert body["grounding"]["source"] == "notes.pdf", body
+    assert body["grounding"]["verified"] is True, body
+    assert "sunlight" in body["reply"].lower(), body
+
+
+def test_free_chat_with_doc_context_is_grounded(monkeypatch):
+    """The chat's free fallback after a RAG abstention: when a
+    document context is supplied, the answer is grounded in it
+    (badge source = the file name) instead of being labelled
+    ungrounded — the free chat finally sees the document."""
+    def _fake_context_chat(messages, temperature=0.0, max_tokens=1024,
+                           min_interval=None):
+        system = "\n".join(m["content"] for m in messages
+                           if m["role"] == "system")
+        assert "using ONLY the document context" in system
+        assert "Mahmoud's GPA is 3.52" in system
+        return "FREE: the CV shows a GPA of 3.52."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _fake_context_chat)
+    r = client.post("/agent/chat", json={
+        "session_id": "ctx-1", "message": "اي رايك في دا",
+        "free": True,
+        "context": "Mahmoud's GPA is 3.52. He studies Computer Science.",
+        "context_source": "AI Engineer CV.pdf"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["intent"] == "free_chat", body
+    assert body["mode"] == "free", body
+    assert body["grounding"]["grounded"] is True, body
+    assert body["grounding"]["source"] == "AI Engineer CV.pdf", body
+    assert "3.52" in body["reply"], body
 
 
 def test_banks_cover_new_topics():

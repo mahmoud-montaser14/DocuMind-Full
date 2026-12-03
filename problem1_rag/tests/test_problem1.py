@@ -68,6 +68,28 @@ def test_qa_factual_and_abstention():
     assert r.json()["abstained"], "out-of-scope question must abstain, not hallucinate"
 
 
+def test_qa_abstention_returns_retrieved_chunks():
+    """The abstention carries the top retrieved chunks (with text)
+    so the chat's free fallback can see the document and answer
+    about it instead of hitting the same dead end. The RAG section
+    itself still shows only the honest abstention."""
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={"question": "What is the weather in Cairo tomorrow?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["abstained"]
+    assert body["retrieved"], body
+    assert all("text" in c and c["text"] and "doc_id" in c
+               for c in body["retrieved"]), body
+    # The chunks are real document text (the leave policy), not
+    # a restatement of the question.
+    assert any("leave" in c["text"].lower() for c in body["retrieved"])
+
+
 def test_qa_follow_up_rewrite():
     """Q4 regression test: a follow-up with no content tokens of its own
     ("And what about the second one?") must be rewritten from history

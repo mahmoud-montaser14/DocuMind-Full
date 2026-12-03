@@ -1,15 +1,20 @@
 """Problem 3 — Agentic Study Assistant router: POST /agent/chat.
 
-No uploads in this problem — there is no shared uploads/ folder use
-here. Session state is in-memory only (see agent.py).
+The tutor accepts one uploaded PDF per session (POST
+/agent/upload): its text grounds explanations and quizzes in
+this session, exactly like a source note. Session state is
+in-memory only (see agent.py).
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from .agent import handle_message
 from .logging_config import Timer, new_trace_id
+from .session_docs import (MAX_DOC_BYTES, clear_session_doc,
+                           extract_pdf_text, get_session_doc,
+                           store_session_doc)
 
 router = APIRouter(prefix="/agent", tags=["problem3-agent"])
 
@@ -18,6 +23,11 @@ class ChatRequest(BaseModel):
     session_id: str
     message: str
     free: bool = False
+    # Optional document text the free chat answers from (the
+    # unified chat's fallback after a RAG abstention on an
+    # attached document), and its display source (a file name).
+    context: str | None = None
+    context_source: str | None = None
 
 
 @router.post("/chat")
@@ -31,4 +41,49 @@ def chat(req: ChatRequest):
     trace_id = new_trace_id()
     with Timer("chat", trace_id):
         return handle_message(req.session_id.strip(), req.message,
-                              free=req.free)
+                              free=req.free, context=req.context,
+                              context_source=req.context_source)
+
+
+@router.post("/upload")
+async def upload_doc(session_id: str = Form(...),
+                     file: UploadFile = File(...)):
+    """Upload the session's study document (one PDF, max 10 MB):
+    its text grounds this session's explanations and quizzes.
+    Uploading again replaces it."""
+    session_id = (session_id or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=400,
+                            detail="session_id must not be empty.")
+    name = file.filename or ""
+    if not name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400,
+                            detail="only PDF files are accepted.")
+    data = await file.read()
+    if len(data) > MAX_DOC_BYTES:
+        raise HTTPException(status_code=400,
+                            detail="PDF is larger than 10 MB.")
+    try:
+        text, pages = extract_pdf_text(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    doc = store_session_doc(session_id, name, text, pages)
+    return {"doc_id": doc["doc_id"], "title": doc["title"],
+            "chars": doc["chars"], "pages": doc["pages"]}
+
+
+@router.get("/doc")
+def current_doc(session_id: str):
+    """The session's uploaded document, or null when there is none."""
+    doc = get_session_doc((session_id or "").strip())
+    if doc is None:
+        return {"doc": None}
+    return {"doc": {"doc_id": doc["doc_id"], "title": doc["title"],
+                    "chars": doc["chars"], "pages": doc["pages"]}}
+
+
+@router.delete("/doc")
+def remove_doc(session_id: str):
+    """Drop the session's uploaded document."""
+    removed = clear_session_doc((session_id or "").strip())
+    return {"removed": removed}

@@ -43,6 +43,8 @@ from langgraph.graph import END, START, StateGraph
 from . import llm
 from .logging_config import Timer, logger, new_trace_id
 from .retrieval import retrieve_note
+from .session_docs import (clear_all_session_docs, clear_session_doc,
+                           has_session_doc, retrieve_session_note)
 from .tools import (
     _finish_grading,
     canonical_topic,
@@ -110,6 +112,12 @@ class AgentState(TypedDict, total=False):
     message: str
     force_error: bool
     free: bool
+    # Optional document context for the free chat (the unified
+    # chat's fallback after a RAG abstention on an attached
+    # document): the document text the free answer is grounded in,
+    # and its display source (a file name). Absent on the tutor.
+    context: str | None
+    context_source: str | None
     trace_id: str
     trace: list
     intent: str
@@ -188,6 +196,7 @@ def clear_sessions() -> None:
     global _SAVER, _GRAPH
     _ROUTER_CACHE.clear()
     _EXPLAIN_CACHE.clear()
+    clear_all_session_docs()
     try:
         _SAVER.conn.close()
     except Exception:  # noqa: BLE001 - the connection may already be closed
@@ -235,10 +244,11 @@ _EXPLAIN_WORDS = ("explain", "what is", "what are", "what's", "define",
                   "meaning of", "how does", "how do", "tell me about",
                   "teach me", "walk me through", "go over", "stuck on",
                   "why is", "why does",
-                  "why do",
+                  "why do", "summarize", "summarise", "summary", "sum up",
                   "اشرح", "اشرحي", "ما هو", "ما هي", "ما هى", "عرف",
                   "عرّف", "شرح", "ما معنى", "كيف", "لماذا", "علمني",
-                  "فهمني", "ما الفرق")
+                  "فهمني", "ما الفرق", "لخص", "لخّص", "ملخص", "تلخيص",
+                  "اختصر")
 _ANSWER_RE = re.compile(
     r"^\s*([a-d]|[1-4])\s*[.)]?\s*$"
     r"|^\s*(option|answer|choice)\s+([a-d]|[1-4])\b"
@@ -339,6 +349,15 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
             return ("explain_topic", use_topic,
                     "message contains an explanation keyword and a topic "
                     "(from the message or the session)")
+        # An explanation request with no topic, but a document is
+        # uploaded in this session: the document IS the topic
+        # ("اشرح الملف", "summarize this") — explain it instead of
+        # asking what the topic is.
+        if has_session_doc(session.get("session_id") or ""):
+            return ("explain_topic", "",
+                    "message asks for an explanation and a document "
+                    "is uploaded in this session, so the document is "
+                    "the topic")
         return ("clarify", "",
                 "message asks for an explanation but names no topic")
 
@@ -520,14 +539,23 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
     the explanation is grounded in the note, not in the model's
     memory. Returns the explanation with 'grounded' (bool) and
     'source' (note key or None)."""
-    # Reply language follows the source: an Arabic note means an
-    # Arabic explanation (verified against the same Arabic note);
-    # with no note, the topic's own language decides, so an Arabic
-    # question gets an Arabic answer from the model's knowledge.
-    if note is not None:
+    # Reply language: for a session document the question's
+    # language decides (the user asked in Arabic about an
+    # English CV, so the summary is Arabic); for a curated note
+    # the note's language decides, as before. The topic the
+    # model is asked about is the document itself (its file
+    # name) when the note is a document — "لخص الملف" as a
+    # topic makes the model explain the phrase instead of
+    # summarising the document.
+    if note is not None and note.get("doc_id"):
+        lang = "Arabic" if is_arabic(topic) else "English"
+        prompt_topic = note["key"]
+    elif note is not None:
         lang = "Arabic" if is_arabic(note["text"]) else "English"
+        prompt_topic = topic
     else:
         lang = "Arabic" if is_arabic(topic) else "English"
+        prompt_topic = topic
     if note is not None:
         prompt = (
             "Explain the topic below for a student, using ONLY the "
@@ -539,7 +567,7 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
             "keep it short. "
             f"Write the explanation in {lang}.\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
-            f"Topic: {topic}")
+            f"Topic: {prompt_topic}")
     else:
         prompt = (
             "Explain the topic below for a student. Return JSON with "
@@ -593,13 +621,19 @@ def _llm_quiz(topic: str, note: dict | None = None) -> dict:
     the questions must come ONLY from it — the quiz is grounded in
     the note. Returns the quiz with 'grounded' (bool) and 'source'
     (note key or None)."""
-    # Reply language follows the source, as in _llm_explain: an
-    # Arabic note means Arabic questions; with no note, the topic's
-    # own language decides.
-    if note is not None:
+    # Reply language: as in _llm_explain — for a session
+    # document the question's language decides, otherwise the
+    # note's language does. The topic the model is asked about
+    # is the document itself when the note is one.
+    if note is not None and note.get("doc_id"):
+        lang = "Arabic" if is_arabic(topic) else "English"
+        prompt_topic = note["key"]
+    elif note is not None:
         lang = "Arabic" if is_arabic(note["text"]) else "English"
+        prompt_topic = topic
     else:
         lang = "Arabic" if is_arabic(topic) else "English"
+        prompt_topic = topic
     if note is not None:
         prompt = (
             "Write 3 multiple-choice questions on the topic below "
@@ -611,7 +645,7 @@ def _llm_quiz(topic: str, note: dict | None = None) -> dict:
             "0-3), explanation (string). "
             f"Write the questions in {lang}.\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
-            f"Topic: {topic}")
+            f"Topic: {prompt_topic}")
     else:
         prompt = (
             "Write 3 multiple-choice questions on the topic below for a "
@@ -994,8 +1028,21 @@ def _node_free(state: dict) -> dict:
     trace = _new_trace(state)
     clean = state["message"]
     ar = is_arabic(clean)
-    note = retrieve_note(clean)
-    if note is not None:
+    # Explicit document context (the chat's free fallback after a
+    # RAG abstention on an attached document) wins over the note
+    # lookup: the student asked about a document they just
+    # attached, so the answer is grounded in that document — the
+    # free chat can finally SEE it — instead of answering from
+    # the model's memory.
+    context = (state.get("context") or "").strip() or None
+    context_source = (state.get("context_source") or "").strip() or None
+    note = None if context is not None else retrieve_note(clean)
+    if context is not None:
+        trace.add("free_doc_context",
+                  "explicit document context was supplied, so the "
+                  "answer is grounded in it "
+                  f"({context_source or 'uploaded document'})")
+    elif note is not None:
         trace.add("free_note",
                   f"a source note exists for '{note['key']}', so it "
                   "is offered as context — the answer is still free, "
@@ -1017,7 +1064,15 @@ def _node_free(state: dict) -> dict:
         "If a study note is provided below, you may use it when it "
         "is relevant, but you are not limited to it. Keep the "
         "answer clear and reasonably short.")
-    if note is not None:
+    if context is not None:
+        system += (
+            f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
+            "Answer the student's question using ONLY the document "
+            "context above. If the context does not cover something, "
+            "say so instead of inventing it. The student asked about "
+            "this document — give your honest opinion or summary of "
+            "what it actually says.")
+    elif note is not None:
         system += (f"\nStudy note ({note['key']}):\n{note['text']}")
     history = list(state.get("history") or [])[-6:]
     messages = ([{"role": "system", "content": system}]
@@ -1025,8 +1080,12 @@ def _node_free(state: dict) -> dict:
                     "content": h.get("content", "")}
                    for h in history]
                 + [{"role": "user", "content": clean}])
-    free_data = {"grounded": False,
-                 "source": note["key"] if note is not None else None,
+    # Grounded in the supplied document when one was given (the
+    # badge shows its file name); a source note alone never makes
+    # a free answer grounded — the model is not limited to it.
+    free_data = {"grounded": context is not None,
+                 "source": context_source if context is not None
+                 else (note["key"] if note is not None else None),
                  "verified": False}
     if not llm.available():
         trace.add("free_no_llm",
@@ -1147,6 +1206,43 @@ def _node_study_plan(state: dict) -> dict:
         return {"tool": "study_plan", **_graceful_error(trace, exc)}
 
 
+# Words that name the uploaded document itself, not a topic:
+# "اشرح الملف" / "explain this file" is a question about the
+# document, so the document's opening chunk is its ground.
+_DOC_WORDS = {"الملف", "ملف", "المستند", "مستند", "المرفق", "مرفق",
+              "file", "document", "pdf", "the file", "the document",
+              "this file", "الملف ده", "الملف دا", "المستند ده"}
+
+
+def _is_doc_word(topic: str) -> bool:
+    """Whether a topic names the uploaded document, not a subject:
+    the topic is a document word itself ("الملف", "the file") or
+    contains one as a whole word ("لخص الملف", "explain this file").
+    Word-level matching, so "ملفات" (files, plural) or a topic that
+    merely contains the letters does not match."""
+    words = set(re.findall(r"[\w\u0600-\u06FF]+",
+                           (topic or "").strip().lower()))
+    return bool(words & _DOC_WORDS)
+
+
+def _retrieve_grounding(state: dict, topic: str) -> dict | None:
+    """Grounding source for explain/quiz: the session's uploaded
+    document first (the student is studying it), then the curated
+    source notes. A question about the document itself (no topic,
+    or the topic is a document word) is grounded in its opening
+    chunk; a real topic is grounded in the document only when a
+    chunk actually matches it, otherwise the notes decide."""
+    session_id = state.get("session_id") or ""
+    doc_word = _is_doc_word(topic)
+    query = "" if doc_word else topic
+    note = retrieve_session_note(
+        session_id, query or state.get("message") or "",
+        allow_first_chunk=not query)
+    if note is not None:
+        return note
+    return retrieve_note(topic)
+
+
 def _node_explain(state: dict) -> dict:
     trace = _new_trace(state)
     topic = state.get("topic") or ""
@@ -1155,18 +1251,22 @@ def _node_explain(state: dict) -> dict:
         trace.add("explain_topic",
                   f"router selected explain_topic for topic '{topic}'")
         mode = "rule-based-fallback"
-        # Grounding: retrieve the source note for the topic first.
-        # The LLM explanation is generated FROM the note when one
+        # Grounding: the session's uploaded document first, then
+        # the source note (see _retrieve_grounding). The LLM
+        # explanation is generated FROM the note when one
         # exists; otherwise it is ungrounded (labelled honestly).
         # The note is only used on the LLM path — the fallback
         # template has its own (consistent) facts, so the trace
         # must not claim the template came from the note.
-        note = retrieve_note(topic)
+        note = _retrieve_grounding(state, topic)
         # Cache key: the canonical topic plus the note it was
         # grounded in (the note is derived from the topic, but the
-        # key makes the grounding explicit).
+        # key makes the grounding explicit) plus the document id,
+        # so a re-uploaded file with the same name never serves a
+        # stale explanation from another document.
         cache_key = (canonical_topic(topic),
-                     note["key"] if note is not None else "")
+                     note["key"] if note is not None else "",
+                     note.get("doc_id", "") if note is not None else "")
         if llm.available():
             trace.add("llm_enrich",
                       "LLM key is present, so I try one LLM call "
@@ -1232,17 +1332,35 @@ def _node_explain(state: dict) -> dict:
                             _EXPLAIN_CACHE[cache_key] = dict(
                                 exp, key_points=list(exp["key_points"]))
                         except _CoreDroppedError as exc:
-                            trace.add(
-                                "llm_verify_dropped_core",
-                                "verification dropped a core part of "
-                                f"the explanation ({exc}); using the "
-                                "deterministic template instead")
-                            exp = _call_tool_with_retry(
-                                trace, "explain_topic",
-                                lambda: explain_topic(topic), force_error)
-                            exp = dict(exp, grounded=False, source=None,
-                                       verified=False, dropped=0)
-                            mode = "rule-based-fallback"
+                            if note.get("doc_id"):
+                                # The explanation was generated FROM
+                                # the document, and the template
+                                # knows nothing about it — keeping
+                                # the generated explanation
+                                # unverified (grounded, not
+                                # verified) beats answering about a
+                                # document with a generic template.
+                                trace.add(
+                                    "llm_verify_dropped_core_doc",
+                                    "verification dropped a core part "
+                                    f"of the explanation ({exc}); the "
+                                    "document-grounded explanation is "
+                                    "kept unverified instead of the "
+                                    "template, which says nothing "
+                                    "about the document")
+                                exp = dict(exp, verified=False, dropped=0)
+                            else:
+                                trace.add(
+                                    "llm_verify_dropped_core",
+                                    "verification dropped a core part of "
+                                    f"the explanation ({exc}); using the "
+                                    "deterministic template instead")
+                                exp = _call_tool_with_retry(
+                                    trace, "explain_topic",
+                                    lambda: explain_topic(topic), force_error)
+                                exp = dict(exp, grounded=False, source=None,
+                                           verified=False, dropped=0)
+                                mode = "rule-based-fallback"
                         except Exception as exc:  # noqa: BLE001 - keep unverified
                             trace.add(
                                 "llm_verify_failed",
@@ -1279,14 +1397,9 @@ def _node_quiz(state: dict) -> dict:
         trace.add("generate_quiz",
                   f"router selected generate_quiz for topic '{topic}'")
         mode = "rule-based-fallback"
-        # Grounding: retrieve the source note for the topic first.
-        # The LLM quiz is generated FROM the note when one exists,
-        # and verified against the same note; otherwise it is
-        # ungrounded (labelled honestly). The note is only used on
-        # the LLM path — the fallback bank has its own (consistent)
-        # facts, so the trace must not claim the bank came from
-        # the note.
-        note = retrieve_note(topic)
+        # Grounding: the session's uploaded document first, then
+        # the source note — see _retrieve_grounding.
+        note = _retrieve_grounding(state, topic)
         if llm.available():
             trace.add("llm_enrich",
                       "LLM key is present, so I try one LLM call "
@@ -1521,7 +1634,9 @@ def _build_graph():
 _GRAPH = _build_graph()
 
 
-def handle_message(session_id: str, message: str, free: bool = False) -> dict:
+def handle_message(session_id: str, message: str, free: bool = False,
+                   context: str | None = None,
+                   context_source: str | None = None) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -1540,11 +1655,14 @@ def handle_message(session_id: str, message: str, free: bool = False) -> dict:
         if saved and time.time() - (saved.get("updated_at") or 0) \
                 > SESSION_TTL_SECONDS:
             _SAVER.delete_thread(session_id)
+            clear_session_doc(session_id)
         final = _GRAPH.invoke(
             {"session_id": session_id,
              "message": clean,
              "force_error": force_error,
              "free": free,
+             "context": context,
+             "context_source": context_source,
              "trace_id": trace_id,
              "trace": [],
              "intent": "",
