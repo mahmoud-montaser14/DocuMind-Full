@@ -1,0 +1,9 @@
+Periodic table
+
+The periodic table organises all known chemical elements by atomic number, in rows and columns that group elements with similar properties.
+
+Elements are ordered by atomic number, which is the number of protons in the atom. Columns are called groups, and rows are called periods. Elements in the same group share similar chemical properties because they have the same number of outer electrons. Elements in a period have the same number of electron shells.
+
+Metals are mostly on the left and in the middle of the table; non-metals are on the right; metalloids sit between them. Gold's chemical symbol is Au, from its Latin name aurum. Sodium and potassium are in the same group, so both react violently with water.
+
+A common mistake is reading across a row as if elements in a row are similar — similarity runs down a group, not across a period.

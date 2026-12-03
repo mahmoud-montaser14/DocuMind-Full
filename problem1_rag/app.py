@@ -1,0 +1,449 @@
+"""Problem 1 — RAG / Document QA router.
+
+POST /qa/upload  -> upload PDF/TXT, chunk, index
+POST /qa/ask     -> grounded answer with citations, or abstention
+
+Conversation history: the last question/answer pair is kept per session
+and prepended as context (follow-up questions, golden-set Q4).
+
+Follow-up rewriting (fix for Q4): a follow-up such as "And what about
+the second one?" has no content tokens of its own, so the retrieval
+gate (score 0.0) used to abstain before history could help. Follow-ups
+are now rewritten from the previous question/answer *before* retrieval,
+so the gate sees a standalone question. The original question is kept
+in the response/history and in the generation prompt.
+"""
+from __future__ import annotations
+
+import re
+import secrets
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from pydantic import BaseModel
+
+from . import llm
+from .chunking import chunk_text
+from .embeddings import ARABIC_STOPWORDS, STOPWORDS, VectorStore, tokenize
+from .logging_config import Timer, logger, new_trace_id
+from .pdf_loader import DocumentLoadError, extract_text
+from .prompts import SYSTEM_PROMPT, build_user_prompt
+from .retrieval import RELEVANCE_THRESHOLD, is_answerable, retrieve
+
+router = APIRouter(prefix="/qa", tags=["problem1-rag"])
+store = VectorStore()
+_history: list[dict] = []  # last Q/A pair, for follow-up questions
+
+# --- Upload persistence (shared folder, auto-load) -------------------
+# Every accepted upload is saved to disk in the ONE shared uploads/
+# folder at the repo root (see decision 9 in docs/decisions.md), so
+# the files survive a server restart — and on startup the server
+# re-indexes them automatically (load_saved_uploads, called from the
+# FastAPI lifespan handler, never on import), so nothing has to be
+# re-uploaded after a restart. Trade-off, stated honestly: every
+# .pdf/.txt file in the shared folder is indexed for Problem 1,
+# including invoices uploaded for Problem 5 — delete a file from
+# uploads/ and restart to remove it from the index.
+# Limits: .pdf / .txt only, 10 MB per file. Order of checks: file type
+# (from the filename, before any bytes are read) -> size (bounded
+# streaming read, never an unbounded load) -> content validation
+# (extract_text: empty / corrupted / no-text files are rejected) ->
+# save -> index. A rejected file is never saved and never indexed, and
+# if one file in a multi-file request is rejected, the whole request
+# is rejected and nothing is saved or indexed.
+ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt"}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
+MAX_FILENAME_ATTEMPTS = 10
+# Shared uploads folder at the repo root (parents[1] of this file's
+# folder), used by both problems — not one folder per problem.
+UPLOADS_DIR = Path(__file__).resolve().parents[1] / "uploads"
+_loaded_files: set[str] = set()  # saved filenames currently indexed
+
+
+def _safe_filename(filename: str | None) -> str:
+    """Basename only (no directories), non-empty, or HTTP 400."""
+    name = Path(filename or "").name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Empty filename: a file must have a name.")
+    stem, ext = name.rsplit(".", 1) if "." in name else (name, "")
+    if not stem:
+        name = f"file.{ext}" if ext else "file"
+    return name
+
+
+def _validate_extension(filename: str) -> None:
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext}'; only .pdf and .txt are accepted.",
+        )
+
+
+async def _read_upload_bounded(f: UploadFile) -> bytes:
+    """Read an upload in 1 MB chunks; HTTP 413 as soon as it exceeds
+    MAX_UPLOAD_BYTES, without loading an unbounded file into memory."""
+    data = bytearray()
+    while True:
+        chunk = await f.read(1024 * 1024)
+        if not chunk:
+            return bytes(data)
+        data += chunk
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File '{f.filename}' is too large; limit is 10 MB per file.",
+            )
+
+
+def _save_upload_unique(filename: str, data: bytes) -> str:
+    """Save to the shared uploads/ folder at the repo root as
+    <8-digit-random>_<original-filename>.
+
+    The random number is drawn with secrets; after merging, the name is
+    checked against the disk, and on a collision a new number is drawn
+    (up to MAX_FILENAME_ATTEMPTS tries). The file is opened with "xb"
+    so an existing file can never be overwritten, even in a race.
+    Returns the saved filename. Raises HTTP 500 if no unique name
+    could be allocated.
+    """
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    for _ in range(MAX_FILENAME_ATTEMPTS):
+        random_number = secrets.randbelow(90_000_000) + 10_000_000  # 8 digits
+        saved_name = f"{random_number}_{filename}"
+        path = UPLOADS_DIR / saved_name
+        try:
+            with open(path, "xb") as fh:
+                fh.write(data)
+            return saved_name
+        except FileExistsError:
+            continue
+    raise HTTPException(
+        status_code=500,
+        detail=f"Could not allocate a unique filename for '{filename}' after "
+               f"{MAX_FILENAME_ATTEMPTS} attempts.",
+    )
+
+
+def load_saved_uploads() -> dict:
+    """Rebuild the in-memory index from the shared uploads/ folder.
+
+    Called on server startup ONLY (from the FastAPI lifespan handler
+    in run.py / main.py), never on import — the evaluation harness
+    creates TestClient(app) without entering a lifespan context, so
+    its golden-set behaviour is unchanged. Idempotent: the store and
+    the conversation history are cleared first, so calling it twice
+    never double-indexes. Files are scanned in sorted filename order;
+    only .pdf/.txt files are loaded, and a corrupted / empty / no-text
+    file is skipped with a log line instead of crashing startup.
+    Returns counts: files_loaded, files_skipped (with reasons), and
+    chunks_indexed.
+    """
+    store.clear()
+    _history.clear()
+    _loaded_files.clear()
+    files_loaded = 0
+    files_skipped: list[dict] = []
+    chunks_indexed = 0
+    if not UPLOADS_DIR.exists():
+        logger.info("auto-load: no uploads/ folder yet, index stays empty")
+        return {"files_loaded": 0, "files_skipped": [],
+                "chunks_indexed": 0, "total_chunks": 0}
+    for path in sorted(UPLOADS_DIR.iterdir(), key=lambda p: p.name):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in ALLOWED_UPLOAD_EXTENSIONS:
+            files_skipped.append({
+                "filename": path.name,
+                "reason": f"Unsupported file type '{path.suffix}'; "
+                          "only .pdf and .txt are auto-loaded."})
+            logger.info("auto-load: skipped %s (unsupported type)", path.name)
+            continue
+        try:
+            data = path.read_bytes()
+            text = extract_text(path.name, data)
+        except DocumentLoadError as exc:
+            files_skipped.append({"filename": path.name, "reason": str(exc)})
+            logger.info("auto-load: skipped %s: %s", path.name, exc)
+            continue
+        except OSError as exc:
+            files_skipped.append({"filename": path.name, "reason": str(exc)})
+            logger.info("auto-load: skipped %s: %s", path.name, exc)
+            continue
+        n = 0
+        for chunk in chunk_text(text, doc_id=path.name):
+            store.add(chunk.id, chunk.doc_id, chunk.text)
+            n += 1
+        files_loaded += 1
+        chunks_indexed += n
+        _loaded_files.add(path.name)
+    logger.info("auto-load: files_loaded=%d files_skipped=%d chunks=%d",
+                files_loaded, len(files_skipped), chunks_indexed)
+    return {"files_loaded": files_loaded, "files_skipped": files_skipped,
+            "chunks_indexed": chunks_indexed, "total_chunks": len(store)}
+
+
+# Words/phrases that refer back to the previous turn instead of naming a
+# topic of their own. "second"/"one" are the Q4 markers; "it"/"that"
+# cover the common "what about that?" shape. Arabic equivalents are in
+# STEMMED form (see embeddings._stem_arabic): "الثاني" (the second
+# one) -> ثاني, "الأول" (the first) -> اول, "الجزء" (the part) ->
+# جزء, "الآخر" (the other) -> اخر. tokenize() already removes
+# stopwords, so هذا/ذلك need no entry here.
+_REFERENCE_WORDS = {
+    "second", "first", "other", "another", "that", "it", "this",
+    "those", "them", "they", "he", "she", "its", "there", "one",
+    # Arabic forms in STEMMED form (see embeddings._stem_arabic):
+    # "الثاني" -> ثاني, "الأول" -> اول, "الجزء" -> جزء,
+    # "الآخر" -> اخر. tokenize() returns stems, so the unstemmed
+    # forms would never match here.
+    "ثاني", "اول", "جزء", "اخر", "اخري",
+}
+
+
+def _is_follow_up(question: str) -> bool:
+    """True when the question only makes sense against the previous turn.
+
+    Requires history, a short question (< 12 words), and no topic
+    tokens of its own — i.e. after removing stopwords and reference
+    words ("second", "one", "that", "it", ... / "الثاني", "الجزء",
+    ...), nothing is left.
+    Standalone questions such as Q7 ("maternity leave policy") and
+    Q8 ("how many days of sick leave") and Q10 ("weather in Cairo
+    tomorrow") all have topic tokens, so they are never rewritten —
+    they must still abstain/refuse or answer on their own terms.
+    A question with topic tokens does not need rewriting: retrieval
+    already works on those tokens.
+
+    Arabic note: the conjunction و attaches to the next word
+    ("وماذا عن الجزء الثاني؟"), so a token starting with و is also
+    checked with the و stripped — "وماذا" counts as the question
+    word "ماذا", not as a topic token.
+    """
+    if not _history:
+        return False
+    if len(question.split()) >= 12:
+        return False
+    topic_tokens = []
+    for t in tokenize(question):
+        # Leading و (conjunction prefix): check the bare word too.
+        bare = t[1:] if t.startswith("و") and len(t) > 2 else t
+        if (bare in STOPWORDS or bare in ARABIC_STOPWORDS
+                or bare in _REFERENCE_WORDS):
+            continue
+        topic_tokens.append(t)
+    return not topic_tokens
+
+
+def _rewrite_follow_up(question: str) -> str:
+    """Rewrite a follow-up into a standalone question for retrieval.
+
+    LLM path (temperature 0): resolve the reference against the previous
+    Q/A. Deterministic fallback (no key, or LLM error): prepend the
+    previous question, which carries the topic terms retrieval needs.
+    Returns the rewritten question; the caller keeps the original for
+    the response, history and generation prompt.
+
+    Ambiguous follow-ups (decision 35): when the previous answer
+    covers the referenced part for more than one policy or document,
+    the rewrite must NOT narrow to one of them — it asks about that
+    part in each of them, naming each one, so the answer covers both
+    (the Dec 2 regression: the rewrite picked the Arabic policy's
+    5 days and the 7-day English figure was lost). The Dec 3 live
+    run showed the prompt alone does not hold: the model read "the
+    second one" as the second policy listed in the previous answer
+    and rewrote to "... in arabic-leave-policy.txt?". Two defences:
+    the prompt now names that trap explicitly, and
+    `_rewrite_names_single_policy` deterministically rejects any
+    rewrite that narrows to one policy/document the previous
+    question never named, falling back to the deterministic rewrite.
+    """
+    prev = _history[-1]
+    if llm.available():
+        try:
+            rewritten = llm.chat([
+                {"role": "system", "content": (
+                    "Rewrite the follow-up question as a single standalone "
+                    "question, using the previous question and answer to "
+                    "resolve any reference. If the follow-up refers to a "
+                    "numbered part of the previous question (for example "
+                    "'the second one'), ask specifically about that part of "
+                    "the previous question. A word like 'second', 'first' "
+                    "or 'other' refers to the parts of the previous "
+                    "question — never to the order of policies, documents "
+                    "or figures listed in the previous answer. Never name "
+                    "a single policy or document in the rewritten question; "
+                    "if the part it refers to was answered for more than "
+                    "one policy or document, the rewrite must cover all of "
+                    "them. "
+                    "Return only the rewritten question, nothing else.")},
+                {"role": "user", "content": (
+                    f"Previous question: {prev['question']}\n"
+                    f"Previous answer: {prev['answer']}\n"
+                    f"Follow-up question: {question}")},
+            ], max_tokens=128).strip()
+            # A sane rewrite is one short question; anything else is a
+            # model slip — fall through to the deterministic expansion.
+            if rewritten and len(rewritten.split()) <= 25 and "?" in rewritten:
+                if _rewrite_names_single_policy(rewritten, prev["question"]):
+                    logger.info(
+                        "follow-up rewrite narrowed to one policy/doc, "
+                        "using deterministic: %r", rewritten)
+                else:
+                    return rewritten
+        except Exception as exc:  # LLM error: fall back, never fail the ask
+            logger.info("follow-up LLM rewrite failed, using deterministic: %s", exc)
+    return f"{prev['question']} {question}"
+
+
+# Matches a single-policy qualifier ("in the Arabic Leave Policy",
+# "the English policy") — used by the guard below. A rewrite may
+# only name a policy/document the previous question itself named.
+_POLICY_QUALIFIER = re.compile(r"\b(arabic|english)\b.{0,20}\bpolicy\b", re.IGNORECASE)
+
+
+def _rewrite_names_single_policy(rewrite: str, prev_question: str) -> bool:
+    """True when the rewrite narrows to ONE policy/document that the
+    previous question never named.
+
+    The Dec 2 / Dec 3 Q4 failure mode, twice in a row: the rewrite
+    model resolved "the second one" to the second policy listed in
+    the previous answer ("... in the Arabic Leave Policy?",
+    "... in arabic-leave-policy.txt?") instead of the second part
+    of the previous question. A rewrite is a restatement of the
+    previous question, so naming a policy/document the previous
+    question never named is a model slip by construction — the
+    caller then falls back to the deterministic rewrite, which
+    keeps the question general and lets generation answer for
+    every policy (see the SYSTEM_PROMPT rule in prompts.py).
+
+    Only a SINGLE named policy/document triggers this: a rewrite
+    that names both policies ("in both the English leave policy
+    and the Arabic leave policy") is the desired outcome and
+    passes through.
+    """
+    prev = prev_question.lower()
+    rw = rewrite.lower()
+    # Indexed document filenames named in the rewrite but not in the
+    # previous question — exactly one is a narrowing, two is the
+    # both-policies rewrite.
+    named_docs = {doc["doc_id"].lower() for doc in store.documents()
+                  if doc["doc_id"].lower() in rw
+                  and doc["doc_id"].lower() not in prev}
+    if len(named_docs) == 1:
+        return True
+    # Single-policy qualifiers ("in the Arabic Leave Policy") —
+    # exactly one language named is a narrowing; both is fine.
+    named_policies = {m.group(1).lower()
+                      for m in _POLICY_QUALIFIER.finditer(rw)
+                      if m.group(0).lower() not in prev}
+    if len(named_policies) == 1:
+        return True
+    return False
+
+
+class AskRequest(BaseModel):
+    question: str
+
+
+@router.post("/upload")
+async def upload(files: list[UploadFile] = File(...)):
+    trace_id = new_trace_id()
+    # Phase 1 — validate every file (type, then size) before touching
+    # disk or the index, so one rejected file rejects the whole request.
+    validated: list[tuple[str, bytes]] = []
+    for f in files:
+        name = _safe_filename(f.filename)
+        _validate_extension(name)
+        validated.append((name, await _read_upload_bounded(f)))
+    # Phase 2 — content validation (empty / corrupted / no-text files).
+    # Runs before saving, so a rejected file is never written to disk.
+    texts: list[str] = []
+    for name, data in validated:
+        try:
+            texts.append(extract_text(name, data))
+        except DocumentLoadError as exc:
+            raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
+    # Phase 3 — save every file, then index. History is cleared only
+    # now, so a rejected upload does not wipe the previous conversation.
+    _history.clear()
+    indexed = 0
+    docs = []
+    saved_files: list[str] = []
+    for (name, data), text in zip(validated, texts):
+        saved_name = _save_upload_unique(name, data)
+        saved_files.append(saved_name)
+        with Timer("chunk+index", trace_id):
+            for chunk in chunk_text(text, doc_id=name):
+                store.add(chunk.id, chunk.doc_id, chunk.text)
+                indexed += 1
+        docs.append({"filename": name, "saved_as": saved_name, "chars": len(text)})
+    logger.info("trace=%s uploaded=%s chunks=%d", trace_id, docs, indexed)
+    return {"trace_id": trace_id, "documents": docs, "chunks_indexed": indexed,
+            "total_chunks": len(store), "saved_files": saved_files}
+
+
+@router.get("/documents")
+def list_documents():
+    """What is currently indexed (doc_id + chunk count per document),
+    including files auto-loaded from uploads/ on startup — so the
+    reviewer can see what is searchable without asking a question."""
+    docs = store.documents()
+    return {"documents": docs, "total_documents": len(docs),
+            "total_chunks": len(store)}
+
+
+@router.post("/ask")
+async def ask(req: AskRequest):
+    trace_id = new_trace_id()
+    question = req.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question is empty.")
+    if len(store) == 0:
+        raise HTTPException(status_code=400, detail="No documents uploaded yet.")
+    # Rewrite follow-ups BEFORE retrieval, so the relevance gate sees a
+    # standalone question. The original question is kept everywhere else.
+    rewritten_question: str | None = None
+    retrieval_question = question
+    if _is_follow_up(question):
+        rewritten_question = _rewrite_follow_up(question)
+        retrieval_question = rewritten_question
+        logger.info("trace=%s follow-up rewrite: %r -> %r",
+                    trace_id, question, rewritten_question)
+    with Timer("retrieve", trace_id):
+        results = retrieve(store, retrieval_question, top_k=5)
+    best = results[0]["combined_score"] if results else 0.0
+    if not is_answerable(results):
+        logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
+                    trace_id, best, RELEVANCE_THRESHOLD)
+        return {"trace_id": trace_id, "answer": "I couldn't find this in the uploaded documents.",
+                "abstained": True, "best_score": round(best, 3),
+                "citations": [], "mode": "abstention",
+                "rewritten_question": rewritten_question}
+
+    citations = [{"chunk_id": r["chunk_id"], "doc_id": r["doc_id"],
+                  "score": round(r["combined_score"], 3)} for r in results]
+    if llm.available():
+        with Timer("generate", trace_id):
+            # Generate from the rewritten question, not the ambiguous
+            # original: "the second one" on its own led the LLM to
+            # answer about sick leave (the document's second leave
+            # type) instead of the second part of the previous
+            # question (what happens to the rest). The original
+            # question is still stored in history and the response.
+            prompt = build_user_prompt(retrieval_question, results)
+            if _history:
+                prompt = (f"Previous question: {_history[-1]['question']}\n"
+                          f"Previous answer: {_history[-1]['answer']}\n\n" + prompt)
+            answer = llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
+                               {"role": "user", "content": prompt}])
+        mode = "llm-grounded"
+    else:
+        # No API key: extractive fallback, clearly labelled — never invented.
+        answer = results[0]["text"][:800]
+        mode = "extractive-fallback (no LLM_API_KEY)"
+    _history.append({"question": question, "answer": answer})
+    return {"trace_id": trace_id, "answer": answer, "abstained": False,
+            "best_score": round(best, 3), "citations": citations, "mode": mode,
+            "question": question,
+            "rewritten_question": rewritten_question}

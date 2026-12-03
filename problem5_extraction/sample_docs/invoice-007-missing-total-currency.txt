@@ -1,0 +1,7 @@
+Invoice No: INV-2026-007
+Date: 2026-11-28
+Seller: Delta Office Store
+Buyer: Giza Labs
+Line items:
+- Office chair, quantity 1, unit price 3200.00
+- Desk mat, quantity 2, unit price 150.00

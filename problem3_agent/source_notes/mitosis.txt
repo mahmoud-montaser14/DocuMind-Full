@@ -1,0 +1,11 @@
+Mitosis
+
+Mitosis is the division of one body cell into two genetically identical daughter cells, used for growth and repair.
+
+One cell divides into two identical daughter cells. The daughter cells have the same number of chromosomes as the parent cell.
+
+The stages of mitosis are prophase, metaphase, anaphase and telophase, followed by cytokinesis (the division of the cytoplasm). In prophase, the chromosomes become visible and the nuclear membrane breaks down. In metaphase, the chromosomes line up in the middle of the cell. In anaphase, the sister chromatids are pulled apart to opposite ends. In telophase, new nuclei form around the two sets of chromosomes.
+
+Mitosis is used for growth, repair and replacement — for example, a cut in the skin heals because nearby cells divide by mitosis to replace the damaged ones.
+
+Mitosis is not the same as meiosis. Meiosis makes four different sex cells with half the number of chromosomes, while mitosis makes two identical body cells with the full number.

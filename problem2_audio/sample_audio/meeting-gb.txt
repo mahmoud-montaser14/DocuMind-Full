@@ -1,0 +1,11 @@
+Good morning everyone, and welcome to our weekly project Atlas status meeting. Today we will review the launch plan, the beta feedback, and the remaining risks before launch. The goal for this meeting is to leave with a final launch date, a final price, and a clear owner for every remaining task.
+
+First, the beta feedback was very positive. Testers liked the new dashboard, and they found the setup flow easy to follow. The main complaint was the slow loading time on the reports page, and the team is already working on a fix for that. Overall, nine out of ten testers said they would recommend Atlas to a colleague.
+
+We decided to launch on 15 December, and we agreed the launch price will be 49 per month. We also decided to offer a two week free trial for early users. The launch will cover the web app first, and the mobile app will follow in January.
+
+Sara will send the final launch checklist to the team by Friday. Omar must confirm the supplier delivery date by Wednesday. Layla will prepare the launch announcement draft by Thursday. Everyone should review the checklist before our next meeting on Monday.
+
+Marketing will start the teaser campaign next Monday, and support will prepare answers for the most common questions. The help centre articles are ready, and the launch email is drafted. What about the refund policy for early buyers? How will we handle support tickets during launch week?
+
+Finally, the main risk is the supplier delay, and we agreed to order the backup stock this week so the launch is not blocked. The second risk is the reports page loading time, and the team will test the fix on staging before Friday. If either risk gets worse, we will move the launch by one week rather than ship a broken product.

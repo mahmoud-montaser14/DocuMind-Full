@@ -1,0 +1,618 @@
+"""Problem 1 tests — run from inside problem1_rag/ or from the repo root:
+pytest -q (no LLM key needed; fallback paths)."""
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from problem1_rag.app import UPLOADS_DIR, router as qa_router, store
+from problem1_rag.chunking import chunk_text
+from problem1_rag.embeddings import tokenize
+from problem1_rag.pdf_loader import DocumentLoadError, extract_text
+
+app = FastAPI()
+app.include_router(qa_router)
+client = TestClient(app)
+SAMPLES_1 = Path(__file__).resolve().parents[1] / "sample_docs"
+
+
+@pytest.fixture(autouse=True)
+def _clean_uploads():
+    """Uploads are saved to disk by the endpoint: remove every file a
+    test saved, so tests never leave real files in uploads/."""
+    before = set(UPLOADS_DIR.iterdir()) if UPLOADS_DIR.exists() else set()
+    yield
+    if UPLOADS_DIR.exists():
+        for p in UPLOADS_DIR.iterdir():
+            if p not in before and p.is_file():
+                p.unlink()
+
+
+def _saved_files():
+    return list(UPLOADS_DIR.iterdir()) if UPLOADS_DIR.exists() else []
+
+
+def test_chunking_keeps_sentences():
+    chunks = chunk_text("Hello world. " * 200, doc_id="d")
+    assert chunks and all(c.text for c in chunks)
+
+
+def test_empty_file_rejected():
+    try:
+        extract_text("empty.txt", b"")
+    except DocumentLoadError:
+        return
+    raise AssertionError("empty file should be rejected")
+
+
+def test_qa_factual_and_abstention():
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+    assert r.json()["chunks_indexed"] > 0
+
+    r = client.post("/qa/ask", json={"question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "21" in r.json()["answer"] or r.json()["citations"]
+
+    r = client.post("/qa/ask", json={"question": "What is the weather in Cairo tomorrow?"})
+    assert r.status_code == 200, r.text
+    assert r.json()["abstained"], "out-of-scope question must abstain, not hallucinate"
+
+
+def test_qa_follow_up_rewrite():
+    """Q4 regression test: a follow-up with no content tokens of its own
+    ("And what about the second one?") must be rewritten from history
+    before retrieval, not abstain with best score 0.0."""
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={"question": "What is the maximum annual leave that can be carried over, and what happens to the rest?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+
+    r = client.post("/qa/ask", json={"question": "And what about the second one?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], f"follow-up must not abstain: {body}"
+    assert body.get("rewritten_question"), "rewritten question must be reported"
+    assert body["best_score"] > 0.12
+    # The "second one" is what happens to the rest: it is forfeited.
+    assert "forfeit" in body["answer"].lower(), body["answer"]
+
+
+def test_qa_follow_up_detection_does_not_rewrite_standalone():
+    """Standalone unanswerable / out-of-scope questions must NOT be
+    rewritten from history, even right after a real question."""
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={"question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={"question": "What is the weather in Cairo tomorrow?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["abstained"], "out-of-scope question must still abstain"
+    assert body.get("rewritten_question") is None
+
+    # Q8 has real topic tokens ("sick", "leave", "days") even though it
+    # contains the word "there": it must not be rewritten from history.
+    r = client.post("/qa/ask", json={"question": "How many days of sick leave are there?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"]
+    assert body.get("rewritten_question") is None
+    assert "10" in body["answer"]
+
+
+def test_follow_up_rewrite_prompt_covers_both_policies(monkeypatch):
+    """Decision 35: an ambiguous follow-up must be answered with BOTH
+    policies, not one. Pins the mechanism with a stubbed LLM (no key
+    needed): the rewrite prompt sent to the model must carry the
+    do-not-pick-one instruction, a both-policies rewrite must retrieve
+    both policy chunks, and the answer must carry both figures."""
+    captured_rewrite_prompts: list[str] = []
+
+    def fake_chat(messages, **kwargs):
+        system = messages[0]["content"]
+        if "Rewrite the follow-up question" in system:
+            captured_rewrite_prompts.append(system)
+            return ("What happens to annual leave days that are not carried "
+                    "over, in both the English leave policy and the Arabic "
+                    "leave policy?")
+        return ("English leave policy: up to 7 days may be carried over, "
+                "the rest are forfeited [leave-policy.txt#c0]. Arabic leave "
+                "policy: up to 5 days may be carried over, the rest are lost "
+                "[arabic-leave-policy.txt#c0].")
+
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat", fake_chat)
+
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    # Q3 first, so the history's previous answer covers both policies.
+    r = client.post("/qa/ask", json={"question": "What is the maximum annual leave that can be carried over, and what happens to the rest?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+
+    r = client.post("/qa/ask", json={"question": "And what about the second one?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], f"follow-up must not abstain: {body}"
+    assert captured_rewrite_prompts, "rewrite must go through the LLM when one is available"
+    assert "never to the order of policies" in captured_rewrite_prompts[0]
+    assert "Never name a single policy or document" in captured_rewrite_prompts[0]
+    assert "must cover all of them" in captured_rewrite_prompts[0]
+    assert body.get("rewritten_question", "").startswith(
+        "What happens to annual leave days that are not carried over")
+    assert "Arabic" in body["rewritten_question"]
+    cited_docs = {c["doc_id"] for c in body["citations"]}
+    assert "leave-policy.txt" in cited_docs
+    assert "arabic-leave-policy.txt" in cited_docs
+    assert "7" in body["answer"] and "5" in body["answer"], body["answer"]
+
+
+def test_system_prompt_ambiguous_follow_up_rule():
+    """Decision 35: the grounding prompt must tell the model to answer
+    for each policy when a follow-up could refer to more than one."""
+    from problem1_rag.prompts import SYSTEM_PROMPT
+    assert "instead of choosing one" in SYSTEM_PROMPT
+    assert "labelled with its source" in SYSTEM_PROMPT
+
+
+def test_follow_up_rewrite_narrowing_to_one_policy_is_rejected(monkeypatch):
+    """Decision 35, guard: the Dec 3 live failure, replayed. The LLM
+    rewrite resolved "the second one" to the second policy listed
+    ("... in arabic-leave-policy.txt?") — the deterministic guard
+    must reject it and fall back to the previous question, which
+    keeps the question general so generation can answer both."""
+    captured_rewrite_prompts: list[str] = []
+
+    def fake_chat(messages, **kwargs):
+        system = messages[0]["content"]
+        if "Rewrite the follow-up question" in system:
+            captured_rewrite_prompts.append(system)
+            return ("What happens to the rest of the annual leave that "
+                    "cannot be carried over in arabic-leave-policy.txt?")
+        return ("English leave policy: up to 7 days may be carried over, "
+                "the rest are forfeited [leave-policy.txt#c0]. Arabic leave "
+                "policy: up to 5 days may be carried over, the rest are lost "
+                "[arabic-leave-policy.txt#c0].")
+
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat", fake_chat)
+
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    q3 = "What is the maximum annual leave that can be carried over, and what happens to the rest?"
+    r = client.post("/qa/ask", json={"question": q3})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+
+    r = client.post("/qa/ask", json={"question": "And what about the second one?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], f"follow-up must not abstain: {body}"
+    assert captured_rewrite_prompts, "rewrite must go through the LLM when one is available"
+    # The narrowing rewrite is rejected: the reported rewrite is the
+    # deterministic fallback (previous question + follow-up), with no
+    # document filename in it.
+    assert body.get("rewritten_question", "").startswith(q3)
+    assert ".txt" not in body["rewritten_question"]
+    assert "7" in body["answer"] and "5" in body["answer"], body["answer"]
+
+
+def test_upload_saves_file_with_random_prefix():
+    """A valid upload is saved to uploads/ as <8-digit-random>_<name>,
+    with the same bytes, and the response reports the saved name."""
+    content = b"Annual leave is 21 days per year."
+    r = client.post("/qa/upload",
+                    files=[("files", ("leave-note.txt", content, "text/plain"))])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["saved_files"], body
+    saved_name = body["saved_files"][0]
+    assert re.fullmatch(r"\d{8}_leave-note\.txt", saved_name), saved_name
+    assert body["documents"][0]["saved_as"] == saved_name
+    saved_path = UPLOADS_DIR / saved_name
+    assert saved_path.is_file()
+    assert saved_path.read_bytes() == content
+
+
+def test_upload_same_filename_twice_gets_different_names():
+    """Re-uploading the same original filename must never overwrite:
+    the two saved files get different random numbers."""
+    content = b"Annual leave is 21 days per year."
+    names = []
+    for _ in range(2):
+        r = client.post("/qa/upload",
+                        files=[("files", ("leave-note.txt", content, "text/plain"))])
+        assert r.status_code == 200, r.text
+        names.append(r.json()["saved_files"][0])
+    assert names[0] != names[1], names
+    assert (UPLOADS_DIR / names[0]).is_file()
+    assert (UPLOADS_DIR / names[1]).is_file()
+
+
+def test_upload_rejects_unsupported_type_and_saves_nothing():
+    """A .exe (or .jpg) upload is rejected 400 and nothing is saved
+    or indexed."""
+    before_files = _saved_files()
+    before_chunks = len(store)
+    r = client.post("/qa/upload",
+                    files=[("files", ("evil.exe", b"MZ" + b"\x00" * 10,
+                                      "application/octet-stream"))])
+    assert r.status_code == 400, r.text
+    assert "only .pdf and .txt" in r.json()["detail"]
+    assert _saved_files() == before_files
+    assert len(store) == before_chunks
+
+    r = client.post("/qa/upload",
+                    files=[("files", ("photo.jpg", b"\xff\xd8\xff" + b"\x00" * 10,
+                                      "image/jpeg"))])
+    assert r.status_code == 400, r.text
+    assert _saved_files() == before_files
+
+
+def test_upload_rejects_oversized_file(monkeypatch):
+    """An oversized file is rejected 413 and nothing is saved. The
+    size limit is overridden in the test — no real 10 MB file is made."""
+    monkeypatch.setattr("problem1_rag.app.MAX_UPLOAD_BYTES", 10)
+    before_files = _saved_files()
+    r = client.post("/qa/upload",
+                    files=[("files", ("big.txt", b"x" * 20, "text/plain"))])
+    assert r.status_code == 413, r.text
+    assert "10 MB" in r.json()["detail"]
+    assert _saved_files() == before_files
+
+
+def test_upload_rejected_file_in_multi_upload_saves_nothing():
+    """Atomic per request: if one file in a multi-file upload is
+    rejected, the whole request fails and no file is saved or indexed."""
+    before_files = _saved_files()
+    before_chunks = len(store)
+    r = client.post("/qa/upload", files=[
+        ("files", ("good.txt", b"Annual leave is 21 days per year.", "text/plain")),
+        ("files", ("evil.exe", b"MZ" + b"\x00" * 10, "application/octet-stream")),
+    ])
+    assert r.status_code == 400, r.text
+    assert _saved_files() == before_files
+    assert len(store) == before_chunks
+    assert not any(p.name.endswith("good.txt") for p in _saved_files())
+
+
+def test_upload_collision_generates_new_number(monkeypatch):
+    """If <random>_<name> already exists, a new random number is drawn
+    instead of overwriting. The first draw is forced to collide with a
+    pre-created file; the second draw must be used, and the old file
+    must be left untouched."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    colliding = UPLOADS_DIR / "12345678_leave-note.txt"
+    colliding.write_bytes(b"old file, must not be overwritten")
+    draws = iter([2_345_678, 77_654_321])  # +10_000_000 -> 12345678, then 87654321
+    monkeypatch.setattr("problem1_rag.app.secrets.randbelow",
+                        lambda n: next(draws))
+    try:
+        r = client.post("/qa/upload",
+                        files=[("files", ("leave-note.txt",
+                                          b"Annual leave is 21 days per year.",
+                                          "text/plain"))])
+        assert r.status_code == 200, r.text
+        saved_name = r.json()["saved_files"][0]
+        assert saved_name == "87654321_leave-note.txt", saved_name
+        assert colliding.read_bytes() == b"old file, must not be overwritten"
+        assert (UPLOADS_DIR / saved_name).read_bytes() == \
+            b"Annual leave is 21 days per year."
+    finally:
+        colliding.unlink(missing_ok=True)
+
+
+def test_load_saved_uploads_indexes_files_and_is_idempotent(monkeypatch, tmp_path):
+    """Startup auto-load: files placed in the shared uploads/ folder
+    are indexed and answerable without calling /qa/upload, and
+    calling it twice does not double-index."""
+    from problem1_rag.app import load_saved_uploads
+    monkeypatch.setattr("problem1_rag.app.UPLOADS_DIR", tmp_path)
+    (tmp_path / "11111111_leave-note.txt").write_text(
+        "Annual leave is 21 days per year. The maximum annual leave "
+        "that can be carried over is 7 days; the rest is forfeited.")
+    (tmp_path / "22222222_policy.txt").write_text(
+        "Employees must request leave 5 working days in advance.")
+    result = load_saved_uploads()
+    assert result["files_loaded"] == 2, result
+    assert result["files_skipped"] == []
+    assert result["chunks_indexed"] > 0
+    first_total = len(store)
+
+    r = client.post("/qa/ask", json={
+        "question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "21" in r.json()["answer"]
+
+    # Second call: same files, same index size — never double-indexed.
+    result2 = load_saved_uploads()
+    assert result2["files_loaded"] == 2, result2
+    assert len(store) == first_total
+
+
+def test_load_saved_uploads_skips_bad_files_without_crashing(monkeypatch, tmp_path):
+    """A corrupted PDF, an empty file and an unsupported type in
+    uploads/ are skipped with reasons — startup never crashes
+    because of one bad file."""
+    from problem1_rag.app import load_saved_uploads
+    monkeypatch.setattr("problem1_rag.app.UPLOADS_DIR", tmp_path)
+    (tmp_path / "11111111_good.txt").write_text(
+        "Annual leave is 21 days per year.")
+    (tmp_path / "22222222_bad.pdf").write_bytes(b"not a pdf at all")
+    (tmp_path / "33333333_empty.txt").write_bytes(b"")
+    (tmp_path / "44444444_photo.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 10)
+    result = load_saved_uploads()
+    assert result["files_loaded"] == 1, result
+    skipped = {s["filename"] for s in result["files_skipped"]}
+    assert skipped == {"22222222_bad.pdf", "33333333_empty.txt",
+                       "44444444_photo.jpg"}, result
+    assert result["chunks_indexed"] > 0
+
+    r = client.post("/qa/ask", json={
+        "question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+
+
+def test_qa_documents_lists_indexed_documents():
+    """GET /qa/documents shows what is currently indexed (doc_id +
+    chunk count), including files auto-loaded on startup."""
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    r = client.get("/qa/documents")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total_documents"] >= 4
+    assert body["total_chunks"] > 0
+    by_doc = {d["doc_id"]: d["chunks"] for d in body["documents"]}
+    assert "leave-policy.txt" in by_doc
+    assert by_doc["leave-policy.txt"] > 0
+
+
+def test_uploads_shared_across_problems(monkeypatch, tmp_path):
+    """Both problems save into the SAME shared uploads/ folder at the
+    repo root: the same original filename uploaded via Problem 1 and
+    via Problem 5 gets two different random numbers, and both files
+    exist in the shared folder."""
+    monkeypatch.setattr("problem1_rag.app.UPLOADS_DIR", tmp_path)
+    monkeypatch.setattr("problem5_extraction.app.UPLOADS_DIR", tmp_path)
+    from fastapi import FastAPI as _FastAPI
+    from problem5_extraction.app import router as _p5_router
+    p5_app = _FastAPI()
+    p5_app.include_router(_p5_router)
+    p5_client = TestClient(p5_app)
+
+    content = b"Annual leave is 21 days per year."
+    r1 = client.post("/qa/upload",
+                     files=[("files", ("shared-name.txt", content, "text/plain"))])
+    assert r1.status_code == 200, r1.text
+    name1 = r1.json()["saved_files"][0]
+    r5 = p5_client.post("/extract/upload",
+                        files={"file": ("shared-name.txt", content, "text/plain")})
+    assert r5.status_code == 200, r5.text
+    name5 = r5.json()["saved_as"]
+    assert re.fullmatch(r"\d{8}_shared-name\.txt", name1), name1
+    assert re.fullmatch(r"\d{8}_shared-name\.txt", name5), name5
+    assert name1 != name5, (name1, name5)
+    assert (tmp_path / name1).is_file()
+    assert (tmp_path / name5).is_file()
+
+
+# --- Arabic support (2026-11-30) ---------------------------------------
+# Retrieval tokenises Arabic (U+0600–U+06FF letters/digits), removes
+# Arabic stopwords and normalises alef/teh-marbuta/diacritics, so an
+# Arabic question retrieves the Arabic document instead of scoring ~0.
+ARABIC_SAMPLE = SAMPLES_1 / "arabic-leave-policy.txt"
+ENGLISH_SAMPLES = [p for p in sorted(SAMPLES_1.glob("*.txt"))
+                   if p.name != "arabic-leave-policy.txt"]
+
+
+def test_arabic_tokenization():
+    """Arabic words survive tokenisation, Arabic stopwords are
+    removed, Arabic-Indic digits normalise to Western digits, and
+    English tokenisation is byte-for-byte unchanged."""
+    # Morphological normalisation (2026-12-02): ال stripped, ون/ين
+    # stripped, أيام -> يوم, ة -> ه then dropped, so the query and
+    # the document meet on the same stems.
+    tokens = tokenize("كم عدد أيام الإجازة السنوية التي يحصل عليها الموظفون؟")
+    assert "اجاز" in tokens and "سنوي" in tokens
+    assert "يوم" in tokens
+    assert "موظف" in tokens
+    for stop in ("كم", "التي"):
+        assert stop not in tokens, tokens
+    # ؟ must not glue itself to the previous word.
+    assert not any("؟" in t for t in tokens)
+    # Arabic-Indic digits: ٢٥ -> 25, so a question written with
+    # Eastern digits matches a document written with Western ones.
+    # يوما stems to يوم (tanwin alif stripped).
+    assert tokenize("٢٥ يوما") == ["25", "يوم"]
+    # Alef / teh-marbuta normalisation: الإجازة and الاجازه match.
+    assert tokenize("الإجازة") == tokenize("الاجازه")
+    # English behaviour unchanged.
+    assert tokenize("How many days of annual leave do employees get?") == \
+        ["many", "days", "annual", "leave", "employees", "get"]
+
+
+def test_arabic_morphology_forms_match():
+    """Different Arabic word forms of the same word tokenise to the
+    same stem — the morphology fix (2026-12-02). Each pair is one
+    word in two forms that used to be different tokens."""
+    pairs = [
+        ("للإجازة", "الإجازة"),      # لل (ل + elided ال) vs ال
+        ("والإجازة", "إجازة"),       # attached و + ال vs bare
+        ("الإجازات", "الإجازة"),     # plural ات vs singular ة
+        ("الموظفون", "الموظفين"),    # plural ون vs ين
+        ("الموظفون", "موظف"),        # plural vs singular
+        ("الأيام", "يوم"),           # broken plural vs singular
+        ("يوما", "يوم"),             # tanwin alif vs singular
+        ("يومان", "يوم"),            # dual ان vs singular
+        ("بحد", "الحد"),             # attached prefix ب vs ال
+        ("للموظفين", "الموظفون"),    # لل vs ال, ين vs ون
+        ("ترحيلها", "ترحيل"),        # possessive ها vs bare
+        ("الباقي", "للباقي"),        # ال vs لل, same stem
+    ]
+    for a, b in pairs:
+        assert tokenize(a) == tokenize(b), (a, b, tokenize(a), tokenize(b))
+    # Attached question word: وماذا is dropped like ماذا.
+    assert tokenize("وماذا") == tokenize("ماذا") == []
+    # Stopwords never leak as stems: التي must not become تي.
+    assert tokenize("التي") == []
+    assert "تي" not in tokenize("والتي ذهبت إلى العمل")
+
+
+def test_arabic_morphology_retrieval():
+    """The two morphology probes that abstained before the fix must
+    now answer end-to-end (fallback): M1 (singular يوم / موظف) and
+    M7 (الأيام / الترحيل with ال) scored 0.106 / 0.000 before the
+    fix — below the 0.12 threshold — and now score 0.764 / 0.496."""
+    r = client.post("/qa/upload", files=[
+        ("files", (ARABIC_SAMPLE.name, ARABIC_SAMPLE.read_bytes(), "text/plain"))])
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={
+        "question": "كم يوم إجازة سنوية يستحق الموظف؟"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "25" in body["answer"], body["answer"]
+    assert body["best_score"] > 0.5, body
+
+    r = client.post("/qa/ask", json={
+        "question": "ما الذي يحدث للأيام المتبقية بعد الترحيل؟"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "تفقد" in body["answer"], body["answer"]
+    assert body["best_score"] > 0.12, body
+
+
+def test_english_scores_unchanged_by_morphology():
+    """English retrieval scores are byte-identical after the Arabic
+    morphology fix (stemming only touches tokens with Arabic
+    letters). Scores are the pre-fix values from evaluation.md."""
+    from problem1_rag.chunking import chunk_text as _chunk_text
+    from problem1_rag.embeddings import VectorStore as _VS
+    from problem1_rag.retrieval import retrieve as _retrieve
+    store = _VS()
+    for p in ENGLISH_SAMPLES:
+        for chunk in _chunk_text(p.read_text(encoding="utf-8"), doc_id=p.name):
+            store.add(chunk.id, chunk.doc_id, chunk.text)
+    expected = {
+        "How many days of annual leave do employees get?": ("leave-policy.txt", 0.572),
+        "How long is the assessment duration?": ("assessment-info.txt", 0.339),
+        "What is the maximum annual leave that can be carried over, and what happens to the rest?": ("leave-policy.txt", 0.457),
+        "How much paid time off per year do staff receive?": ("leave-policy.txt", 0.321),
+        "What voltage does the thermostat need?": ("product-manual.txt", 0.263),
+        "What is the company's maternity leave policy?": ("leave-policy.txt", 0.372),
+        "How many days of sick leave are there?": ("hr-update.txt", 0.590),
+        "How many working days in advance must leave be requested?": ("leave-policy.txt", 0.578),
+        "What is the weather in Cairo tomorrow?": ("product-manual.txt", 0.082),
+    }
+    for question, (doc, score) in expected.items():
+        top = _retrieve(store, question, top_k=5)[0]
+        assert top["doc_id"] == doc, (question, top)
+        assert abs(top["combined_score"] - score) < 0.001, (question, top)
+
+
+def test_arabic_qa_factual_and_abstention():
+    """Arabic factual question -> correct extractive answer (25 days);
+    Arabic out-of-scope question -> abstention, not hallucination."""
+    r = client.post("/qa/upload", files=[
+        ("files", (ARABIC_SAMPLE.name, ARABIC_SAMPLE.read_bytes(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    assert r.json()["chunks_indexed"] > 0
+
+    r = client.post("/qa/ask", json={
+        "question": "كم عدد أيام الإجازة السنوية التي يحصل عليها الموظفون؟"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "25" in body["answer"], body["answer"]
+    assert body["best_score"] > 0.12
+
+    r = client.post("/qa/ask", json={"question": "ما حالة الطقس في القاهرة غدا؟"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["abstained"], "Arabic out-of-scope question must abstain"
+    assert body["citations"] == []
+
+
+def test_arabic_follow_up():
+    """Arabic follow-up with no topic tokens of its own — written
+    with the attached conjunction و ("وماذا عن الجزء الثاني؟") — must
+    be rewritten from history before retrieval, not abstain at 0.0.
+    The "second part" of the carry-over question is what happens to
+    the rest: it is forfeited (تفقد)."""
+    r = client.post("/qa/upload", files=[
+        ("files", (ARABIC_SAMPLE.name, ARABIC_SAMPLE.read_bytes(), "text/plain"))])
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={
+        "question": "ما الحد الأقصى للإجازة السنوية التي يمكن ترحيلها، وماذا يحدث للباقي؟"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "5" in r.json()["answer"]
+
+    r = client.post("/qa/ask", json={"question": "وماذا عن الجزء الثاني؟"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], f"Arabic follow-up must not abstain: {body}"
+    assert body.get("rewritten_question"), "rewritten question must be reported"
+    assert body["best_score"] > 0.12
+    assert "تفقد" in body["answer"], body["answer"]
+
+
+def test_english_golden_behaviour_unchanged():
+    """English golden-set behaviour is unchanged by the Arabic work:
+    the same 4 English sample docs answer Q1 (21 days), Q3 (7 days
+    carried over, rest forfeited) and abstain on Q10 (weather)."""
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in ENGLISH_SAMPLES]
+    assert len(files) == 4
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+    r = client.post("/qa/ask", json={
+        "question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "21" in r.json()["answer"]
+
+    r = client.post("/qa/ask", json={
+        "question": "What is the maximum annual leave that can be carried over, and what happens to the rest?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "7" in r.json()["answer"]
+    assert "forfeit" in r.json()["answer"].lower()
+
+    r = client.post("/qa/ask", json={"question": "What is the weather in Cairo tomorrow?"})
+    assert r.status_code == 200, r.text
+    assert r.json()["abstained"]

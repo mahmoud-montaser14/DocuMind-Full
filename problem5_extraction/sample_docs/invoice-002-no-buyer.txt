@@ -1,0 +1,7 @@
+Invoice No: INV-2026-002
+Date: 2026-11-20
+Seller: Delta Office Store
+Currency: EGP
+Line items:
+- Office chair, quantity 1, unit price 3200.00
+Total: 3200.00

@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocuMind — Document Q&amp;A, Extraction, Audio Notes, Study Tutor, Simplifier</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1a1a1a; background: #f6f7f9; line-height: 1.45; }
+  header { background: #1a5276; color: #fff; padding: 18px 20px; }
+  header h1 { margin: 0; font-size: 1.5rem; }
+  header p { margin: 4px 0 0; opacity: .85; font-size: .95rem; }
+  #health { font-size: .85rem; margin-top: 8px; opacity: .9; }
+  #health .ok { color: #8dffb0; } #health .bad { color: #ffb3b3; }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px 0; max-width: 960px; margin: 0 auto; }
+  nav button { border: 1px solid #c8ccd2; background: #fff; color: #1a5276; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: .95rem; }
+  nav button.active { background: #1a5276; color: #fff; border-color: #1a5276; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px 20px 40px; }
+  section.tool { display: none; background: #fff; border: 1px solid #dfe2e6; border-radius: 8px; padding: 20px; margin-top: 12px; }
+  section.tool.active { display: block; }
+  h2 { margin: 0 0 4px; font-size: 1.25rem; }
+  .desc { color: #555; margin: 0 0 16px; font-size: .95rem; }
+  label { display: block; font-weight: 600; margin: 14px 0 4px; font-size: .95rem; }
+  input[type="text"], textarea, select { width: 100%; padding: 9px 10px; border: 1px solid #c8ccd2; border-radius: 6px; font-size: 1rem; font-family: inherit; }
+  textarea { min-height: 110px; resize: vertical; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  button.primary { background: #1a5276; color: #fff; border: none; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-size: 1rem; }
+  button.primary:disabled { opacity: .55; cursor: default; }
+  button.secondary { background: #fff; color: #1a5276; border: 1px solid #1a5276; padding: 9px 14px; border-radius: 6px; cursor: pointer; font-size: .95rem; }
+  .hint { font-size: .85rem; color: #666; margin-top: 4px; }
+  .error { background: #fdecea; border: 1px solid #f5c6c2; color: #8a1f1a; padding: 10px 12px; border-radius: 6px; margin-top: 12px; white-space: pre-wrap; }
+  .result { margin-top: 16px; }
+  .card { border: 1px solid #dfe2e6; border-radius: 6px; padding: 12px 14px; margin-top: 10px; background: #fbfcfd; }
+  .badge { display: inline-block; font-size: .8rem; font-weight: 700; padding: 2px 8px; border-radius: 20px; margin-right: 6px; }
+  .badge.green { background: #e2f5e9; color: #1d6b34; }
+  .badge.amber { background: #fff3cd; color: #7a5b00; }
+  .badge.grey { background: #e8eaed; color: #444; }
+  .badge.blue { background: #dbeafe; color: #1a5276; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: .95rem; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #e3e6e9; vertical-align: top; }
+  th { background: #f0f2f4; }
+  .answer { white-space: pre-wrap; }
+  .muted { color: #666; font-size: .9rem; }
+  .chat { border: 1px solid #dfe2e6; border-radius: 6px; padding: 12px; min-height: 180px; max-height: 420px; overflow-y: auto; background: #fbfcfd; }
+  .msg { margin: 8px 0; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
+  .msg.user { background: #dbeafe; margin-left: 40px; }
+  .msg.bot { background: #eef0f2; margin-right: 40px; }
+  .msg .meta { font-size: .8rem; color: #666; margin-top: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip { background: #e2f5e9; color: #1d6b34; padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
+  .seg { border-left: 3px solid #1a5276; padding: 4px 10px; margin: 8px 0; }
+  .seg.unclear { border-left-color: #c98a00; background: #fff8e1; }
+  .seg .who { font-weight: 700; font-size: .85rem; color: #1a5276; }
+  .seg .when { font-size: .8rem; color: #666; }
+  details { margin-top: 10px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  pre { background: #f0f2f4; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: .85rem; }
+  .counter { font-size: .85rem; color: #666; text-align: right; }
+  footer { max-width: 960px; margin: 0 auto; padding: 0 20px 30px; color: #666; font-size: .85rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DocuMind</h1>
+  <p>Ask your documents, extract invoices, turn meetings into notes, study with a tutor, simplify text for young readers.</p>
+  <div id="health">Checking server…</div>
+</header>
+
+<nav id="tabs" aria-label="Tools">
+  <button data-tool="rag" class="active">1 · Document Q&amp;A</button>
+  <button data-tool="extract">2 · Invoice Extraction</button>
+  <button data-tool="audio">3 · Audio Meeting Notes</button>
+  <button data-tool="tutor">4 · Study Tutor</button>
+  <button data-tool="simplify">5 · Text Simplifier</button>
+</nav>
+
+<main>
+  <!-- ============ 1 · RAG ============ -->
+  <section class="tool active" id="tool-rag">
+    <h2>Document Q&amp;A (RAG)</h2>
+    <p class="desc">Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
+    <label for="rag-files">Upload documents (.pdf / .txt, max 10 MB each)</label>
+    <input type="file" id="rag-files" accept=".pdf,.txt" multiple>
+    <div class="row">
+      <button class="primary" id="rag-upload-btn">Upload</button>
+      <button class="secondary" id="rag-docs-btn">Refresh document list</button>
+    </div>
+    <div id="rag-upload-result"></div>
+    <div id="rag-docs"></div>
+    <label for="rag-question">Ask a question</label>
+    <input type="text" id="rag-question" placeholder="e.g. How many days of annual leave do employees get?">
+    <div class="row"><button class="primary" id="rag-ask-btn">Ask</button></div>
+    <div id="rag-answer"></div>
+  </section>
+
+  <!-- ============ 2 · Extraction ============ -->
+  <section class="tool" id="tool-extract">
+    <h2>Invoice Extraction</h2>
+    <p class="desc">Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.</p>
+    <label for="extract-file">Upload an invoice (.pdf / .txt)</label>
+    <input type="file" id="extract-file" accept=".pdf,.txt">
+    <div class="row"><button class="primary" id="extract-btn">Extract</button></div>
+    <div id="extract-result"></div>
+  </section>
+
+  <!-- ============ 3 · Audio ============ -->
+  <section class="tool" id="tool-audio">
+    <h2>Audio Meeting Notes</h2>
+    <p class="desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
+    <label for="audio-file">Upload audio (.wav / .mp3)</label>
+    <input type="file" id="audio-file" accept=".wav,.mp3">
+    <label for="audio-participants">Participants (optional, comma-separated — helps spell owners' names right)</label>
+    <input type="text" id="audio-participants" placeholder="e.g. Sara, Omar">
+    <div class="row"><button class="primary" id="audio-btn">Transcribe</button></div>
+    <div class="hint">Transcription runs as a background job; this page polls until it is done. Long files take a while on first use while the speech model loads.</div>
+    <div id="audio-status"></div>
+    <div id="audio-result"></div>
+    <h3 style="margin-top:28px">Enrolled voices</h3>
+    <p class="desc">Enrol a speaker once (one short clip of a single person speaking) and later uploads label that voice by name instead of SPEAKER_01.</p>
+    <div id="voices-list"></div>
+    <label for="voice-name">Name</label>
+    <input type="text" id="voice-name" placeholder="e.g. Sara">
+    <label for="voice-file">Voice clip (.wav / .mp3, one speaker)</label>
+    <input type="file" id="voice-file" accept=".wav,.mp3">
+    <div class="row">
+      <button class="primary" id="voice-enroll-btn">Enrol voice</button>
+      <button class="secondary" id="voices-refresh-btn">Refresh list</button>
+    </div>
+    <div id="voice-result"></div>
+  </section>
+
+  <!-- ============ 4 · Tutor ============ -->
+  <section class="tool" id="tool-tutor">
+    <h2>Study Tutor</h2>
+    <p class="desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
+    <div class="row" style="margin-top:0">
+      <span class="muted">Session: <code id="tutor-session"></code></span>
+      <button class="secondary" id="tutor-new-btn">New session</button>
+    </div>
+    <div class="chat" id="tutor-log" style="margin-top:12px"></div>
+    <label for="tutor-input">Your message</label>
+    <input type="text" id="tutor-input" placeholder="e.g. Explain mitosis — or: quiz me on the water cycle">
+    <div class="row"><button class="primary" id="tutor-send-btn">Send</button></div>
+    <div class="hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “Make a study plan for the water cycle”.</div>
+  </section>
+
+  <!-- ============ 5 · Simplifier ============ -->
+  <section class="tool" id="tool-simplify">
+    <h2>Text Simplifier</h2>
+    <p class="desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
+    <label for="simple-text">Passage (max 2000 characters)</label>
+    <textarea id="simple-text" maxlength="2000" placeholder="Paste a passage here…"></textarea>
+    <div class="counter"><span id="simple-count">0</span> / 2000</div>
+    <div class="row">
+      <label for="simple-age" style="margin:0">Age group</label>
+      <select id="simple-age" style="width:auto">
+        <option value="7-9" selected>7–9</option>
+        <option value="10-12">10–12</option>
+      </select>
+      <label style="margin:0"><input type="checkbox" id="simple-highlight" checked> Highlight key words</label>
+    </div>
+    <div class="row">
+      <button class="primary" id="simple-btn">Simplify</button>
+      <button class="secondary" id="simple-sample-btn">Load sample passage</button>
+    </div>
+    <div id="simple-result"></div>
+  </section>
+</main>
+
+<footer>
+  DocuMind — one demo server for the five problems. The language model is configured on the server (see <code>.env</code>); this page never sees or sends any API key.
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (!res.ok) {
+    const detail = data && data.detail ? data.detail : ("Request failed: " + res.status);
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return data;
+}
+
+function showError(container, err) {
+  container.innerHTML = '<div class="error">' + esc(err.message || String(err)) + '</div>';
+}
+function badge(text, kind) { return '<span class="badge ' + kind + '">' + esc(text) + '</span>'; }
+
+/* ---- tabs ---- */
+document.querySelectorAll("#tabs button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#tabs button").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll("section.tool").forEach((s) => s.classList.remove("active"));
+    btn.classList.add("active");
+    $("tool-" + btn.dataset.tool).classList.add("active");
+  });
+});
+
+/* ---- health ---- */
+api("/health").then((h) => {
+  $("health").innerHTML = '<span class="ok">● Server OK</span> · LLM: ' +
+    esc(h.llm_available ? "available (" + h.llm_model + ")" : "not configured — fallback modes in use") +
+    ' · <a href="/docs" style="color:#fff">API docs</a>';
+}).catch(() => {
+  $("health").innerHTML = '<span class="bad">● Server not reachable</span>';
+});
+
+/* ================= 1 · RAG ================= */
+$("rag-upload-btn").addEventListener("click", async () => {
+  const files = $("rag-files").files;
+  const box = $("rag-upload-result");
+  if (!files.length) { box.innerHTML = '<div class="error">Choose at least one .pdf or .txt file first.</div>'; return; }
+  const fd = new FormData();
+  for (const f of files) fd.append("files", f);
+  box.innerHTML = '<p class="muted">Uploading…</p>';
+  try {
+    const d = await api("/qa/upload", { method: "POST", body: fd });
+    box.innerHTML = '<div class="card">Uploaded ' + d.documents.length + ' document(s), ' +
+      esc(d.chunks_indexed) + ' chunks indexed (total ' + esc(d.total_chunks) + ').</div>';
+    loadDocs();
+  } catch (e) { showError(box, e); }
+});
+
+async function loadDocs() {
+  const box = $("rag-docs");
+  try {
+    const d = await api("/qa/documents");
+    if (!d.documents.length) { box.innerHTML = '<p class="muted">No documents indexed yet.</p>'; return; }
+    box.innerHTML = '<table><tr><th>Document</th><th>Chunks</th></tr>' +
+      d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + "</td></tr>").join("") +
+      '</table><p class="muted">' + d.total_documents + ' document(s), ' + d.total_chunks + ' chunks.</p>';
+  } catch (e) { showError(box, e); }
+}
+$("rag-docs-btn").addEventListener("click", loadDocs);
+loadDocs();
+
+$("rag-ask-btn").addEventListener("click", async () => {
+  const q = $("rag-question").value.trim();
+  const box = $("rag-answer");
+  if (!q) { box.innerHTML = '<div class="error">Type a question first.</div>'; return; }
+  box.innerHTML = '<p class="muted">Thinking…</p>';
+  try {
+    const d = await api("/qa/ask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ question: q }) });
+    let html = '<div class="result"><div class="card">';
+    html += d.abstained ? badge("Not found in documents", "amber") : badge("Answered", "green");
+    html += badge(d.mode, "grey");
+    html += '<p class="answer">' + esc(d.answer) + '</p>';
+    if (d.rewritten_question) html += '<p class="muted">Understood as: ' + esc(d.rewritten_question) + '</p>';
+    if (d.citations && d.citations.length) {
+      html += '<p><b>Citations</b></p><table><tr><th>Chunk</th><th>Document</th><th>Score</th></tr>' +
+        d.citations.map((c) => "<tr><td>" + esc(c.chunk_id) + "</td><td>" + esc(c.doc_id) + "</td><td>" + esc(c.score) + "</td></tr>").join("") + '</table>';
+    }
+    html += '<p class="muted">Best match score: ' + esc(d.best_score) + '</p></div></div>';
+    box.innerHTML = html;
+  } catch (e) { showError(box, e); }
+});
+$("rag-question").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag-ask-btn").click(); });
+
+/* ================= 2 · Extraction ================= */
+$("extract-btn").addEventListener("click", async () => {
+  const f = $("extract-file").files[0];
+  const box = $("extract-result");
+  if (!f) { box.innerHTML = '<div class="error">Choose a .pdf or .txt invoice first.</div>'; return; }
+  const fd = new FormData(); fd.append("file", f);
+  box.innerHTML = '<p class="muted">Extracting…</p>';
+  try {
+    const d = await api("/extract/upload", { method: "POST", body: fd });
+    const inv = d.invoice;
+    let html = '<div class="result"><div class="card">' + badge(d.mode, "blue") +
+      '<table>' +
+      row("Invoice number", inv.invoice_number) + row("Date", inv.invoice_date) +
+      row("Seller", inv.seller_name) + row("Buyer", inv.buyer_name) +
+      row("Total", inv.total_amount == null ? null : inv.total_amount + (inv.currency ? " " + inv.currency : "")) +
+      row("Currency", inv.currency) + '</table>';
+    if (inv.line_items && inv.line_items.length) {
+      html += '<p><b>Line items</b></p><table><tr><th>Description</th><th>Qty</th><th>Unit price</th></tr>' +
+        inv.line_items.map((it) => "<tr><td>" + esc(it.description) + "</td><td>" + esc(it.quantity) + "</td><td>" + esc(it.unit_price) + "</td></tr>").join("") + '</table>';
+    }
+    if (inv.missing_fields && inv.missing_fields.length)
+      html += '<p><b>Missing fields</b> ' + badge(inv.missing_fields.length + " missing", "amber") + '</p><ul>' +
+        inv.missing_fields.map((m) => "<li>" + esc(m) + "</li>").join("") + '</ul>';
+    if (inv.consistency_warnings && inv.consistency_warnings.length)
+      html += '<p><b>Consistency warnings</b></p><ul>' +
+        inv.consistency_warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + '</ul>';
+    html += '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></details></div></div>';
+    box.innerHTML = html;
+  } catch (e) { showError(box, e); }
+  function row(k, v) { return "<tr><th>" + esc(k) + "</th><td>" + (v == null ? '<span class="muted">null</span>' : esc(v)) + "</td></tr>"; }
+});
+
+/* ================= 3 · Audio ================= */
+let audioPoll = null;
+$("audio-btn").addEventListener("click", async () => {
+  const f = $("audio-file").files[0];
+  const statusBox = $("audio-status"), box = $("audio-result");
+  if (!f) { showError(statusBox, new Error("Choose a .wav or .mp3 file first.")); return; }
+  const participants = $("audio-participants").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const fd = new FormData(); fd.append("file", f);
+  if (participants.length) fd.append("participants", JSON.stringify(participants));
+  $("audio-btn").disabled = true;
+  statusBox.innerHTML = '<p class="muted">Uploading and queueing…</p>'; box.innerHTML = "";
+  try {
+    const job = await api("/audio/jobs", { method: "POST", body: fd });
+    statusBox.innerHTML = '<p class="muted">Job ' + esc(job.job_id) + ' — ' + esc(job.status) + '. Transcribing…</p>';
+    if (audioPoll) clearInterval(audioPoll);
+    audioPoll = setInterval(async () => {
+      try {
+        const j = await api("/audio/jobs/" + job.job_id);
+        statusBox.innerHTML = '<p class="muted">Job ' + esc(j.job_id) + ' — <b>' + esc(j.status) + '</b></p>';
+        if (j.status === "done") { clearInterval(audioPoll); $("audio-btn").disabled = false; renderAudio(j.result); }
+        if (j.status === "failed") { clearInterval(audioPoll); $("audio-btn").disabled = false; showError(statusBox, new Error(j.error || "Job failed.")); }
+      } catch (e) { clearInterval(audioPoll); $("audio-btn").disabled = false; showError(statusBox, e); }
+    }, 2000);
+  } catch (e) { $("audio-btn").disabled = false; showError(statusBox, e); }
+});
+
+function renderAudio(r) {
+  const box = $("audio-result");
+  let html = '<div class="result"><div class="card">' +
+    badge(r.mode, "blue") + badge("ASR: " + r.asr_model, "grey") +
+    '<p>' + esc(r.message || "") + '</p>' +
+    '<p class="muted">File: ' + esc(r.filename) + ' · ' + esc(r.audio_format) + ' · ' +
+    (r.duration_s == null ? "duration unknown" : r.duration_s.toFixed(1) + " s") +
+    ' · transcribed in ' + esc(r.transcription_time_s) + ' s</p>';
+  if (r.diarization && r.diarization.enabled)
+    html += '<p><b>Speakers:</b> ' + esc((r.diarization.speakers || []).join(", ") || "none detected") + '</p>';
+  if (r.separation && r.separation.enabled)
+    html += '<p class="muted">Overlap separation: ' + esc(r.separation.error || "applied") + '</p>';
+  html += '<p><b>Transcript</b></p><p class="answer">' + esc(r.transcript || "(empty)") + '</p>';
+  if (r.segments && r.segments.length) {
+    html += '<p><b>Segments</b></p>' + r.segments.map((s) =>
+      '<div class="seg' + (s.unclear ? " unclear" : "") + '">' +
+      '<span class="who">' + esc(s.speaker || "") + '</span> ' +
+      '<span class="when">' + (s.start != null ? Number(s.start).toFixed(1) + "s–" + Number(s.end).toFixed(1) + "s" : "") + '</span>' +
+      (s.unclear ? ' ' + badge("unclear", "amber") : "") +
+      '<div>' + esc(s.text || "") + '</div></div>').join("");
+  }
+  const n = r.notes || {};
+  html += '<p><b>Notes</b></p>';
+  if (n.summary) html += '<p>' + esc(n.summary) + '</p>';
+  if (n.key_points && n.key_points.length)
+    html += '<p><b>Key points</b></p><ul>' + n.key_points.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
+  if (n.decisions && n.decisions.length)
+    html += '<p><b>Decisions</b></p><ul>' + n.decisions.map((k) => "<li>" + esc(typeof k === "string" ? k : k.text || JSON.stringify(k)) + "</li>").join("") + '</ul>';
+  if (n.action_items && n.action_items.length)
+    html += '<p><b>Action items</b></p><table><tr><th>Action</th><th>Owner</th><th>Due</th></tr>' +
+      n.action_items.map((a) => "<tr><td>" + esc(a.text) + "</td><td>" + esc(a.owner || "—") + "</td><td>" + esc(a.due || "—") + "</td></tr>").join("") + '</table>';
+  if (n.follow_up_questions && n.follow_up_questions.length)
+    html += '<p><b>Follow-up questions</b></p><ul>' + n.follow_up_questions.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
+  if (n.reason) html += '<p class="muted">' + esc(n.reason) + '</p>';
+  html += '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(r, null, 2)) + '</pre></details></div></div>';
+  box.innerHTML = html;
+}
+
+async function loadVoices() {
+  const box = $("voices-list");
+  try {
+    const d = await api("/audio/voices");
+    box.innerHTML = d.voices.length
+      ? '<ul>' + d.voices.map((v) => "<li>" + esc(v) + ' <button class="secondary" data-del="' + esc(v) + '">Delete</button></li>').join("") + '</ul>'
+      : '<p class="muted">No voices enrolled yet.</p>';
+    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+      try { await api("/audio/voices/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadVoices(); }
+      catch (e) { showError($("voice-result"), e); }
+    }));
+  } catch (e) { showError(box, e); }
+}
+$("voices-refresh-btn").addEventListener("click", loadVoices);
+loadVoices();
+$("voice-enroll-btn").addEventListener("click", async () => {
+  const name = $("voice-name").value.trim();
+  const f = $("voice-file").files[0];
+  const box = $("voice-result");
+  if (!name || !f) { box.innerHTML = '<div class="error">Enter a name and choose a voice clip first.</div>'; return; }
+  const fd = new FormData(); fd.append("name", name); fd.append("file", f);
+  box.innerHTML = '<p class="muted">Enrolling…</p>';
+  try {
+    const d = await api("/audio/voices", { method: "POST", body: fd });
+    box.innerHTML = '<div class="card">' + esc(d.message || "Voiceprint enrolled.") + '</div>';
+    loadVoices();
+  } catch (e) { showError(box, e); }
+});
+
+/* ================= 4 · Tutor ================= */
+function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36); }
+let sessionId = newSessionId();
+$("tutor-session").textContent = sessionId;
+$("tutor-new-btn").addEventListener("click", () => {
+  sessionId = newSessionId();
+  $("tutor-session").textContent = sessionId;
+  $("tutor-log").innerHTML = "";
+  addMsg("bot", "New session started. Ask me to explain a topic, quiz you, or make a study plan.");
+});
+function addMsg(who, text, meta) {
+  const log = $("tutor-log");
+  const div = document.createElement("div");
+  div.className = "msg " + who;
+  div.innerHTML = esc(text) + (meta ? '<div class="meta">' + esc(meta) + '</div>' : "");
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+addMsg("bot", "Hi! I can help you study. Ask me for a study plan, an explanation, or a quiz — for example, “Explain mitosis”.");
+
+$("tutor-send-btn").addEventListener("click", async () => {
+  const input = $("tutor-input");
+  const msg = input.value.trim();
+  if (!msg) return;
+  input.value = "";
+  addMsg("user", msg);
+  addMsg("bot", "…");
+  try {
+    const d = await api("/agent/chat", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ session_id: sessionId, message: msg }) });
+    const log = $("tutor-log");
+    log.removeChild(log.lastChild); // remove the "…" placeholder
+    const meta = [d.intent ? "intent: " + d.intent : "", d.router ? "router: " + d.router : "",
+      d.mode ? "mode: " + d.mode : "", d.tool ? "tool: " + d.tool : ""].filter(Boolean).join(" · ");
+    addMsg("bot", d.reply || "(no reply)", meta);
+    if (d.data && d.data.grounded === false) addMsg("bot", "Note: this answer is not grounded in a source note — it comes from the model, so double-check it.");
+  } catch (e) {
+    const log = $("tutor-log");
+    if (log.lastChild) log.removeChild(log.lastChild);
+    addMsg("bot", "Error: " + (e.message || String(e)));
+  }
+});
+$("tutor-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tutor-send-btn").click(); });
+
+/* ================= 5 · Simplifier ================= */
+$("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });
+$("simple-sample-btn").addEventListener("click", async () => {
+  const box = $("simple-result");
+  try {
+    const d = await api("/learn/sample");
+    $("simple-text").value = d.text;
+    $("simple-count").textContent = d.text.length;
+    box.innerHTML = '<p class="muted">Sample loaded — press Simplify.</p>';
+  } catch (e) { showError(box, e); }
+});
+$("simple-btn").addEventListener("click", async () => {
+  const text = $("simple-text").value.trim();
+  const box = $("simple-result");
+  if (!text) { box.innerHTML = '<div class="error">Paste a passage first (max 2000 characters).</div>'; return; }
+  box.innerHTML = '<p class="muted">Simplifying…</p>';
+  try {
+    const d = await api("/learn/simplify", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ text, age_group: $("simple-age").value, highlight_keywords: $("simple-highlight").checked }) });
+    let html = '<div class="result"><div class="card">' + badge(d.mode, "green") +
+      '<p><b>Simplified</b></p><p class="answer">' + esc(d.simplified_text) + '</p>';
+    if (d.key_words && d.key_words.length)
+      html += '<p><b>Key words</b></p><div class="chips">' + d.key_words.map((w) => '<span class="chip">' + esc(typeof w === "string" ? w : w.word || JSON.stringify(w)) + '</span>').join("") + '</div>';
+    html += '<p class="muted">Reading level: ' + esc(d.reading_level_before) + ' → ' + esc(d.reading_level_after) + '</p>';
+    if (d.read_aloud_script) html += '<details><summary>Read-aloud script</summary><p class="answer">' + esc(d.read_aloud_script) + '</p></details>';
+    html += '<details><summary>Sentences (' + d.sentences.length + ')</summary><ol>' +
+      d.sentences.map((s) => "<li>" + esc(s) + "</li>").join("") + '</ol></details>';
+    html += '<details><summary>Original text</summary><p class="answer">' + esc(d.original_text) + '</p></details></div></div>';
+    box.innerHTML = html;
+  } catch (e) { showError(box, e); }
+});
+</script>
+</body>
+</html>

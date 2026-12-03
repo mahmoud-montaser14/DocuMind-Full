@@ -1,0 +1,12 @@
+TAX INVOICE — Layout B
+Invoice Number: INV-2026-004
+Issued: 2026-11-18
+Payment due: 2026-12-18
+Seller: Atlas Trading Co.
+Buyer: Helwan Foods
+Currency: USD
+Notes: Delivery included.
+Items:
+1. Printer paper A4 (500 sheets) x 10 @ 120.00 = 1200.00
+2. Toner cartridge x 1 @ 1250.00 = 1250.00
+Total: 2450.00

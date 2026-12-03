@@ -1,0 +1,10 @@
+Invoice No: INV-2026-005
+Date: 2026-11-22
+Seller: Nile Supplies Ltd.
+Buyer: Cairo Tech Solutions
+Currency: EGP
+Line items:
+- Laptop stand, quantity 2, unit price 450.00
+Subtotal: 900.00
+Tax (10%): 90.00
+Total: 990.00

@@ -1,0 +1,9 @@
+Invoice No: INV-2026-008
+Date: 2026-11-30
+Seller: EuroPaper GmbH
+Buyer: Cairo Tech Solutions
+Currency: EUR
+Line items:
+- A3 paper ream, quantity 5, unit price 120.00
+- Binder clips box, quantity 4, unit price 65.00
+Total: 860.00

@@ -1,0 +1,1 @@
+We decided to launch on 15 December, and we agreed the launch price will be 49 per month. We also decided to offer a two week free trial for early users. The main risk is the supplier delay, so we will order the backup stock this week. The second risk is the reports page loading time, and the team will test the fix on staging before Friday.

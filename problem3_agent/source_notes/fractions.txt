@@ -1,0 +1,9 @@
+Fractions
+
+A fraction is a part of a whole, written as one number over another: the numerator (top) counts the parts, the denominator (bottom) says how many parts make the whole. The denominator can never be zero.
+
+Equivalent fractions name the same value: 1/2 = 2/4 = 3/6. To make an equivalent fraction, multiply or divide the numerator and the denominator by the same number. To simplify a fraction, divide both by their largest common factor.
+
+To add or subtract fractions, they must have the same denominator: 1/2 + 1/4 = 2/4 + 1/4 = 3/4. To multiply fractions, multiply the numerators together and the denominators together. To divide by a fraction, multiply by its reciprocal (the fraction flipped over).
+
+To find a fraction of a quantity, multiply: 2/3 of 12 is 2/3 x 12 = 8.

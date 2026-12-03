@@ -1,0 +1,55 @@
+# Local run of the full stack: DocuMind app + OmniRoute gateway.
+#
+#   docker compose up --build
+#
+# The app talks to OmniRoute over the private compose network
+# (http://omniroute:20128/v1), so no provider key ever lives in the
+# app container: OmniRoute holds the provider keys, the app only
+# carries a gateway key. Before first use, open the OmniRoute
+# dashboard (http://localhost:20128), sign in with
+# OMNIROUTE_INITIAL_PASSWORD, add a provider (e.g. Gemini), and
+# create a gateway API key — then put that key in a `.env` file next
+# to this file as OMNIROUTE_GATEWAY_KEY. Values below are
+# placeholders only; never commit a real key.
+#
+# To run the app WITHOUT OmniRoute, comment out the three LLM_*
+# lines under `app.environment` — the app then falls back to a
+# direct key (LLM_API_KEY / OPENAI_API_KEY) or to its no-key
+# fallback paths.
+
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      # OmniRoute (private network — not reachable from outside).
+      LLM_BASE_URL: http://omniroute:20128/v1
+      LLM_MODEL: gemini-3.5-flash-lite
+      LLM_API_KEY: ${OMNIROUTE_GATEWAY_KEY:-change-me-gateway-key}
+      # Speech-model cache lives on the data volume so the ~500 MB
+      # download happens once, not on every restart.
+      HF_HOME: /app/data/hf-cache
+    volumes:
+      - ./uploads:/app/uploads
+      - documind-data:/app/data
+      - ./problem2_audio/job_store:/app/problem2_audio/job_store
+      - ./problem2_audio/voiceprints:/app/problem2_audio/voiceprints
+      - ./problem3_agent/sessions:/app/problem3_agent/sessions
+    depends_on:
+      - omniroute
+
+  omniroute:
+    image: diegosouzapw/omniroute:3.8.48
+    ports:
+      - "20128:20128"
+    environment:
+      DATA_DIR: /app/data
+      INITIAL_PASSWORD: ${OMNIROUTE_INITIAL_PASSWORD:-change-me-admin-password}
+    volumes:
+      - omniroute-data:/app/data
+
+volumes:
+  documind-data:
+  omniroute-data:

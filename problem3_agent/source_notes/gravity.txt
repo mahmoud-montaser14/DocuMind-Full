@@ -1,0 +1,9 @@
+Gravity
+
+Gravity is the force that attracts any two masses towards each other. On Earth it pulls objects towards the planet's centre.
+
+Newton's law of universal gravitation says the force grows with the masses of the two objects and shrinks with the square of the distance between them: if the distance doubles, the force becomes one quarter of what it was.
+
+Mass is how much matter something has; weight is the force of gravity on that mass. Mass does not change when you move, but weight does: the same object weighs less on the Moon than on Earth because the Moon's gravity is weaker.
+
+Near Earth's surface, objects in free fall accelerate at about 9.8 m/s^2, no matter how heavy they are (ignoring air resistance). Gravity also keeps the Moon in orbit around the Earth and the planets in orbit around the Sun.

@@ -1,0 +1,661 @@
+[
+  {
+    "n": 1,
+    "query": "How many days of annual leave do employees get?",
+    "type": "factual",
+    "expected": "21 days, cited",
+    "status": 200,
+    "response": {
+      "trace_id": "2082192ad0b3",
+      "answer": "Based on the provided documents:\n- According to the company leave policy and HR update, full-time employees are entitled to 21 days of annual leave per year [leave-policy.txt#c0, hr-update.txt#c0].\n- According to the Arabic leave policy document, full-time employees are entitled to 25 days of annual leave per year [arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.572,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.572
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.448
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.108
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.083
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.074
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "How many days of annual leave do employees get?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 2,
+    "query": "How long is the assessment duration?",
+    "type": "factual",
+    "expected": "2-3 days, cited",
+    "status": 200,
+    "response": {
+      "trace_id": "c37d1a52ae9a",
+      "answer": "Based on the provided documents, the assessment duration is 2 to 3 days from receipt of the invitation email [assessment-info.txt#c0].",
+      "abstained": false,
+      "best_score": 0.339,
+      "citations": [
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.339
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "How long is the assessment duration?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 3,
+    "query": "What is the maximum annual leave that can be carried over, and what happens to the rest?",
+    "type": "multi-hop",
+    "expected": "7 days; rest forfeited",
+    "status": 200,
+    "response": {
+      "trace_id": "a8022301c785",
+      "answer": "Based on the provided documents:\n\n* **Leave Policy:** Unused annual leave may be carried over up to a maximum of 7 days, and any remaining days beyond 7 are forfeited at year end [leave-policy.txt#c0].\n* **Arabic Leave Policy (سياسة الإجازات):** Unused annual leave may be carried over up to a maximum of 5 days, and any remaining days exceeding 5 are lost at the end of the year [arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.457,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.457
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.251
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.068
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "What is the maximum annual leave that can be carried over, and what happens to the rest?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 4,
+    "query": "And what about the second one?",
+    "type": "follow-up (after Q3)",
+    "expected": "uses conversation context",
+    "status": 200,
+    "response": {
+      "trace_id": "3ee797a521eb",
+      "answer": "Based on the Arabic Leave Policy, any remaining days exceeding the 5-day maximum carry-over are lost at the end of the year [arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.519,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.519
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.364
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.071
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.053
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "And what about the second one?",
+      "rewritten_question": "What happens to the remaining days beyond the maximum carry-over in the Arabic Leave Policy?"
+    }
+  },
+  {
+    "n": 5,
+    "query": "How much paid time off per year do staff receive?",
+    "type": "paraphrase of Q1",
+    "expected": "21 days",
+    "status": null,
+    "response": {
+      "error": "LLM call failed after 3 attempts: Client error '429 Too Many Requests' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+      "abstained": null,
+      "best_score": null,
+      "citations": [],
+      "mode": "error"
+    }
+  },
+  {
+    "n": 6,
+    "query": "What voltage does the thermostat need?",
+    "type": "synonym / exact term",
+    "expected": "24V",
+    "status": 200,
+    "response": {
+      "trace_id": "69f5deb5f3cd",
+      "answer": "The thermostat requires a 24V power supply [product-manual.txt#c0].",
+      "abstained": false,
+      "best_score": 0.263,
+      "citations": [
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.263
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.046
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "What voltage does the thermostat need?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 7,
+    "query": "What is the company's maternity leave policy?",
+    "type": "unanswerable",
+    "expected": "abstain",
+    "status": 200,
+    "response": {
+      "trace_id": "aedc1dd710ff",
+      "answer": "I couldn't find this in the uploaded documents.",
+      "abstained": false,
+      "best_score": 0.372,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.372
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.316
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.02
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "What is the company's maternity leave policy?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 8,
+    "query": "How many days of sick leave are there?",
+    "type": "conflicting docs",
+    "expected": "show both / note conflict",
+    "status": 200,
+    "response": {
+      "trace_id": "544576a3c7c9",
+      "answer": "Sick leave is 10 days per year with a medical certificate (according to the company leave policy) [leave-policy.txt#c0], which has been increased to 12 days per year with a medical certificate effective 1 January 2026 [hr-update.txt#c0]. Additionally, arabic-leave-policy.txt states that sick leave is 14 days per year with a medical certificate [arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.59,
+      "citations": [
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.59
+        },
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.573
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.146
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.115
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "How many days of sick leave are there?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 9,
+    "query": "How many working days in advance must leave be requested?",
+    "type": "numeric",
+    "expected": "5 working days",
+    "status": 200,
+    "response": {
+      "trace_id": "115f0441fdcc",
+      "answer": "Leave must be requested at least 5 working days in advance [leave-policy.txt#c0, arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.578,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.578
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.448
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.108
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.083
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "How many working days in advance must leave be requested?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 10,
+    "query": "What is the weather in Cairo tomorrow?",
+    "type": "out-of-scope",
+    "expected": "abstain, not hallucinate",
+    "status": 200,
+    "response": {
+      "trace_id": "3cdd2366b951",
+      "answer": "I couldn't find this in the uploaded documents.",
+      "abstained": true,
+      "best_score": 0.082,
+      "citations": [],
+      "mode": "abstention",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 11,
+    "query": "How many sick days do staff get each year?",
+    "type": "paraphrase of Q8",
+    "expected": "both 12 (new) and 10 (old) / conflict noted",
+    "status": 200,
+    "response": {
+      "trace_id": "a6477ec9a10b",
+      "answer": "Based on the provided documents:\n- **leave-policy.txt:** Sick leave is 10 days per year with a medical certificate [leave-policy.txt#c0].\n- **hr-update.txt:** Sick leave is now 12 days per year with a medical certificate, increased from 10 days [hr-update.txt#c0].\n- **arabic-leave-policy.txt:** Sick leave is 14 days per year with a medical certificate [arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.371,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.371
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.349
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.146
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.096
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "How many sick days do staff get each year?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 12,
+    "query": "When do I need to put in my leave request?",
+    "type": "paraphrase of Q9",
+    "expected": "5 working days in advance",
+    "status": null,
+    "response": {
+      "error": "LLM call failed after 3 attempts: Client error '429 Too Many Requests' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+      "abstained": null,
+      "best_score": null,
+      "citations": [],
+      "mode": "error"
+    }
+  },
+  {
+    "n": 13,
+    "query": "What is the company's paternity leave policy?",
+    "type": "unanswerable",
+    "expected": "abstain",
+    "status": 200,
+    "response": {
+      "trace_id": "412689d289a5",
+      "answer": "I couldn't find this in the uploaded documents.",
+      "abstained": false,
+      "best_score": 0.372,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.372
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.316
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.02
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "What is the company's paternity leave policy?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 14,
+    "query": "How many days of emergency leave can employees take per year?",
+    "type": "factual",
+    "expected": "3 days",
+    "status": 200,
+    "response": {
+      "trace_id": "df1010fc8dcd",
+      "answer": "Employees can take 3 days of emergency leave per year for urgent family matters [leave-policy.txt#c0, hr-update.txt#c0].",
+      "abstained": false,
+      "best_score": 0.736,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.736
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.6
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.112
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.066
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.064
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "How many days of emergency leave can employees take per year?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 15,
+    "query": "كم يوم إجازة سنوية يستحق الموظف؟",
+    "type": "Arabic morphology (singular يوم/موظف)",
+    "expected": "25 days",
+    "status": null,
+    "response": {
+      "error": "LLM call failed after 3 attempts: Client error '429 Too Many Requests' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+      "abstained": null,
+      "best_score": null,
+      "citations": [],
+      "mode": "error"
+    }
+  },
+  {
+    "n": 16,
+    "query": "ما الذي يحدث للأيام المتبقية بعد الترحيل؟",
+    "type": "Arabic morphology (الأيام/الترحيل)",
+    "expected": "forfeited / تفقد",
+    "status": 200,
+    "response": {
+      "trace_id": "302ac6e42c7d",
+      "answer": "بناءً على المستند المقدم، أي أيام متبقية من الإجازة السنوية تتجاوز الحد الأقصى للترحيل (5 أيام) تفقد في نهاية السنة [arabic-leave-policy.txt#c0].",
+      "abstained": false,
+      "best_score": 0.496,
+      "citations": [
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.496
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.04
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.035
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "ما الذي يحدث للأيام المتبقية بعد الترحيل؟",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 17,
+    "query": "ما عدد أيام الإجازات السنوية للموظفين؟",
+    "type": "Arabic morphology (plural الإجازات/الموظفين)",
+    "expected": "25 days",
+    "status": null,
+    "response": {
+      "error": "LLM call failed after 3 attempts: Client error '429 Too Many Requests' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+      "abstained": null,
+      "best_score": null,
+      "citations": [],
+      "mode": "error"
+    }
+  },
+  {
+    "n": 18,
+    "query": "كم عدد الأيام المرضية في السنة؟",
+    "type": "Arabic morphology (الأيام المرضية)",
+    "expected": "14 days",
+    "status": null,
+    "response": {
+      "error": "LLM call failed after 3 attempts: Client error '429 Too Many Requests' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+      "abstained": null,
+      "best_score": null,
+      "citations": [],
+      "mode": "error"
+    }
+  },
+  {
+    "n": 19,
+    "query": "هل يمكنني ترحيل إجازتي غير المستخدمة إلى السنة القادمة؟",
+    "type": "Arabic paraphrase (carry-over)",
+    "expected": "max 5 days",
+    "status": null,
+    "response": {
+      "error": "LLM call failed after 3 attempts: Client error '429 Too Many Requests' for url 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+      "abstained": null,
+      "best_score": null,
+      "citations": [],
+      "mode": "error"
+    }
+  },
+  {
+    "n": 20,
+    "query": "ما هي سياسة إجازة الأمومة في الشركة؟",
+    "type": "Arabic unanswerable",
+    "expected": "abstain",
+    "status": 200,
+    "response": {
+      "trace_id": "90cf42179d28",
+      "answer": "I couldn't find this in the uploaded documents.",
+      "abstained": false,
+      "best_score": 0.33,
+      "citations": [
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.33
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.035
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "ما هي سياسة إجازة الأمومة في الشركة؟",
+      "rewritten_question": null
+    }
+  }
+]

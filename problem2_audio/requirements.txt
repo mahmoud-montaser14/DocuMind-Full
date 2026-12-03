@@ -1,0 +1,31 @@
+fastapi==0.165.0
+uvicorn[standard]==0.34.0
+pydantic==2.11.7
+python-multipart==0.0.20
+httpx==0.28.1
+pytest==8.3.5
+python-dotenv==1.0.1
+# Real ASR: faster-whisper (open-source Whisper, CPU, int8). The
+# first transcription downloads the `small` model (~500 MB) from
+# Hugging Face into the normal cache; later runs work offline.
+# av is pinned to 13.1.0: faster-whisper 1.2.1 calls
+# av.open(..., metadata_errors="ignore"), which newer av removed,
+# so a newer av breaks audio decoding with a TypeError.
+faster-whisper==1.2.1
+av==13.1.0
+# Optional: speaker diarization (DIARIZE=1 only). The embedding
+# model itself (WeSpeaker ResNet34, 26 MB) is downloaded on first
+# use from Hugging Face; without these packages diarization is
+# simply unavailable and uploads still work.
+onnxruntime==1.32.0
+scikit-learn==1.9.1
+# Optional: overlapped-speech separation (SEPARATE_OVERLAP=1 only).
+# CPU-only torch + SpeechBrain; install with the CPU wheel index
+# (the default PyPI torch wheel is a multi-GB CUDA build):
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+#   pip install speechbrain==1.1.2
+# The SepFormer weights (~113 MB) are NOT installed by pip — see
+# separate.py for the curl commands (they go to
+# ~/.cache/sepformer-libri2mix). Without these packages or the
+# weights, separation is simply unavailable and uploads still work.
+# scipy comes in with scikit-learn above and is used for resampling.

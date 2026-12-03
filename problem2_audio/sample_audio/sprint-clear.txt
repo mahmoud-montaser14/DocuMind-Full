@@ -1,0 +1,11 @@
+Good afternoon everyone, and welcome to our sprint planning for the Beacon mobile app. Today we will plan the next sprint, review the crash reports, and agree on what ships on Friday.
+
+First, the crash reports are down by half since the last release, and users say the new search is much faster. The main complaint is the battery drain when the app runs in the background, and the team is already testing a fix for that. Overall, four out of five users rated the new version four stars or higher.
+
+We decided to ship the offline mode on Friday, and we agreed the dark mode will follow in the next sprint. We also decided to raise the free storage limit from two to five gigabytes for all users.
+
+Maya will finish the offline mode tests by Wednesday. Karim must fix the battery drain by Thursday. Jon will write the release notes by Friday. Everyone should update the sprint board before our next meeting on Tuesday.
+
+Support will publish the new help articles on Monday, and design will share the new icons by Wednesday. What about the users on older phones? How will we handle the app store review delay?
+
+Finally, the main risk is the app store review taking longer than expected, and we agreed to submit the build on Monday so the release is not blocked. The second risk is the battery fix breaking the background sync, and the team will test it on real phones before Thursday.

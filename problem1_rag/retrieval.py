@@ -1,0 +1,38 @@
+"""Hybrid retrieval: dense embeddings + keyword overlap, reranked by a
+combined score, with a similarity threshold that makes abstention possible.
+
+Retrieval without a threshold cannot say "I don't know".
+"""
+from __future__ import annotations
+
+from .chunking import Chunk
+from .embeddings import VectorStore, tokenize
+
+# Below this combined score, nothing was actually found -> abstain.
+RELEVANCE_THRESHOLD = 0.12
+
+
+def _keyword_score(query: str, text: str) -> float:
+    # tokenize() is the shared tokeniser (embeddings.py): Arabic
+    # letters, normalisation and Arabic + English stopwords, so the
+    # keyword score sees exactly the tokens the embeddings saw.
+    q_tokens = set(tokenize(query))
+    if not q_tokens:
+        return 0.0
+    t_tokens = set(tokenize(text))
+    return len(q_tokens & t_tokens) / len(q_tokens)
+
+
+def retrieve(store: VectorStore, query: str, top_k: int = 5) -> list[dict]:
+    """Return top-k chunks with combined dense + keyword scores."""
+    dense = store.search(query, top_k=top_k * 2)
+    for hit in dense:
+        hit["keyword_score"] = _keyword_score(query, hit["text"])
+        # Combined score: dense meaning + exact-term matching.
+        hit["combined_score"] = 0.7 * hit["score"] + 0.3 * hit["keyword_score"]
+    dense.sort(key=lambda r: r["combined_score"], reverse=True)
+    return dense[:top_k]
+
+
+def is_answerable(results: list[dict]) -> bool:
+    return bool(results) and results[0]["combined_score"] >= RELEVANCE_THRESHOLD

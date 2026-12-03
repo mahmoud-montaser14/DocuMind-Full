@@ -1,0 +1,13 @@
+.git
+__pycache__
+.pytest_cache
+.venv
+venv
+.env
+uploads/
+problem2_audio/job_store/
+problem2_audio/voiceprints/
+problem3_agent/sessions/
+eval-results/
+*.log
+.DS_Store

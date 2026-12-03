@@ -1,0 +1,11 @@
+Algebra
+
+Algebra is the branch of maths that uses letters (variables) to stand for unknown numbers, so you can write general rules and solve equations.
+
+A variable is a letter that stands for a number. An expression is a combination of numbers, variables and operations, such as 3x + 2. An equation says two expressions are equal, such as 2x + 3 = 11.
+
+To solve an equation, do the same operation to both sides until the variable is alone. For 2x + 3 = 11: subtract 3 from both sides to get 2x = 8, then divide both sides by 2 to get x = 4. To find the value of an expression, substitute the number: when x = 4, 3x = 12.
+
+Factoring means writing an expression as a product of factors, for example x^2 + 3x = x(x + 3). A quadratic equation is one where the highest power of the variable is 2, such as x^2 = 9.
+
+Word problems are solved by turning the words into an equation first, then solving the equation.

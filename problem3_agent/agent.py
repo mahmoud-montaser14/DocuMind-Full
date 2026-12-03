@@ -1,0 +1,1338 @@
+"""Agent for Problem 3 — router + tools + session state, built on
+LangGraph.
+
+Routing decisions are made by deterministic rules (keywords /
+regex) FIRST. The LLM only routes when the rules cannot decide the
+intent: `unknown`, or `clarify` where the rules found a topic but
+no intent. One constrained call, temperature 0, JSON with intent +
+topic, one retry, keyword result kept on any failure. The LLM never
+decides what the agent does next when the rules already know — it
+only covers the paraphrases the rules cannot see ("I keep mixing up
+mitosis and meiosis, can you sort me out?" has no explain keyword
+and no known topic; "Could you go over gravity?" has a topic but no
+intent keyword).
+
+The workflow is a real LangGraph graph: a `route` node (rules +
+LLM router), conditional edges on the intent to one node per action
+(greeting / unknown / clarify / study plan / explain / quiz /
+grade), and a `finalize` node that appends the turn to history.
+Session state lives in the graph's state and is persisted by a
+SQLite checkpointer (SqliteSaver), so a session survives a server
+restart; sessions older than SESSION_TTL_SECONDS are treated as
+expired. The in-memory dict store is gone.
+
+Every response carries a "trace" list of steps, each with the action
+taken and the reason it was selected, so the evaluation can show why
+each action was chosen. MAX_STEPS = 6 caps the work per request.
+The response also carries a "router" field: "keyword" when the
+deterministic rules decided, "llm" when the LLM router decided.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import TypedDict
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+
+from . import llm
+from .logging_config import Timer, logger, new_trace_id
+from .retrieval import retrieve_note
+from .tools import (
+    _finish_grading,
+    canonical_topic,
+    evaluate_answer,
+    explain_topic,
+    extract_days,
+    extract_level,
+    extract_topic,
+    generate_quiz,
+    study_plan,
+)
+
+MAX_STEPS = 6
+MAX_HISTORY = 10
+# A session with no turn for a day is treated as expired: the next
+# message starts a fresh session (the old checkpoint is deleted).
+SESSION_TTL_SECONDS = 24 * 3600
+
+# Exact-match cache for LLM routing decisions, keyed by
+# (message, last topic, quiz active, quiz topic): the router's
+# answer depends only on those, so a repeated message in the same
+# context costs no LLM call. In-memory only, capped at 200 entries
+# (oldest dropped); a cache miss is never an error, it just calls
+# the LLM. Cleared with the sessions.
+_ROUTER_CACHE: dict = {}
+_ROUTER_CACHE_MAX = 200
+
+# Exact-match cache for verified LLM explanations, keyed by
+# (canonical topic, note key): a repeated explanation for a common
+# topic costs no LLM call. Only grounded explanations that passed
+# post-generation verification are cached — an unverified or
+# ungrounded explanation is generated fresh each time. In-memory
+# only, capped at 50 entries (oldest dropped); a cache miss is
+# never an error, it just calls the LLM. Cleared with the sessions.
+_EXPLAIN_CACHE: dict = {}
+_EXPLAIN_CACHE_MAX = 50
+
+# --- LangGraph state and checkpointer --------------------------------
+# The graph's state IS the session: the persistent fields below are
+# saved by the SQLite checkpointer after every turn (keyed by the
+# session id as the thread id); the transient per-turn fields are
+# supplied fresh on every invoke and overwritten by the nodes.
+# The connection is opened with check_same_thread=False because the
+# ASGI server may call from different threads; turns are sequential
+# per session in practice (one student, one conversation at a time).
+
+_CHECKPOINT_PATH = Path(__file__).resolve().parent / "sessions" / "checkpoints.db"
+
+
+class AgentState(TypedDict, total=False):
+    # Persistent (checkpointer-saved).
+    session_id: str
+    history: list
+    current_plan: dict | None
+    current_quiz: dict | None
+    last_tool: str | None
+    last_topic: str | None
+    pending_clarification: dict | None
+    updated_at: float
+    # Transient (supplied fresh each turn).
+    message: str
+    force_error: bool
+    trace_id: str
+    trace: list
+    intent: str
+    topic: str
+    router: str
+    tool: str | None
+    mode: str
+    reply: str
+    data: dict
+
+
+def _fresh_session(session_id: str) -> dict:
+    return {
+        "session_id": session_id,
+        "history": [],
+        "current_plan": None,
+        "current_quiz": None,
+        "last_tool": None,
+        "last_topic": None,
+        "pending_clarification": None,
+    }
+
+
+def _open_saver() -> SqliteSaver:
+    _CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(_CHECKPOINT_PATH), check_same_thread=False)
+    saver = SqliteSaver(conn)
+    saver.setup()
+    return saver
+
+
+_SAVER = _open_saver()
+
+
+def get_session(session_id: str) -> dict:
+    """Read the session (the graph's persisted state) for a session
+    id. A session with no checkpoint, or one older than the TTL, is
+    returned as a fresh session — it is not created until the first
+    graph run."""
+    values = _GRAPH.get_state(
+        {"configurable": {"thread_id": session_id}}).values or {}
+    if not values:
+        return _fresh_session(session_id)
+    updated_at = values.get("updated_at") or 0
+    if time.time() - updated_at > SESSION_TTL_SECONDS:
+        return _fresh_session(session_id)
+    session = _fresh_session(session_id)
+    session.update(values)
+    return session
+
+
+def clear_sessions() -> None:
+    """Wipe every session: delete all checkpoint threads, drop the
+    router cache, and recompile the graph on a fresh saver. Used by
+    the test fixture (before and after every test)."""
+    global _SAVER, _GRAPH
+    _ROUTER_CACHE.clear()
+    _EXPLAIN_CACHE.clear()
+    try:
+        _SAVER.conn.close()
+    except Exception:  # noqa: BLE001 - the connection may already be closed
+        pass
+    try:
+        _CHECKPOINT_PATH.unlink(missing_ok=True)
+        for suffix in ("-wal", "-shm"):
+            _CHECKPOINT_PATH.with_name(_CHECKPOINT_PATH.name + suffix).unlink(
+                missing_ok=True)
+    except OSError:
+        pass
+    _SAVER = _open_saver()
+    _GRAPH = _build_graph()
+
+# Test hook (documented in the README): if a message contains the
+# literal token "[force-tool-error]", the selected tool raises, the
+# agent retries once, and then returns a graceful error. The token is
+# stripped from the user-visible message. It only affects tool calls
+# (greetings / clarifications have no tool to fail).
+FORCE_ERROR_TOKEN = "[force-tool-error]"
+
+_GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon",
+              "good evening", "salam", "hiya", "yo"}
+_QUIZ_WORDS = ("quiz", "test me", "test myself", "test my",
+               "mcq", "multiple choice", "practice questions",
+               "practice on", "give me questions",
+               "ask me questions")
+_PLAN_WORDS = ("study plan", "study schedule", "schedule", "timetable",
+               "roadmap", "study timetable", "revision plan", "make a plan",
+               "prepare for", "get ready for", "plan for", "help me study",
+               "i need a plan",
+               "plan to study", "study routine")
+_EXPLAIN_WORDS = ("explain", "what is", "what are", "what's", "define",
+                  "meaning of", "how does", "how do", "tell me about",
+                  "teach me", "walk me through", "go over", "stuck on",
+                  "why is", "why does",
+                  "why do")
+_ANSWER_RE = re.compile(
+    r"^\s*([a-d]|[1-4])\s*[.)]?\s*$"
+    r"|^\s*(option|answer|choice)\s+([a-d]|[1-4])\b"
+    r"|^\s*(my answer|the answer|i think|i choose|i pick|i'll go with|"
+    r"i will go with)\b",
+    re.IGNORECASE,
+)
+
+
+class ToolError(RuntimeError):
+    """A tool failed (including after its one retry)."""
+
+
+def _router_cache_key(message: str, session: dict) -> tuple:
+    quiz = session.get("current_quiz") or {}
+    quiz_active = bool(quiz and quiz.get("current_index", 0)
+                       < len(quiz.get("questions", [])))
+    return (message.strip().lower(),
+            session.get("last_topic") or "",
+            quiz_active,
+            quiz.get("topic") if quiz_active else "")
+
+
+def _has_strong_intent(message: str) -> bool:
+    lower = message.lower()
+    return (any(w in lower for w in _QUIZ_WORDS)
+            or any(w in lower for w in _PLAN_WORDS)
+            or any(w in lower for w in _EXPLAIN_WORDS)
+            or _ANSWER_RE.search(message) is not None)
+
+
+def _quiz_active(session: dict) -> bool:
+    quiz = session.get("current_quiz")
+    return bool(quiz and quiz.get("current_index", 0) < len(quiz.get("questions", [])))
+
+
+def classify_message(message: str, session: dict | None = None) -> tuple:
+    """Deterministic intent classification.
+
+    Returns (intent, topic, reason). Intents: study_plan,
+    explain_topic, generate_quiz, evaluate_answer, clarify, greeting,
+    unknown. Topic falls back to the session's last topic when the
+    message names an intent but no new topic.
+    """
+    session = session or {}
+    text = (message or "").strip()
+    lower = text.lower()
+    session_topic = session.get("last_topic") or ""
+
+    if lower in _GREETINGS or re.match(
+            r"^(hi|hello|hey|good (morning|afternoon|evening))\b", lower):
+        return "greeting", "", "message is a greeting"
+    topic = extract_topic(text)
+
+    # Strong intent keywords first: a quiz/plan/explain request beats
+    # an answer-shaped message (e.g. "quiz me on gravity").
+    if any(w in lower for w in _QUIZ_WORDS):
+        use_topic = topic or session_topic
+        if use_topic:
+            return ("generate_quiz", use_topic,
+                    "message contains a quiz keyword and a topic "
+                    "(from the message or the session)")
+        return ("clarify", "",
+                "message asks for a quiz but names no topic")
+    if any(w in lower for w in _PLAN_WORDS):
+        use_topic = topic or session_topic
+        if use_topic:
+            return ("study_plan", use_topic,
+                    "message contains a study-plan keyword and a topic "
+                    "(from the message or the session)")
+        return ("clarify", "",
+                "message asks for a study plan but names no topic")
+    if any(w in lower for w in _EXPLAIN_WORDS):
+        use_topic = topic or session_topic
+        if use_topic:
+            return ("explain_topic", use_topic,
+                    "message contains an explanation keyword and a topic "
+                    "(from the message or the session)")
+        return ("clarify", "",
+                "message asks for an explanation but names no topic")
+
+    # An answer to the active quiz question.
+    if _quiz_active(session) and _ANSWER_RE.search(text):
+        return ("evaluate_answer", session_topic,
+                "a quiz is active and the message looks like an answer "
+                "(letter, number, or 'my answer is …')")
+
+    # A free-text answer to the active quiz question. Strong intents
+    # (quiz/plan/explain) already returned above, so anything left
+    # while a quiz is active is an answer attempt, not a new request
+    # — it is graded by the LLM when a key is present, and otherwise
+    # the student is asked for a letter instead of being marked
+    # wrong for wording.
+    if _quiz_active(session):
+        return ("evaluate_answer", session_topic,
+                "a quiz is active and the message has no other intent, "
+                "so it is graded as a free-text answer")
+
+    # A bare topic, or a vague study request: something is missing.
+    if topic:
+        return ("clarify", topic,
+                "message names a topic but no clear intent — "
+                "I need to know what to do with it")
+    if re.search(r"\b(help|study|learn|revise)\b", lower):
+        return ("clarify", "",
+                "message is a vague study request with no topic "
+                "and no clear intent")
+    return ("unknown", "", "no intent keyword, topic or answer pattern matched")
+
+
+class _Trace:
+    """Step list capped at MAX_STEPS — the max-steps guard."""
+
+    def __init__(self) -> None:
+        self.steps: list = []
+        self.truncated = False
+
+    def add(self, action: str, reason: str) -> bool:
+        if len(self.steps) >= MAX_STEPS:
+            self.truncated = True
+            logger.info("max-steps guard: step '%s' dropped", action)
+            return False
+        self.steps.append({"step": len(self.steps) + 1,
+                           "action": action, "reason": reason})
+        return True
+
+
+def _call_tool_with_retry(trace: _Trace, tool_name: str, fn, force_error: bool):
+    """Call a tool; on failure retry once, then raise ToolError.
+
+    With the test hook on, the tool raises on both attempts, so the
+    retry is exercised and the caller returns a graceful error.
+    """
+    last_exc: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            if force_error:
+                raise RuntimeError(f"forced test error in {tool_name}")
+            return fn()
+        except Exception as exc:  # noqa: BLE001 - retry then graceful error
+            last_exc = exc
+            trace.add(f"{tool_name}_failed",
+                      f"attempt {attempt} of {tool_name} raised "
+                      f"{type(exc).__name__}; "
+                      + ("retrying once" if attempt == 1 else "no retries left"))
+            if attempt == 1:
+                continue
+    raise ToolError(f"{tool_name} failed after 1 retry: {last_exc}")
+
+
+def _llm_classify(message: str, session: dict) -> tuple:
+    """Classify one message with the LLM (temperature 0, JSON only).
+
+    Used ONLY when the keyword rules cannot decide the intent
+    (`unknown`, or `clarify` with a topic but no intent) — the LLM
+    is the fallback router, not the router. Returns (intent, topic).
+    Raises on an invalid intent, a non-string topic, or an LLM
+    failure (the caller keeps the keyword result `unknown`).
+    The session context (last topic, active quiz) is in the prompt
+    so the LLM can route answers and follow-ups, not just fresh
+    requests."""
+    _INTENTS = {"study_plan", "explain_topic", "generate_quiz",
+                "evaluate_answer", "clarify", "greeting", "unknown"}
+    last_topic = session.get("last_topic") or ""
+    quiz = session.get("current_quiz") or {}
+    quiz_active = bool(quiz and quiz.get("current_index", 0)
+                       < len(quiz.get("questions", [])))
+    context = []
+    if last_topic:
+        context.append(f"The student's last topic was '{last_topic}'.")
+    if quiz_active:
+        context.append(f"A quiz on '{quiz.get('topic')}' is currently "
+                       "active; a message answering it is evaluate_answer.")
+    context.append("No quiz is active." if not quiz_active else "")
+    prompt = (
+        "You route one student message for a study assistant. "
+        "Return JSON only: {\"intent\": ..., \"topic\": ...}. "
+        "intent is exactly one of: study_plan (wants a study plan or "
+        "schedule), explain_topic (wants a topic explained, compared, "
+        "or clarified), generate_quiz (wants quiz/test/practice "
+        "questions), evaluate_answer (answers the active quiz "
+        "question), clarify (the message names a topic but no clear "
+        "intent, or asks for study help with no topic), greeting "
+        "(says hello), unknown (no study intent at all, e.g. "
+        "gibberish or a joke request). topic is the subject in 1-5 "
+        "words, or null when there is none — never invent one. A "
+        "bare topic name alone (e.g. \"mitosis\") is clarify with "
+        "that topic, not unknown. A student stuck on homework about "
+        "a topic, or confused about a topic, usually wants an "
+        "explanation of that topic.\n"
+        "Examples (different messages, same patterns):\n"
+        "- \"I can't tell apart the nucleus and the nucleolus, help?\""
+        " -> {\"intent\": \"explain_topic\", \"topic\": \"nucleus and "
+        "nucleolus\"}\n"
+        "- \"I'm stuck on my chemistry homework\" -> "
+        "{\"intent\": \"explain_topic\", \"topic\": \"chemistry\"}\n"
+        "- \"My history exam is next Monday and I'm lost\" -> "
+        "{\"intent\": \"study_plan\", \"topic\": \"history\"}\n"
+        "- \"blorp\" -> {\"intent\": \"unknown\", \"topic\": null}\n"
+        + "\n".join(c for c in context if c)
+        + f"\nMessage: {message}")
+    data = _llm_json(prompt, min_interval=2.0)
+    intent = data.get("intent")
+    if intent not in _INTENTS:
+        raise ValueError(f"LLM router returned unknown intent {intent!r}")
+    topic = data.get("topic")
+    if topic is not None and not isinstance(topic, str):
+        raise ValueError("LLM router returned a non-string topic")
+    return intent, (topic or "").strip()
+
+
+def _llm_json(prompt: str, min_interval: float | None = None) -> dict:
+    """One LLM call returning parsed JSON; retry once on any failure
+    or invalid JSON, then raise (caller falls back to the template).
+    min_interval overrides the client's default throttle — the
+    router passes 2 s (small, rare calls), and so do the two
+    verification calls (they are the same shape: one small JSON
+    answer, ~1 s of model time); content generation keeps the
+    7 s default. A 2 s generation throttle was tried and rejected
+    as unproven: the live run that tested it coincided with the
+    shared key's daily quota being exhausted (see evaluation.md),
+    so no clean measurement exists and the known-good 7 s stays."""
+    messages = [
+        {"role": "system",
+         "content": "Answer with valid JSON only. No markdown fences, "
+                    "no extra text. Temperature 0."},
+        {"role": "user", "content": prompt},
+    ]
+    last_exc: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            raw = llm.chat(messages, temperature=0.0, max_tokens=1024,
+                           min_interval=min_interval)
+            cleaned = raw.strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+                cleaned = re.sub(r"\s*```$", "", cleaned)
+            data = json.loads(cleaned)
+            if not isinstance(data, dict):
+                raise ValueError("LLM returned JSON that is not an object")
+            return data
+        except Exception as exc:  # noqa: BLE001 - retry once, then fallback
+            last_exc = exc
+            if attempt == 1:
+                continue
+    raise RuntimeError(f"LLM JSON failed after 1 retry: {last_exc}")
+
+
+def _llm_explain(topic: str, note: dict | None = None) -> dict:
+    """Explain a topic with the LLM. When a source note is given,
+    the prompt includes it and forbids inventing facts beyond it —
+    the explanation is grounded in the note, not in the model's
+    memory. Returns the explanation with 'grounded' (bool) and
+    'source' (note key or None)."""
+    if note is not None:
+        prompt = (
+            "Explain the topic below for a student, using ONLY the "
+            "information in the source notes. Do not add facts that "
+            "are not in the notes. If the notes do not cover "
+            "something, say so instead of inventing it. Return JSON "
+            "with keys definition (string), key_points (list of "
+            "strings), example (string), common_mistake (string); "
+            "keep it short.\n"
+            f"Source notes ({note['key']}):\n{note['text']}\n"
+            f"Topic: {topic}")
+    else:
+        prompt = (
+            "Explain the topic below for a student. Return JSON with "
+            "keys definition (string), key_points (list of strings), "
+            "example (string), common_mistake (string). Do not "
+            "invent facts you are unsure of; keep it short.\n"
+            f"Topic: {topic}")
+    data = _llm_json(prompt)
+    for key in ("definition", "key_points", "example", "common_mistake"):
+        if key not in data:
+            raise ValueError(f"LLM explanation is missing key '{key}'")
+    if not isinstance(data["key_points"], list) or not data["key_points"]:
+        raise ValueError("LLM explanation key_points must be a non-empty list")
+    return {"topic": topic, "definition": data["definition"],
+            "key_points": [str(p) for p in data["key_points"]],
+            "example": data["example"],
+            "common_mistake": data["common_mistake"],
+            "grounded": note is not None,
+            "source": note["key"] if note is not None else None}
+
+
+def _llm_grade(question: dict, student_text: str) -> dict:
+    """Grade a free-text answer with the LLM (temperature 0, JSON).
+
+    Returns {"correct": bool, "feedback": str}. Correct is true
+    when the student's answer means the same as the correct option,
+    even if worded differently. Raises on an invalid answer (the
+    caller asks for a letter instead)."""
+    options = "\n".join(
+        f"  {chr(97 + i)}) {o}" for i, o in enumerate(question["options"]))
+    data = _llm_json(
+        "Grade the student's free-text answer to this multiple-choice "
+        "question. Return JSON only: {\"correct\": true/false, "
+        "\"feedback\": \"one short sentence\"}. correct is true when "
+        "the student's answer means the same as the correct option, "
+        "even if it is worded differently. Do not mark a vague or "
+        "unrelated answer correct.\n"
+        f"Question: {question['question']}\n{options}\n"
+        f"Correct option: {chr(97 + question['correct'])}) "
+        f"{question['options'][question['correct']]}\n"
+        f"Student's answer: {student_text}")
+    if not isinstance(data.get("correct"), bool) \
+            or not isinstance(data.get("feedback"), str):
+        raise ValueError("LLM grade has the wrong shape")
+    return data
+
+
+def _llm_quiz(topic: str, note: dict | None = None) -> dict:
+    """Generate a quiz with the LLM. When a source note is given,
+    the questions must come ONLY from it — the quiz is grounded in
+    the note. Returns the quiz with 'grounded' (bool) and 'source'
+    (note key or None)."""
+    if note is not None:
+        prompt = (
+            "Write 3 multiple-choice questions on the topic below "
+            "for a student, using ONLY the information in the source "
+            "notes. Do not ask about facts that are not in the "
+            "notes. Return JSON with key questions: a list of "
+            "exactly 3 objects, each with question (string), options "
+            "(list of exactly 4 strings), correct (0-based index, "
+            "0-3), explanation (string).\n"
+            f"Source notes ({note['key']}):\n{note['text']}\n"
+            f"Topic: {topic}")
+    else:
+        prompt = (
+            "Write 3 multiple-choice questions on the topic below for a "
+            "student. Return JSON with key questions: a list of exactly 3 "
+            "objects, each with question (string), options (list of "
+            "exactly 4 strings), correct (0-based index, 0-3), "
+            "explanation (string). Do not invent facts you are unsure of."
+            "\nTopic: " + topic)
+    data = _llm_json(prompt)
+    questions = data.get("questions")
+    if not isinstance(questions, list) or len(questions) != 3:
+        raise ValueError("LLM quiz must contain exactly 3 questions")
+    for q in questions:
+        if not isinstance(q, dict) or not isinstance(q.get("options"), list) \
+                or len(q["options"]) != 4 \
+                or q.get("correct") not in (0, 1, 2, 3) \
+                or not q.get("question") or not q.get("explanation"):
+            raise ValueError("LLM quiz question has the wrong shape")
+    return {"topic": topic, "questions": questions, "bank": "llm",
+            "grounded": note is not None,
+            "source": note["key"] if note is not None else None}
+
+
+def _verify_quiz(quiz: dict, note: dict | None = None) -> dict:
+    """Verify an LLM-generated quiz by asking the LLM to answer its
+    own questions independently — one call for all questions, no
+    hint of the stored answers — then dropping any question whose
+    stored correct answer disagrees with the fresh answer. Returns
+    the quiz with 'verified' (kept count) and 'dropped' counts.
+    When a source note is given, the re-answer is grounded in the
+    same note, so a question whose key contradicts the note is
+    dropped too. Raises when the verification answer itself is
+    invalid (the caller keeps the generated quiz unverified). The
+    same model checking itself cannot catch a fact it consistently
+    believes, so this catches slips and mismatched keys, not all
+    factual errors — see the evaluation for the honest limit."""
+    questions = quiz["questions"]
+    lines = []
+    for i, q in enumerate(questions):
+        lines.append(f"Q{i + 1}: {q['question']}")
+        for j, opt in enumerate(q["options"]):
+            lines.append(f"  {chr(97 + j)}) {opt}")
+    data = _llm_json(
+        "Answer each multiple-choice question below by yourself"
+        + (" using ONLY the source notes below"
+           f"\nSource notes ({note['key']}):\n{note['text']}"
+           if note is not None else "")
+        + ". Return JSON only: {\"answers\": [index, ...]} with one "
+          "0-based index per question, in order.\n" + "\n".join(lines),
+        min_interval=2.0)
+    answers = data.get("answers")
+    if (not isinstance(answers, list) or len(answers) != len(questions)
+            or any(a not in (0, 1, 2, 3) for a in answers)):
+        raise ValueError("LLM quiz verification has the wrong shape")
+    kept, dropped = [], 0
+    for q, a in zip(questions, answers):
+        if a == q["correct"]:
+            kept.append(q)
+        else:
+            dropped += 1
+    quiz = dict(quiz)
+    quiz["questions"] = kept
+    quiz["verified"] = len(kept)
+    quiz["dropped"] = dropped
+    return quiz
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"“])")
+
+
+def _split_sentences(text: str) -> list:
+    """Split short explanation text into sentences (a definition or
+    key point is usually one sentence; a key point can be two)."""
+    return [s.strip() for s in
+            _SENTENCE_SPLIT_RE.split((text or "").strip()) if s.strip()]
+
+
+class _CoreDroppedError(ValueError):
+    """Verification dropped a core part of the explanation
+    (definition, all key points, example or common mistake)."""
+
+
+def _verify_explanation(exp: dict, note: dict) -> dict:
+    """Verify an LLM-generated explanation sentence by sentence
+    against the same source note it was generated from — one LLM
+    call, no hint of which sentences are suspect. A sentence the
+    note does not support is dropped; a key point that loses all
+    its sentences is dropped too. If the definition, the key
+    points, the example or the common mistake ends up empty, the
+    explanation is not trusted and _CoreDroppedError is raised
+    (the caller falls back to the template). Returns the cleaned
+    explanation with 'verified' (True) and 'dropped' (count).
+    Raises on an invalid verification answer (the caller keeps the
+    generated explanation unverified). The same model checking
+    itself cannot catch a fact it consistently believes — like the
+    quiz check, this catches slips and off-note additions, not
+    every factual error; grounding is the real fix for that."""
+    fields = [("definition", [exp["definition"]]),
+              ("key_points", list(exp["key_points"])),
+              ("example", [exp["example"]]),
+              ("common_mistake", [exp["common_mistake"]])]
+    items = []  # (field, item index, sentence)
+    for field, values in fields:
+        for i, value in enumerate(values):
+            for s in _split_sentences(value):
+                items.append((field, i, s))
+    lines = [f"{n + 1}. {s}" for n, (_, _, s) in enumerate(items)]
+    data = _llm_json(
+        "For each numbered sentence below, say whether it is "
+        "supported by the source notes. A sentence is supported if "
+        "the notes state it, or if it follows directly from them. "
+        "A rewording of a note fact counts as supported — do not "
+        "mark a sentence unsupported just because it uses "
+        "different words. A sentence that adds a fact not in the "
+        "notes, or that contradicts the notes, is unsupported. "
+        "Return JSON only: {\"verdicts\": [true, false, ...]} with "
+        "one boolean per sentence, in order.\n"
+        f"Source notes ({note['key']}):\n{note['text']}\n"
+        "Sentences:\n" + "\n".join(lines),
+        min_interval=2.0)
+    verdicts = data.get("verdicts")
+    if (not isinstance(verdicts, list) or len(verdicts) != len(items)
+            or any(v not in (True, False) for v in verdicts)):
+        raise ValueError("LLM explanation verification has the wrong shape")
+    kept: dict = {}
+    dropped = 0
+    for (field, i, s), ok in zip(items, verdicts):
+        if ok:
+            kept.setdefault(field, {}).setdefault(i, []).append(s)
+        else:
+            dropped += 1
+    definition = " ".join(kept.get("definition", {}).get(0, []))
+    key_points = [" ".join(v) for _, v in sorted(
+        kept.get("key_points", {}).items())]
+    example = " ".join(kept.get("example", {}).get(0, []))
+    common_mistake = " ".join(kept.get("common_mistake", {}).get(0, []))
+    if not definition or not key_points or not example \
+            or not common_mistake:
+        raise _CoreDroppedError(
+            "verification dropped a core part of the explanation")
+    out = dict(exp)
+    out.update({"definition": definition, "key_points": key_points,
+                "example": example, "common_mistake": common_mistake,
+                "verified": True, "dropped": dropped})
+    return out
+
+
+def _format_plan(plan: dict) -> str:
+    lines = [f"Here is your {plan['days']}-day study plan for "
+             f"{plan['topic']} ({plan['level']} level):"]
+    for day in plan["plan"]:
+        lines.append(f"\nDay {day['day']}: {day['topic']}")
+        for act in day["activities"]:
+            lines.append(f"  - {act}")
+        lines.append(f"  Review: {day['review']}")
+    lines.append(f"\nTip: {plan['tip']}")
+    return "\n".join(lines)
+
+
+def _format_explanation(exp: dict) -> str:
+    lines = [f"{exp['topic'].title()} — in short:",
+             f"\n{exp['definition']}",
+             "\nKey points:"]
+    lines += [f"  - {p}" for p in exp["key_points"]]
+    lines.append(f"\nExample: {exp['example']}")
+    lines.append(f"\nCommon mistake: {exp['common_mistake']}")
+    return "\n".join(lines)
+
+
+def _format_question(question: dict, number: int) -> str:
+    lines = [f"Question {number}: {question['question']}"]
+    for i, opt in enumerate(question["options"]):
+        lines.append(f"  {chr(97 + i)}) {opt}")
+    lines.append("Reply with the letter of your answer (a, b, c or d).")
+    return "\n".join(lines)
+
+
+def _new_trace(state: dict) -> "_Trace":
+    """A trace object continuing the steps already in the state
+    (nodes share one trace per turn; the cap is MAX_STEPS)."""
+    trace = _Trace()
+    trace.steps = list(state.get("trace") or [])
+    return trace
+
+
+def _graceful_error(trace: "_Trace", exc: Exception) -> dict:
+    """The ToolError outcome, shared by every tool node: the tool
+    failed even after one retry, so stop instead of looping and
+    tell the student what to do."""
+    trace.add("graceful_error",
+              "the tool failed even after one retry, so I stop "
+              "instead of looping and tell the student what to do")
+    return {
+        "reply": (f"Sorry — something went wrong while I was working on "
+                  f"that ({exc}). Nothing was lost: your session is "
+                  f"still here. Please try again, or rephrase your "
+                  f"request — for example, ask for the plan or quiz "
+                  f"again with the topic named."),
+        "data": {"error": str(exc)},
+        "mode": "rule-based-fallback",
+        "trace": trace.steps,
+    }
+
+
+def _node_route(state: dict) -> dict:
+    """Route node: pending-clarification completion, then the
+    keyword rules, then (only when the rules cannot decide) the LLM
+    router — with the exact-match cache. Sets intent / topic /
+    router and the router trace steps."""
+    trace = _new_trace(state)
+    clean = state["message"]
+    session = state  # the graph state IS the session
+    pending = state.get("pending_clarification")
+    intent = topic = reason = None
+    router_used = "keyword"
+    updates: dict = {}
+    if pending and not _has_strong_intent(clean):
+        pending_topic = extract_topic(clean)
+        if pending_topic:
+            intent = pending.get("intent") or "study_plan"
+            topic = pending_topic
+            reason = ("pending clarification completed: the student "
+                      f"supplied the missing topic '{pending_topic}' "
+                      f"for the pending {intent}")
+            trace.add("router",
+                      reason + " (deterministic rule, not the LLM)")
+            updates["pending_clarification"] = None
+    if intent is None:
+        intent, topic, reason = classify_message(clean, session)
+        trace.add("router",
+                  f"intent={intent}: {reason} (deterministic rule, "
+                  "not the LLM)")
+        # The LLM router runs only when the rules could not decide
+        # the intent: `unknown`, or `clarify` where the rules found
+        # a topic but no intent ("Could you go over gravity?").
+        # It never runs when the rules already know the intent, and
+        # never when a clarification is only missing a topic
+        # ("make a quiz") — the LLM must not invent one.
+        needs_llm = (intent == "unknown"
+                     or (intent == "clarify" and topic
+                         and not _has_strong_intent(clean)))
+        if needs_llm and llm.available():
+            # Keyword rules found nothing: one constrained LLM call
+            # may route the paraphrase. Any failure or invalid
+            # answer keeps the keyword result — the LLM never
+            # invents an intent for a message with none, and it
+            # never overrides a rule that already decided. A
+            # repeated message in the same session context reuses
+            # the cached decision instead of calling.
+            cache_key = _router_cache_key(clean, session)
+            cached = _ROUTER_CACHE.get(cache_key)
+            if cached is not None:
+                intent, topic = cached
+                router_used = "llm"
+                trace.add("llm_router_cached",
+                          f"intent={intent}: same message and session "
+                          "context as before, so the cached LLM "
+                          "decision is reused (no LLM call)")
+            else:
+                try:
+                    llm_intent, llm_topic = _llm_classify(clean, session)
+                    session_topic = session.get("last_topic") or ""
+                    if llm_intent in ("study_plan", "explain_topic",
+                                      "generate_quiz"):
+                        use_topic = llm_topic or topic or session_topic
+                        if not use_topic:
+                            llm_intent, llm_topic = "clarify", ""
+                        else:
+                            llm_topic = use_topic
+                    intent, topic = llm_intent, llm_topic
+                    router_used = "llm"
+                    if len(_ROUTER_CACHE) >= _ROUTER_CACHE_MAX:
+                        _ROUTER_CACHE.pop(next(iter(_ROUTER_CACHE)))
+                    _ROUTER_CACHE[cache_key] = (intent, topic)
+                    trace.add("llm_router",
+                              f"intent={intent}: keyword rules could not "
+                              "decide the intent, so the LLM classified it "
+                              f"(topic={topic!r})")
+                except Exception as exc:  # noqa: BLE001 - keep keyword result
+                    trace.add("llm_router_failed",
+                              f"LLM routing failed ({exc}); keeping the "
+                              f"keyword result '{intent}'")
+        if intent != "clarify":
+            updates["pending_clarification"] = None
+    updates.update({"intent": intent, "topic": topic,
+                    "router": router_used, "trace": trace.steps})
+    return updates
+
+
+def _route_to_node(state: dict) -> str:
+    """Conditional edge from the route node: the intent selects the
+    action node."""
+    return state.get("intent") or "unknown"
+
+
+def _node_greet(state: dict) -> dict:
+    trace = _new_trace(state)
+    trace.add("greeting", "no tool needed for a greeting")
+    return {
+        "reply": ("Hi! I can help you study. Ask me for a study "
+                  "plan, an explanation, or a quiz — for example: "
+                  "'Make a study plan for photosynthesis over 3 "
+                  "days', 'Explain gravity', or 'Quiz me on algebra'."),
+        "trace": trace.steps,
+    }
+
+
+def _node_unknown(state: dict) -> dict:
+    trace = _new_trace(state)
+    trace.add("unknown", "no intent matched, so no tool is selected")
+    return {
+        "reply": ("I am not sure what you mean by that. I can make "
+                  "a study plan, explain a topic, quiz you, or check "
+                  "your answer to a quiz question. Try something "
+                  "like 'Explain photosynthesis' or 'Quiz me on "
+                  "fractions'."),
+        "trace": trace.steps,
+    }
+
+
+def _node_clarify(state: dict) -> dict:
+    trace = _new_trace(state)
+    clean = state["message"]
+    topic = state.get("topic") or ""
+    pending_intent = None
+    if any(w in clean.lower() for w in _QUIZ_WORDS):
+        pending_intent = "generate_quiz"
+    elif any(w in clean.lower() for w in _PLAN_WORDS):
+        pending_intent = "study_plan"
+    elif any(w in clean.lower() for w in _EXPLAIN_WORDS):
+        pending_intent = "explain_topic"
+    pending = {
+        "intent": pending_intent,
+        "missing": ["topic"] if not topic else ["intent"],
+        "topic": topic or None,
+    }
+    trace.add("clarify",
+              "intent or topic is missing, so I ask what is "
+              "needed instead of guessing")
+    if topic:
+        reply = (f"You mentioned {topic} — what would you like "
+                 "me to do with it? I can make a study plan, "
+                 "explain it, or quiz you on it.")
+    elif pending_intent == "generate_quiz":
+        reply = ("Sure — a quiz on what topic? Tell me the "
+                 "topic, for example 'photosynthesis', and I "
+                 "will make the quiz.")
+    elif pending_intent == "study_plan":
+        reply = ("Sure — a study plan for what topic, and over "
+                 "how many days? For example: 'photosynthesis, "
+                 "3 days'.")
+    elif pending_intent == "explain_topic":
+        reply = ("What topic should I explain? Tell me the "
+                 "topic, for example 'photosynthesis'.")
+    else:
+        reply = ("I would love to help you study — but I need "
+                 "a bit more. What topic are you studying, and "
+                 "what should I do: make a plan, explain it, or "
+                 "quiz you? For example: 'Help me study "
+                 "photosynthesis'.")
+    return {"pending_clarification": pending,
+            "data": {"pending_clarification": pending},
+            "reply": reply, "trace": trace.steps}
+
+
+def _node_study_plan(state: dict) -> dict:
+    trace = _new_trace(state)
+    clean = state["message"]
+    topic = state.get("topic") or ""
+    force_error = state.get("force_error", False)
+    try:
+        days = extract_days(clean)
+        level = extract_level(clean)
+        trace.add("study_plan",
+                  f"router selected study_plan for topic '{topic}' "
+                  f"({days} days, {level} level)")
+        plan = _call_tool_with_retry(
+            trace, "study_plan",
+            lambda: study_plan(topic, days=days, level=level),
+            force_error)
+        return {
+            "tool": "study_plan",
+            "current_plan": plan,
+            "last_topic": canonical_topic(topic),
+            "last_tool": "study_plan",
+            "data": {"plan": plan},
+            "reply": _format_plan(plan),
+            "trace": trace.steps,
+        }
+    except ToolError as exc:
+        return {"tool": "study_plan", **_graceful_error(trace, exc)}
+
+
+def _node_explain(state: dict) -> dict:
+    trace = _new_trace(state)
+    topic = state.get("topic") or ""
+    force_error = state.get("force_error", False)
+    try:
+        trace.add("explain_topic",
+                  f"router selected explain_topic for topic '{topic}'")
+        mode = "rule-based-fallback"
+        # Grounding: retrieve the source note for the topic first.
+        # The LLM explanation is generated FROM the note when one
+        # exists; otherwise it is ungrounded (labelled honestly).
+        # The note is only used on the LLM path — the fallback
+        # template has its own (consistent) facts, so the trace
+        # must not claim the template came from the note.
+        note = retrieve_note(topic)
+        # Cache key: the canonical topic plus the note it was
+        # grounded in (the note is derived from the topic, but the
+        # key makes the grounding explicit).
+        cache_key = (canonical_topic(topic),
+                     note["key"] if note is not None else "")
+        if llm.available():
+            trace.add("llm_enrich",
+                      "LLM key is present, so I try one LLM call "
+                      "for the explanation content")
+            if note is not None:
+                trace.add("llm_grounded",
+                          f"a source note exists for '{note['key']}', "
+                          "so the explanation is generated from it, "
+                          "not from the model's memory")
+            else:
+                trace.add("llm_ungrounded",
+                          "no source note exists for this topic, so "
+                          "the explanation comes from the model's "
+                          "memory and is not verified")
+            # A verified explanation for this topic is cached: a
+            # repeat costs no LLM call at all.
+            cached = _EXPLAIN_CACHE.get(cache_key) \
+                if note is not None else None
+            if cached is not None:
+                exp = dict(cached)
+                exp["key_points"] = list(cached["key_points"])
+                mode = "llm"
+                trace.add("llm_explain_cached",
+                          "this topic was explained and verified "
+                          "before, so the cached explanation is "
+                          "reused with no LLM call")
+            else:
+                try:
+                    exp = _llm_explain(topic, note)
+                    mode = "llm"
+                except Exception:  # noqa: BLE001 - retry inside, then fallback
+                    trace.add("llm_fallback",
+                              "LLM call failed or returned invalid JSON "
+                              "after one retry; using the deterministic "
+                              "explanation template instead")
+                    exp = _call_tool_with_retry(
+                        trace, "explain_topic",
+                        lambda: explain_topic(topic), force_error)
+                    exp = dict(exp, grounded=False, source=None,
+                               verified=False, dropped=0)
+                else:
+                    if note is not None:
+                        # Post-generation verification: one LLM call
+                        # checks the explanation sentence by sentence
+                        # against the same note, and drops anything
+                        # the note does not support. If a core part
+                        # is dropped the generation is not trusted
+                        # and the template is used instead; if the
+                        # verification call itself fails, the
+                        # generated explanation is kept unverified
+                        # (a verification outage must not take the
+                        # explanation away).
+                        try:
+                            exp = _verify_explanation(exp, note)
+                            trace.add(
+                                "llm_verify_explain",
+                                "LLM checked the explanation against "
+                                f"the '{note['key']}' note: "
+                                f"{exp['dropped']} unsupported "
+                                "sentence(s) dropped, the rest verified")
+                            if len(_EXPLAIN_CACHE) >= _EXPLAIN_CACHE_MAX:
+                                _EXPLAIN_CACHE.pop(next(iter(_EXPLAIN_CACHE)))
+                            _EXPLAIN_CACHE[cache_key] = dict(
+                                exp, key_points=list(exp["key_points"]))
+                        except _CoreDroppedError as exc:
+                            trace.add(
+                                "llm_verify_dropped_core",
+                                "verification dropped a core part of "
+                                f"the explanation ({exc}); using the "
+                                "deterministic template instead")
+                            exp = _call_tool_with_retry(
+                                trace, "explain_topic",
+                                lambda: explain_topic(topic), force_error)
+                            exp = dict(exp, grounded=False, source=None,
+                                       verified=False, dropped=0)
+                            mode = "rule-based-fallback"
+                        except Exception as exc:  # noqa: BLE001 - keep unverified
+                            trace.add(
+                                "llm_verify_failed",
+                                f"explanation verification failed ({exc}); "
+                                "keeping the generated explanation "
+                                "unverified")
+                            exp = dict(exp, verified=False, dropped=0)
+                    else:
+                        exp = dict(exp, verified=False, dropped=0)
+        else:
+            exp = _call_tool_with_retry(
+                trace, "explain_topic",
+                lambda: explain_topic(topic), force_error)
+            exp = dict(exp, grounded=False, source=None,
+                       verified=False, dropped=0)
+        return {
+            "tool": "explain_topic",
+            "mode": mode,
+            "last_topic": canonical_topic(topic),
+            "last_tool": "explain_topic",
+            "data": {"explanation": exp},
+            "reply": _format_explanation(exp),
+            "trace": trace.steps,
+        }
+    except ToolError as exc:
+        return {"tool": "explain_topic", **_graceful_error(trace, exc)}
+
+
+def _node_quiz(state: dict) -> dict:
+    trace = _new_trace(state)
+    topic = state.get("topic") or ""
+    force_error = state.get("force_error", False)
+    try:
+        trace.add("generate_quiz",
+                  f"router selected generate_quiz for topic '{topic}'")
+        mode = "rule-based-fallback"
+        # Grounding: retrieve the source note for the topic first.
+        # The LLM quiz is generated FROM the note when one exists,
+        # and verified against the same note; otherwise it is
+        # ungrounded (labelled honestly). The note is only used on
+        # the LLM path — the fallback bank has its own (consistent)
+        # facts, so the trace must not claim the bank came from
+        # the note.
+        note = retrieve_note(topic)
+        if llm.available():
+            trace.add("llm_enrich",
+                      "LLM key is present, so I try one LLM call "
+                      "for the quiz content")
+            if note is not None:
+                trace.add("llm_grounded",
+                          f"a source note exists for '{note['key']}', "
+                          "so the quiz is generated from it, not "
+                          "from the model's memory")
+            else:
+                trace.add("llm_ungrounded",
+                          "no source note exists for this topic, so "
+                          "the quiz comes from the model's memory "
+                          "and is not verified against a source")
+            try:
+                quiz = _llm_quiz(topic, note)
+                mode = "llm"
+            except Exception:  # noqa: BLE001 - retry inside, then fallback
+                trace.add("llm_fallback",
+                          "LLM call failed or returned invalid JSON "
+                          "after one retry; using the deterministic "
+                          "question bank instead")
+                quiz = _call_tool_with_retry(
+                    trace, "generate_quiz",
+                    lambda: generate_quiz(topic), force_error)
+                quiz = dict(quiz, grounded=False, source=None)
+            else:
+                # Verify the generated quiz: one call in which the
+                # LLM answers its own questions fresh (from the
+                # same note when one exists). Dropped questions are
+                # removed; if every question fails, the generation
+                # is not trusted and the bank is used instead. If
+                # the verification call itself fails, the generated
+                # quiz is kept unverified (a verification outage
+                # must not take the quiz away).
+                try:
+                    quiz = _verify_quiz(quiz, note)
+                    trace.add(
+                        "llm_verify",
+                        f"LLM re-answered its {quiz['verified'] + quiz['dropped']} "
+                        f"questions: {quiz['verified']} verified, "
+                        f"{quiz['dropped']} dropped")
+                    if not quiz["questions"]:
+                        raise ValueError(
+                            "all LLM quiz questions failed verification")
+                except Exception as exc:  # noqa: BLE001 - verification failure
+                    if quiz.get("questions"):
+                        trace.add(
+                            "llm_verify_failed",
+                            f"quiz verification failed ({exc}); "
+                            "keeping the generated quiz unverified")
+                    else:
+                        trace.add(
+                            "llm_fallback",
+                            "every generated question failed "
+                            "verification; using the deterministic "
+                            "question bank instead")
+                        quiz = _call_tool_with_retry(
+                            trace, "generate_quiz",
+                            lambda: generate_quiz(topic), force_error)
+                        quiz = dict(quiz, grounded=False, source=None)
+                        mode = "rule-based-fallback"
+        else:
+            quiz = _call_tool_with_retry(
+                trace, "generate_quiz",
+                lambda: generate_quiz(topic), force_error)
+            quiz = dict(quiz, grounded=False, source=None)
+        quiz_state = {"topic": quiz["topic"],
+                      "questions": quiz["questions"],
+                      "current_index": 0, "score": 0,
+                      "total_answered": 0}
+        return {
+            "tool": "generate_quiz",
+            "mode": mode,
+            "current_quiz": quiz_state,
+            "last_topic": canonical_topic(topic),
+            "last_tool": "generate_quiz",
+            "data": {"quiz": quiz},
+            "reply": (f"Here is your quiz on {quiz['topic']} "
+                      f"({len(quiz['questions'])} questions):\n\n"
+                      + _format_question(quiz["questions"][0], 1)),
+            "trace": trace.steps,
+        }
+    except ToolError as exc:
+        return {"tool": "generate_quiz", **_graceful_error(trace, exc)}
+
+
+def _node_grade(state: dict) -> dict:
+    trace = _new_trace(state)
+    clean = state["message"]
+    force_error = state.get("force_error", False)
+    quiz = state.get("current_quiz")
+    try:
+        trace.add("evaluate_answer",
+                  "a quiz is active and the message looks like an "
+                  "answer, so I grade it against the current question")
+        if not quiz:
+            return {
+                "tool": "evaluate_answer",
+                "reply": ("There is no active quiz right now. Ask me "
+                          "for a quiz first, for example 'Quiz me on "
+                          "photosynthesis', then answer its questions."),
+                "data": {"evaluation": None},
+                "trace": trace.steps,
+            }
+        # Letter/number answers go through the deterministic
+        # grader. Anything else is a free-text answer: the LLM
+        # grades it when a key is present; without one (or if
+        # grading fails) the question is NOT consumed — the student
+        # is asked for a letter instead of being marked wrong for
+        # wording. A finished quiz goes through the tool, which
+        # answers "already finished" instead of indexing past the
+        # last question.
+        if quiz.get("current_index", 0) >= len(quiz.get("questions", [])):
+            result = _call_tool_with_retry(
+                trace, "evaluate_answer",
+                lambda: evaluate_answer(quiz, clean), force_error)
+        elif _ANSWER_RE.search(clean):
+            result = _call_tool_with_retry(
+                trace, "evaluate_answer",
+                lambda: evaluate_answer(quiz, clean), force_error)
+        else:
+            question = quiz["questions"][quiz.get("current_index", 0)]
+            graded = False
+            if llm.available():
+                trace.add("llm_grade",
+                          "free-text answer: one LLM call "
+                          "grades it against the correct option")
+                try:
+                    grade = _llm_grade(question, clean)
+                    correct_idx = question["correct"]
+                    if grade["correct"]:
+                        feedback = (f"Correct! {grade['feedback']} "
+                                    f"{question['explanation']}")
+                    else:
+                        feedback = (
+                            f"{grade['feedback']} The correct "
+                            f"answer is "
+                            f"{chr(97 + correct_idx).upper()}) "
+                            f"{question['options'][correct_idx]}. "
+                            f"{question['explanation']}")
+                    result = _finish_grading(
+                        quiz, grade["correct"], feedback)
+                    graded = True
+                except Exception as exc:  # noqa: BLE001 - ask for a letter
+                    trace.add("llm_grade_failed",
+                              f"LLM grading failed ({exc}); "
+                              "asking for a letter instead")
+            if not graded:
+                idx = quiz.get("current_index", 0)
+                result = {
+                    "finished": False,
+                    "correct": None,
+                    "feedback": (
+                        "I could not grade that as an answer — "
+                        "reply with the letter of your answer "
+                        "(a, b, c or d), or the exact option "
+                        "text."),
+                    "score": quiz.get("score", 0),
+                    "total": len(quiz.get("questions", [])),
+                    "question_index": idx,
+                    "next_question": question,
+                }
+        reply = result["feedback"]
+        if result.get("next_question") is not None:
+            reply += ("\n\n" + _format_question(
+                result["next_question"],
+                quiz.get("current_index", 0) + 1))
+        elif result.get("summary"):
+            reply += "\n\n" + result["summary"]
+        return {
+            "tool": "evaluate_answer",
+            "last_tool": "evaluate_answer",
+            "current_quiz": quiz,
+            "data": {"evaluation": result,
+                     "quiz": {"topic": quiz.get("topic"),
+                              "score": quiz.get("score", 0),
+                              "current_index": quiz.get("current_index", 0),
+                              "total": len(quiz.get("questions", []))}},
+            "reply": reply,
+            "trace": trace.steps,
+        }
+    except ToolError as exc:
+        return {"tool": "evaluate_answer", **_graceful_error(trace, exc)}
+
+
+def _node_finalize(state: dict) -> dict:
+    """Every branch converges here: append the turn to history
+    (capped) and stamp the session, so the checkpointer saves it."""
+    history = list(state.get("history") or [])
+    history.append({"role": "user", "content": state["message"]})
+    history.append({"role": "assistant",
+                    "content": state.get("reply", "")})
+    return {"history": history[-MAX_HISTORY:],
+            "updated_at": time.time()}
+
+
+def _build_graph():
+    builder = StateGraph(AgentState)
+    builder.add_node("route", _node_route)
+    builder.add_node("greet", _node_greet)
+    builder.add_node("unknown_reply", _node_unknown)
+    builder.add_node("clarify_reply", _node_clarify)
+    builder.add_node("do_study_plan", _node_study_plan)
+    builder.add_node("do_explain", _node_explain)
+    builder.add_node("do_quiz", _node_quiz)
+    builder.add_node("do_grade", _node_grade)
+    builder.add_node("finalize", _node_finalize)
+    builder.add_edge(START, "route")
+    builder.add_conditional_edges("route", _route_to_node, {
+        "greeting": "greet",
+        "unknown": "unknown_reply",
+        "clarify": "clarify_reply",
+        "study_plan": "do_study_plan",
+        "explain_topic": "do_explain",
+        "generate_quiz": "do_quiz",
+        "evaluate_answer": "do_grade",
+    })
+    for node in ("greet", "unknown_reply", "clarify_reply",
+                 "do_study_plan", "do_explain", "do_quiz", "do_grade"):
+        builder.add_edge(node, "finalize")
+    builder.add_edge("finalize", END)
+    return builder.compile(checkpointer=_SAVER)
+
+
+_GRAPH = _build_graph()
+
+
+def handle_message(session_id: str, message: str) -> dict:
+    """One agent turn: run the graph for this session (thread id =
+    session id). The checkpointer loads the session's saved state,
+    the route node decides the intent, the action node runs the
+    tool, finalize appends the turn to history — and the
+    checkpointer saves it all. An expired session (no turn for
+    SESSION_TTL_SECONDS) is deleted first, so the turn starts
+    fresh."""
+    trace_id = new_trace_id()
+    raw = message or ""
+    force_error = FORCE_ERROR_TOKEN in raw
+    clean = raw.replace(FORCE_ERROR_TOKEN, "").strip()
+    config = {"configurable": {"thread_id": session_id}}
+
+    with Timer("agent", trace_id):
+        saved = _GRAPH.get_state(config).values or {}
+        if saved and time.time() - (saved.get("updated_at") or 0) \
+                > SESSION_TTL_SECONDS:
+            _SAVER.delete_thread(session_id)
+        final = _GRAPH.invoke(
+            {"session_id": session_id,
+             "message": clean,
+             "force_error": force_error,
+             "trace_id": trace_id,
+             "trace": [],
+             "intent": "",
+             "topic": "",
+             "router": "keyword",
+             "tool": None,
+             "mode": "rule-based-fallback",
+             "reply": "",
+             "data": {}},
+            config)
+
+    return {
+        "trace_id": trace_id,
+        "session_id": session_id,
+        "intent": final.get("intent", ""),
+        "router": final.get("router", "keyword"),
+        "tool": final.get("tool"),
+        "mode": final.get("mode", "rule-based-fallback"),
+        "reply": final.get("reply", ""),
+        "message": final.get("reply", ""),
+        "trace": final.get("trace", []),
+        "steps": len(final.get("trace", [])),
+        "max_steps": MAX_STEPS,
+        "data": final.get("data", {}),
+    }

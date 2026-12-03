@@ -1,0 +1,84 @@
+[
+  {
+    "n": 3,
+    "query": "What is the maximum annual leave that can be carried over, and what happens to the rest?",
+    "status": 200,
+    "response": {
+      "trace_id": "b469f9237e14",
+      "answer": "Based on the provided documents:\n\n* **[leave-policy.txt#c0]:** Unused annual leave may be carried over up to a maximum of 7 days, and any remaining days beyond 7 are forfeited at year end.\n* **[arabic-leave-policy.txt#c0]:** Unused annual leave may be carried over up to a maximum of 5 days, and any remaining days exceeding 5 days are forfeited at the end of the year.",
+      "abstained": false,
+      "best_score": 0.457,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.457
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.251
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.068
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "What is the maximum annual leave that can be carried over, and what happens to the rest?",
+      "rewritten_question": null
+    }
+  },
+  {
+    "n": 4,
+    "query": "And what about the second one?",
+    "status": 200,
+    "response": {
+      "trace_id": "1fd06278b763",
+      "answer": "Based on the provided documents:\n\n* **[leave-policy.txt#c0]:** Any remaining days beyond 7 are forfeited at year end.\n* **[arabic-leave-policy.txt#c0]:** Any remaining days exceeding 5 days are forfeited at the end of the year.",
+      "abstained": false,
+      "best_score": 0.49,
+      "citations": [
+        {
+          "chunk_id": "leave-policy.txt#c0",
+          "doc_id": "leave-policy.txt",
+          "score": 0.49
+        },
+        {
+          "chunk_id": "hr-update.txt#c0",
+          "doc_id": "hr-update.txt",
+          "score": 0.256
+        },
+        {
+          "chunk_id": "arabic-leave-policy.txt#c0",
+          "doc_id": "arabic-leave-policy.txt",
+          "score": 0.08
+        },
+        {
+          "chunk_id": "assessment-info.txt#c0",
+          "doc_id": "assessment-info.txt",
+          "score": 0.0
+        },
+        {
+          "chunk_id": "product-manual.txt#c0",
+          "doc_id": "product-manual.txt",
+          "score": 0.0
+        }
+      ],
+      "mode": "llm-grounded",
+      "question": "And what about the second one?",
+      "rewritten_question": "What happens to the rest of the unused annual leave beyond what can be carried over?"
+    }
+  }
+]

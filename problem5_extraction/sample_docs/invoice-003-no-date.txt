@@ -1,0 +1,7 @@
+Invoice No: INV-2026-003
+Seller: Nile Supplies Ltd.
+Buyer: Giza Labs
+Currency: EGP
+Line items:
+- Monitor 27 inch, quantity 2, unit price 6500.00
+Total: 13000.00

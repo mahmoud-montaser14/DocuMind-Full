@@ -1,0 +1,13 @@
+__pycache__/
+.venv/
+venv/
+*.pyc
+.env
+eval-results/
+.pytest_cache/
+__pycache__/
+!.env.example
+uploads/
+job_store/
+voiceprints/
+sessions/

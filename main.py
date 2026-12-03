@@ -1,0 +1,74 @@
+"""Thin launcher: one FastAPI app mounting all five standalone problems.
+
+Each problem runs alone from its own folder (see problem1_rag/README.md,
+problem2_audio/README.md, problem3_agent/README.md,
+problem4_inclusive/README.md and problem5_extraction/README.md). This
+file only mounts the routers together for a single demo server; it is
+not required for submission, and no problem imports another — or this
+file.
+
+Run from the repo root: uvicorn main:app --reload
+
+On startup (FastAPI lifespan) the saved files in the shared uploads/
+folder at the repo root are re-indexed for Problem 1 automatically
+(load_saved_uploads), so nothing has to be re-uploaded after a
+restart. Loading never happens on import.
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+# Load .env (repo root) if python-dotenv is installed. Real
+# environment variables always win (override=False). No-op if
+# python-dotenv is missing.
+try:
+    from dotenv import load_dotenv as _load_dotenv
+    _env_file = Path(__file__).resolve().parent / ".env"
+    if _env_file.is_file():
+        _load_dotenv(_env_file, override=False)
+except ImportError:
+    pass
+
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from problem1_rag.app import load_saved_uploads, router as qa_router
+from problem2_audio.app import router as audio_router
+from problem3_agent.app import router as agent_router
+from problem4_inclusive.app import router as learn_router
+from problem5_extraction.app import router as extract_router
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Startup only: re-index the shared uploads/ folder for Problem 1.
+    # Never on import — TestClient(app) without a lifespan context (as
+    # used by tools/run_evaluations.py) must not change behaviour.
+    load_saved_uploads()
+    yield
+
+
+app = FastAPI(title="Aspirant League — GenAI Intern Assessment (Problems 1–5)",
+              lifespan=lifespan)
+app.include_router(qa_router)
+app.include_router(audio_router)
+app.include_router(agent_router)
+app.include_router(learn_router)
+app.include_router(extract_router)
+
+
+@app.get("/health")
+def health():
+    from problem1_rag import llm
+    return {"status": "ok", "llm_available": llm.available(),
+            "llm_model": llm.model_name()}
+
+
+# Web UI (web/index.html) — mounted last so every API route above
+# keeps precedence; GET / serves the UI. Static only; no problem
+# code is involved.
+_WEB_DIR = Path(__file__).resolve().parent / "web"
+if _WEB_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=_WEB_DIR, html=True),
+              name="web-ui")

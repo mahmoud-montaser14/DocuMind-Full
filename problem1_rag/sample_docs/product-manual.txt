@@ -1,0 +1,11 @@
+NileHome Smart Thermostat — Quick Start Manual
+
+To set up the thermostat, connect it to Wi-Fi using the NileHome app, then
+choose your preferred temperature schedule. The thermostat supports heating
+and cooling modes, and a fan-only mode.
+
+The device requires a 24V power supply. If the screen is blank, check the
+power connection first, then hold the reset button for 10 seconds.
+
+The thermostat stores up to 7 days of temperature history locally. For
+remote control, the device must stay connected to Wi-Fi.

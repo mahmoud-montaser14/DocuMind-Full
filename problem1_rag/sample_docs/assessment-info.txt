@@ -1,0 +1,12 @@
+Aspirant League — Generative AI Intern Assessment: submission rules
+
+Candidates must solve any two of the five problems, plus the mandatory
+challenge "Think Like a GenAI Engineer".
+
+The assessment duration is 2 to 3 days from receipt of the invitation email.
+Submissions are made by replying to the original invitation email with the
+GitHub repository link, documentation, and a demo video.
+
+Each problem requires a README, architecture diagrams, an evaluation report,
+a decision log with at least 3 decisions, test cases including failure and
+edge cases, and documented limitations.

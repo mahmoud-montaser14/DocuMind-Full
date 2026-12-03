@@ -1,0 +1,9 @@
+Invoice No: INV-2026-001
+Date: 2026-11-15
+Seller: Nile Supplies Ltd.
+Buyer: Cairo Tech Solutions
+Currency: EGP
+Line items:
+- Laptop stand, quantity 2, unit price 450.00
+- USB-C hub, quantity 1, unit price 850.00
+Total: 1750.00
