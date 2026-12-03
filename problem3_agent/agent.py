@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import tempfile
 import time
 from pathlib import Path
 from typing import TypedDict
@@ -89,6 +90,9 @@ _EXPLAIN_CACHE_MAX = 50
 # per session in practice (one student, one conversation at a time).
 
 _CHECKPOINT_PATH = Path(__file__).resolve().parent / "sessions" / "checkpoints.db"
+# Fallback for read-only filesystems (e.g. Vercel serverless, where
+# only /tmp is writable): sessions there are per-container and do not
+# survive cold starts, but the app starts and the tutor works.
 
 
 class AgentState(TypedDict, total=False):
@@ -127,12 +131,32 @@ def _fresh_session(session_id: str) -> dict:
     }
 
 
+_TMP_CHECKPOINT_PATH = (
+    Path(tempfile.gettempdir()) / "documind-sessions" / "checkpoints.db"
+)
+
+
 def _open_saver() -> SqliteSaver:
-    _CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_CHECKPOINT_PATH), check_same_thread=False)
-    saver = SqliteSaver(conn)
-    saver.setup()
-    return saver
+    """Open the checkpointer, falling back to /tmp when the project
+    directory is not writable (serverless / read-only filesystems)."""
+    last_exc: Exception | None = None
+    for path in (_CHECKPOINT_PATH, _TMP_CHECKPOINT_PATH):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(path), check_same_thread=False)
+            saver = SqliteSaver(conn)
+            saver.setup()
+            return saver
+        except (OSError, sqlite3.OperationalError) as exc:
+            # Read-only dir/file, or a parent that cannot be created:
+            # fall back to the writable temp location.
+            logger.warning("Cannot open session DB at %s (%s); "
+                           "trying fallback location", path, exc)
+            last_exc = exc
+    raise RuntimeError(
+        f"Could not open the session database at {_CHECKPOINT_PATH} "
+        f"or {_TMP_CHECKPOINT_PATH}: {last_exc}"
+    )
 
 
 _SAVER = _open_saver()
