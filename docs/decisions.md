@@ -1763,6 +1763,76 @@
     node --check OK; i18n audit clean (EN/AR). Local only,
     NOT pushed.
 
+### 42. The tutor actually studies an uploaded book (2026-12-03).
+    User reports, live on Vercel (screenshots): he uploaded a
+    book in the tutor tab and asked for a study plan and a quiz
+    — the plan was the generic template ("Introduction and key
+    vocabulary"), and the quiz asked about the book as an object
+    (cover, index), labelled ungrounded. Three separate causes:
+    (1) the book was over 4.5 MB, so the decision-41 pre-check
+    rejected the upload — the tutor never received the book at
+    all; (2) the study-plan node never used the document — it
+    only ran the deterministic template; (3) "الكتاب" was not a
+    document word, "خطه" (ه) did not match the "خطة" (ة)
+    keyword, and "كويز" was not a quiz word, so his exact
+    messages ("عايز خطه دراسه للكتاب دا", "اعمل عليه كويز")
+    fell through to the LLM router or to a clarification.
+    Changes:
+    - Chunked upload (session_docs.store_doc_part /
+      assemble_doc_parts, POST /agent/upload_chunk, client
+      slicing): files up to 4.5 MB go up in one request; bigger
+      ones are split into 4 MB pieces (up to 50 MB total) with
+      a "جارٍ الرفع… (2/5)" progress label, then extracted and
+      stored like a single upload. The too-big message now says
+      50 MB. New i18n key tut_doc_uploading_part (EN + AR).
+    - extract_pdf_text stops reading pages once MAX_DOC_CHARS
+      (300,000) are collected, so a 500-page book does not pay
+      extraction time for pages nobody grounds in.
+    - "الكتاب"/"كتاب"/"the book" are document words
+      (_DOC_WORDS); classify_message falls back to the uploaded
+      document as the topic for quiz and plan requests with no
+      topic, exactly as explain already did; the LLM
+      explain/quiz/plan functions take the student's raw message
+      for the reply language when the topic is empty, and use
+      the file name as the display topic instead of a blank one.
+    - _norm_ar normalises ة→ه, ى→ي, أ/إ/آ→ا for keyword
+      matching (message AND word lists), so "خطه دراسه"
+      matches the "خطة دراسة" keyword by rule. "كويز" is a
+      quiz word, and "كويز"/"اعمل"/"عليه"/"عليها" are intent
+      words in extract_topic, so "اعمل عليه كويز" no longer
+      returns the whole message as a topic.
+    - _llm_plan builds the study plan from the document's
+      opening (first 6,000 chars: table of contents,
+      introduction, first chapters) when one is uploaded, in
+      the tool's shape with grounded=True and source = the file
+      name; the template is the fallback when there is no
+      document or the LLM call fails. _node_study_plan sets
+      mode "llm" for the grounded plan, and handle_message's
+      grounding summary now includes data.plan (a template plan
+      has no grounded/source keys, so its badge stays hidden).
+    Bugs found by the tests while building this: _node_explain
+    and _node_quiz called _llm_explain/_llm_quiz with
+    message=clean but neither node defined `clean` — the
+    NameError was swallowed by the fallback except, so every
+    LLM explain/quiz silently became the template (16 tests
+    failed); and _llm_plan read note["key"] while get_session_doc
+    returns a record with "title" (KeyError, same silent
+    fallback). Both fixed.
+    Tests: P3 suite 132 passed, 6 skipped (new: chunked upload
+    reassembles, bad chunk index 400, total cap 400, "الكتاب"
+    is a doc word + "خطه" routes by keyword, quiz on the book
+    routes by keyword with the document as the topic, study plan
+    grounded in the uploaded doc). Live smoke (local server,
+    Groq qwen/qwen3.8-27b): a 5.3 MB, 60-page book uploads in
+    2 chunks (200, complete, 300,000 chars stored); "عايز خطه
+    دراسه للكتاب دا" → mode llm, grounded in book.pdf, Arabic
+    day topics about photosynthesis/chlorophyll/ATP/NADPH;
+    "اعمل عليه كويز" → mode llm, grounded in book.pdf,
+    verified 3, first question "ما هو الصباغ الذي تستخدمه
+    النباتات في أوراقها لالتقاط الضوء؟" (chlorophyll). node
+    --check OK; i18n audit clean (EN/AR). Full suite 354 passed,
+    10 skipped. Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

@@ -12,8 +12,9 @@ from pydantic import BaseModel
 
 from .agent import handle_message
 from .logging_config import Timer, new_trace_id
-from .session_docs import (MAX_DOC_BYTES, clear_session_doc,
-                           extract_pdf_text, get_session_doc,
+from .session_docs import (MAX_DOC_BYTES, assemble_doc_parts,
+                           clear_session_doc, extract_pdf_text,
+                           get_session_doc, store_doc_part,
                            store_session_doc)
 
 router = APIRouter(prefix="/agent", tags=["problem3-agent"])
@@ -70,6 +71,49 @@ async def upload_doc(session_id: str = Form(...),
     doc = store_session_doc(session_id, name, text, pages)
     return {"doc_id": doc["doc_id"], "title": doc["title"],
             "chars": doc["chars"], "pages": doc["pages"]}
+
+
+@router.post("/upload_chunk")
+async def upload_doc_chunk(session_id: str = Form(...),
+                           filename: str = Form(...),
+                           chunk_index: int = Form(...),
+                           total_chunks: int = Form(...),
+                           file: UploadFile = File(...)):
+    """One chunk of a multi-part upload (each chunk <= 4 MB, whole
+    file <= 50 MB): the live site rejects request bodies over
+    4.5 MB, so a big PDF arrives in pieces. While pieces are
+    missing the reply is {"complete": false, "received", "total"};
+    when the last piece lands, the file is extracted and stored
+    exactly like a single upload."""
+    session_id = (session_id or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=400,
+                            detail="session_id must not be empty.")
+    name = (filename or "").strip()
+    if not name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400,
+                            detail="only PDF files are accepted.")
+    data = await file.read()
+    try:
+        status = store_doc_part(session_id, name, chunk_index,
+                                total_chunks, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not status["complete"]:
+        return {"complete": False, "received": status["received"],
+                "total": status["total"]}
+    full = assemble_doc_parts(session_id)
+    if full is None:
+        raise HTTPException(status_code=400,
+                            detail="upload is incomplete.")
+    try:
+        text, pages = extract_pdf_text(full)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    doc = store_session_doc(session_id, name, text, pages)
+    return {"complete": True, "doc_id": doc["doc_id"],
+            "title": doc["title"], "chars": doc["chars"],
+            "pages": doc["pages"]}
 
 
 @router.get("/doc")

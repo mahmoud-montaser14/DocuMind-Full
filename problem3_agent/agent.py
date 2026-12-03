@@ -44,7 +44,8 @@ from . import llm
 from .logging_config import Timer, logger, new_trace_id
 from .retrieval import retrieve_note
 from .session_docs import (clear_all_session_docs, clear_session_doc,
-                           has_session_doc, retrieve_session_note)
+                           get_session_doc, has_session_doc,
+                           retrieve_session_note)
 from .tools import (
     _finish_grading,
     canonical_topic,
@@ -231,7 +232,7 @@ _QUIZ_WORDS = ("quiz", "test me", "test myself", "test my",
                "ask me questions",
                "اختبرني", "امتحنني", "اختبر", "امتحن", "أسئلة",
                "اسئلة", "اختبار", "امتحان", "اسألني", "اسئلني",
-               "سؤال وجواب")
+               "سؤال وجواب", "كويز")
 _PLAN_WORDS = ("study plan", "study schedule", "schedule", "timetable",
                "roadmap", "study timetable", "revision plan", "make a plan",
                "prepare for", "get ready for", "plan for", "help me study",
@@ -272,11 +273,24 @@ def _router_cache_key(message: str, session: dict) -> tuple:
             quiz.get("topic") if quiz_active else "")
 
 
+def _norm_ar(text: str) -> str:
+    """Normalize Arabic spelling for keyword matching: Egyptian
+    Arabic writes ة as ه and ى as ي ("خطه" for "خطة"), and أ/إ/آ
+    as ا — without this, "عايز خطه دراسه للكتاب دا" misses the
+    study-plan keywords and falls through to the LLM router.
+    Applied to the message AND the keyword lists, so both sides
+    match; the original text (and the extracted topic) is never
+    rewritten."""
+    return (text.replace("ة", "ه").replace("ى", "ي")
+                .replace("أ", "ا").replace("إ", "ا").replace("آ", "ا"))
+
+
 def _has_strong_intent(message: str) -> bool:
     lower = message.lower()
-    return (any(w in lower for w in _QUIZ_WORDS)
-            or any(w in lower for w in _PLAN_WORDS)
-            or any(w in lower for w in _EXPLAIN_WORDS)
+    norm = _norm_ar(lower)
+    return (any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
+            or any(_norm_ar(w) in norm for w in _PLAN_WORDS)
+            or any(_norm_ar(w) in norm for w in _EXPLAIN_WORDS)
             or _ANSWER_RE.search(message) is not None)
 
 
@@ -326,24 +340,42 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
     topic = extract_topic(text)
 
     # Strong intent keywords first: a quiz/plan/explain request beats
-    # an answer-shaped message (e.g. "quiz me on gravity").
-    if any(w in lower for w in _QUIZ_WORDS):
+    # an answer-shaped message (e.g. "quiz me on gravity"). The
+    # match is on the normalized spelling (see _norm_ar), so
+    # "خطه" matches the "خطة" keyword.
+    norm = _norm_ar(lower)
+    if any(_norm_ar(w) in norm for w in _QUIZ_WORDS):
         use_topic = topic or session_topic
         if use_topic:
             return ("generate_quiz", use_topic,
                     "message contains a quiz keyword and a topic "
                     "(from the message or the session)")
+        # A quiz request with no topic, but a document is uploaded
+        # in this session: quiz the document ("اعمل عليه كويز").
+        if has_session_doc(session.get("session_id") or ""):
+            return ("generate_quiz", "",
+                    "message asks for a quiz and a document is "
+                    "uploaded in this session, so the document is "
+                    "the topic")
         return ("clarify", "",
                 "message asks for a quiz but names no topic")
-    if any(w in lower for w in _PLAN_WORDS):
+    if any(_norm_ar(w) in norm for w in _PLAN_WORDS):
         use_topic = topic or session_topic
         if use_topic:
             return ("study_plan", use_topic,
                     "message contains a study-plan keyword and a topic "
                     "(from the message or the session)")
+        # A study-plan request with no topic, but a document is
+        # uploaded in this session: plan the document ("عايز خطه
+        # دراسه للكتاب دا").
+        if has_session_doc(session.get("session_id") or ""):
+            return ("study_plan", "",
+                    "message asks for a study plan and a document "
+                    "is uploaded in this session, so the document is "
+                    "the topic")
         return ("clarify", "",
                 "message asks for a study plan but names no topic")
-    if any(w in lower for w in _EXPLAIN_WORDS):
+    if any(_norm_ar(w) in norm for w in _EXPLAIN_WORDS):
         use_topic = topic or session_topic
         if use_topic:
             return ("explain_topic", use_topic,
@@ -533,12 +565,15 @@ def _llm_json(prompt: str, min_interval: float | None = None) -> dict:
     raise RuntimeError(f"LLM JSON failed after 1 retry: {last_exc}")
 
 
-def _llm_explain(topic: str, note: dict | None = None) -> dict:
+def _llm_explain(topic: str, note: dict | None = None,
+                 message: str = "") -> dict:
     """Explain a topic with the LLM. When a source note is given,
     the prompt includes it and forbids inventing facts beyond it —
     the explanation is grounded in the note, not in the model's
     memory. Returns the explanation with 'grounded' (bool) and
-    'source' (note key or None)."""
+    'source' (note key or None). `message` is the student's raw
+    message: when the topic is empty (the document itself is the
+    topic), the reply language follows it, not the empty topic."""
     # Reply language: for a session document the question's
     # language decides (the user asked in Arabic about an
     # English CV, so the summary is Arabic); for a curated note
@@ -548,7 +583,7 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
     # topic makes the model explain the phrase instead of
     # summarising the document.
     if note is not None and note.get("doc_id"):
-        lang = "Arabic" if is_arabic(topic) else "English"
+        lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = note["key"]
     elif note is not None:
         lang = "Arabic" if is_arabic(note["text"]) else "English"
@@ -582,12 +617,67 @@ def _llm_explain(topic: str, note: dict | None = None) -> dict:
             raise ValueError(f"LLM explanation is missing key '{key}'")
     if not isinstance(data["key_points"], list) or not data["key_points"]:
         raise ValueError("LLM explanation key_points must be a non-empty list")
-    return {"topic": topic, "definition": data["definition"],
+    # Display topic: when the document itself is the topic (empty
+    # topic), the heading names the file instead of being blank.
+    display_topic = topic or (note["key"] if note is not None
+                              and note.get("doc_id") else "")
+    return {"topic": display_topic, "definition": data["definition"],
             "key_points": [str(p) for p in data["key_points"]],
             "example": data["example"],
             "common_mistake": data["common_mistake"],
             "grounded": note is not None,
             "source": note["key"] if note is not None else None}
+
+
+def _llm_plan(topic: str, note: dict, days: int, level: str,
+              message: str = "") -> dict:
+    """Build a study plan from an uploaded document with the LLM.
+    The plan's day topics come from the document's own contents
+    (its opening — table of contents, introduction, first
+    chapters), not from the generic template: a plan for a book
+    must name what is actually in the book. Returns the plan in
+    the tool's shape, with 'grounded' (True) and 'source' (the
+    file name). Raises on an invalid answer (the caller falls
+    back to the template). `message` is the student's raw
+    message, used for the reply language when the topic is empty
+    (the document itself is the topic)."""
+    # Reply language follows the student's message (the topic),
+    # as in _llm_explain for documents; the topic the model is
+    # asked about is the document itself (its file name).
+    lang = "Arabic" if is_arabic(message or topic) else "English"
+    context = note["text"][:6000]
+    prompt = (
+        "Build a study plan for a student from the document below. "
+        "Each day's topic must come from what is actually in the "
+        "document (its chapters, sections, or ideas) — do not invent "
+        "topics the document does not cover. Return JSON with keys "
+        "topic (string), days (number), level (string), plan (a list "
+        "of one object per day, each with day (number), topic "
+        "(string), activities (list of 3 strings), review (string)), "
+        "tip (string). "
+        f"Write the plan in {lang}.\n"
+        f"Document ({note['title']}):\n{context}\n"
+        f"Topic: {note['title']}\n"
+        f"Days: {days}\n"
+        f"Level: {level}")
+    data = _llm_json(prompt)
+    plan_days = data.get("plan")
+    if (not isinstance(plan_days, list) or len(plan_days) != days
+            or any(not isinstance(d, dict) or not d.get("topic")
+                   or not isinstance(d.get("activities"), list)
+                   or not d["activities"] for d in plan_days)):
+        raise ValueError("LLM plan has the wrong shape")
+    # Display topic: when the document itself is the topic (empty
+    # topic), the heading names the file instead of being blank.
+    display_topic = topic or note["title"]
+    return {"topic": display_topic, "days": days, "level": level,
+            "plan": [{"day": d.get("day", i + 1),
+                      "topic": str(d["topic"]),
+                      "activities": [str(a) for a in d["activities"]],
+                      "review": str(d.get("review") or "")}
+                     for i, d in enumerate(plan_days)],
+            "tip": str(data.get("tip") or ""),
+            "grounded": True, "source": note["title"], "verified": False}
 
 
 def _llm_grade(question: dict, student_text: str) -> dict:
@@ -616,17 +706,20 @@ def _llm_grade(question: dict, student_text: str) -> dict:
     return data
 
 
-def _llm_quiz(topic: str, note: dict | None = None) -> dict:
+def _llm_quiz(topic: str, note: dict | None = None,
+              message: str = "") -> dict:
     """Generate a quiz with the LLM. When a source note is given,
     the questions must come ONLY from it — the quiz is grounded in
     the note. Returns the quiz with 'grounded' (bool) and 'source'
-    (note key or None)."""
+    (note key or None). `message` is the student's raw message,
+    used for the reply language when the topic is empty (the
+    document itself is the topic)."""
     # Reply language: as in _llm_explain — for a session
     # document the question's language decides, otherwise the
     # note's language does. The topic the model is asked about
     # is the document itself when the note is one.
     if note is not None and note.get("doc_id"):
-        lang = "Arabic" if is_arabic(topic) else "English"
+        lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = note["key"]
     elif note is not None:
         lang = "Arabic" if is_arabic(note["text"]) else "English"
@@ -665,7 +758,11 @@ def _llm_quiz(topic: str, note: dict | None = None) -> dict:
                 or q.get("correct") not in (0, 1, 2, 3) \
                 or not q.get("question") or not q.get("explanation"):
             raise ValueError("LLM quiz question has the wrong shape")
-    return {"topic": topic, "questions": questions, "bank": "llm",
+    # Display topic: when the document itself is the topic (empty
+    # topic), the quiz names the file instead of being blank.
+    display_topic = topic or (note["key"] if note is not None
+                              and note.get("doc_id") else "")
+    return {"topic": display_topic, "questions": questions, "bank": "llm",
             "grounded": note is not None,
             "source": note["key"] if note is not None else None}
 
@@ -1189,15 +1286,38 @@ def _node_study_plan(state: dict) -> dict:
         trace.add("study_plan",
                   f"router selected study_plan for topic '{topic}' "
                   f"({days} days, {level} level)")
-        plan = _call_tool_with_retry(
-            trace, "study_plan",
-            lambda: study_plan(topic, days=days, level=level),
-            force_error)
+        # A document uploaded in this session grounds the plan: the
+        # LLM builds it from the document's own contents. Without a
+        # document (or when the LLM call fails) the deterministic
+        # template is used, as before — the template knows nothing
+        # about the document, so it must never replace a plan the
+        # document could have grounded.
+        plan = None
+        mode = "rule-based-fallback"
+        doc = get_session_doc(state.get("session_id") or "")
+        if doc is not None and llm.available() and not force_error:
+            try:
+                plan = _llm_plan(topic, doc, days, level, message=clean)
+                mode = "llm"
+                trace.add("llm_plan_grounded",
+                          "study plan generated from the uploaded "
+                          f"document '{doc['title']}'")
+            except Exception as exc:  # noqa: BLE001 - fallback below
+                trace.add("llm_plan_fallback",
+                          f"LLM plan failed ({exc}); using the "
+                          "deterministic template instead")
+                plan = None
+        if plan is None:
+            plan = _call_tool_with_retry(
+                trace, "study_plan",
+                lambda: study_plan(topic, days=days, level=level),
+                force_error)
         return {
             "tool": "study_plan",
             "current_plan": plan,
             "last_topic": canonical_topic(topic),
             "last_tool": "study_plan",
+            "mode": mode,
             "data": {"plan": plan},
             "reply": _format_plan(plan),
             "trace": trace.steps,
@@ -1210,8 +1330,10 @@ def _node_study_plan(state: dict) -> dict:
 # "اشرح الملف" / "explain this file" is a question about the
 # document, so the document's opening chunk is its ground.
 _DOC_WORDS = {"الملف", "ملف", "المستند", "مستند", "المرفق", "مرفق",
+              "الكتاب", "كتاب", "الكتاب ده", "الكتاب دا",
               "file", "document", "pdf", "the file", "the document",
-              "this file", "الملف ده", "الملف دا", "المستند ده"}
+              "this file", "the book", "this book",
+              "الملف ده", "الملف دا", "المستند ده"}
 
 
 def _is_doc_word(topic: str) -> bool:
@@ -1246,6 +1368,7 @@ def _retrieve_grounding(state: dict, topic: str) -> dict | None:
 def _node_explain(state: dict) -> dict:
     trace = _new_trace(state)
     topic = state.get("topic") or ""
+    clean = state["message"]
     force_error = state.get("force_error", False)
     try:
         trace.add("explain_topic",
@@ -1295,7 +1418,7 @@ def _node_explain(state: dict) -> dict:
                           "reused with no LLM call")
             else:
                 try:
-                    exp = _llm_explain(topic, note)
+                    exp = _llm_explain(topic, note, message=clean)
                     mode = "llm"
                 except Exception:  # noqa: BLE001 - retry inside, then fallback
                     trace.add("llm_fallback",
@@ -1392,6 +1515,7 @@ def _node_explain(state: dict) -> dict:
 def _node_quiz(state: dict) -> dict:
     trace = _new_trace(state)
     topic = state.get("topic") or ""
+    clean = state["message"]
     force_error = state.get("force_error", False)
     try:
         trace.add("generate_quiz",
@@ -1415,7 +1539,7 @@ def _node_quiz(state: dict) -> dict:
                           "the quiz comes from the model's memory "
                           "and is not verified against a source")
             try:
-                quiz = _llm_quiz(topic, note)
+                quiz = _llm_quiz(topic, note, message=clean)
                 mode = "llm"
             except Exception:  # noqa: BLE001 - retry inside, then fallback
                 trace.add("llm_fallback",
@@ -1675,13 +1799,14 @@ def handle_message(session_id: str, message: str, free: bool = False,
             config)
 
     # Grounding summary for the UI badge: whether this turn's
-    # explanation or quiz came from a verified source note or
-    # from the model's knowledge. All three are None when the
-    # turn produced neither (greeting, plan, clarification,
-    # grading) — the badge is then hidden.
+    # explanation, quiz, or plan came from a verified source note
+    # or from the model's knowledge. All four are None when the
+    # turn produced none of them (greeting, clarification,
+    # grading) — the badge is then hidden. A template plan has
+    # no grounded/source keys, so it hides the badge as before.
     data = final.get("data", {}) or {}
     src = data.get("explanation") or data.get("quiz") \
-        or data.get("free_chat") or {}
+        or data.get("plan") or data.get("free_chat") or {}
     grounding = {
         "grounded": src.get("grounded"),
         "source": src.get("source"),

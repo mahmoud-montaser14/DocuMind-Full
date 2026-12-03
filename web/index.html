@@ -428,7 +428,8 @@ const I18N = {
     tut_doc_loaded: "Studying from “{name}” ({pages} pages)",
     tut_doc_removed: "Document removed — answers are back to the built-in notes.",
     tut_doc_uploading: "Uploading…",
-    tut_doc_too_big: "This PDF is {size} MB — the site accepts PDFs up to 4.5 MB. Try a smaller file.",
+    tut_doc_uploading_part: "Uploading… ({done}/{total})",
+    tut_doc_too_big: "This PDF is {size} MB — the site accepts PDFs up to 50 MB. Try a smaller file.",
     tut_doc_timeout: "The upload took too long (over 50 s) — the file may be too big or the connection too slow. Try a smaller PDF, or try again.",
     tut_doc_err: "Could not upload the PDF: ",
     tut_label_msg: "Your message",
@@ -615,7 +616,8 @@ const I18N = {
     tut_doc_loaded: "بتذاكر من «{name}» ({pages} صفحة)",
     tut_doc_removed: "اتشال المستند — الردود رجعت للملاحظات المدمجة.",
     tut_doc_uploading: "جارٍ الرفع…",
-    tut_doc_too_big: "الـ PDF ده {size} ميجا — الموقع بيقبل ملفات لحد 4.5 ميجا. جرّب ملف أصغر.",
+    tut_doc_uploading_part: "جارٍ الرفع… ({done}/{total})",
+    tut_doc_too_big: "الـ PDF ده {size} ميجا — الموقع بيقبل ملفات لحد 50 ميجا. جرّب ملف أصغر.",
     tut_doc_timeout: "الرفع خد وقت أطول من اللازم (أكتر من 50 ثانية) — ممكن الملف يكون كبير أو النت بطيء. جرّب PDF أصغر، أو حاول تاني.",
     tut_doc_err: "تعذّر رفع الـ PDF: ",
     tut_label_msg: "رسالتك",
@@ -931,34 +933,55 @@ $("tutor-upload-btn").addEventListener("click", () => { $("tutor-file").click();
 $("tutor-file").addEventListener("change", async () => {
   const f = $("tutor-file").files[0];
   if (!f) return;
-  // The live site (Vercel) rejects request bodies over 4.5 MB, so a
-  // bigger file would upload for a long time and then fail — stop it
-  // here with a clear message instead of hanging on "Uploading…".
-  const MAX_TUTOR_PDF_BYTES = 4.5 * 1024 * 1024;
+  // The live site rejects request bodies over 4.5 MB, so a small
+  // file goes up in one request while a bigger one is split into
+  // 4 MB pieces (up to 50 MB total) — a book no longer fails the
+  // upload for being big.
+  const MAX_SINGLE_PDF_BYTES = 4.5 * 1024 * 1024;
+  const MAX_TUTOR_PDF_BYTES = 50 * 1024 * 1024;
+  const TUTOR_CHUNK_BYTES = 4 * 1024 * 1024;
   if (f.size > MAX_TUTOR_PDF_BYTES) {
     addMsg("bot", t("tut_doc_too_big", { size: (f.size / 1024 / 1024).toFixed(1) }));
     $("tutor-file").value = "";
     return;
   }
-  $("tutor-doc").textContent = t("tut_doc_uploading");
-  const fd = new FormData();
-  fd.append("session_id", sessionId);
-  fd.append("file", f);
   // fetch() has no timeout of its own: without one, a slow upload
   // or a slow server (cold start, big PDF) leaves the UI stuck on
   // "Uploading…" forever. Give up after 50 s with a clear message;
   // a retry hits a warm server and usually succeeds.
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 50000);
+  const post = (path, body, ms) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    return api(path, { method: "POST", body, signal: ctrl.signal })
+      .finally(() => clearTimeout(timer));
+  };
   try {
-    const d = await api("/agent/upload", { method: "POST", body: fd, signal: ctrl.signal });
+    let d;
+    if (f.size <= MAX_SINGLE_PDF_BYTES) {
+      $("tutor-doc").textContent = t("tut_doc_uploading");
+      const fd = new FormData();
+      fd.append("session_id", sessionId);
+      fd.append("file", f);
+      d = await post("/agent/upload", fd, 50000);
+    } else {
+      const total = Math.ceil(f.size / TUTOR_CHUNK_BYTES);
+      for (let i = 0; i < total; i++) {
+        $("tutor-doc").textContent = t("tut_doc_uploading_part", { done: i + 1, total });
+        const fd = new FormData();
+        fd.append("session_id", sessionId);
+        fd.append("filename", f.name);
+        fd.append("chunk_index", String(i));
+        fd.append("total_chunks", String(total));
+        fd.append("file", f.slice(i * TUTOR_CHUNK_BYTES, (i + 1) * TUTOR_CHUNK_BYTES), f.name);
+        d = await post("/agent/upload_chunk", fd, 50000);
+      }
+    }
     tutorDoc = { title: d.title, pages: d.pages, doc_id: d.doc_id };
     renderTutorDoc();
   } catch (e) {
     renderTutorDoc();
     addMsg("bot", e.name === "AbortError" ? t("tut_doc_timeout") : t("tut_doc_err") + (e.message || String(e)));
   } finally {
-    clearTimeout(timer);
     $("tutor-file").value = "";
   }
 });

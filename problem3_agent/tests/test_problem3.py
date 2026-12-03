@@ -1147,6 +1147,154 @@ def test_tutor_upload_rejects_oversize_pdf():
     assert "10 MB" in r.json()["detail"]
 
 
+# --- Decision 42: chunked upload, book doc words, grounded plan --
+
+def test_chunked_upload_reassembles_pdf():
+    """A PDF split into pieces arrives whole: the first chunk
+    reports incomplete, the last one stores the document."""
+    pdf = _make_text_pdf(
+        "Photosynthesis converts sunlight into energy.")
+    half = len(pdf) // 2
+    r = client.post("/agent/upload_chunk",
+                    data={"session_id": "ch-1", "filename": "notes.pdf",
+                          "chunk_index": 0, "total_chunks": 2},
+                    files={"file": ("notes.pdf", pdf[:half],
+                                    "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"complete": False, "received": 1, "total": 2}
+    r = client.post("/agent/upload_chunk",
+                    data={"session_id": "ch-1", "filename": "notes.pdf",
+                          "chunk_index": 1, "total_chunks": 2},
+                    files={"file": ("notes.pdf", pdf[half:],
+                                    "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert r.json()["complete"] is True
+    assert r.json()["title"] == "notes.pdf"
+    r = client.get("/agent/doc", params={"session_id": "ch-1"})
+    assert r.json()["doc"]["title"] == "notes.pdf"
+
+
+def test_chunked_upload_bad_index():
+    """A chunk past the declared total is rejected, not stored."""
+    r = client.post("/agent/upload_chunk",
+                    data={"session_id": "ch-2", "filename": "notes.pdf",
+                          "chunk_index": 5, "total_chunks": 2},
+                    files={"file": ("notes.pdf", b"xx",
+                                    "application/pdf")})
+    assert r.status_code == 400
+
+
+def test_chunked_upload_total_cap(monkeypatch):
+    """Parts whose bytes pass the total cap are rejected (the cap
+    is monkeypatched small here; production allows 50 MB)."""
+    monkeypatch.setattr("problem3_agent.session_docs.MAX_TOTAL_BYTES",
+                        1000)
+    chunk = b"x" * 600
+    r = client.post("/agent/upload_chunk",
+                    data={"session_id": "ch-3", "filename": "notes.pdf",
+                          "chunk_index": 0, "total_chunks": 3},
+                    files={"file": ("notes.pdf", chunk,
+                                    "application/pdf")})
+    assert r.status_code == 200, r.text
+    r = client.post("/agent/upload_chunk",
+                    data={"session_id": "ch-3", "filename": "notes.pdf",
+                          "chunk_index": 1, "total_chunks": 3},
+                    files={"file": ("notes.pdf", chunk,
+                                    "application/pdf")})
+    assert r.status_code == 400
+
+
+def test_book_is_a_doc_word_and_heh_spelling_routes():
+    """His exact words: "عايز خطه دراسه للكتاب دا" — "الكتاب"
+    names the uploaded document, and "خطه" (ه) must match the
+    "خطة" (ة) keyword, so the router decides by keyword instead
+    of spending an LLM call. With no document the same message
+    is a clarification (a plan needs a topic or a document)."""
+    from problem3_agent.agent import _is_doc_word, classify_message
+    from problem3_agent.session_docs import store_session_doc
+    assert _is_doc_word("الكتاب") is True
+    assert _is_doc_word("كتاب") is True
+    intent, _, _ = classify_message(
+        "عايز خطه دراسه للكتاب دا", {"session_id": "plan-0"})
+    assert intent == "clarify", intent
+    store_session_doc("plan-0", "book.pdf",
+                      "Photosynthesis converts sunlight into energy.")
+    intent, topic, _ = classify_message(
+        "عايز خطه دراسه للكتاب دا", {"session_id": "plan-0"})
+    assert intent == "study_plan", (intent, topic)
+    assert topic == "", topic  # the document itself is the topic
+
+
+def test_quiz_on_uploaded_book_uses_doc():
+    """His exact words: "اعمل عليه كويز" — "كويز" is the Egyptian
+    word for quiz and "عليه" means the uploaded book. The router
+    must decide by keyword (not the LLM) and the document is the
+    topic, so the quiz is generated from the book instead of the
+    model's general knowledge about books."""
+    from problem3_agent.agent import classify_message
+    from problem3_agent.session_docs import store_session_doc
+    intent, _, _ = classify_message(
+        "اعمل عليه كويز", {"session_id": "quiz-book-0"})
+    assert intent == "clarify", intent
+    store_session_doc("quiz-book-0", "book.pdf",
+                      "Photosynthesis converts sunlight into energy.")
+    intent, topic, _ = classify_message(
+        "اعمل عليه كويز", {"session_id": "quiz-book-0"})
+    assert intent == "generate_quiz", (intent, topic)
+    assert topic == "", topic  # the document itself is the topic
+
+
+def _fake_plan_chat(messages, *args, **kwargs):
+    """Canned study plan: day topics come from the document the
+    student uploaded, in the student's language."""
+    prompt = "\n".join(m["content"] for m in messages)
+    assert "notes.pdf" in prompt
+    assert "Photosynthesis" in prompt
+    assert "Write the plan in Arabic" in prompt
+    return json.dumps({
+        "topic": "الكتاب", "days": 3, "level": "beginner",
+        "plan": [
+            {"day": 1, "topic": "الفصل الأول: التمثيل الضوئي",
+             "activities": ["اقرأ الفصل الأول", "لخصه بكلماتك",
+                            "جرّب 5 أسئلة عليه"],
+             "review": "لا مراجعة بعد — هذا اليوم الأول"},
+            {"day": 2, "topic": "الفصل الثاني: الكلوروفيل",
+             "activities": ["اقرأ الفصل الثاني", "لخصه بكلماتك",
+                            "جرّب 5 أسئلة عليه"],
+             "review": "راجع ملاحظات الأمس 10 دقائق"},
+            {"day": 3, "topic": "مراجعة عامة",
+             "activities": ["راجع الفصلين", "حل مجموعة أسئلة مختلطة",
+                            "اكتب ملخصاً من الذاكرة"],
+             "review": "راجع ملاحظات الأمس 10 دقائق"},
+        ],
+        "tip": "ذاكر على فترات قصيرة كل يوم."})
+
+
+def test_study_plan_grounded_in_uploaded_doc(monkeypatch):
+    """A study plan for an uploaded book names what is actually
+    in the book (the stub's day topics), is labelled grounded in
+    the file name — and is NOT the generic template."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _fake_plan_chat)
+    pdf = _make_text_pdf(
+        "Photosynthesis converts sunlight into energy. Plants use "
+        "chlorophyll to capture light.")
+    r = client.post("/agent/upload", data={"session_id": "doc-plan-1"},
+                    files={"file": ("notes.pdf", pdf,
+                                    "application/pdf")})
+    assert r.status_code == 200, r.text
+    body = _chat("doc-plan-1", "عايز خطه دراسه للكتاب دا")
+    assert body["intent"] == "study_plan", body
+    assert body["router"] == "keyword", body
+    assert body["mode"] == "llm", body
+    assert body["grounding"]["grounded"] is True, body
+    assert body["grounding"]["source"] == "notes.pdf", body
+    assert "الفصل الأول" in body["reply"], body
+    assert "Introduction and key vocabulary" not in body["reply"], body
+
+
 def test_session_doc_retrieval():
     """The session document grounds by token match; a question
     about the document itself falls back to its opening chunk;

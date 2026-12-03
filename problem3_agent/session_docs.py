@@ -22,10 +22,15 @@ from .retrieval import _content_tokens
 
 MAX_DOC_BYTES = 10 * 1024 * 1024
 MAX_DOC_CHARS = 300_000
+# Multi-part upload (decision 42): the live site rejects request
+# bodies over 4.5 MB, so a big PDF arrives in <= 4 MB pieces.
+MAX_CHUNK_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_BYTES = 50 * 1024 * 1024
 _CHUNK_CHARS = 1500
 _MAX_SESSION_DOCS = 100
 
 _SESSION_DOCS: dict = {}
+_DOC_PARTS: dict = {}
 
 
 def extract_pdf_text(data: bytes) -> tuple[str, int]:
@@ -37,12 +42,21 @@ def extract_pdf_text(data: bytes) -> tuple[str, int]:
     reader = PdfReader(BytesIO(data))
     pages = len(reader.pages)
     parts = []
+    total = 0
     for page in reader.pages:
         try:
-            parts.append(page.extract_text() or "")
+            text = page.extract_text() or ""
         except Exception:  # noqa: BLE001 - one bad page must not kill the doc
-            parts.append("")
-    text = "\n".join(p for p in parts if p.strip()).strip()
+            text = ""
+        if text.strip():
+            parts.append(text)
+            total += len(text)
+        # Only the first MAX_DOC_CHARS are stored, so stop reading
+        # pages once they are collected — a 500-page book must not
+        # pay extraction time for pages nobody will ground in.
+        if total >= MAX_DOC_CHARS:
+            break
+    text = "\n".join(parts).strip()
     if not text:
         raise ValueError(
             "no readable text in this PDF (it may be a scanned image)")
@@ -79,6 +93,50 @@ def clear_session_doc(session_id: str) -> bool:
 def clear_all_session_docs() -> None:
     """Drop every session's document (session wipe / tests)."""
     _SESSION_DOCS.clear()
+    _DOC_PARTS.clear()
+
+
+def store_doc_part(session_id: str, filename: str, index: int,
+                   total: int, data: bytes) -> dict:
+    """Store one chunk of a multi-part upload. Returns {"received",
+    "total", "complete"}. A first chunk (index 0) resets any
+    previous parts for the session, so a fresh upload never mixes
+    with an abandoned one. Raises ValueError on a bad index/total,
+    an oversize chunk, or a file over MAX_TOTAL_BYTES."""
+    if total < 1 or index < 0 or index >= total:
+        raise ValueError("bad chunk index or total.")
+    if len(data) > MAX_CHUNK_BYTES:
+        raise ValueError("chunk is larger than 4 MB.")
+    parts = _DOC_PARTS.get(session_id)
+    if (index == 0 or parts is None or parts["total"] != total
+            or parts["name"] != filename):
+        parts = {"name": filename, "total": total, "parts": {},
+                 "bytes": 0}
+        _DOC_PARTS[session_id] = parts
+    if index not in parts["parts"]:
+        parts["bytes"] += len(data)
+        if parts["bytes"] > MAX_TOTAL_BYTES:
+            _DOC_PARTS.pop(session_id, None)
+            raise ValueError("PDF is larger than 50 MB.")
+    parts["parts"][index] = data
+    return {"received": len(parts["parts"]), "total": total,
+            "complete": len(parts["parts"]) == total}
+
+
+def assemble_doc_parts(session_id: str) -> bytes | None:
+    """The full file bytes once every part arrived, else None.
+    Consumes the parts, so a second assembly returns None."""
+    parts = _DOC_PARTS.get(session_id)
+    if parts is None or len(parts["parts"]) != parts["total"]:
+        return None
+    data = b"".join(parts["parts"][i] for i in range(parts["total"]))
+    _DOC_PARTS.pop(session_id, None)
+    return data
+
+
+def clear_doc_parts(session_id: str) -> None:
+    """Drop an unfinished multi-part upload for the session."""
+    _DOC_PARTS.pop(session_id, None)
 
 
 def _chunk_text(text: str) -> list:
