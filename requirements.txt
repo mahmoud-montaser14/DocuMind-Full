@@ -8,7 +8,7 @@
 #   auto-disables itself when it cannot be imported (available() -> False);
 #   DIARIZE is not set on Vercel anyway. Saves sklearn + scipy (~157 MB).
 #   faster-whisper still pulls in onnxruntime + av on its own, so those stay.
-fastapi==0.165.0
+fastapi==0.162.0
 uvicorn[standard]==0.34.0
 pydantic==2.11.7
 python-multipart==0.0.20
