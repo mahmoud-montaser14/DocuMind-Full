@@ -1833,6 +1833,46 @@
     --check OK; i18n audit clean (EN/AR). Full suite 354 passed,
     10 skipped. Local only, NOT pushed.
 
+### 43. Beige / navy / gold theme (60/30/10) and an elegant logo (2026-12-03).
+    User sends a palette image (60% beige, 30% navy "كحلي",
+    10% gold "أصفر") and asks for the system colours to match
+    it, and for the logo to look elegant ("راقي"). Colours
+    measured from his image with PIL: page bg #E7DCC6, beige
+    band #F1E9D9, navy band #18243C, gold band #FFB423.
+    Changes (web/index.html only):
+    - Palette: --bg #EDE5D3 (beige 60%), --sidebar-bg #18243C
+      (navy 30%), --accent #FFB423 (gold 10%), --accent-hover
+      #E5A812, --accent-soft #FFF3D6, --surface #F8F4EA,
+      --text #18243C, --muted #665E4F, --border #DCD2BC,
+      --sidebar-text #F1E9D9, --sidebar-muted #A9B2C4,
+      --user-bubble #E3D9C2, --nav-active #22304F. The sidebar
+      is now navy with cream text; the main area stays beige;
+      gold appears only in small accents (active-nav bar,
+      send and primary buttons, focus rings, the logo dot).
+    - Every place that assumed a light sidebar was fixed:
+      nav buttons/icons/foot/health colours on navy (health
+      ok #7ED491, bad #F28B82), the language toggle (navy pill,
+      cream active button), table headers (navy + cream text),
+      <pre> blocks (navy + cream text), .seg .who (navy
+      instead of a light gold), .badge.blue (amber text on the
+      soft gold, readable), the bot "D" avatar and the send
+      button (gold with navy glyph), all shadows/borders
+      re-tinted from the old warm grey to navy rgba.
+    - Logo: the coral circle "D" is gone. New mark is an inline
+      SVG — a cream rounded square with a navy serif "D" and a
+      small gold dot at the top-right corner; the wordmark is
+      Georgia serif, "Docu" cream + "Mind" gold. The same mark
+      (navy square, cream D, gold dot) is the favicon via a
+      data-URI SVG link.
+    Verification: node --check OK; WCAG contrast of every key
+    pair is >= 4.5:1 (navy on beige 12.3:1, cream on navy
+    12.8:1, muted on beige 5.1:1 after darkening #6E675A to
+    #665E4F, navy on gold 8.7:1, health ok/bad on navy 8.6:1 /
+    6.5:1); the page serves locally with the new vars and logo
+    markup. No headless browser exists on this VM, so the
+    rendered look still needs his eyes on Vercel after a push.
+    Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
