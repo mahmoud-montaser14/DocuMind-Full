@@ -1,0 +1,9 @@
+# Files excluded from the Vercel deployment to keep the function bundle
+# under the 500 MB limit. None of these are imported or served at runtime:
+# test fixtures and suites, eval tooling, and docs.
+problem2_audio/sample_audio/
+*/tests/
+tools/
+docs/
+__pycache__/
+*.pyc

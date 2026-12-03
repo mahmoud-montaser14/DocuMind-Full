@@ -1,8 +1,13 @@
-# Root requirements: the union of the shared packages and every problem's
-# dependencies. Vercel installs ONLY this file, so anything a problem needs
-# at import time (or lazily at runtime) must be listed here.
+# Root requirements: what Vercel installs (it reads ONLY this file).
 # Per-problem files (problem*/requirements.txt) stay as-is: each problem
-# remains self-contained; this file is the deploy-time union.
+# remains self-contained, and Docker/local still install everything from them.
+# Vercel slimming (bundle limit 500 MB, was 595.81 MB):
+# - pytest removed: runtime does not need it (local dev/CI still use the
+#   per-problem files).
+# - scikit-learn removed: only used by diarization (diarize.py), which
+#   auto-disables itself when it cannot be imported (available() -> False);
+#   DIARIZE is not set on Vercel anyway. Saves sklearn + scipy (~157 MB).
+#   faster-whisper still pulls in onnxruntime + av on its own, so those stay.
 fastapi==0.165.0
 uvicorn[standard]==0.34.0
 pydantic==2.11.7
@@ -10,13 +15,11 @@ python-multipart==0.0.20
 pypdf==5.4.0
 httpx==0.28.1
 numpy==2.2.6
-pytest==8.3.5
 python-dotenv==1.0.1
-# problem2_audio: ASR + diarization (lazy imports in asr.py / diarize.py)
+# problem2_audio: ASR (lazy imports in asr.py / diarize.py)
 faster-whisper==1.2.1
 av==13.1.0
 onnxruntime==1.32.0
-scikit-learn==1.9.1
 # problem3_agent: LangGraph tutor (top-level import in agent.py)
 langgraph==1.2.25
 langgraph-checkpoint-sqlite==3.1.3
