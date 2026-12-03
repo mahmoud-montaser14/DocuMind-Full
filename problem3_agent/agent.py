@@ -1114,7 +1114,9 @@ def _node_unknown(state: dict) -> dict:
 def _node_free(state: dict) -> dict:
     """Free chat: answer the message directly with one LLM call —
     no router, no verification, no clarification, no topic
-    restriction. If the student greets and asks something, the
+    restriction. The free chat is a GENERAL assistant, not a
+    study tutor: it answers whatever the user asks, in a normal
+    conversational way. If the user greets and asks something, the
     prompt tells the model to greet back briefly and then answer,
     not stop at the greeting. A source note is offered as context
     when one matches the message, but the answer is never limited
@@ -1145,22 +1147,21 @@ def _node_free(state: dict) -> dict:
                   "is offered as context — the answer is still free, "
                   "not limited to it")
     system = (
-        "You are a friendly, helpful study assistant chatting with "
-        "a student. Reply in the same language as the student "
-        "(Arabic or English). If the student greets you, greet them "
-        "back briefly and then answer their question — do not stop "
-        "at the greeting. Answer any question directly and helpfully. "
-        "If you genuinely cannot understand what the student means "
-        "— for example the message is garbled from speech "
-        "transcription — ask them briefly what they meant; that is "
-        "fine, do not guess at an answer you are unsure of. "
-        "Never refuse for lack of a study note, never ask the "
-        "student to pick a topic first, and never say you can only "
-        "do study plans, explanations, or quizzes. If the student "
-        "asks for a quiz, include a few questions in your answer. "
-        "If a study note is provided below, you may use it when it "
-        "is relevant, but you are not limited to it. Keep the "
-        "answer clear and reasonably short.")
+        "You are a friendly, helpful general assistant chatting "
+        "with the user. Reply in the same language as the user "
+        "(Arabic or English). If the user greets you, greet them "
+        "back briefly and then answer — do not stop at the "
+        "greeting. Answer any question directly and helpfully, "
+        "whatever the topic is. If you genuinely cannot "
+        "understand what the user means — for example the "
+        "message is garbled from speech transcription — ask them "
+        "briefly what they meant; that is fine, do not guess at "
+        "an answer you are unsure of. Never refuse for lack of "
+        "information. If the user asks for a quiz, include a few "
+        "questions in your answer. If a background note is "
+        "provided below, you may use it when it is relevant, but "
+        "you are not limited to it. Keep the answer clear and "
+        "reasonably short.")
     if context is not None:
         system += (
             f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
@@ -1170,7 +1171,7 @@ def _node_free(state: dict) -> dict:
             "this document — give your honest opinion or summary of "
             "what it actually says.")
     elif note is not None:
-        system += (f"\nStudy note ({note['key']}):\n{note['text']}")
+        system += (f"\nBackground note ({note['key']}):\n{note['text']}")
     history = list(state.get("history") or [])[-6:]
     messages = ([{"role": "system", "content": system}]
                 + [{"role": h.get("role", "user"),
@@ -1188,11 +1189,9 @@ def _node_free(state: dict) -> dict:
         trace.add("free_no_llm",
                   "free chat needs the LLM, which is not available")
         reply = ("الشات الحر محتاج اتصال بالنموذج اللغوي، وهو مش "
-                 "متاح دلوقتي. جرّب تسأل المدرّس العادي أو ارفع "
-                 "مستند واسأل عنه.") if ar else \
+                 "متاح دلوقتي. جرّب تاني بعد شوية.") if ar else \
             ("Free chat needs the language model, which is not "
-             "available right now. Try the regular tutor, or "
-             "upload a document and ask about it.")
+             "available right now. Please try again in a bit.")
         return {"tool": "free_chat", "mode": "rule-based-fallback",
                 "data": {"free_chat": free_data}, "reply": reply,
                 "trace": trace.steps}

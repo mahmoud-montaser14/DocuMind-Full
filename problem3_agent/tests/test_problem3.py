@@ -1019,11 +1019,20 @@ def _fake_free_chat(messages, temperature=0.0, max_tokens=1024,
                     min_interval=None):
     """Canned free-chat answer: echoes the user's last message so
     the test proves the message reached the model untouched by any
-    router, and the system prompt carries the greeting instruction."""
+    router, and the system prompt carries the greeting instruction.
+    The free chat is a GENERAL assistant (decision 46): the prompt
+    must not frame it as a study assistant or ask the student to
+    pick a topic first."""
     assert any("greet them back" in m["content"]
                for m in messages if m["role"] == "system")
     assert any("ask them briefly what they meant" in m["content"]
                for m in messages if m["role"] == "system")
+    assert any("general assistant" in m["content"]
+               for m in messages if m["role"] == "system")
+    assert not any("study assistant" in m["content"]
+                   for m in messages if m["role"] == "system")
+    assert not any("pick a topic" in m["content"]
+                   for m in messages if m["role"] == "system")
     return "FREE: " + messages[-1]["content"]
 
 

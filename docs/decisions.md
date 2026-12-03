@@ -1913,6 +1913,29 @@
     redeploy shipped main 6861c80 — decision 44 (the spacing
     fix) is still LOCAL, not live, until he approves its push.
 
+### 46. Free chat is a GENERAL assistant now (2026-12-03 ~23:30 EET).
+    User showed the chat answering "وحشتني الفرحه" like a tutor
+    ("سعيد جداً بعودتك … هل هناك موضوع دراسي معين تريد أن نبدأ
+    به؟") and asked whether the prompt caused it. It partly
+    did: the free system prompt said "friendly, helpful study
+    assistant" and "greet them back briefly", so the model framed
+    itself as a study assistant — but it ALSO disobeyed the
+    prompt ("never ask the student to pick a topic first") and
+    the wording itself was the model's. Fix (problem3_agent/
+    agent.py, `_node_free` ONLY — the Tutor tab is untouched):
+    the system prompt now says "friendly, helpful general
+    assistant", answers any topic directly, keeps the greeting
+    and ask-when-unclear rules, and the "study note" context is
+    now a "Background note"; the no-LLM fallback no longer
+    points at the tutor. Tests: `_fake_free_chat` now pins
+    "general assistant" present, "study assistant" and "pick a
+    topic" absent. Verification: P3 suite 145 passed, 6 skipped;
+    live smoke (Groq qwen/qwen3.8-27b): "وحشتني الفرحه" → a
+    natural empathetic reply with no tutor framing; "ما هي عاصمة
+    فرنسا؟" → "عاصمة فرنسا هي باريس"; strict tutor "اشرح
+    الجاذبية" → explain_topic/mode llm, unchanged. Full suite
+    355 passed, 10 skipped. Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
