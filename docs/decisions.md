@@ -1873,6 +1873,46 @@
     rendered look still needs his eyes on Vercel after a push.
     Local only, NOT pushed.
 
+### 44. Remove the empty space between the chat and the footer (2026-12-03).
+    User reports (mobile screenshot, green circle): a big empty
+    gap sits between the chat hint and the footer. Cause: `main`
+    had `flex: 1` inside the `.main-col` flex column, so it
+    stretched to fill the viewport and the void appeared inside
+    `main`, below the section and above the footer — on top of
+    the section's own 60px (50px on mobile) bottom padding.
+    Changes (web/index.html, CSS only): `main` no longer grows
+    (`main { width: 100%; }`), so the footer follows the content
+    instead of the viewport bottom; the section's bottom padding
+    is 60px → 32px on desktop and 50px → 24px on mobile. The
+    `.chat` 45vh minimum (the space between the welcome message
+    and the composer — the chat area itself) is untouched.
+    Verification: node --check OK; the rules are confirmed in
+    the served file. Local only, NOT pushed.
+
+### 45. Groq is now the production LLM (2026-12-03 ~23:20 EET).
+    Root cause of the evening's chat failures: the ngrok tunnel
+    was OFFLINE (ERR_NGROK_3200 — "The endpoint ... is
+    offline"), so every LLM call from Vercel got a 404 and the
+    free chat answered "حصلت مشكلة وأنا بجاوب — جرّب تاني."
+    (rule-based-fallback). It was NOT Groq quota — production
+    was still on OmniRoute. Fix: Mahmoud added the Groq key
+    himself as LLM_API_KEY in Vercel; the browser task changed
+    LLM_BASE_URL to https://api.groq.com/openai/v1 and
+    LLM_MODEL to qwen/qwen3.8-27b (Production + Preview) and
+    redeployed (deployment Hmv8iTXv4Sp9xkWYNobjWbvcYFL6, from
+    main 6861c80). Vercel asked for a 6-digit code to reveal
+    LLM_BASE_URL; it was read from his Gmail (system@vercel.com)
+    and passed as a protected reference. VERIFIED LIVE
+    ~23:21 EET: /health llm_available true, model
+    qwen/qwen3.8-27b; free chat answers in Arabic (RL
+    explanation, greeting + answer); tutor "اشرح الجاذبية" →
+    explain_topic/mode llm; simplify works; audio job on
+    meeting-clear.wav → done, mode "groq-whisper-large-v3-turbo
+    + llm", correct transcript, 2.9 s transcription. The app no
+    longer depends on his PC or the ngrok tunnel. NOTE: the
+    redeploy shipped main 6861c80 — decision 44 (the spacing
+    fix) is still LOCAL, not live, until he approves its push.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
