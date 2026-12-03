@@ -60,6 +60,15 @@
   .msg.typing span.dot:nth-child(3) { animation-delay: .4s; }
   .msg.typing .typing-label { font-size: .85rem; color: #666; margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .composer { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+  .composer input[type="text"] { flex: 1; min-width: 0; }
+  .composer button { white-space: nowrap; }
+  .composer button.mic-rec { background: #b3261e; color: #fff; border-color: #b3261e; }
+  .attach-bar { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: .9rem; }
+  .attach-bar[hidden] { display: none; }
+  .attach-bar .file-chip { background: #e2f5e9; color: #1d6b34; padding: 3px 10px; border-radius: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .msg .src-row { margin-top: 6px; }
+  .msg .cite { font-size: .8rem; color: #666; margin-top: 6px; }
   .tutor-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
   .tutor-chips button { border: 1px solid #1a5276; background: #fff; color: #1a5276; padding: 5px 11px; border-radius: 20px; cursor: pointer; font-size: .85rem; }
   .tutor-chips button:hover { background: #e2f5e9; }
@@ -88,7 +97,8 @@
 </header>
 
 <nav id="tabs" aria-label="Tools">
-  <button data-tool="rag" class="active" data-i18n="nav_rag">1 · Document Q&amp;A</button>
+  <button data-tool="chat" class="active" data-i18n="nav_chat">0 · Chat</button>
+  <button data-tool="rag" data-i18n="nav_rag">1 · Document Q&amp;A</button>
   <button data-tool="extract" data-i18n="nav_extract">2 · Invoice Extraction</button>
   <button data-tool="audio" data-i18n="nav_audio">3 · Audio Meeting Notes</button>
   <button data-tool="tutor" data-i18n="nav_tutor">4 · Study Tutor</button>
@@ -96,8 +106,27 @@
 </nav>
 
 <main>
+  <!-- ============ 0 · Chat ============ -->
+  <section class="tool active" id="tool-chat">
+    <h2 data-i18n="chat_h">Chat</h2>
+    <p class="desc" data-i18n="chat_desc">One chat for everything: ask your documents, extract an invoice, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.</p>
+    <div class="chat" id="chat-log"></div>
+    <div class="attach-bar" id="chat-attach" hidden>
+      <span class="file-chip" id="chat-attach-name"></span>
+      <button type="button" class="secondary" id="chat-attach-remove" data-i18n="chat_remove">Remove</button>
+    </div>
+    <div class="composer">
+      <button type="button" class="secondary" id="chat-attach-btn" data-i18n="chat_attach">Attach</button>
+      <input type="text" id="chat-input" data-i18n-ph="chat_ph" placeholder="Type a message…">
+      <button type="button" class="secondary" id="chat-mic-btn" data-i18n="chat_mic">Mic</button>
+      <button type="button" class="primary" id="chat-send-btn" data-i18n="chat_send">Send</button>
+    </div>
+    <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
+    <div class="hint" data-i18n="chat_hint">Attach a document (.pdf / .txt), an audio file (.wav / .mp3 / .m4a), or tap Mic to record your voice. Image reading is coming in phase 2.</div>
+  </section>
+
   <!-- ============ 1 · RAG ============ -->
-  <section class="tool active" id="tool-rag">
+  <section class="tool" id="tool-rag">
     <h2 data-i18n="rag_h">Document Q&amp;A (RAG)</h2>
     <p class="desc" data-i18n="rag_desc">Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
     <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each)</label>
@@ -218,6 +247,39 @@ const I18N = {
     nav_audio: "3 · Audio Meeting Notes",
     nav_tutor: "4 · Study Tutor",
     nav_simplify: "5 · Text Simplifier",
+    nav_chat: "0 · Chat",
+    chat_h: "Chat",
+    chat_desc: "One chat for everything: ask your documents, extract an invoice, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.",
+    chat_ph: "Type a message…",
+    chat_send: "Send",
+    chat_attach: "Attach",
+    chat_mic: "Mic",
+    chat_mic_stop: "Stop",
+    chat_recording: "Recording… tap Stop when done.",
+    chat_remove: "Remove",
+    chat_hint: "Attach a document (.pdf / .txt), an audio file (.wav / .mp3 / .m4a), or tap Mic to record your voice. Image reading is coming in phase 2.",
+    chat_greeting: "Hi! Ask me anything — about your documents, a topic to study, or paste text to simplify. You can also attach a file or record your voice.",
+    chat_err_empty: "Type a message or attach a file first.",
+    chat_attached_file: "Attached file: {name}",
+    chat_img_phase2: "Image reading is coming in phase 2 — I can't read images yet, so “{name}” wasn't sent anywhere. Attach a PDF or TXT document, or an audio file, instead.",
+    chat_err_filetype: "“{name}” isn't a supported type. Attach a .pdf/.txt document or a .wav/.mp3/.m4a audio file.",
+    chat_mic_unsupported: "Voice recording isn't supported in this browser. Try Chrome or Edge, or attach an audio file instead.",
+    chat_mic_denied: "Microphone access was denied. Allow the microphone in the browser prompt, or attach an audio file instead.",
+    chat_mic_failed: "Couldn't start recording. Try attaching an audio file instead.",
+    chat_mic_convert_failed: "Couldn't prepare the recording for transcription. Try attaching an audio file instead.",
+    chat_audio_convert_failed: "Couldn't prepare “{name}” for transcription. Attach a .wav or .mp3 file instead.",
+    chat_mic_too_big: "That recording is {mb} MB — over the 4.5 MB upload limit here. Record a shorter clip, or attach a smaller audio file.",
+    chat_transcribing: "Transcribing your recording…",
+    chat_uploaded: "Uploaded “{name}” — asking about it…",
+    chat_uploaded_noq: "Uploaded “{name}” ({c} chunks indexed). What do you want to know about it?",
+    chat_transcript_of: "Transcript of “{name}”:",
+    chat_extracted: "Extracted from “{name}”:",
+    chat_src_rag: "RAG",
+    chat_src_tutor: "Tutor",
+    chat_src_simplify: "Simplifier",
+    chat_src_extract: "Extraction",
+    chat_src_transcript: "Transcript",
+    chat_mic_heard: "Heard: ",
     rag_h: "Document Q&A (RAG)",
     rag_desc: "Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.",
     rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each)",
@@ -362,6 +424,39 @@ const I18N = {
     nav_audio: "3 · ملاحظات الاجتماعات الصوتية",
     nav_tutor: "4 · المدرّس",
     nav_simplify: "5 · مبسّط النصوص",
+    nav_chat: "0 · الشات",
+    chat_h: "الشات",
+    chat_desc: "شات واحد لكل شيء: اسأل مستنداتك، أو استخرج فاتورة، أو فرّغ صوتاً، أو ذاكر مع المدرّس، أو بسّط نصاً. أرفق ملفاً أو سجّل صوتك — والشات يوجّهه للأداة الصحيحة.",
+    chat_ph: "اكتب رسالة…",
+    chat_send: "إرسال",
+    chat_attach: "إرفاق",
+    chat_mic: "مايك",
+    chat_mic_stop: "إيقاف",
+    chat_recording: "جارٍ التسجيل… اضغط «إيقاف» عند الانتهاء.",
+    chat_remove: "إزالة",
+    chat_hint: "أرفق مستنداً (.pdf / .txt)، أو ملفاً صوتياً (.wav / .mp3 / .m4a)، أو اضغط «مايك» لتسجيل صوتك. قراءة الصور قادمة في المرحلة الثانية.",
+    chat_greeting: "مرحباً! اسألني عن أي شيء — عن مستنداتك، أو موضوع للمذاكرة، أو الصق نصاً لتبسيطه. ويمكنك أيضاً إرفاق ملف أو تسجيل صوتك.",
+    chat_err_empty: "اكتب رسالة أو أرفق ملفاً أولاً.",
+    chat_attached_file: "الملف المرفق: {name}",
+    chat_img_phase2: "قراءة الصور قادمة في المرحلة الثانية — لا أستطيع قراءة الصور بعد، لذا لم يُرسَل «{name}» إلى أي مكان. أرفق مستند PDF أو TXT، أو ملفاً صوتياً، بدلاً من ذلك.",
+    chat_err_filetype: "«{name}» ليس نوعاً مدعوماً. أرفق مستند .pdf/.txt أو ملفاً صوتياً .wav/.mp3/.m4a.",
+    chat_mic_unsupported: "تسجيل الصوت غير مدعوم في هذا المتصفح. جرّب Chrome أو Edge، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
+    chat_mic_denied: "تم رفض الوصول إلى الميكروفون. اسمح بالميكروفون من نافذة المتصفح، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
+    chat_mic_failed: "تعذّر بدء التسجيل. جرّب إرفاق ملف صوتي بدلاً من ذلك.",
+    chat_mic_convert_failed: "تعذّر تجهيز التسجيل للتفريغ. جرّب إرفاق ملف صوتي بدلاً من ذلك.",
+    chat_audio_convert_failed: "تعذّر تجهيز «{name}» للتفريغ. أرفق ملف .wav أو .mp3 بدلاً من ذلك.",
+    chat_mic_too_big: "هذا التسجيل {mb} ميجابايت — فوق حد 4.5 ميجابايت للرفع هنا. سجّل مقطعاً أقصر، أو أرفق ملفاً صوتياً أصغر.",
+    chat_transcribing: "جارٍ تفريغ تسجيلك…",
+    chat_uploaded: "تم رفع «{name}» — جارٍ السؤال عنه…",
+    chat_uploaded_noq: "تم رفع «{name}» (تمت فهرسة {c} مقطعاً). ماذا تريد أن تعرف عنه؟",
+    chat_transcript_of: "تفريغ «{name}»:",
+    chat_extracted: "تم الاستخراج من «{name}»:",
+    chat_src_rag: "RAG",
+    chat_src_tutor: "المدرّس",
+    chat_src_simplify: "المبسّط",
+    chat_src_extract: "الاستخراج",
+    chat_src_transcript: "التفريغ",
+    chat_mic_heard: "سمعت: ",
     rag_h: "أسئلة المستندات (RAG)",
     rag_desc: "ارفع ملفات PDF أو TXT ثم اسأل. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
     rag_label_files: "ارفع المستندات (.pdf / .txt، حتى 10 ميجابايت لكل ملف)",
@@ -518,6 +613,9 @@ function applyLang(lang) {
   refreshTutorBadges();
   refreshTypingLabels();
   refreshGreeting();
+  renderChatLog();
+  refreshChatComposer();
+  refreshChatTypingLabels();
   if (lastRag) renderRagAnswer(lastRag);
   if (lastExtract) renderExtract(lastExtract);
   if (lastAudio) renderAudio(lastAudio);
@@ -859,6 +957,371 @@ $("tutor-send-btn").addEventListener("click", () => {
   sendTutor(msg);
 });
 $("tutor-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tutor-send-btn").click(); });
+
+/* ================= 0 · Chat =================
+   One chat over the existing APIs. No new backend: the chat is a
+   UI orchestrator. Routing:
+   - image attached -> friendly phase-2 message, never sent.
+   - document attached -> invoice? /extract/upload : upload + /qa/ask.
+   - audio attached -> /audio/jobs (transcript shown, then routed as text).
+   - no attachment -> simplify intent? /learn/simplify : docs exist?
+     /qa/ask (abstain/error -> tutor) : /agent/chat (shared session).
+   Mic: MediaRecorder -> WAV 16 kHz mono (the server only accepts
+   .wav/.mp3) -> /audio/jobs -> transcript goes into the input for
+   editing, never auto-sent. */
+let chatMsgs = [];       /* {who, text, source, grounding, citations, meta, greeting} */
+let chatFile = null;     /* currently attached File, or null */
+let chatTutorSession = newSessionId();
+let chatBusy = false;
+
+const CHAT_MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024; /* Vercel payload cap */
+const CHAT_IMG_EXTS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
+const CHAT_DOC_EXTS = [".pdf", ".txt"];
+const CHAT_AUDIO_EXTS = [".wav", ".mp3", ".m4a"];
+const fileExt = (name) => { const i = (name || "").lastIndexOf("."); return i < 0 ? "" : name.slice(i).toLowerCase(); };
+const isImageFile = (f) => CHAT_IMG_EXTS.includes(fileExt(f.name));
+const isDocFile = (f) => CHAT_DOC_EXTS.includes(fileExt(f.name));
+const isAudioFile = (f) => CHAT_AUDIO_EXTS.includes(fileExt(f.name));
+const looksLikeInvoice = (file, text) =>
+  /invoice/i.test(file ? file.name : "") || /فاتورة/.test(file ? file.name : "") ||
+  /extract|invoice|استخرج|استخراج|فاتورة/i.test(text || "");
+const isSimplifyAsk = (text) =>
+  /(^|[\s"'«»(])(بسّط|بسط|simplify)(?=$|[\s"'»\)\.,!?])/i.test(text || "") || /سهّل/.test(text || "");
+
+function chatSourceLabel(source) {
+  return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), simplify: t("chat_src_simplify"),
+    extract: t("chat_src_extract"), transcript: t("chat_src_transcript") }[source] || "";
+}
+function renderChatLog() {
+  const log = $("chat-log");
+  log.querySelectorAll(".typing").forEach((n) => n.remove());
+  log.innerHTML = "";
+  chatMsgs.forEach((m) => {
+    const div = document.createElement("div");
+    div.className = "msg " + m.who;
+    const text = m.greeting ? t("chat_greeting") : m.text;
+    div.dir = isArabicText(text) ? "rtl" : "ltr";
+    let html = esc(text);
+    const src = chatSourceLabel(m.source);
+    const g = m.grounding;
+    if (src || g || (m.citations && m.citations.length) || m.meta) {
+      html += '<div class="src-row">';
+      if (src) html += badge(src, "blue");
+      if (g && g.grounded === true) html += '<span class="g-badge grounded" data-g-kind="grounded" data-g-source="' + esc(g.source || "") + '">' + esc(badgeText("grounded", g.source || "")) + '</span>';
+      else if (g && g.grounded === false) html += '<span class="g-badge ungrounded" data-g-kind="ungrounded" data-g-source="">' + esc(badgeText("ungrounded", "")) + '</span>';
+      html += '</div>';
+    }
+    if (m.citations && m.citations.length)
+      html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
+    if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
+    div.innerHTML = html;
+    log.appendChild(div);
+  });
+  log.scrollTop = log.scrollHeight;
+}
+function addChatMsg(who, text, opts) {
+  chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, meta: null, greeting: false }, opts || {}));
+  renderChatLog();
+}
+function addChatTyping() {
+  const log = $("chat-log");
+  const div = document.createElement("div");
+  div.className = "msg bot typing";
+  div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="typing-label">' + esc(t("tut_typing")) + '</span>';
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+function refreshChatTypingLabels() {
+  document.querySelectorAll("#chat-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
+}
+addChatMsg("bot", "", { greeting: true });
+
+/* ---- attach ---- */
+function clearChatFile() {
+  chatFile = null;
+  $("chat-file").value = "";
+  $("chat-attach").hidden = true;
+  $("chat-attach-name").textContent = "";
+}
+$("chat-attach-btn").addEventListener("click", () => $("chat-file").click());
+$("chat-file").addEventListener("change", () => {
+  const f = $("chat-file").files[0];
+  if (!f) return;
+  if (!isImageFile(f) && !isDocFile(f) && !isAudioFile(f)) {
+    addChatMsg("bot", t("chat_err_filetype", { name: f.name }));
+    $("chat-file").value = "";
+    return;
+  }
+  chatFile = f;
+  $("chat-attach-name").textContent = f.name + " (" + (f.size / 1024).toFixed(0) + " KB)";
+  $("chat-attach").hidden = false;
+  $("chat-input").focus();
+});
+$("chat-attach-remove").addEventListener("click", clearChatFile);
+
+/* ---- mic: MediaRecorder -> 16 kHz mono WAV -> /audio/jobs ---- */
+let mediaRecorder = null, micChunks = [], micStream = null, micRecording = false;
+function refreshChatComposer() {
+  const micBtn = $("chat-mic-btn");
+  micBtn.textContent = micRecording ? t("chat_mic_stop") : t("chat_mic");
+  micBtn.classList.toggle("mic-rec", micRecording);
+}
+function pickMimeType() {
+  if (typeof MediaRecorder === "undefined") return null;
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", ""];
+  for (const mt of candidates) {
+    try { if (!mt || MediaRecorder.isTypeSupported(mt)) return mt; } catch (e) { /* ignore */ }
+  }
+  return "";
+}
+async function blobToWav16k(blob) {
+  /* The server only accepts .wav/.mp3. Browsers record webm/mp4,
+     so decode in-browser and re-encode as 16 kHz mono WAV. */
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error("no AudioContext");
+  const ctx = new AC();
+  try {
+    if (ctx.resume) { try { await ctx.resume(); } catch (e) { /* ignore */ } }
+    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const targetRate = 16000;
+    const n = buf.length, nCh = buf.numberOfChannels;
+    const mono = new Float32Array(n);
+    for (let c = 0; c < nCh; c++) {
+      const ch = buf.getChannelData(c);
+      for (let i = 0; i < n; i++) mono[i] += ch[i] / nCh;
+    }
+    const ratio = buf.sampleRate / targetRate;
+    const outLen = Math.max(1, Math.floor(n / ratio));
+    const pcm = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const s = Math.max(-1, Math.min(1, mono[Math.min(n - 1, Math.floor(i * ratio))] || 0));
+      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    const header = new ArrayBuffer(44);
+    const v = new DataView(header);
+    const wstr = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+    wstr(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); wstr(8, "WAVE");
+    wstr(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, targetRate, true); v.setUint32(28, targetRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    wstr(36, "data"); v.setUint32(40, pcm.length * 2, true);
+    return new Blob([header, pcm.buffer], { type: "audio/wav" });
+  } finally {
+    if (ctx.close) { try { await ctx.close(); } catch (e) { /* ignore */ } }
+  }
+}
+$("chat-mic-btn").addEventListener("click", async () => {
+  if (micRecording) { stopMic(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+    addChatMsg("bot", t("chat_mic_unsupported"));
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    addChatMsg("bot", t("chat_mic_denied"));
+    return;
+  }
+  const mimeType = pickMimeType();
+  try {
+    mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch (e) {
+    stream.getTracks().forEach((tr) => tr.stop());
+    addChatMsg("bot", t("chat_mic_failed"));
+    return;
+  }
+  micStream = stream; micChunks = [];
+  mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size) micChunks.push(e.data); };
+  mediaRecorder.onerror = () => { stopMic(); addChatMsg("bot", t("chat_mic_failed")); };
+  mediaRecorder.onstop = () => { onMicStopped(); };
+  try { mediaRecorder.start(); } catch (e) {
+    stream.getTracks().forEach((tr) => tr.stop());
+    addChatMsg("bot", t("chat_mic_failed"));
+    return;
+  }
+  micRecording = true;
+  refreshChatComposer();
+  addChatMsg("bot", t("chat_recording"));
+});
+function stopMic() {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") { try { mediaRecorder.stop(); } catch (e) { /* ignore */ } }
+  if (micStream) { micStream.getTracks().forEach((tr) => tr.stop()); micStream = null; }
+  micRecording = false;
+  refreshChatComposer();
+}
+async function onMicStopped() {
+  const blob = new Blob(micChunks, { type: (mediaRecorder && mediaRecorder.mimeType) || "audio/webm" });
+  micChunks = [];
+  if (!blob.size) return;
+  let wav;
+  try { wav = await blobToWav16k(blob); }
+  catch (e) { addChatMsg("bot", t("chat_mic_convert_failed")); return; }
+  if (wav.size > CHAT_MAX_UPLOAD_BYTES) {
+    addChatMsg("bot", t("chat_mic_too_big", { mb: (wav.size / 1024 / 1024).toFixed(1) }));
+    return;
+  }
+  const typing = addChatTyping();
+  try {
+    const job = await transcribeAudioFile(new File([wav], "recording.wav", { type: "audio/wav" }));
+    typing.remove();
+    const transcript = (job.result && job.result.transcript) || "";
+    $("chat-input").value = transcript;
+    addChatMsg("bot", t("chat_mic_heard") + (transcript || t("aud_empty")), { source: "transcript" });
+    $("chat-input").focus();
+  } catch (e) {
+    typing.remove();
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)));
+  }
+}
+
+/* ---- shared audio helper: POST /audio/jobs, poll if async ---- */
+async function transcribeAudioFile(file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  let job = await api("/audio/jobs", { method: "POST", body: fd });
+  const t0 = Date.now();
+  while (job.status !== "done" && job.status !== "failed") {
+    if (Date.now() - t0 > 300000) throw new Error(t("aud_job_failed"));
+    await new Promise((r) => setTimeout(r, 2000));
+    job = await api("/audio/jobs/" + job.job_id);
+  }
+  if (job.status === "failed") throw new Error(job.error || t("aud_job_failed"));
+  return job;
+}
+
+/* ---- routing over the existing endpoints ---- */
+async function askTutorChat(text) {
+  const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: chatTutorSession, message: text }) });
+  const g = d.grounding || (d.data && d.data.grounding) || {};
+  const meta = [d.intent, d.router, d.mode, d.tool].filter(Boolean).join(" · ");
+  addChatMsg("bot", d.reply || t("tut_no_reply"), {
+    source: "tutor",
+    grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
+    meta: meta || null,
+  });
+}
+async function routeText(text) {
+  if (isSimplifyAsk(text)) {
+    const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, age_group: "7-9", highlight_keywords: false }) });
+    addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null });
+    return;
+  }
+  let docs = null;
+  try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
+  if (docs && docs.total_documents) {
+    try {
+      const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: text }) });
+      if (!d.abstained) {
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+        return;
+      }
+      /* Abstained: the documents don't cover it — fall through to the tutor. */
+    } catch (e) { /* ask failed (e.g. no documents): fall through to the tutor. */ }
+  }
+  await askTutorChat(text);
+}
+function renderExtractText(name, d) {
+  const inv = d.invoice || {};
+  const lines = [t("chat_extracted", { name })];
+  const field = (label, v) => { if (v != null && v !== "") lines.push(label + ": " + v); };
+  field(t("ext_inv_no"), inv.invoice_number);
+  field(t("ext_date"), inv.invoice_date);
+  field(t("ext_seller"), inv.seller_name);
+  field(t("ext_buyer"), inv.buyer_name);
+  if (inv.total_amount != null) field(t("ext_total"), inv.total_amount + (inv.currency ? " " + inv.currency : ""));
+  if (inv.line_items && inv.line_items.length)
+    lines.push(t("ext_items") + " (" + inv.line_items.length + "): " +
+      inv.line_items.map((it) => (it.description || "") + " × " + (it.quantity == null ? "?" : it.quantity) + " @ " + (it.unit_price == null ? "?" : it.unit_price)).join("; "));
+  if (inv.missing_fields && inv.missing_fields.length)
+    lines.push(t("ext_missing") + ": " + inv.missing_fields.join(", "));
+  if (inv.consistency_warnings && inv.consistency_warnings.length)
+    lines.push(t("ext_warnings") + ": " + inv.consistency_warnings.join("; "));
+  if (lines.length === 1) lines.push(t("ext_null"));
+  return lines.join("\n");
+}
+async function sendChat() {
+  if (chatBusy) return;
+  const input = $("chat-input");
+  const text = input.value.trim();
+  const file = chatFile;
+  if (!text && !file) { addChatMsg("bot", t("chat_err_empty")); return; }
+  let userText = text;
+  if (file) userText = (userText ? userText + "\n" : "") + t("chat_attached_file", { name: file.name });
+  addChatMsg("user", userText);
+  input.value = "";
+  clearChatFile();
+  chatBusy = true;
+  $("chat-send-btn").disabled = true;
+  const typing = addChatTyping();
+  try {
+    if (file && isImageFile(file)) {
+      typing.remove();
+      addChatMsg("bot", t("chat_img_phase2", { name: file.name }));
+      if (text) { const t2 = addChatTyping(); try { await routeText(text); } finally { t2.remove(); } }
+      return;
+    }
+    if (file && isAudioFile(file)) {
+      let sendFile = file;
+      if (![".wav", ".mp3"].includes(fileExt(file.name))) {
+        try { sendFile = new File([await blobToWav16k(file)], file.name.replace(/\.[^.]+$/, "") + ".wav", { type: "audio/wav" }); }
+        catch (e) { typing.remove(); addChatMsg("bot", t("chat_audio_convert_failed", { name: file.name })); return; }
+      }
+      let job;
+      try { job = await transcribeAudioFile(sendFile); }
+      catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); return; }
+      typing.remove();
+      const transcript = (job.result && job.result.transcript) || "";
+      addChatMsg("bot", t("chat_transcript_of", { name: file.name }) + "\n" + (transcript || t("aud_empty")), { source: "transcript" });
+      const effective = [transcript, text].filter(Boolean).join(" ");
+      if (!effective) return;
+      const t2 = addChatTyping();
+      try { await routeText(effective); } finally { t2.remove(); }
+      return;
+    }
+    if (file && isDocFile(file)) {
+      if (looksLikeInvoice(file, text)) {
+        const fd = new FormData(); fd.append("file", file);
+        let d;
+        try { d = await api("/extract/upload", { method: "POST", body: fd }); }
+        catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); return; }
+        typing.remove();
+        addChatMsg("bot", renderExtractText(file.name, d), { source: "extract", meta: d.mode || null });
+        return;
+      }
+      const fd = new FormData(); fd.append("files", file);
+      let up;
+      try { up = await api("/qa/upload", { method: "POST", body: fd }); }
+      catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); return; }
+      typing.remove();
+      if (!text) {
+        addChatMsg("bot", t("chat_uploaded_noq", { name: file.name, c: up.chunks_indexed }));
+        return;
+      }
+      const t2 = addChatTyping();
+      try {
+        const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: text }) });
+        t2.remove();
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+      } catch (e) { t2.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
+      return;
+    }
+    /* No attachment: route the text. */
+    try { await routeText(text); } finally { typing.remove(); }
+  } catch (e) {
+    typing.remove();
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)));
+  } finally {
+    chatBusy = false;
+    $("chat-send-btn").disabled = false;
+  }
+}
+$("chat-send-btn").addEventListener("click", () => { sendChat(); });
+$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send-btn").click(); });
 
 /* ================= 5 · Simplifier ================= */
 $("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });
