@@ -2563,6 +2563,82 @@
     refreshes to 1 doc. Local only, NOT pushed — waits on the
     full suite + his word (with decisions 56–61).
 
+### 63. Grounded free-chat answers formatted like ChatGPT (2026-12-04 ~21:17 EET).
+    The user's ask, with screenshots of ChatGPT's Zamalek answer:
+    "عايز الاجابة تبقا زي كدا" — a direct lead sentence, an emoji
+    bullet list of the key facts (competition, date, time, stadium,
+    channel, commentator), a one-line summary, and a Sources
+    section. Two parts. (A) Prompt (problem3_agent/agent.py): a
+    shared _GROUNDED_FORMAT instruction, added to the Gemini
+    grounded system prompt and to the fallback-search Qwen prompt —
+    "When you answer from web search results, shape the answer
+    like this, in the user's language: first one short sentence
+    that answers the question directly, then a bullet list of the
+    key facts only — one fact per bullet, each starting with a
+    fitting emoji (for example 🏆 competition, 📅 date, ⏰ time,
+    🏟️ stadium, 📺 channel, 🎙️ commentator) — then one short
+    closing line. Keep it tight: no extra paragraphs, and no
+    facts the sources do not support." The instruction is only
+    about shape: the facts still come from the search results,
+    the [n] citations still apply, and the no-guess rule is
+    untouched; the tutor and the ungrounded path are unchanged.
+    (B) UI (web/index.html): renderChatLog renders a Sources
+    section under a grounded free-chat answer — the response's
+    own free_chat.search.sources only, titles as clickable links
+    (target _blank), falling back to the link's domain when a
+    title is missing (new domainOf() helper, also used for the
+    meta-line domains); no section when the message carries no
+    sources. i18n chat_sources EN "Sources" / AR "المصادر".
+    Verification: 2 new tests in test_search.py pin the wording
+    in both grounded prompts (Gemini + fallback, incl. [n] and
+    the no-live-data rule surviving alongside the shape); jsdom
+    smoke (/tmp/test-chat-sources.js) passes — the section shows
+    the title link and the domain fallback, and a plain answer
+    gets no section. Local only, NOT pushed.
+
+### 64. Honest badges + a delete button that works in any browser (2026-12-04 ~21:40 EET).
+    Live verification of decision 62 (2026-12-04 ~21:40–21:46
+    EET) found two leftovers. (1) "hello" still got a fake
+    "Grounded · <doc>.mp3.txt" badge whenever any document was
+    indexed, because the chat JS sent ragContext to the free chat
+    on every /qa/ask abstention. (2) The per-doc × delete button
+    did not delete live in the automated browser (6 clicks, no
+    confirm dialog appeared, no error, doc stayed) while jsdom
+    passed — the automation auto-dismisses the native confirm()
+    dialog; the live DELETE endpoint itself was verified working
+    by direct curl (404 "Unknown document" on a fake id). Fix, in
+    two parts. (A) Badge honesty, chat JS only (web/index.html):
+    a new docContextRelevant(text, d) gates the context at both
+    abstention call sites (routeText and the doc-upload path).
+    Relevant = the top retrieved score clears the P1
+    answerability threshold (best_score >= 0.12, falling back to
+    the max retrieved chunk score when best_score is absent) OR
+    the message explicitly asks about the document (EN+AR words:
+    summarize, summary, document, this file, the file, لخص،
+    ملخص، المستند، الملف، الوثيقة، الكتاب). Greetings and
+    unrelated questions now call the free chat with NO context
+    and no fake Grounded badge; a summarize request still sends
+    the context and keeps its correct badge. (B) Delete button:
+    the native confirm() is replaced by a two-step in-page
+    confirm — first tap arms the button (label becomes "Confirm
+    delete?" / "تأكيد الحذف؟", red .armed style), second tap
+    DELETEs; a tap anywhere else (document-level listener, the
+    button's own click stops propagation) or a list refresh
+    disarms it; on success the list refreshes, on failure the
+    existing showError path shows the error. i18n
+    rag_delete_confirm EN + AR; the old rag_delete_q key is left
+    unused in place. Verification: P1 suite 43 passed; P3 suite
+    218 passed, 6 skipped; test_search.py 71 passed (was 69, +2
+    new decision-63 tests); node --check clean on the extracted
+    inline script (node --check rejects .html directly on this
+    Node version); jsdom smoke tests pass —
+    /tmp/test-rag-delete.js updated for the new flow (arm, arm-
+    other-disarms-first, tap-elsewhere disarms, second tap
+    DELETEs with the doc id, list refreshes to 1 doc) and
+    /tmp/test-chat-sources.js covers docContextRelevant with 10
+    cases (incl. the 0.119/0.12 boundary and the missing-
+    best_score fallback). Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

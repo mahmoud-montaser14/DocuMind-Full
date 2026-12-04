@@ -1073,3 +1073,83 @@ def test_free_chat_fallback_fetch_failure_uses_snippets(monkeypatch):
     assert "Full text of the top result" not in calls[0]
     assert "The dollar is trading at 48.5 EGP." in calls[0]
     assert body["reply"] == "The dollar is 48.5 EGP [1]."
+
+
+# --- grounded answer shape, decision 63 -----------------------
+
+def test_free_chat_grounded_prompt_has_chatgpt_format(monkeypatch):
+    """Decision 63: the Gemini grounded call's system prompt tells
+    the model to shape a web-grounded answer like ChatGPT — one
+    direct lead sentence, a bullet list of the key facts, one
+    closing line — in the user's language."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat([], answer="SHOULD NOT RUN"))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    seen = {}
+
+    def capturing_grounding(message, history, system, api_key):
+        seen["system"] = system
+        return {"text": "Zamalek play MC Alger on Friday.",
+                "searched": True,
+                "sources": [{"title": "Zamalek vs MC Alger",
+                             "link": "https://example.com/match"}],
+                "queries": ["Zamalek match"]}
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        capturing_grounding)
+    body = _chat("s-fmt-gem", "الزمالك امتى؟")
+    assert body["reply"].startswith("Zamalek play")
+    system = seen["system"]
+    assert "one short sentence" in system
+    assert "bullet list" in system
+    assert "key facts" in system
+    assert "closing line" in system
+    assert "🏆" in system and "📅" in system
+
+
+def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
+    """Decision 63: the fallback-search Qwen prompt carries the
+    same answer shape — lead sentence, key-facts bullets, closing
+    line — alongside the search results and the [n] citations."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="Zamalek play MC Alger [1]."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+
+    def failing_grounding(message, history, system, api_key):
+        raise RuntimeError("HTTP 401")
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "serper",
+            "results": [{"title": "Zamalek vs MC Alger",
+                         "snippet": "Zamalek play MC Alger on "
+                                    "Friday 4 December at 9 PM.",
+                         "link": "https://example.com/match"}],
+            "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.agent.fetch_page_text",
+        lambda url: "FULL ARTICLE: Zamalek play MC Alger Friday.")
+    body = _chat("s-fmt-fb", "الزمالك امتى؟")
+    assert len(calls) == 1
+    assert "Web search results" in calls[0]
+    assert "one short sentence" in calls[0]
+    assert "bullet list" in calls[0]
+    assert "key facts" in calls[0]
+    assert "closing line" in calls[0]
+    assert "🏆" in calls[0] and "📅" in calls[0]
+    # The citation and no-guess rules survive alongside the shape.
+    assert "[n]" in calls[0]
+    assert "do not have live data" in calls[0]
+    assert body["reply"] == "Zamalek play MC Alger [1]."

@@ -140,6 +140,10 @@
   .attach-bar .file-chip { background: var(--green-bg); color: var(--green-text); padding: 3px 10px; border-radius: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .msg .src-row { margin-top: 6px; }
   .msg .cite { font-size: .8rem; color: var(--muted); margin-top: 6px; }
+  .msg .sources { font-size: .8rem; color: var(--muted); margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+  .msg .sources ul { margin: 4px 0 0; padding-inline-start: 18px; }
+  .msg .sources a { color: var(--accent); }
+  button.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { background: var(--green-bg); color: var(--green-text); padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
   .seg { border-inline-start: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
@@ -402,6 +406,7 @@ const I18N = {
     chat_src_extract: "Extraction",
     chat_src_transcript: "Transcript",
     chat_src_web: "Web search",
+    chat_sources: "Sources",
     chat_mic_heard: "Heard: ",
     rag_h: "Document Q&A (RAG)",
     rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)",
@@ -423,6 +428,7 @@ const I18N = {
     rag_th_chunks: "Chunks",
     rag_delete: "Delete",
     rag_delete_q: "Delete “{name}”?",
+    rag_delete_confirm: "Confirm delete?",
     rag_docs_summary: "{n} document(s), {c} chunks.",
     rag_err_noq: "Type a question first.",
     rag_thinking: "Thinking…",
@@ -603,6 +609,7 @@ const I18N = {
     chat_src_extract: "الاستخراج",
     chat_src_transcript: "التفريغ",
     chat_src_web: "بحث ويب",
+    chat_sources: "المصادر",
     chat_mic_heard: "سمعت: ",
     rag_h: "أسئلة المستندات (RAG)",
     rag_desc: "ارفع ملفات PDF أو TXT أو صوت (.wav / .mp3) ثم اسأل. يُفرَّغ الصوت أولاً ويصبح تفريغه مستنداً قابلاً للبحث. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
@@ -624,6 +631,7 @@ const I18N = {
     rag_th_chunks: "المقاطع",
     rag_delete: "حذف",
     rag_delete_q: "حذف «{name}»؟",
+    rag_delete_confirm: "تأكيد الحذف؟",
     rag_docs_summary: "{n} مستند، {c} مقطعاً.",
     rag_err_noq: "اكتب سؤالاً أولاً.",
     rag_thinking: "جارٍ التفكير…",
@@ -894,19 +902,47 @@ $("rag-upload-btn").addEventListener("click", async () => {
   } catch (e) { showError(box, e); }
 });
 
+/* Decision 64: the armed delete button, if any. A tap anywhere
+   else disarms it — the button's own click stops propagation, so
+   the document listener only fires for taps outside it. A list
+   refresh destroys the button, so loadDocs clears the reference. */
+let _ragDeleteArmed = null;
+function disarmRagDelete() {
+  if (_ragDeleteArmed) {
+    _ragDeleteArmed.textContent = "×";
+    _ragDeleteArmed.classList.remove("armed");
+    delete _ragDeleteArmed.dataset.armed;
+    _ragDeleteArmed = null;
+  }
+}
+document.addEventListener("click", () => disarmRagDelete());
+
 async function loadDocs() {
   const box = $("rag-docs");
+  _ragDeleteArmed = null;
   try {
     const d = await api("/qa/documents");
     if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("rag_no_docs")) + '</p>'; return; }
     box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th><th></th></tr>' +
       d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("rag_delete")) + '">×</button></td></tr>').join("") +
       '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
-    /* Decision 62: per-document delete (× with a confirm step) —
-       removes the document from the index AND from disk, so a
-       restart does not bring it back; then refresh the list. */
-    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
-      if (!confirm(t("rag_delete_q", { name: b.dataset.del }))) return;
+    /* Decision 64: the per-doc delete is a two-step in-page
+       confirm — NO native confirm() dialog, so it behaves the
+       same in a real browser and in automated checks (decision
+       62's native confirm was auto-dismissed by the automation,
+       so the delete never happened live). First tap arms the
+       button ("Confirm delete?"), second tap deletes. */
+    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      if (b.dataset.armed !== "1") {
+        disarmRagDelete();
+        b.dataset.armed = "1";
+        b.textContent = t("rag_delete_confirm");
+        b.classList.add("armed");
+        _ragDeleteArmed = b;
+        return;
+      }
+      _ragDeleteArmed = null;
       try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
       catch (e) { showError(box, e); }
     }));
@@ -1357,6 +1393,12 @@ function chatSourceLabel(source) {
   return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), free: t("chat_src_free"), simplify: t("chat_src_simplify"),
     transcript: t("chat_src_transcript"), web: t("chat_src_web") }[source] || "";
 }
+/* Decision 63: a source's display name is its title, or its
+   domain when the title is missing — never an invented title. */
+function domainOf(link) {
+  try { return new URL(link).hostname.replace(/^www\./, ""); }
+  catch (e) { return ""; }
+}
 function renderChatLog() {
   const log = $("chat-log");
   log.querySelectorAll(".typing").forEach((n) => n.remove());
@@ -1378,6 +1420,15 @@ function renderChatLog() {
     }
     if (m.citations && m.citations.length)
       html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
+    /* Decision 63: a grounded free-chat answer lists its sources
+       (ChatGPT-style) — only the sources the response actually
+       carries, as clickable links. */
+    if (m.sources && m.sources.length)
+      html += '<div class="sources"><b>' + esc(t("chat_sources")) + '</b><ul>' +
+        m.sources.map((s) => {
+          const title = ((s.title || "").trim()) || domainOf(s.link) || (s.link || "");
+          return '<li><a href="' + esc(s.link || "") + '" target="_blank" rel="noopener">' + esc(title) + '</a></li>';
+        }).join("") + '</ul></div>';
     if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
     div.innerHTML = html;
     log.appendChild(div);
@@ -1402,7 +1453,7 @@ function renderChatLog() {
   log.scrollTop = log.scrollHeight;
 }
 function addChatMsg(who, text, opts) {
-  chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, meta: null, greeting: false }, opts || {}));
+  chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
   renderChatLog();
   saveCurrentChat();
 }
@@ -1575,6 +1626,28 @@ async function transcribeAudioFile(file) {
 }
 
 /* ---- routing over the existing endpoints ---- */
+/* Decision 64: the retrieved chunks are only handed to the free
+   chat when they are actually relevant to the message. A
+   greeting ("hello") over an indexed document used to get a fake
+   "Grounded · <doc>" badge, because the /qa/ask abstention
+   response always carries the top chunks. Relevant = the top
+   retrieved score clears the P1 answerability threshold (0.12),
+   or the message explicitly asks about the document — a
+   "Summarize this document" scores 0.000 against an unrelated
+   document (decision 62), so the score alone cannot catch it. */
+const RAG_RELEVANCE_THRESHOLD = 0.12;
+const DOC_WORDS = ["summarize", "summary", "document", "this file",
+  "the file", "لخص", "ملخص", "المستند", "الملف", "الوثيقة", "الكتاب"];
+function docContextRelevant(text, d) {
+  let best = (d && typeof d.best_score === "number") ? d.best_score : NaN;
+  if (Number.isNaN(best)) {
+    const scores = ((d && d.retrieved) || []).map((r) => r.score).filter((s) => typeof s === "number");
+    best = scores.length ? Math.max.apply(null, scores) : 0;
+  }
+  if (best >= RAG_RELEVANCE_THRESHOLD) return true;
+  const lower = (text || "").toLowerCase();
+  return DOC_WORDS.some((w) => lower.indexOf(w) !== -1);
+}
 /* The top retrieved chunks of an abstained /qa/ask, as document
    context for the free chat: the model can finally SEE the
    attached document and answer about it instead of abstaining
@@ -1609,20 +1682,20 @@ async function askTutorChat(text, context) {
   const g = d.grounding || (d.data && d.data.grounding) || {};
   /* A web-searched free answer (decision 55) gets the "Web search"
      badge and its source domains in the meta line, so the user sees
-     where the facts came from. */
+     where the facts came from. The full source list rides along
+     (decision 63) so the message can render a Sources section. */
   const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
+  const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
   const metaParts = [d.intent, d.router, d.mode, d.tool].filter(Boolean);
-  if (search && search.used && Array.isArray(search.sources)) {
-    const domains = search.sources.map(function (s) {
-      try { return new URL(s.link).hostname.replace(/^www\./, ""); }
-      catch (e) { return ""; }
-    }).filter(Boolean);
+  if (searchSources) {
+    const domains = searchSources.map((s) => domainOf(s.link)).filter(Boolean);
     if (domains.length) metaParts.push("web: " + domains.join(", "));
   }
   const meta = metaParts.join(" · ");
   addChatMsg("bot", d.reply || t("tut_no_reply"), {
     source: (search && search.used) ? "web" : "free",
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
+    sources: searchSources,
     meta: meta || null,
   });
 }
@@ -1644,11 +1717,12 @@ async function routeText(text) {
         return;
       }
       /* Abstained: the documents don't cover it as a factual
-         question — fall through to the free chat WITH the
-         retrieved chunks, so it can see the document and answer
-         about it (an opinion, a summary) instead of abstaining
-         again. */
-      await askTutorChat(text, ragContext(d));
+         question — fall through to the free chat, WITH the
+         retrieved chunks only when they are relevant to the
+         message (decision 64): a greeting or an unrelated
+         question gets no document context and no fake Grounded
+         badge, while a summary request still does. */
+      await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
       return;
     } catch (e) { /* ask failed (e.g. no documents): fall through to the tutor. */ }
   }
@@ -1712,9 +1786,9 @@ async function sendChat() {
         } else {
           /* The RAG abstention is never the final answer in the
              chat: the free chat answers instead, with the
-             retrieved chunks as context so it can see the
-             document the student asked about. */
-          await askTutorChat(text, ragContext(d));
+             retrieved chunks as context only when they are
+             relevant to the message (decision 64). */
+          await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
         }
       } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
       finally { t2.remove(); }

@@ -1128,6 +1128,24 @@ def _node_unknown(state: dict) -> dict:
     }
 
 
+# Decision 63: how a web-grounded answer is shaped — like
+# ChatGPT: one short sentence answering the question directly,
+# then a bullet list of the key facts only (one fact per bullet,
+# each starting with a fitting emoji), then one short closing
+# line. The instruction is only about shape — the facts still
+# come from the search results, the [n] citations still apply,
+# and the no-guess rule is untouched.
+_GROUNDED_FORMAT = (
+    "When you answer from web search results, shape the answer "
+    "like this, in the user's language: first one short sentence "
+    "that answers the question directly, then a bullet list of "
+    "the key facts only — one fact per bullet, each starting "
+    "with a fitting emoji (for example 🏆 competition, 📅 date, "
+    "⏰ time, 🏟️ stadium, 📺 channel, 🎙️ commentator) — then "
+    "one short closing line. Keep it tight: no extra paragraphs, "
+    "and no facts the sources do not support.")
+
+
 def _node_free(state: dict) -> dict:
     """Free chat: answer the message directly with one LLM call —
     no router, no verification, no clarification, no topic
@@ -1245,7 +1263,7 @@ def _node_free(state: dict) -> dict:
             "understand what the user means, ask them briefly "
             "what they meant; do not guess at an answer you "
             "are unsure of. Keep the answer clear and "
-            "reasonably short.")
+            "reasonably short. " + _GROUNDED_FORMAT)
         if context is not None:
             grounded_system += (
                 f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
@@ -1330,7 +1348,8 @@ def _node_free(state: dict) -> dict:
                 "answer from your knowledge — but if the question "
                 "asks for live information (prices, news, results) "
                 "that the results do not contain, say you do not "
-                "have live data instead of estimating a value.")
+                "have live data instead of estimating a value. "
+                f"{_GROUNDED_FORMAT}")
     if grounded is None and search_info is None:
         # The main model answers this one (no key, the gate said
         # no, or every search failed): it has no live data, so it
