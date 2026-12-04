@@ -44,6 +44,7 @@
   nav#tabs button.active svg { color: var(--text); }
   .sidebar-foot { border-top: 1px solid rgba(13,13,13,.12); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); }
   .recent-chats { border-top: 1px solid rgba(13,13,13,.12); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .recent-chats[hidden] { display: none; } /* display:flex would otherwise override the hidden attribute */
   .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   .recent-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   .recent-item { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; }

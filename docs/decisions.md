@@ -2096,8 +2096,23 @@
     browser data erases the history; server-side saving is
     not possible on Vercel Hobby (files are ephemeral).
     Verification: node --check OK; HTML tag-balance parse
-    clean; page serves locally. Local only, NOT pushed —
-    waits on his word.
+    clean; page serves locally. PUSHED 2026-12-04 ~17:41 EET
+    (commit 84b4c7c, 3eabaa5 → 84b4c7c) on his "اه".
+    **Fix 2026-12-04 ~17:45 EET (same decision, follow-up
+    commit):** the live check at ~17:41 reported the list
+    never appeared — reproduced the page in jsdom with the
+    real file and the feature works end-to-end there (list
+    renders, survives reload), so the live check most likely
+    ran before Vercel finished deploying 84b4c7c (same minute
+    as the push); the repro did find one real bug —
+    `display: flex` on `.recent-chats` overrode the `hidden`
+    attribute, so the empty "Recent chats" header showed on
+    a fresh browser — fixed with `.recent-chats[hidden] {
+    display: none; }`, re-verified in jsdom (fresh load:
+    display none; after messages: display flex, title
+    present; after reload: still present). The fix commit
+    is pushed as part of decision 53; live re-verification
+    pending (browser check running).
 
 ## Limitations
 
