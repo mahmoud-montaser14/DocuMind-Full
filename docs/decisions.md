@@ -2217,6 +2217,264 @@
     SERPER_API_KEY in Vercel (Production + Preview), same as
     the Groq key. Local only, NOT pushed — waits on his word.
 
+### 56. The free chat knows today's date and refuses to guess live facts (2026-12-04 ~19:22 EET).
+    The user sent a phone screenshot: he asked the chat
+    "النهارده اي" and it answered, confidently, "اليوم هو
+    الخميس، 22 مايو 2024" — today is in fact Friday,
+    4 December 2026. The model has no sense of "today" at
+    all, so it invents a date. Same class as the dollar-price
+    guess the live check caught in decision 55 (the model
+    estimated 47.5–48.0 EGP instead of admitting it had no
+    live data). Fix (problem3_agent/search.py `today_str`,
+    agent.py `_node_free` only, no UI change):
+    - The system prompt now always carries "Today is
+      {today_str()}." — the date as the user experiences it
+      (Africa/Cairo when the tz database is available, UTC
+      fallback; the two differ only 00:00–02:00 Cairo time).
+      Cheap (~15 tokens) and it answers "what day is it"
+      from the prompt instead of a hallucination.
+    - When no web search backs the answer (no key, the gate
+      or the decide step said no, or the search failed), the
+      prompt also says: "You have no live data. If the user
+      asks for current or live information (prices, news,
+      sports results, anything that changes day to day), say
+      you do not have live data and suggest where to check —
+      do not estimate or invent a value." When search WAS
+      used, the results instruction already covers this.
+    - `format_results` now dates its results with the same
+      `today_str()` instead of a bare UTC date.
+    Verification: 2 new tests (33 in test_search.py now):
+    `today_str()` equals the independently computed Cairo
+    date, and the answer call's system prompt contains the
+    date line plus the no-guess rule with no key. Full suite
+    re-run (see the push record). No live LLM run was done
+    for this one: the exec approval for the previous live
+    smoke run timed out unanswered, and it is not re-run
+    without his word — the user can verify live on his phone
+    after the push ("النهارده اي" must answer Friday,
+    4 December 2026). Local only, NOT pushed — waits on his
+    word.
+
+### 57. Post-cutoff questions search instead of being invented (2026-12-04 ~19:24 EET).
+    The user asked: for any information after the model's
+    training date, the chat must not invent it — it must try
+    to search Google. The decide step of decision 55 could
+    not judge that reliably, because the model was never told
+    its own cutoff. Fix (problem3_agent/search.py
+    `rule_says_search`, agent.py decide prompt + system
+    prompt + fast path, .env.example note):
+    - The cutoff is now a fact in the prompts, verified
+      first: Qwen3's training data ends **31 March 2025**
+      (provider-reported cutoff, OpenRouter, confirmed by
+      several model indexes). The free chat's system prompt
+      says "Your training data ends on 31 March 2025. Do not
+      answer from memory about anything after that date, or
+      anything that may have changed since it." The cutoff is
+      `MODEL_KNOWLEDGE_CUTOFF`, overridable with the
+      LLM_KNOWLEDGE_CUTOFF env var — it must name the cutoff
+      of the model actually answering, so it changes when the
+      production model changes.
+    - The decide prompt now carries "Today is {today}. The
+      model's training data ends on {cutoff}." and its rule
+      is explicit: needed=true for anything after the cutoff
+      or anything that may have changed since it.
+    - A deterministic fast path skips the decide call: an
+      explicit recency marker (years 2025/2026, latest,
+      breaking, current, news, price/prices, سعر/أسعار/
+      الأخبار/أخبار/عاجل/الجديد — matched on whole words, so
+      "news" never fires inside "newspaper") searches
+      directly on the message itself, with a `search_fastpath`
+      trace step. Deliberately NOT markers: "today" alone
+      ("what day is today" needs no search — the date is
+      injected) and "this week" (a plan is not a search).
+    - Honest limit, unchanged: searching still needs the
+      Serper key (decision 55) — without it there is no web
+      search at all, and the guarantee is the decision-56
+      one: the chat says it has no live data instead of
+      inventing. The "try to search" half activates the
+      moment he adds SERPER_API_KEY in Vercel.
+    Verification: 15 new tests (48 in test_search.py now):
+    fast-path markers EN+AR and non-markers (incl. the
+    "newspaper" word-boundary case), the decide prompt
+    naming today + 31 March 2025, the fast-path integration
+    (one LLM call only — no decide — with search_used), and
+    the system prompt now asserting the cutoff line. Two
+    older decide-path tests had to change their message
+    ("price" is now a fast-path marker, so they use a
+    marker-free question). Full suite re-run (see the push
+    record). No live LLM run: the exec approval for the
+    previous live smoke run timed out unanswered, and it is
+    not re-run without his word. Local only, NOT pushed —
+    waits on his word.
+
+### 58. Gemini grounding replaces Serper — the model searches by itself (2026-12-04 ~19:48 EET).
+    The user asked for a solution if the Gemini key is not
+    working, and a smart one. Fix (problem3_agent/search.py
+    `fallback_search` + Serper restored, agent.py `_node_free`):
+    the free chat now fails over automatically, in order:
+    Gemini grounding → Serper (real Google results, needs
+    SERPER_API_KEY) → the main model with the no-live-data rule.
+    The message itself is the query (no decide step); every
+    failed provider is recorded in the trace (`grounding_failed`,
+    `search_failed`, `search_used`). The document still wins
+    over search, and the rule gate still clears greetings.
+    Wikipedia was briefly the last link in the chain and the
+    user rejected it (2026-12-04 ~20:03 EET): an encyclopedia is
+    not real-time grounding — removed the same evening, with
+    its tests. Strong grounding here means the Claude/ChatGPT
+    class: the model searching the web itself, which is what
+    Gemini grounding already is. Literal Claude / ChatGPT /
+    Perplexity APIs all need a paid key and a card — verified
+    2026-12-04 (Perplexity's own docs require a card for payment
+    setup before an API key works) — so they are out for a
+    no-card user. The only setup the chain ever needs is a key
+    the user already owns (Gemini) or a free no-card key (Serper).
+    Verification: test_search.py 45 tests (Serper parsing,
+    fallback order, grounded + fallback + no-provider wiring).
+    Full suite re-run (see the push record). No live LLM run:
+    the exec approval for the earlier live smoke timed out, and
+    it is not re-run without his word; the live end-to-end also
+    waits on him adding GEMINI_API_KEY in Vercel. Local only,
+    NOT pushed — waits on his word (with decisions 56–58).
+    The user asked for a smarter solution than decisions 55/57:
+    the Serper path needed a new key he had to create, plus a
+    decide LLM call and keyword marker lists to guess when to
+    search. The smarter solution (problem3_agent/search.py
+    rewritten, agent.py `_node_free` reworked, .env.example):
+    - The search provider is now **Gemini's googleSearch tool**
+      (native generateContent API, model gemini-2.5-flash-lite),
+      using the **Gemini API key he already has** — no new
+      account, no new key, no card. The key goes in Vercel as
+      GEMINI_API_KEY (a separate env var, because the production
+      LLM key is Groq's now). Verified on Google's official
+      pricing page (ai.google.dev/gemini-api/docs/pricing,
+      2026-12-04): grounding with Google Search on
+      gemini-2.5-flash-lite is **free of charge, up to 500 RPD**
+      on the free tier.
+    - **The model decides by itself**: Gemini's dynamic
+      retrieval means one grounded call both decides whether
+      to search and answers. The decide call
+      (`_decide_search`) and the keyword fast path
+      (`rule_says_search`) of decisions 55/57 are DELETED,
+      along with all Serper code (`search_config`,
+      `web_search`, `format_results`). What stays: the narrow
+      rule gate (greetings/creative/code/math never touch
+      Gemini), the date + cutoff + no-guess lines in the
+      main-model fallback prompt (decisions 56/57), and the
+      document-context win (a supplied document is answered
+      by the main model, Gemini never runs).
+    - Response shape: `gemini_grounded_answer()` returns
+      {text, searched, sources: [{title, link}], queries}
+      from groundingMetadata (groundingChunks + webSearchQueries);
+      `searched` is True only when real sources came back. The
+      free chat's `search` payload keeps the same shape
+      {used, query, sources}, so the UI badge ("Web search" /
+      "بحث ويب") and the meta-line domains work unchanged.
+      Any grounding failure (or an empty answer) falls back to
+      the main model with a `grounding_failed` trace step.
+    - Honest limits: searched answers in the free chat now come
+      from Gemini, not Qwen (everything else stays on Groq);
+      grounding needs GEMINI_API_KEY in Vercel before it works
+      live; the free tier's content is used by Google to improve
+      its products; and when Gemini decides not to search, the
+      answer is its memory answer, labelled ungrounded.
+    Verification: test_search.py rewritten for the new provider
+    (35 tests: config, grounding parsing incl. no-metadata and
+    401/no-candidates errors, grounded + ungrounded + no-key +
+    greeting + failure-fallback + doc-context wiring — the
+    grounded tests assert the main model is never called).
+    Full suite re-run (see the push record). No live LLM run:
+    the exec approval for the earlier live smoke timed out, and
+    it is not re-run without his word; the live end-to-end also
+    waits on him adding GEMINI_API_KEY in Vercel. Local only,
+    NOT pushed — waits on his word (with decisions 56 + 57).
+
+### 59. Smart fallback when the Gemini key does not work (2026-12-04 ~19:58 EET).
+    The user asked for a solution if the Gemini key is not
+    working, and a smart one. Fix (problem3_agent/search.py
+    `fallback_search` + Serper restored, agent.py `_node_free`):
+    the free chat now fails over automatically, in order:
+    Gemini grounding → Serper (real Google results, needs
+    SERPER_API_KEY) → the main model with the no-live-data rule.
+    The message itself is the query (no decide step); every
+    failed provider is recorded in the trace (`grounding_failed`,
+    `search_failed`, `search_used`). The document still wins
+    over search, and the rule gate still clears greetings.
+    Wikipedia was briefly the last link in the chain and the
+    user rejected it (2026-12-04 ~20:03 EET): an encyclopedia is
+    not real-time grounding — removed the same evening, with
+    its tests. Strong grounding here means the Claude/ChatGPT
+    class: the model searching the web itself, which is what
+    Gemini grounding already is. Literal Claude / ChatGPT /
+    Perplexity APIs all need a paid key and a card — verified
+    2026-12-04 (Perplexity's own docs require a card for payment
+    setup before an API key works) — so they are out for a
+    no-card user. The only setup the chain ever needs is a key
+    the user already owns (Gemini) or a free no-card key (Serper).
+    Verification: test_search.py 45 tests (Serper parsing,
+    fallback order, grounded + fallback + no-provider wiring).
+    Full suite re-run (see the push record). No live LLM run:
+    the exec approval for the earlier live smoke timed out, and
+    it is not re-run without his word; the live end-to-end also
+    waits on him adding GEMINI_API_KEY in Vercel. Local only,
+    NOT pushed — waits on his word (with decisions 56–58).
+
+### 60. Every verified no-card search provider in the fallback chain (2026-12-04 ~20:12 EET).
+    The user asked to use all the search providers from his
+    OpenWebUI screenshots that actually work for him — all of
+    them, in the project. Fix (problem3_agent/search.py,
+    agent.py `_node_free`, tests, .env.example): the fallback
+    chain is now Gemini grounding → Serper → Tavily → Exa →
+    Firecrawl → SearXNG → the main model with the no-live-data
+    rule. `fallback_search` is a provider-registry loop: each
+    provider is (name, config, search); a provider with no key
+    is skipped silently, one that raises or returns nothing is
+    recorded in "failed" and the next is tried; the first that
+    returns results wins. Each provider has its own config +
+    search + parsing, normalising to {title, snippet, link} plus
+    an optional "content": Tavily (TAVILY_API_KEY, POST
+    api.tavily.com/search, Bearer, basic depth = 1 credit,
+    include_answer off — the main model writes the answer) and
+    Exa (EXA_API_KEY, POST api.exa.ai/search, x-api-key,
+    type auto, contents.highlights) and SearXNG (SEARXNG_URL,
+    GET {url}/search?q=&format=json) return page text with the
+    search call, so their results carry "content" and
+    `format_results` shows it instead of the snippet when it is
+    longer; Serper and Firecrawl (FIRECRAWL_API_KEY, POST
+    api.firecrawl.dev/v2/search, nested data.web, success=false
+    raises) return snippets only, so the free chat fetches the
+    top result's full text with Jina Reader (`fetch_page_text`,
+    GET https://r.jina.ai/<url>, keyless, 15 s, capped at 4,000
+    chars) and appends it to the prompt labelled as the page's
+    full text — a fetch failure never breaks the answer (trace
+    `fetch_used` / `fetch_failed`, snippets are used instead).
+    SearXNG is DISABLED unless SEARXNG_URL is set; no public
+    instance is ever hardcoded. The winning provider's name is
+    recorded in free_data["search"]["provider"] (and "gemini"
+    for the grounded branch). Google Programmable Search was
+    considered and EXCLUDED: verified closed to new customers
+    since 2026-01-20 and discontinued 2027-01-01 — building on
+    it would have died in under a month. Wikipedia stays out
+    (user rejected it in decision 59). Honest limits: each new
+    provider needs its own free no-card key in Vercel
+    (TAVILY_API_KEY, EXA_API_KEY, FIRECRAWL_API_KEY; SearXNG
+    needs a running instance) before it activates — without
+    keys the chain behaves exactly as decision 59; the Jina
+    fetch sends the page URL through Jina's servers and adds
+    one extra call (only on snippet-only wins); Serper's 2,500
+    queries are at signup with no stated monthly refill, while
+    Tavily (1,000/mo) and Exa ($10/mo) refill monthly, so the
+    chain now survives Serper running out. Verification:
+    test_search.py 69 passed (45 before, 24 new: config for
+    each provider, parsing for each response shape incl.
+    Firecrawl nested data.web + success=false and Exa
+    highlights, fallback order incl. Serper-fail → Tavily and
+    all-fail, SearXNG skipped when unset, Jina fetch incl. the
+    4,000-char cap + failure, agent wiring incl. fetch only
+    for snippet-only providers). No live LLM run, no live
+    network (tests use injected http fakes). Local only, NOT
+    pushed — waits on his word (with decisions 56–59).
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

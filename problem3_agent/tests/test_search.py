@@ -1,8 +1,8 @@
-"""Decision 55 tests — smart web search for the free chat.
+"""Decision 58 tests — Gemini grounding for the free chat.
 
-The LLM is stubbed (no key needed); the search API is stubbed
-with a canned Serper response. The wiring is exercised end to
-end through POST /agent/chat with free=true.
+The LLM is stubbed (no key needed); the Gemini call is stubbed
+with canned generateContent responses. The wiring is exercised
+end to end through POST /agent/chat with free=true.
 """
 import sys
 from pathlib import Path
@@ -17,8 +17,15 @@ from fastapi.testclient import TestClient
 from problem3_agent import agent
 from problem3_agent.agent import clear_sessions
 from problem3_agent.app import router as agent_router
-from problem3_agent.search import (format_results, rule_says_no_search,
-                                   search_config, web_search)
+from problem3_agent.search import (exa_config, exa_search,
+                                   fallback_search, fetch_page_text,
+                                   firecrawl_config, firecrawl_search,
+                                   format_results, gemini_config,
+                                   gemini_grounded_answer,
+                                   rule_says_no_search, searxng_config,
+                                   searxng_search, serper_config,
+                                   serper_search, tavily_config,
+                                   tavily_search)
 
 app = FastAPI()
 app.include_router(agent_router)
@@ -68,28 +75,38 @@ def test_rule_gate_passes_searchable_messages(message):
 
 # --- config ----------------------------------------------------
 
-def test_search_config_missing_or_placeholder(monkeypatch):
-    monkeypatch.delenv("SERPER_API_KEY", raising=False)
-    assert search_config() is None
-    monkeypatch.setenv("SERPER_API_KEY", "your_serper_api_key_here")
-    assert search_config() is None
-    monkeypatch.setenv("SERPER_API_KEY", "abc123realkey")
-    assert search_config() == "abc123realkey"
+def test_gemini_config_missing_or_placeholder(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert gemini_config() is None
+    monkeypatch.setenv("GEMINI_API_KEY", "your_gemini_api_key_here")
+    assert gemini_config() is None
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaRealKey123")
+    assert gemini_config() == "AIzaRealKey123"
 
 
-# --- Serper parsing --------------------------------------------
+# --- Gemini parsing --------------------------------------------
 
-_SERPER_RESPONSE = {
-    "organic": [
-        {"title": "Dollar price today",
-         "snippet": "The dollar is trading at 48.5 EGP today.",
-         "link": "https://example.com/dollar"},
-        {"title": "Second result",
-         "snippet": "x" * 500,
-         "link": "https://example.org/second"},
-        {"title": "", "snippet": "no title", "link": "https://bad.example/"},
-        {"title": "No link", "snippet": "no link", "link": ""},
-    ],
+_GROUNDED_RESPONSE = {
+    "candidates": [{
+        "content": {"parts": [
+            {"text": "The dollar is 48.5 EGP today."}]},
+        "groundingMetadata": {
+            "webSearchQueries": ["dollar price Egypt today"],
+            "groundingChunks": [
+                {"web": {"uri": "https://example.com/dollar",
+                         "title": "Dollar price today"}},
+                {"web": {"uri": "https://example.org/rates",
+                         "title": "Exchange rates"}},
+            ],
+        },
+    }],
+}
+
+_UNGROUNDED_RESPONSE = {
+    "candidates": [{
+        "content": {"parts": [
+            {"text": "Photosynthesis is how plants make food."}]},
+    }],
 }
 
 
@@ -106,7 +123,99 @@ class _FakeResp:
         return self._payload
 
 
-def test_web_search_parses_serper_results():
+def test_grounded_answer_parses_sources():
+    seen = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        seen["url"] = url
+        seen["key"] = headers["x-goog-api-key"]
+        seen["tools"] = json["tools"]
+        return _FakeResp(200, _GROUNDED_RESPONSE)
+
+    result = gemini_grounded_answer(
+        "What is the price of the dollar today?", [], "You are helpful.",
+        "fake-key", http_post=fake_post)
+    assert "generateContent" in seen["url"]
+    assert "gemini-2.5-flash-lite" in seen["url"]
+    assert seen["key"] == "fake-key"
+    assert seen["tools"] == [{"googleSearch": {}}]
+    assert result["text"] == "The dollar is 48.5 EGP today."
+    assert result["searched"] is True
+    assert [s["title"] for s in result["sources"]] == [
+        "Dollar price today", "Exchange rates"]
+    assert result["sources"][0]["link"] == "https://example.com/dollar"
+    assert result["queries"] == ["dollar price Egypt today"]
+
+
+def test_grounded_answer_without_metadata_is_not_searched():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(200, _UNGROUNDED_RESPONSE)
+
+    result = gemini_grounded_answer(
+        "Explain photosynthesis", [], "You are helpful.", "fake-key",
+        http_post=fake_post)
+    assert result["text"].startswith("Photosynthesis")
+    assert result["searched"] is False
+    assert result["sources"] == [] and result["queries"] == []
+
+
+def test_grounded_answer_raises_on_api_error():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(401, {"error": "invalid key"})
+
+    with pytest.raises(RuntimeError):
+        gemini_grounded_answer("anything", [], "You are helpful.",
+                               "bad-key", http_post=fake_post)
+
+
+def test_grounded_answer_raises_without_candidates():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(200, {"candidates": []})
+
+    with pytest.raises(ValueError):
+        gemini_grounded_answer("anything", [], "You are helpful.",
+                               "fake-key", http_post=fake_post)
+
+
+def test_today_str_is_cairo_today():
+    from datetime import datetime, timezone
+
+    from problem3_agent.search import today_str
+
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Africa/Cairo"))
+    except Exception:  # noqa: BLE001 - mirror the fallback
+        now = datetime.now(timezone.utc)
+    expected = f"{now.strftime('%A')}, {now.day} {now.strftime('%B %Y')}"
+    assert today_str() == expected
+
+
+# --- fallback providers (decision 59) --------------------------
+
+_SERPER_RESPONSE = {
+    "organic": [
+        {"title": "Dollar price today",
+         "snippet": "The dollar is trading at 48.5 EGP today.",
+         "link": "https://example.com/dollar"},
+        {"title": "Second result",
+         "snippet": "x" * 500,
+         "link": "https://example.org/second"},
+        {"title": "", "snippet": "no title", "link": "https://bad.example/"},
+        {"title": "No link", "snippet": "no link", "link": ""},
+    ],
+}
+
+def test_serper_config_missing_or_placeholder(monkeypatch):
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    assert serper_config() is None
+    monkeypatch.setenv("SERPER_API_KEY", "your_serper_api_key_here")
+    assert serper_config() is None
+    monkeypatch.setenv("SERPER_API_KEY", "abc123realkey")
+    assert serper_config() == "abc123realkey"
+
+
+def test_serper_search_parses_results():
     seen = {}
 
     def fake_post(url, json=None, headers=None, timeout=None):
@@ -115,8 +224,8 @@ def test_web_search_parses_serper_results():
         seen["key"] = headers["X-API-KEY"]
         return _FakeResp(200, _SERPER_RESPONSE)
 
-    results = web_search("dollar price today", "fake-key",
-                         http_post=fake_post)
+    results = serper_search("dollar price today", "fake-key",
+                            http_post=fake_post)
     assert seen["url"].endswith("/search")
     assert seen["query"] == "dollar price today"
     assert seen["key"] == "fake-key"
@@ -127,12 +236,12 @@ def test_web_search_parses_serper_results():
     assert len(results[1]["snippet"]) <= 300
 
 
-def test_web_search_raises_on_api_error():
+def test_serper_search_raises_on_api_error():
     def fake_post(url, json=None, headers=None, timeout=None):
         return _FakeResp(401, {"error": "invalid key"})
 
     with pytest.raises(RuntimeError):
-        web_search("anything", "bad-key", http_post=fake_post)
+        serper_search("anything", "bad-key", http_post=fake_post)
 
 
 def test_format_results_is_dated_and_capped():
@@ -142,67 +251,530 @@ def test_format_results_is_dated_and_capped():
     assert "1. T" in text and "https://example.com" in text
 
 
+def test_fallback_search_prefers_serper(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "fake-key")
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(200, _SERPER_RESPONSE)
+
+    out = fallback_search("dollar price today", http_post=fake_post)
+    assert out["provider"] == "serper"
+    assert out["failed"] == []
+    assert out["results"][0]["title"] == "Dollar price today"
+
+
+def test_fallback_search_empty_when_serper_fails(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "fake-key")
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(401, {"error": "invalid key"})
+
+    out = fallback_search("dollar price", http_post=fake_post)
+    assert out == {"provider": None, "results": [], "failed": ["serper"]}
+
+
+def test_fallback_search_empty_when_no_key(monkeypatch):
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+
+    out = fallback_search("zzzzqqqq")
+    assert out == {"provider": None, "results": [], "failed": []}
+
+
+# --- fallback providers, decision 60 -------------------------
+
+_TAVILY_RESPONSE = {
+    "results": [
+        {"title": "Dollar price today",
+         "url": "https://example.com/dollar",
+         "content": "The dollar is trading at 48.5 EGP today, "
+                    "up from yesterday.",
+         "score": 0.9, "published_date": "2026-12-04"},
+        {"title": "Second result",
+         "url": "https://example.org/second",
+         "content": "x" * 800, "score": 0.5},
+        {"title": "", "url": "https://bad.example/",
+         "content": "no title"},
+        {"title": "No link", "url": "", "content": "no link"},
+    ],
+}
+
+_EXA_RESPONSE = {
+    "results": [
+        {"title": "Dollar price today",
+         "url": "https://example.com/dollar",
+         "publishedDate": "2026-12-04",
+         "highlights": ["The dollar is trading at 48.5 EGP today.",
+                        "The central bank held rates steady."],
+         "text": "The dollar is trading at 48.5 EGP today. The "
+                 "central bank held rates steady. More text."},
+        {"title": "Text only",
+         "url": "https://example.org/text",
+         "text": "Plain page text without highlights."},
+        {"title": "", "url": "https://bad.example/"},
+    ],
+}
+
+_FIRECRAWL_RESPONSE = {
+    "success": True,
+    "data": {"web": [
+        {"title": "Dollar price today",
+         "description": "The dollar is trading at 48.5 EGP today.",
+         "url": "https://example.com/dollar"},
+        {"title": "Second result",
+         "description": "y" * 500,
+         "url": "https://example.org/second"},
+        {"title": "", "description": "no title",
+         "url": "https://bad.example/"},
+    ]},
+}
+
+_SEARXNG_RESPONSE = {
+    "results": [
+        {"title": "Dollar price today",
+         "url": "https://example.com/dollar",
+         "content": "The dollar is trading at 48.5 EGP today."},
+        {"title": "No link", "url": "", "content": "no link"},
+    ],
+}
+
+
+class _FakeTextResp:
+    def __init__(self, status=200, text=""):
+        self.status_code = status
+        self.text = text
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def test_new_provider_configs_missing_or_placeholder(monkeypatch):
+    cases = [("TAVILY_API_KEY", tavily_config),
+             ("EXA_API_KEY", exa_config),
+             ("FIRECRAWL_API_KEY", firecrawl_config)]
+    for env_var, config_fn in cases:
+        monkeypatch.delenv(env_var, raising=False)
+        assert config_fn() is None
+        monkeypatch.setenv(env_var, f"your_{env_var.lower()}_here")
+        assert config_fn() is None
+        monkeypatch.setenv(env_var, "abc123realkey")
+        assert config_fn() == "abc123realkey"
+        monkeypatch.delenv(env_var, raising=False)
+
+
+def test_searxng_config_missing_or_placeholder(monkeypatch):
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+    assert searxng_config() is None
+    monkeypatch.setenv("SEARXNG_URL", "your_searxng_url_here")
+    assert searxng_config() is None
+    monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080/")
+    assert searxng_config() == "http://localhost:8080"
+    monkeypatch.setenv("SEARXNG_URL", "https://search.example.com")
+    assert searxng_config() == "https://search.example.com"
+
+
+def test_tavily_search_parses_results():
+    seen = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        seen["url"] = url
+        seen["auth"] = headers["Authorization"]
+        seen["depth"] = json["search_depth"]
+        seen["max"] = json["max_results"]
+        seen["answer"] = json["include_answer"]
+        return _FakeResp(200, _TAVILY_RESPONSE)
+
+    results = tavily_search("dollar price today", "fake-key",
+                            http_post=fake_post)
+    assert "api.tavily.com/search" in seen["url"]
+    assert seen["auth"] == "Bearer fake-key"
+    assert seen["depth"] == "basic" and seen["max"] == 5
+    assert seen["answer"] is False
+    assert [r["title"] for r in results] == ["Dollar price today",
+                                             "Second result"]
+    assert results[0]["link"] == "https://example.com/dollar"
+    assert results[0]["content"].startswith("The dollar is trading")
+    assert len(results[0]["snippet"]) <= 300
+    assert len(results[1]["snippet"]) <= 300
+
+
+def test_tavily_search_raises_on_api_error():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(401, {"error": "invalid key"})
+
+    with pytest.raises(RuntimeError):
+        tavily_search("anything", "bad-key", http_post=fake_post)
+
+
+def test_exa_search_parses_highlights():
+    seen = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        seen["url"] = url
+        seen["key"] = headers["x-api-key"]
+        seen["type"] = json["type"]
+        seen["highlights"] = json["contents"]["highlights"]
+        return _FakeResp(200, _EXA_RESPONSE)
+
+    results = exa_search("dollar price today", "fake-key",
+                         http_post=fake_post)
+    assert "api.exa.ai/search" in seen["url"]
+    assert seen["key"] == "fake-key"
+    assert seen["type"] == "auto" and seen["highlights"] is True
+    assert [r["title"] for r in results] == ["Dollar price today",
+                                             "Text only"]
+    # Snippet is the first highlight; content joins all highlights.
+    assert results[0]["snippet"] == \
+        "The dollar is trading at 48.5 EGP today."
+    assert "held rates steady" in results[0]["content"]
+    # No highlights: snippet and content fall back to the text.
+    assert results[1]["snippet"] == "Plain page text without highlights."
+    assert results[1]["content"] == "Plain page text without highlights."
+
+
+def test_exa_search_raises_on_api_error():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(401, {"error": "invalid key"})
+
+    with pytest.raises(RuntimeError):
+        exa_search("anything", "bad-key", http_post=fake_post)
+
+
+def test_firecrawl_search_parses_nested_web_results():
+    seen = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        seen["url"] = url
+        seen["auth"] = headers["Authorization"]
+        seen["limit"] = json["limit"]
+        seen["sources"] = json["sources"]
+        return _FakeResp(200, _FIRECRAWL_RESPONSE)
+
+    results = firecrawl_search("dollar price today", "fake-key",
+                               http_post=fake_post)
+    assert "api.firecrawl.dev/v2/search" in seen["url"]
+    assert seen["auth"] == "Bearer fake-key"
+    assert seen["limit"] == 5 and seen["sources"] == [{"type": "web"}]
+    assert [r["title"] for r in results] == ["Dollar price today",
+                                             "Second result"]
+    assert results[0]["snippet"] == \
+        "The dollar is trading at 48.5 EGP today."
+    assert len(results[1]["snippet"]) <= 300
+    assert "content" not in results[0]  # snippets only
+
+
+def test_firecrawl_search_raises_when_unsuccessful():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(200, {"success": False, "error": "bad key"})
+
+    with pytest.raises(ValueError):
+        firecrawl_search("anything", "bad-key", http_post=fake_post)
+
+
+def test_firecrawl_search_raises_on_api_error():
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(401, {"error": "invalid key"})
+
+    with pytest.raises(RuntimeError):
+        firecrawl_search("anything", "bad-key", http_post=fake_post)
+
+
+def test_searxng_search_parses_results():
+    seen = {}
+
+    def fake_get(url, params=None, timeout=None):
+        seen["url"] = url
+        seen["params"] = params
+        return _FakeResp(200, _SEARXNG_RESPONSE)
+
+    results = searxng_search("dollar price today",
+                             "http://localhost:8080",
+                             http_get=fake_get)
+    assert seen["url"] == "http://localhost:8080/search"
+    assert seen["params"] == {"q": "dollar price today",
+                              "format": "json"}
+    assert [r["title"] for r in results] == ["Dollar price today"]
+    assert results[0]["content"] == \
+        "The dollar is trading at 48.5 EGP today."
+
+
+def test_searxng_search_raises_on_api_error():
+    def fake_get(url, params=None, timeout=None):
+        return _FakeResp(401, {"error": "invalid key"})
+
+    with pytest.raises(RuntimeError):
+        searxng_search("anything", "http://localhost:8080",
+                       http_get=fake_get)
+
+
+def _routing_post(failures):
+    """Fake http_post routing by provider URL; the providers in
+    `failures` answer 401, the rest return their canned
+    response."""
+    def fake_post(url, json=None, headers=None, timeout=None):
+        if "serper.dev" in url:
+            name, payload = "serper", _SERPER_RESPONSE
+        elif "tavily.com" in url:
+            name, payload = "tavily", _TAVILY_RESPONSE
+        elif "exa.ai" in url:
+            name, payload = "exa", _EXA_RESPONSE
+        elif "firecrawl.dev" in url:
+            name, payload = "firecrawl", _FIRECRAWL_RESPONSE
+        else:
+            raise AssertionError(f"unexpected URL {url}")
+        if name in failures:
+            return _FakeResp(401, {"error": "invalid key"})
+        return _FakeResp(200, payload)
+    return fake_post
+
+
+def _all_provider_keys(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "fake-key")
+    monkeypatch.setenv("TAVILY_API_KEY", "fake-key")
+    monkeypatch.setenv("EXA_API_KEY", "fake-key")
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fake-key")
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+
+
+def test_fallback_search_serper_fail_tavily_wins(monkeypatch):
+    _all_provider_keys(monkeypatch)
+    out = fallback_search("dollar price",
+                          http_post=_routing_post({"serper"}))
+    assert out["provider"] == "tavily"
+    assert out["failed"] == ["serper"]
+    assert out["results"][0]["content"].startswith("The dollar")
+
+
+def test_fallback_search_falls_through_to_firecrawl(monkeypatch):
+    _all_provider_keys(monkeypatch)
+    out = fallback_search(
+        "dollar price",
+        http_post=_routing_post({"serper", "tavily", "exa"}))
+    assert out["provider"] == "firecrawl"
+    assert out["failed"] == ["serper", "tavily", "exa"]
+
+
+def test_fallback_search_all_providers_fail(monkeypatch):
+    _all_provider_keys(monkeypatch)
+    out = fallback_search(
+        "dollar price",
+        http_post=_routing_post({"serper", "tavily", "exa",
+                                 "firecrawl"}))
+    assert out == {"provider": None, "results": [],
+                   "failed": ["serper", "tavily", "exa", "firecrawl"]}
+
+
+def test_fallback_search_searxng_last_when_configured(monkeypatch):
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
+
+    def fake_get(url, params=None, timeout=None):
+        return _FakeResp(200, _SEARXNG_RESPONSE)
+
+    out = fallback_search("dollar price", http_get=fake_get)
+    assert out["provider"] == "searxng"
+    assert out["failed"] == []
+    assert out["results"][0]["title"] == "Dollar price today"
+
+
+def test_fallback_search_empty_results_try_next_provider(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "fake-key")
+    monkeypatch.setenv("TAVILY_API_KEY", "fake-key")
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        if "serper.dev" in url:
+            return _FakeResp(200, {"organic": []})
+        return _FakeResp(200, _TAVILY_RESPONSE)
+
+    out = fallback_search("dollar price", http_post=fake_post)
+    assert out["provider"] == "tavily"
+    assert out["failed"] == ["serper"]
+
+
+def test_fetch_page_text_returns_capped_text():
+    seen = {}
+
+    def fake_get(url, timeout=None):
+        seen["url"] = url
+        return _FakeTextResp(200, "word " * 2000)  # 10,000 chars
+
+    text = fetch_page_text("https://example.com/dollar",
+                           http_get=fake_get)
+    assert seen["url"] == \
+        "https://r.jina.ai/https://example.com/dollar"
+    assert len(text) == 4000
+
+
+def test_fetch_page_text_raises_on_error():
+    def fake_get(url, timeout=None):
+        return _FakeTextResp(404, "not found")
+
+    with pytest.raises(RuntimeError):
+        fetch_page_text("https://example.com/missing",
+                        http_get=fake_get)
+
+
+def test_fetch_page_text_raises_when_empty():
+    def fake_get(url, timeout=None):
+        return _FakeTextResp(200, "   \n")
+
+    with pytest.raises(ValueError):
+        fetch_page_text("https://example.com/empty",
+                        http_get=fake_get)
+
+
+def test_format_results_shows_content_when_longer():
+    text = format_results([{"title": "T", "snippet": "short",
+                            "content": "a much longer page text here",
+                            "link": "https://example.com"}])
+    assert "a much longer page text here" in text
+    assert "short" not in text  # content replaces the snippet
+
+
+def test_format_results_appends_fetched_text():
+    text = format_results(
+        [{"title": "T", "snippet": "S",
+          "link": "https://example.com"}],
+        fetched="The full article text.")
+    assert "Full text of the top result" in text
+    assert "The full article text." in text
+
+
 # --- free-chat wiring ------------------------------------------
 
-def _stubbed_chat(calls, decide_json, answer="The answer."):
-    """Fake llm.chat: the decide call (JSON prompt) gets the canned
-    decision; the answer call gets `answer`. Every call is recorded
-    with its system prompt so tests can inspect what the model saw."""
-    def fake(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+def _stubbed_chat(calls, answer="The answer."):
+    """Fake llm.chat: records every call's system prompt and
+    returns `answer`."""
+    def fake(messages, temperature=0.0, max_tokens=1024,
+             min_interval=None):
         system = messages[0]["content"]
         calls.append(system)
-        if system.startswith("Answer with valid JSON only"):
-            return decide_json
         assert "friendly, helpful general assistant" in system
         return answer
     return fake
 
 
-def test_free_chat_searches_when_decide_says_yes(monkeypatch):
+def _stubbed_grounding(result):
+    """Fake gemini_grounded_answer returning the canned result."""
+    def fake(message, history, system, api_key):
+        return result
+    return fake
+
+
+def test_free_chat_prompt_has_today_and_no_guess_rule(monkeypatch):
+    """The main-model answer call's system prompt carries today's
+    date, the training cutoff, and — with no Gemini key — the
+    rule not to estimate live facts."""
+    from problem3_agent.search import today_str
+
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
-    monkeypatch.setattr(
-        "problem3_agent.agent.llm.chat",
-        _stubbed_chat(calls,
-                      '{"needed": true, "query": "dollar price today"}',
-                      answer="The dollar is 48.5 EGP [1]."))
-    monkeypatch.setattr("problem3_agent.agent.search_config",
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _stubbed_chat(calls, answer="Today is Friday."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    body = _chat("s-today", "النهارده اي")
+    assert len(calls) == 1
+    system = calls[0]
+    assert f"Today is {today_str()}." in system, system
+    assert "31 March 2025" in system, system
+    assert "no live data" in system and "do not estimate" in system
+    assert body["reply"] == "Today is Friday."
+
+
+def test_free_chat_grounded_search_used(monkeypatch):
+    """A current question with the Gemini key set is answered by
+    one grounded call — the main model is never called."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _stubbed_chat(calls))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
     monkeypatch.setattr(
-        "problem3_agent.agent.web_search",
-        lambda q, k: [{"title": "Dollar price today",
-                       "snippet": "The dollar is trading at 48.5 EGP.",
-                       "link": "https://example.com/dollar"}])
-    body = _chat("s-search", "What is the price of the dollar today?")
+        "problem3_agent.agent.gemini_grounded_answer",
+        _stubbed_grounding({
+            "text": "The dollar is 48.5 EGP today.",
+            "searched": True,
+            "sources": [{"title": "Dollar price today",
+                         "link": "https://example.com/dollar"}],
+            "queries": ["dollar price Egypt today"]}))
+    body = _chat("s-ground", "What is the price of the dollar today?")
     free = body["data"]["free_chat"]
     assert free["search"]["used"] is True
-    assert free["search"]["query"] == "dollar price today"
+    assert free["search"]["provider"] == "gemini"
+    assert free["search"]["query"] == "dollar price Egypt today"
     assert free["search"]["sources"][0]["link"] == \
         "https://example.com/dollar"
     assert body["grounding"]["grounded"] is True
     assert body["grounding"]["source"] == "web search"
     actions = [t["action"] for t in body["trace"]]
-    assert "search_decide" in actions and "search_used" in actions
-    # The answer call saw the search results as grounding.
-    assert any("Web search results" in c for c in calls), calls
-    assert body["reply"] == "The dollar is 48.5 EGP [1]."
+    assert "grounding_used" in actions
+    assert body["reply"] == "The dollar is 48.5 EGP today."
+    # The main model was never called — Gemini answered alone.
+    assert calls == []
+
+
+def test_free_chat_grounded_no_search(monkeypatch):
+    """Gemini may answer from memory when no search is needed —
+    the reply is used, labelled ungrounded, main model unused."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _stubbed_chat(calls))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    monkeypatch.setattr(
+        "problem3_agent.agent.gemini_grounded_answer",
+        _stubbed_grounding({
+            "text": "Photosynthesis is how plants make food.",
+            "searched": False, "sources": [], "queries": []}))
+    body = _chat("s-noground", "Explain photosynthesis")
+    assert "search" not in body["data"]["free_chat"]
+    assert body["grounding"]["grounded"] is False
+    assert body["reply"].startswith("Photosynthesis")
+    actions = [t["action"] for t in body["trace"]]
+    assert "grounding_no_search" in actions
+    assert calls == []
 
 
 def test_free_chat_no_search_without_key(monkeypatch):
+    """No Gemini key: one main-model call, no grounding steps."""
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
-        _stubbed_chat(calls, '{"needed": true, "query": "x"}'))
-    monkeypatch.setattr("problem3_agent.agent.search_config",
+        _stubbed_chat(calls, answer="I do not know the current price."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     body = _chat("s-nokey", "What is the price of the dollar today?")
-    # One call only (the answer) — the decide step never ran.
     assert len(calls) == 1
     assert "search" not in body["data"]["free_chat"]
     assert body["grounding"]["grounded"] is False
+    actions = [t["action"] for t in body["trace"]]
+    assert not any(a.startswith("grounding") for a in actions)
 
 
 def test_free_chat_no_search_for_greeting(monkeypatch):
@@ -211,52 +783,280 @@ def test_free_chat_no_search_for_greeting(monkeypatch):
                         lambda: True)
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
-        _stubbed_chat(calls, '{"needed": true, "query": "x"}',
-                      answer="Hello! How can I help?"))
-    monkeypatch.setattr("problem3_agent.agent.search_config",
+        _stubbed_chat(calls, answer="Hello! How can I help?"))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
+    monkeypatch.setattr(
+        "problem3_agent.agent.gemini_grounded_answer",
+        lambda *a, **k: pytest.fail("grounding must not run"))
     body = _chat("s-greet", "hello")
     assert len(calls) == 1, calls
     assert "search" not in body["data"]["free_chat"]
     assert body["reply"].startswith("Hello!")
 
 
-def test_free_chat_search_failure_falls_back(monkeypatch):
+def test_free_chat_grounding_failure_falls_back(monkeypatch):
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         _stubbed_chat(calls,
-                      '{"needed": true, "query": "dollar price today"}',
                       answer="I do not know the current price."))
-    monkeypatch.setattr("problem3_agent.agent.search_config",
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_search(q, k):
+    def failing_grounding(message, history, system, api_key):
         raise RuntimeError("HTTP 401")
 
-    monkeypatch.setattr("problem3_agent.agent.web_search", failing_search)
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
     body = _chat("s-fail", "What is the price of the dollar today?")
     assert "search" not in body["data"]["free_chat"]
     actions = [t["action"] for t in body["trace"]]
-    assert "search_failed" in actions
+    assert "grounding_failed" in actions
     assert body["reply"] == "I do not know the current price."
     # The answer call still happened (no crash, no invented search).
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
-def test_free_chat_decide_no_means_no_search(monkeypatch):
+def test_free_chat_fallback_uses_serper_when_gemini_fails(monkeypatch):
+    """Gemini down + Serper up: the answer is grounded in Serper
+    results, the main model answers from them."""
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
-        _stubbed_chat(calls, '{"needed": false, "query": ""}'))
-    monkeypatch.setattr("problem3_agent.agent.search_config",
+        _stubbed_chat(calls, answer="The dollar is 48.5 EGP [1]."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
-    monkeypatch.setattr("problem3_agent.agent.web_search",
-                        lambda q, k: pytest.fail("search must not run"))
-    body = _chat("s-decidno", "Explain photosynthesis")
+
+    def failing_grounding(message, history, system, api_key):
+        raise RuntimeError("HTTP 401")
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "serper",
+            "results": [{"title": "Dollar price today",
+                         "snippet": "The dollar is trading at 48.5 EGP.",
+                         "link": "https://example.com/dollar"}],
+            "failed": []})
+    body = _chat("s-fb1", "What is the price of the dollar today?")
+    free = body["data"]["free_chat"]
+    assert free["search"]["used"] is True
+    assert free["search"]["query"] == "What is the price of the dollar today?"
+    assert free["search"]["sources"][0]["link"] == \
+        "https://example.com/dollar"
+    assert body["grounding"]["grounded"] is True
+    assert body["grounding"]["source"] == "web search"
+    actions = [t["action"] for t in body["trace"]]
+    assert "grounding_failed" in actions
+    assert "search_used" in actions
+    assert any("Web search results" in c for c in calls), calls
+    assert body["reply"] == "The dollar is 48.5 EGP [1]."
+
+
+def test_free_chat_no_fallback_when_serper_fails(monkeypatch):
+    """Gemini down + Serper down: the main model answers with the
+    no-live-data rule, the Serper failure is in the trace."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="I do not know the current price."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+
+    def failing_grounding(message, history, system, api_key):
+        raise RuntimeError("HTTP 429")
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {"provider": None, "results": [],
+                         "failed": ["serper"]})
+    body = _chat("s-fb2", "What is the price of the dollar today?")
     assert "search" not in body["data"]["free_chat"]
-    assert len(calls) == 2  # decide + answer
+    assert body["grounding"]["grounded"] is False
+    actions = [t["action"] for t in body["trace"]]
+    assert "grounding_failed" in actions
+    assert "search_failed" in actions
+    assert "no live data" in calls[0], calls[0]
+    assert body["reply"] == "I do not know the current price."
+    assert len(calls) == 1
+
+
+def test_free_chat_no_fallback_when_all_providers_fail(monkeypatch):
+    """Every provider down: the main model answers with the
+    no-live-data rule, no crash, no invented search."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="I do not know the current price."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+
+    def failing_grounding(message, history, system, api_key):
+        raise RuntimeError("HTTP 401")
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {"provider": None, "results": [],
+                         "failed": ["serper"]})
+    body = _chat("s-fb3", "What is the price of the dollar today?")
+    assert "search" not in body["data"]["free_chat"]
+    assert body["grounding"]["grounded"] is False
+    actions = [t["action"] for t in body["trace"]]
+    assert "grounding_failed" in actions
+    assert "search_failed" in actions
+    assert "no live data" in calls[0], calls[0]
+    assert body["reply"] == "I do not know the current price."
+    assert len(calls) == 1
+
+
+def test_free_chat_skips_grounding_with_doc_context(monkeypatch):
+    """A supplied document wins over grounding: the main model
+    answers from the document, Gemini never runs."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="The doc says 48.5 EGP."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    monkeypatch.setattr(
+        "problem3_agent.agent.gemini_grounded_answer",
+        lambda *a, **k: pytest.fail("grounding must not run"))
+    r = client.post("/agent/chat",
+                    json={"session_id": "s-doc",
+                          "message": "What is the price?",
+                          "free": True,
+                          "context": "The dollar is 48.5 EGP today.",
+                          "context_source": "rates.txt"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] == "The doc says 48.5 EGP."
+    assert body["grounding"]["grounded"] is True
+    assert body["grounding"]["source"] == "rates.txt"
+    assert len(calls) == 1
+
+
+# --- free-chat wiring, decision 60 -----------------------------
+
+def test_free_chat_fallback_records_tavily_and_skips_fetch(monkeypatch):
+    """Tavily wins the fallback: the provider is recorded in
+    free_data, and no Jina fetch runs — Tavily results already
+    carry page text."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="The dollar is 48.5 EGP [1]."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "tavily",
+            "results": [{"title": "Dollar price today",
+                         "snippet": "The dollar is trading at "
+                                    "48.5 EGP.",
+                         "content": "The dollar is trading at 48.5 "
+                                    "EGP today, up from yesterday.",
+                         "link": "https://example.com/dollar"}],
+            "failed": ["serper"]})
+    monkeypatch.setattr(
+        "problem3_agent.agent.fetch_page_text",
+        lambda *a, **k: pytest.fail("fetch must not run for Tavily"))
+    body = _chat("s-fb-tav", "What is the price of the dollar today?")
+    free = body["data"]["free_chat"]
+    assert free["search"]["provider"] == "tavily"
+    assert free["search"]["used"] is True
+    assert body["grounding"]["grounded"] is True
+    actions = [t["action"] for t in body["trace"]]
+    assert "search_failed" in actions  # serper failed first
+    assert "search_used" in actions
+    assert "fetch_used" not in actions
+    assert "fetch_failed" not in actions
+    # The content (not just the snippet) reached the model.
+    assert "up from yesterday" in calls[0]
+
+
+def test_free_chat_fallback_fetches_full_text_for_serper(monkeypatch):
+    """Serper wins the fallback: the top result's full text is
+    fetched with Jina Reader and appended to the prompt."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="The dollar is 48.5 EGP [1]."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "serper",
+            "results": [{"title": "Dollar price today",
+                         "snippet": "The dollar is trading at "
+                                    "48.5 EGP.",
+                         "link": "https://example.com/dollar"}],
+            "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.agent.fetch_page_text",
+        lambda url: "FULL ARTICLE: the dollar is 48.5 EGP today.")
+    body = _chat("s-fb-fetch", "What is the price of the dollar today?")
+    free = body["data"]["free_chat"]
+    assert free["search"]["provider"] == "serper"
+    actions = [t["action"] for t in body["trace"]]
+    assert "fetch_used" in actions
+    assert "FULL ARTICLE: the dollar is 48.5 EGP today." in calls[0]
+    assert body["reply"] == "The dollar is 48.5 EGP [1]."
+
+
+def test_free_chat_fallback_fetch_failure_uses_snippets(monkeypatch):
+    """The Jina fetch fails: the answer still happens, from the
+    snippets, and the failure is in the trace."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="The dollar is 48.5 EGP [1]."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "serper",
+            "results": [{"title": "Dollar price today",
+                         "snippet": "The dollar is trading at "
+                                    "48.5 EGP.",
+                         "link": "https://example.com/dollar"}],
+            "failed": []})
+
+    def failing_fetch(url):
+        raise RuntimeError("HTTP 429")
+
+    monkeypatch.setattr("problem3_agent.agent.fetch_page_text",
+                        failing_fetch)
+    body = _chat("s-fb-fetchfail",
+                 "What is the price of the dollar today?")
+    actions = [t["action"] for t in body["trace"]]
+    assert "fetch_failed" in actions
+    assert "fetch_used" not in actions
+    assert "Full text of the top result" not in calls[0]
+    assert "The dollar is trading at 48.5 EGP." in calls[0]
+    assert body["reply"] == "The dollar is 48.5 EGP [1]."

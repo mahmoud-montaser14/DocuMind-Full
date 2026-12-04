@@ -30,6 +30,7 @@ deterministic rules decided, "llm" when the LLM router decided.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -43,8 +44,10 @@ from langgraph.graph import END, START, StateGraph
 from . import llm
 from .logging_config import Timer, logger, new_trace_id
 from .retrieval import retrieve_note
-from .search import (format_results, rule_says_no_search,
-                     search_config, web_search)
+from .search import (SNIPPET_ONLY_PROVIDERS, fallback_search,
+                     fetch_page_text, format_results, gemini_config,
+                     gemini_grounded_answer, rule_says_no_search,
+                     today_str)
 from .session_docs import (clear_all_session_docs, clear_session_doc,
                            get_session_doc, has_session_doc,
                            retrieve_session_note)
@@ -567,39 +570,16 @@ def _llm_json(prompt: str, min_interval: float | None = None) -> dict:
     raise RuntimeError(f"LLM JSON failed after 1 retry: {last_exc}")
 
 
-_SEARCH_DECIDE_PROMPT = (
-    "You decide whether answering the user's message well requires "
-    "up-to-date or external factual information (current events, "
-    "prices, recent news, sports results, specific facts that may "
-    "have changed since the model was trained). Reply with JSON "
-    "only: {\"needed\": true/false, \"query\": \"<a concise web "
-    "search query in the same language as the message, or empty "
-    "string>\"}. Answer needed=false for greetings, small talk, "
-    "opinions, creative writing, code, maths, and explanations of "
-    "general concepts that do not depend on current events.\n"
-    "Message: {message}")
-
-
-def _decide_search(message: str) -> dict:
-    """Decide (one small JSON LLM call, same shape as the router)
-    whether the free chat needs a web search for this message, and
-    what to search for. Any failure means no search — the chat
-    answers from the model as before, never crashing on the decide
-    step."""
-    try:
-        data = _llm_json(
-            # .replace, not .format: the prompt itself contains
-            # literal JSON braces that .format would try to parse.
-            _SEARCH_DECIDE_PROMPT.replace("{message}", message),
-            min_interval=2.0)
-    except Exception:  # noqa: BLE001 - decide failure = no search
-        return {"needed": False, "query": ""}
-    if not isinstance(data, dict):
-        return {"needed": False, "query": ""}
-    query = data.get("query") or ""
-    query = query.strip() if isinstance(query, str) else ""
-    return {"needed": data.get("needed") is True and bool(query),
-            "query": query}
+# When the production model's training data ends (decision 57).
+# Default is the Qwen3 cutoff reported by the provider (31 March
+# 2025, OpenRouter); override with LLM_KNOWLEDGE_CUTOFF when the
+# production model changes — the prompt must name the cutoff of
+# the model actually answering. (Decision 58: the grounded
+# Gemini path decides for itself whether to search, so the
+# cutoff line governs the main-model fallback only.)
+MODEL_KNOWLEDGE_CUTOFF = (
+    os.environ.get("LLM_KNOWLEDGE_CUTOFF", "31 March 2025").strip()
+    or "31 March 2025")
 
 
 def _llm_explain(topic: str, note: dict | None = None,
@@ -1159,8 +1139,14 @@ def _node_free(state: dict) -> dict:
     when one matches the message, but the answer is never limited
     to it and is always labelled ungrounded (grounded False) —
     this is a free answer from the model's knowledge, not a
-    verified tutor answer. Without an LLM key the node says so
-    honestly instead of inventing an answer."""
+    verified tutor answer. When no document context was supplied
+    and the Gemini key is configured, the answer comes from one
+    grounded Gemini call (Google Search — the model decides
+    inside it whether to search); when Gemini is unavailable,
+    the fallback search runs instead (Serper); otherwise one call
+    to the main model. Without an
+    LLM key the node says so honestly instead
+    of inventing an answer."""
     trace = _new_trace(state)
     clean = state["message"]
     ar = is_arabic(clean)
@@ -1186,7 +1172,12 @@ def _node_free(state: dict) -> dict:
     system = (
         "You are a friendly, helpful general assistant chatting "
         "with the user. Reply in the same language as the user "
-        "(Arabic or English). If the user greets you, greet them "
+        "(Arabic or English). "
+        f"Today is {today_str()}. "
+        f"Your training data ends on {MODEL_KNOWLEDGE_CUTOFF}. Do not "
+        "answer from memory about anything after that date, or "
+        "anything that may have changed since it. "
+        "If the user greets you, greet them "
         "back briefly and then answer — do not stop at the "
         "greeting. Answer any question directly and helpfully, "
         "whatever the topic is. If you genuinely cannot "
@@ -1224,54 +1215,140 @@ def _node_free(state: dict) -> dict:
                     "verified": False}},
                 "reply": reply,
                 "trace": trace.steps}
-    # Smart web search (decision 55): only when no document
-    # context was supplied (the document wins when it exists),
-    # the search key is configured, and the message is not one
-    # the rule gate clears. The LLM decide step picks the query;
-    # any failure anywhere here means answering without search.
-    search_info = None
-    if context is None:
-        key = search_config()
-        if key is not None and not rule_says_no_search(clean):
-            decision = _decide_search(clean)
-            if decision["needed"]:
-                trace.add("search_decide",
-                          "web search needed, "
-                          f"query={decision['query']!r}")
-                try:
-                    results = web_search(decision["query"], key)
-                except Exception as exc:  # noqa: BLE001 - fall back
-                    trace.add("search_failed",
-                              f"web search failed ({exc}); answering "
-                              "without it")
-                    results = []
-                if results:
-                    search_info = {
-                        "used": True, "query": decision["query"],
-                        "sources": [{"title": r["title"],
-                                     "link": r["link"]} for r in results]}
-                    trace.add("search_used",
-                              f"{len(results)} web results for "
-                              f"{decision['query']!r}")
-                    system += (
-                        f"\n{format_results(results)}\n"
-                        "Answer the question using ONLY the web search "
-                        "results above for factual claims. Cite the "
-                        "source after each fact as [n], matching the "
-                        "numbered list. If the results do not contain "
-                        "the answer, say so instead of inventing it.")
     history = list(state.get("history") or [])[-6:]
-    messages = ([{"role": "system", "content": system}]
-                + [{"role": h.get("role", "user"),
-                    "content": h.get("content", "")}
-                   for h in history]
-                + [{"role": "user", "content": clean}])
+    # Gemini grounding (decision 58): only when no document
+    # context was supplied (the document wins when it exists),
+    # the Gemini key is configured, and the message is not one
+    # the rule gate clears. One grounded call: Gemini decides
+    # inside it whether the question needs a web search. Any
+    # failure (or an empty answer) means answering with the main
+    # model instead, as if grounding never happened.
+    grounded = None
+    if context is None:
+        gemini_key = gemini_config()
+        if gemini_key is not None and not rule_says_no_search(clean):
+            grounded_system = (
+                "You are a friendly, helpful general assistant "
+                "chatting with the user. Reply in the same language "
+                "as the user (Arabic or English). "
+                f"Today is {today_str()}. "
+                "You have a web search tool. Use it whenever the "
+                "question concerns current events or anything that "
+                "may have changed since your training — prices, "
+                "news, results, recent releases — and answer from "
+                "what you find. If you cannot verify a fact about "
+                "current events, say so instead of guessing. "
+                "Answer any question directly and helpfully, "
+                "whatever the topic is. If you genuinely cannot "
+                "understand what the user means, ask them briefly "
+                "what they meant; do not guess at an answer you "
+                "are unsure of. Keep the answer clear and "
+                "reasonably short.")
+            if note is not None:
+                grounded_system += (
+                    f"\nBackground note ({note['key']}):\n{note['text']}")
+            try:
+                result = gemini_grounded_answer(
+                    clean, history, grounded_system, gemini_key)
+            except Exception as exc:  # noqa: BLE001 - fall back
+                trace.add("grounding_failed",
+                          f"Gemini grounding failed ({exc}); answering "
+                          "with the main model")
+                result = None
+            if result is not None and result["text"]:
+                grounded = result
+                if result["searched"]:
+                    trace.add("grounding_used",
+                              "Gemini searched the web, "
+                              f"{len(result['sources'])} sources")
+                else:
+                    trace.add("grounding_no_search",
+                              "Gemini answered from memory, no search "
+                              "needed")
+            elif result is not None:
+                trace.add("grounding_empty",
+                          "Gemini returned no text; answering with "
+                          "the main model")
+    # Fallback search (decisions 59-60): Gemini is out (no key,
+    # or the call failed, or it returned nothing) — try the
+    # fallback chain (Serper → Tavily → Exa → Firecrawl →
+    # SearXNG, each only when its key is configured). The document
+    # wins when one was supplied, and the rule gate still clears
+    # greetings and the like. The message itself is the query.
+    search_info = None
+    fetched_text = None
+    if grounded is None and context is None \
+            and not rule_says_no_search(clean):
+        fallback = fallback_search(clean)
+        for name in fallback["failed"]:
+            trace.add("search_failed",
+                      f"fallback search provider {name} failed; "
+                      "trying the next one")
+        if fallback["provider"] is not None:
+            search_info = {
+                "used": True, "query": clean,
+                "provider": fallback["provider"],
+                "sources": [{"title": r["title"], "link": r["link"]}
+                            for r in fallback["results"]]}
+            trace.add("search_used",
+                      f"{len(fallback['results'])} results from "
+                      f"{fallback['provider']}")
+            # Snippet-only winner (Serper, Firecrawl): fetch the
+            # top result's full text with Jina Reader (keyless)
+            # so the answer is grounded in the page, not just
+            # the snippet. A fetch failure never breaks the
+            # answer — the snippets are used instead. Content-
+            # rich winners (Tavily, Exa, SearXNG) already carry
+            # page text in their results, so no fetch is needed.
+            if fallback["provider"] in SNIPPET_ONLY_PROVIDERS:
+                top_link = fallback["results"][0]["link"]
+                try:
+                    fetched_text = fetch_page_text(top_link)
+                    trace.add("fetch_used",
+                              "fetched the full text of the top "
+                              f"result ({top_link})")
+                except Exception as exc:  # noqa: BLE001 - snippets
+                    trace.add("fetch_failed",
+                              f"could not fetch {top_link} ({exc}); "
+                              "answering from the snippets")
+            system += (
+                f"\n{format_results(fallback['results'], fetched_text)}\n"
+                "Background search results are above. Use them for "
+                "factual claims when they cover the question, citing "
+                "the source after each fact as [n], matching the "
+                "numbered list. When they do not cover the question, "
+                "answer from your knowledge — but if the question "
+                "asks for live information (prices, news, results) "
+                "that the results do not contain, say you do not "
+                "have live data instead of estimating a value.")
+    if grounded is None and search_info is None:
+        # The main model answers this one (no key, the gate said
+        # no, or every search failed): it has no live data, so it
+        # must not estimate live facts — prices, news, results —
+        # it cannot know. Today's date is already given above, so
+        # "what day is it" is answered from that, not guessed.
+        system += (
+            "\nYou have no live data. If the user asks for current "
+            "or live information (prices, news, sports results, "
+            "anything that changes day to day), say you do not have "
+            "live data and suggest where to check — do not estimate "
+            "or invent a value.")
     # Grounded in the supplied document when one was given (the
     # badge shows its file name); a source note alone never makes
     # a free answer grounded — the model is not limited to it.
-    # A web-searched answer is grounded in the search results
+    # A web-grounded answer is grounded in the search results
     # (source "web search", with the result links in `search`).
-    if search_info is not None:
+    if grounded is not None and grounded["searched"]:
+        free_data = {"grounded": True, "source": "web search",
+                     "verified": True,
+                     "search": {"used": True,
+                                "provider": "gemini",
+                                "query": (grounded["queries"][0]
+                                          if grounded["queries"]
+                                          else clean),
+                                "sources": grounded["sources"]}}
+    elif search_info is not None:
+        # Grounded in the fallback search results instead.
         free_data = {"grounded": True, "source": "web search",
                      "verified": True, "search": search_info}
     else:
@@ -1279,6 +1356,20 @@ def _node_free(state: dict) -> dict:
                      "source": context_source if context is not None
                      else (note["key"] if note is not None else None),
                      "verified": False}
+    if grounded is not None:
+        # The answer is already in hand from Gemini — no call to
+        # the main model at all.
+        updates = {"tool": "free_chat", "mode": "free",
+                   "data": {"free_chat": free_data},
+                   "reply": grounded["text"], "trace": trace.steps}
+        if note is not None:
+            updates["last_topic"] = canonical_topic(note["key"])
+        return updates
+    messages = ([{"role": "system", "content": system}]
+                + [{"role": h.get("role", "user"),
+                    "content": h.get("content", "")}
+                   for h in history]
+                + [{"role": "user", "content": clean}])
     try:
         trace.add("free_chat",
                   "one direct LLM call, no router or verification")
