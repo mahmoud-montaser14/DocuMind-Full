@@ -1422,13 +1422,15 @@ function renderChatLog() {
       html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
     /* Decision 63: a grounded free-chat answer lists its sources
        (ChatGPT-style) — only the sources the response actually
-       carries, as clickable links. */
+       carries, as clickable links. Decision 65: collapsed by
+       default — the "المصادر / Sources (n)" summary opens the
+       list only when the user taps it. */
     if (m.sources && m.sources.length)
-      html += '<div class="sources"><b>' + esc(t("chat_sources")) + '</b><ul>' +
+      html += '<details class="sources"><summary>' + esc(t("chat_sources")) + ' (' + m.sources.length + ')</summary><ul>' +
         m.sources.map((s) => {
           const title = ((s.title || "").trim()) || domainOf(s.link) || (s.link || "");
           return '<li><a href="' + esc(s.link || "") + '" target="_blank" rel="noopener">' + esc(title) + '</a></li>';
-        }).join("") + '</ul></div>';
+        }).join("") + '</ul></details>';
     if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
     div.innerHTML = html;
     log.appendChild(div);
@@ -1680,23 +1682,19 @@ async function askTutorChat(text, context) {
   const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body) });
   const g = d.grounding || (d.data && d.data.grounding) || {};
-  /* A web-searched free answer (decision 55) gets the "Web search"
-     badge and its source domains in the meta line, so the user sees
-     where the facts came from. The full source list rides along
+  /* Decision 65: a free-chat message carries no meta line — the
+     internal trace parts (intent/router/mode/tool) and the
+     "web: <domains>" list are dropped; the badges (Web search /
+     Grounded ✓ / Not verified) and the Sources section already
+     convey what matters. The full source list rides along
      (decision 63) so the message can render a Sources section. */
   const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
-  const metaParts = [d.intent, d.router, d.mode, d.tool].filter(Boolean);
-  if (searchSources) {
-    const domains = searchSources.map((s) => domainOf(s.link)).filter(Boolean);
-    if (domains.length) metaParts.push("web: " + domains.join(", "));
-  }
-  const meta = metaParts.join(" · ");
   addChatMsg("bot", d.reply || t("tut_no_reply"), {
     source: (search && search.used) ? "web" : "free",
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     sources: searchSources,
-    meta: meta || null,
+    meta: null,
   });
 }
 async function routeText(text) {

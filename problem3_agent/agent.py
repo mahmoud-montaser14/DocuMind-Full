@@ -1133,8 +1133,10 @@ def _node_unknown(state: dict) -> dict:
 # then a bullet list of the key facts only (one fact per bullet,
 # each starting with a fitting emoji), then one short closing
 # line. The instruction is only about shape — the facts still
-# come from the search results, the [n] citations still apply,
-# and the no-guess rule is untouched.
+# come from the search results, and the no-guess rule is
+# untouched. Decision 65: no [n] citation numbers in the text —
+# the sources are listed separately in the UI's Sources section,
+# so the answer itself stays clean.
 _GROUNDED_FORMAT = (
     "When you answer from web search results, shape the answer "
     "like this, in the user's language: first one short sentence "
@@ -1143,7 +1145,24 @@ _GROUNDED_FORMAT = (
     "with a fitting emoji (for example 🏆 competition, 📅 date, "
     "⏰ time, 🏟️ stadium, 📺 channel, 🎙️ commentator) — then "
     "one short closing line. Keep it tight: no extra paragraphs, "
-    "and no facts the sources do not support.")
+    "and no facts the sources do not support. Do not put [n] "
+    "citation numbers in the answer text — the sources are "
+    "listed separately below the answer.")
+
+
+_CITATION_MARKER_RE = re.compile(r"\[\d+\]")
+_PUNCT_SPACE_RE = re.compile(r"\s+([.,;:!?،؟])")
+
+
+def _strip_citation_markers(text: str) -> str:
+    """Decision 65: a free-chat reply carries no [n] citation
+    numbers — the sources live in the UI's Sources section
+    instead. The prompt already says so, but a marker that slips
+    through is removed here, and the residue tidied (double
+    spaces collapsed, a space left before punctuation removed)."""
+    text = _CITATION_MARKER_RE.sub("", text)
+    text = _PUNCT_SPACE_RE.sub(r"\1", text)
+    return re.sub(r" {2,}", " ", text).strip()
 
 
 def _node_free(state: dict) -> dict:
@@ -1342,9 +1361,10 @@ def _node_free(state: dict) -> dict:
             system += (
                 f"\n{format_results(fallback['results'], fetched_text)}\n"
                 "Background search results are above. Use them for "
-                "factual claims when they cover the question, citing "
-                "the source after each fact as [n], matching the "
-                "numbered list. When they do not cover the question, "
+                "factual claims when they cover the question. Do not "
+                "cite with [n] numbers in the answer text — the "
+                "sources are listed separately below the answer. "
+                "When they do not cover the question, "
                 "answer from your knowledge — but if the question "
                 "asks for live information (prices, news, results) "
                 "that the results do not contain, say you do not "
@@ -1387,10 +1407,12 @@ def _node_free(state: dict) -> dict:
                      "verified": False}
     if grounded is not None:
         # The answer is already in hand from Gemini — no call to
-        # the main model at all.
+        # the main model at all. Decision 65: strip any [n]
+        # citation markers the model slipped in anyway.
         updates = {"tool": "free_chat", "mode": "free",
                    "data": {"free_chat": free_data},
-                   "reply": grounded["text"], "trace": trace.steps}
+                   "reply": _strip_citation_markers(grounded["text"]),
+                   "trace": trace.steps}
         if note is not None:
             updates["last_topic"] = canonical_topic(note["key"])
         return updates
@@ -1413,7 +1435,10 @@ def _node_free(state: dict) -> dict:
                 "data": {"free_chat": free_data}, "reply": reply,
                 "trace": trace.steps}
     updates = {"tool": "free_chat", "mode": "free",
-               "data": {"free_chat": free_data}, "reply": reply,
+               "data": {"free_chat": free_data},
+               # Decision 65: strip any [n] citation markers the
+               # model slipped into the free reply.
+               "reply": _strip_citation_markers(reply),
                "trace": trace.steps}
     if note is not None:
         updates["last_topic"] = canonical_topic(note["key"])

@@ -2639,6 +2639,51 @@
     cases (incl. the 0.119/0.12 boundary and the missing-
     best_score fallback). Local only, NOT pushed.
 
+### 65. Clean free-chat replies: no meta line, no [n] markers, Sources collapsed (2026-12-04 ~22:18 EET).
+    The user looked at a grounded answer on his phone and asked
+    for three cleanups (his screenshot: the answer text carried
+    [1]/[4] markers, a meta line "free_chat · free · free ·
+    free_chat · web: mobile.btolat.com, filgoal.com, ..." sat
+    under the message, and the Sources section was always
+    visible). (a) Meta line gone, free chat only
+    (web/index.html askTutorChat): the message now passes meta:
+    null — the internal trace parts (intent/router/mode/tool)
+    and the "web: <domains>" list are both dropped. The badges
+    (Web search / Grounded ✓ / Not verified) and the Sources
+    section already convey what matters and stay untouched; the
+    meta line is kept for the other paths (simplify, RAG, tutor)
+    exactly as it was, and domainOf() stays (the Sources section
+    still uses it as a title fallback). (b) No [n] markers in
+    free-chat grounded replies, two layers. Prompt: the shared
+    _GROUNDED_FORMAT (Gemini grounded system prompt AND
+    fallback-search Qwen prompt) now says "Do not put [n]
+    citation numbers in the answer text — the sources are listed
+    separately below the answer", and the fallback prompt's old
+    "citing the source after each fact as [n]" instruction is
+    removed. Backend safety net: _strip_citation_markers() in
+    problem3_agent/agent.py removes bracketed numbers matching
+    \[\d+\] from the free-chat reply in _node_free before it is
+    returned, covering both the Gemini branch and the main-model
+    branch (which also covers the fallback-search path), and
+    tidies the residue — double spaces collapsed, a space left
+    before punctuation removed. The tutor path and the RAG path
+    ([doc#c0] citations) are untouched. (c) Sources section
+    collapsible, ChatGPT-style (web/index.html renderChatLog):
+    the decision-63 section is now a native
+    <details class="sources">, collapsed by default, whose
+    <summary> shows the label with the source count ("المصادر
+    (5)" / "Sources (5)") and expands to the link list only
+    when the user taps it; title-or-domain fallback and
+    target="_blank" links unchanged. Verification: P1 suite,
+    P3 suite, test_search.py (with 2 new decision-65 strip
+    tests: Gemini branch and fallback branch, markers mid-text
+    and at the end, residue tidied); prompt wording pinned by
+    the updated decision-63 tests; jsdom
+    /tmp/test-chat-sources.js updated for collapsed-by-default
+    (details closed initially, summary shows the count, list
+    present in the DOM when opened, no meta line on a free-chat
+    message). Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

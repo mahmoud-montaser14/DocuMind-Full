@@ -857,7 +857,8 @@ def test_free_chat_fallback_uses_serper_when_gemini_fails(monkeypatch):
     assert "grounding_failed" in actions
     assert "search_used" in actions
     assert any("Web search results" in c for c in calls), calls
-    assert body["reply"] == "The dollar is 48.5 EGP [1]."
+    # Decision 65: any [n] marker the model slipped in is stripped.
+    assert body["reply"] == "The dollar is 48.5 EGP."
 
 
 def test_free_chat_no_fallback_when_serper_fails(monkeypatch):
@@ -1036,7 +1037,7 @@ def test_free_chat_fallback_fetches_full_text_for_serper(monkeypatch):
     actions = [t["action"] for t in body["trace"]]
     assert "fetch_used" in actions
     assert "FULL ARTICLE: the dollar is 48.5 EGP today." in calls[0]
-    assert body["reply"] == "The dollar is 48.5 EGP [1]."
+    assert body["reply"] == "The dollar is 48.5 EGP."
 
 
 def test_free_chat_fallback_fetch_failure_uses_snippets(monkeypatch):
@@ -1072,7 +1073,7 @@ def test_free_chat_fallback_fetch_failure_uses_snippets(monkeypatch):
     assert "fetch_used" not in actions
     assert "Full text of the top result" not in calls[0]
     assert "The dollar is trading at 48.5 EGP." in calls[0]
-    assert body["reply"] == "The dollar is 48.5 EGP [1]."
+    assert body["reply"] == "The dollar is 48.5 EGP."
 
 
 # --- grounded answer shape, decision 63 -----------------------
@@ -1109,12 +1110,15 @@ def test_free_chat_grounded_prompt_has_chatgpt_format(monkeypatch):
     assert "key facts" in system
     assert "closing line" in system
     assert "🏆" in system and "📅" in system
+    # Decision 65: the prompt forbids [n] markers in the text.
+    assert "Do not put [n]" in system
 
 
 def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
     """Decision 63: the fallback-search Qwen prompt carries the
     same answer shape — lead sentence, key-facts bullets, closing
-    line — alongside the search results and the [n] citations."""
+    line — alongside the search results, with no [n] markers
+    (decision 65)."""
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
@@ -1149,7 +1153,82 @@ def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
     assert "key facts" in calls[0]
     assert "closing line" in calls[0]
     assert "🏆" in calls[0] and "📅" in calls[0]
-    # The citation and no-guess rules survive alongside the shape.
-    assert "[n]" in calls[0]
+    # The no-guess rule survives alongside the shape, and the
+    # prompt now forbids [n] markers (decision 65) — the old
+    # "cite as [n]" instruction is gone.
     assert "do not have live data" in calls[0]
-    assert body["reply"] == "Zamalek play MC Alger [1]."
+    assert "Do not put [n]" in calls[0]
+    assert "citing the source after each fact as [n]" not in calls[0]
+    # The marker the model slipped in anyway is stripped (65).
+    assert body["reply"] == "Zamalek play MC Alger."
+
+
+# --- no [n] markers in free-chat replies, decision 65 ---------
+
+def test_free_chat_strips_citation_markers_from_gemini_reply(monkeypatch):
+    """Decision 65: a Gemini grounded reply that slips [n] markers
+    in anyway reaches the user clean — markers gone, no double
+    space, no space left before the period."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat([], answer="SHOULD NOT RUN"))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+
+    def marker_grounding(message, history, system, api_key):
+        return {"text": "Zamalek play MC Alger [1] on Friday [4].",
+                "searched": True,
+                "sources": [{"title": "Zamalek vs MC Alger",
+                             "link": "https://example.com/match"},
+                            {"title": "Match date",
+                             "link": "https://example.com/date"}],
+                "queries": ["Zamalek match"]}
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        marker_grounding)
+    body = _chat("s-strip-gem", "الزمالك امتى؟")
+    assert body["reply"] == "Zamalek play MC Alger on Friday."
+    assert "[1]" not in body["reply"]
+    assert "[4]" not in body["reply"]
+
+
+def test_free_chat_strips_citation_markers_from_fallback_reply(monkeypatch):
+    """Decision 65: same strip on the fallback-search branch —
+    markers mid-sentence and at the end are removed and the
+    residue tidied."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(
+            calls,
+            answer="The dollar is 48.5 EGP [1] today, and 49 EGP [4] "
+                   "at some banks."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+
+    def failing_grounding(message, history, system, api_key):
+        raise RuntimeError("HTTP 401")
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "serper",
+            "results": [{"title": "Dollar price today",
+                         "snippet": "The dollar is trading at 48.5 EGP.",
+                         "link": "https://example.com/dollar"}],
+            "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.agent.fetch_page_text",
+        lambda url: "FULL ARTICLE: the dollar is 48.5 EGP today.")
+    body = _chat("s-strip-fb", "What is the price of the dollar today?")
+    assert body["reply"] == ("The dollar is 48.5 EGP today, and 49 EGP "
+                             "at some banks.")
+    assert "[1]" not in body["reply"]
+    assert "[4]" not in body["reply"]
+    assert "  " not in body["reply"]
