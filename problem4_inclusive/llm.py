@@ -17,9 +17,18 @@
 - If no real key is set, `available()` is False and callers must use
   their labelled fallback (extractive answer / rule-based extraction)
   instead of inventing an answer.
+- Text-LLM failover chain (decision 66): `chat()` tries the
+  providers in `resolve_llm_chain()` order — primary first, then
+  NVIDIA, then Gemini, then OpenAI — each only when its key is set.
+  A provider that returns a successful non-empty reply wins; HTTP
+  errors (including 429 after retries), timeouts, network errors
+  and empty replies move on to the next provider. `available()` is
+  True when the chain is non-empty; `last_provider_name()` reports
+  which provider answered the most recent successful call.
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -48,12 +57,33 @@ if _load_dotenv is not None:
 # Placeholder values shipped in .env.example / .env do not count as a
 # real key: with a placeholder the app must stay in fallback mode.
 _PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key",
-                     "your_api_key_here", "your_openai_api_key_here"}
+                     "your_api_key_here", "your_openai_api_key_here",
+                     "your_nvidia_api_key_here"}
 
 DEFAULT_MODEL = "gpt-4o-mini"  # default only when OPENAI_API_KEY is used
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+# Text-LLM failover chain (decision 66). NVIDIA's default model is
+# the small Nemotron reasoning model: the larger Mistral Large 4
+# reasons so long that a normal question exceeds the 30 s call
+# timeout (measured live 2026-12-04: trivial prompt 21 s, realistic
+# prompt >120 s with no reply), while Nemotron answers the same
+# question in ~2 s. NVIDIA_MODEL overrides it.
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_DEFAULT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+# Gemini chain entry: hardcoded — there is no GEMINI_TEXT_MODEL knob
+# anywhere in the codebase (gemini-2.5-flash-lite is also the
+# grounding model in problem3_agent/search.py). LLM_MODEL is NOT
+# reused here: in production it names the Groq model, which Gemini
+# would reject.
+GEMINI_CHAIN_MODEL = "gemini-2.5-flash-lite"
+
+logger = logging.getLogger(__name__)
+# Name of the provider that answered the most recent successful
+# chat() call ("primary", "nvidia", "gemini" or "openai"), or None
+# before any call has succeeded.
+_last_provider: str | None = None
 TIMEOUT_S = 30.0
 MAX_RETRIES = 2
 # Minimum seconds between LLM calls. The golden set + invoice run fire
@@ -84,6 +114,20 @@ class LLMConfig:
 def _real_key(value: str) -> bool:
     """A key counts only if it is set and is not a shipped placeholder."""
     return bool(value) and value not in _PLACEHOLDER_KEYS
+
+
+def _clean_env(name: str) -> str:
+    """One env var, stripped; empty when unset or blank."""
+    return (os.environ.get(name) or "").strip()
+
+
+def _clean_key(name: str) -> str:
+    """One API-key env var: stripped, and empty when unset, blank,
+    or a placeholder from .env.example."""
+    value = _clean_env(name)
+    if not value or value in _PLACEHOLDER_KEYS:
+        return ""
+    return value
 
 
 def resolve_llm_config() -> LLMConfig | None:
@@ -119,39 +163,76 @@ def resolve_llm_config() -> LLMConfig | None:
     return None
 
 
+def resolve_llm_chain() -> list[dict]:
+    """Ordered text-LLM failover chain (decision 66).
+
+    [0] is the primary (the existing resolve_llm_config); then
+    NVIDIA, Gemini, OpenAI — each only when its key is set and not
+    a placeholder. An entry duplicating an earlier (base_url,
+    api_key) pair is skipped, so a primary that already IS Gemini
+    or OpenAI is not tried twice. A future provider is one more
+    _add() call here, not a new code path. Returns [] when no key
+    is set at all.
+    """
+    chain: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(name: str, base_url: str, model: str, api_key: str) -> None:
+        if not api_key:
+            return
+        key = (base_url.rstrip("/"), api_key)
+        if key in seen:
+            return
+        seen.add(key)
+        chain.append({"name": name, "base_url": base_url.rstrip("/"),
+                      "model": model, "api_key": api_key})
+
+    primary = resolve_llm_config()
+    if primary is not None:
+        _add("primary", primary.base_url, primary.model, primary.api_key)
+    _add("nvidia", NVIDIA_BASE_URL,
+         _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL,
+         _clean_key("NVIDIA_API_KEY"))
+    _add("gemini", GEMINI_BASE_URL, GEMINI_CHAIN_MODEL,
+         _clean_key("GEMINI_API_KEY"))
+    _add("openai", OPENAI_BASE_URL, DEFAULT_MODEL,
+         _clean_key("OPENAI_API_KEY"))
+    return chain
+
+
 def available() -> bool:
-    return resolve_llm_config() is not None
+    return bool(resolve_llm_chain())
 
 
 def model_name() -> str:
-    config = resolve_llm_config()
-    return config.model if config is not None else GEMINI_MODEL
+    chain = resolve_llm_chain()
+    return chain[0]["model"] if chain else GEMINI_MODEL
 
 
-def chat(messages: list[dict], temperature: float = 0.0,
-         max_tokens: int = 1024) -> str:
-    """Call the chat API once, with bounded retries. Raises on failure.
+def last_provider_name() -> str | None:
+    """Name of the provider that answered the most recent successful
+    chat() call in this process ("primary", "nvidia", "gemini" or
+    "openai"), or None before any call has succeeded. Logged on
+    every call; callers that carry trace metadata can read it."""
+    return _last_provider
 
-    A 429 (rate limit) gets a much longer backoff than other errors:
-    the 10-query golden set plus 8 invoice extractions fire ~20 calls
-    in under a minute, and Gemini's free tier rate-limits that burst.
-    """
-    config = resolve_llm_config()
-    if config is None:
-        raise RuntimeError(
-            "No LLM API key is set (set LLM_API_KEY or OPENAI_API_KEY).")
-    api_key = config.api_key
-    base_url = config.base_url
-    model = config.model
+
+def _call_provider(provider: dict, messages: list[dict],
+                   temperature: float, max_tokens: int) -> str:
+    """One provider, with the existing bounded retries. Returns the
+    reply content; raises on failure. A 429 (rate limit) gets a much
+    longer backoff than other errors. A None/blank reply counts as
+    failure (the chain moves on) instead of returning None to a
+    caller that expects a string."""
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES + 1):
         try:
             _throttle()
             resp = httpx.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
+                f"{provider['base_url']}/chat/completions",
+                headers={"Authorization": f"Bearer {provider['api_key']}"},
                 json={
-                    "model": model,
+                    "model": provider["model"],
                     "messages": messages,
                     "temperature": temperature,
                     "max_tokens": max_tokens,
@@ -159,7 +240,10 @@ def chat(messages: list[dict], temperature: float = 0.0,
                 timeout=TIMEOUT_S,
             )
             resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
+            content = resp.json()["choices"][0]["message"]["content"]
+            if content is None or not str(content).strip():
+                raise RuntimeError("LLM returned an empty reply")
+            return content
         except Exception as exc:  # timeout / 5xx / rate limit
             last_exc = exc
             if attempt < MAX_RETRIES:
@@ -173,3 +257,41 @@ def chat(messages: list[dict], temperature: float = 0.0,
                     wait = 10 * (attempt + 1)
                 time.sleep(wait)
     raise RuntimeError(f"LLM call failed after {MAX_RETRIES + 1} attempts: {last_exc}")
+
+
+def chat(messages: list[dict], temperature: float = 0.0,
+         max_tokens: int = 1024) -> str:
+    """Call the chat API, failing over the provider chain (decision
+    66): the primary first, then NVIDIA, Gemini, OpenAI — each with
+    the existing bounded retries. A provider that returns a
+    successful non-empty reply wins and the chain stops there; HTTP
+    errors (including 429 after retries), timeouts, network errors
+    and empty replies move on to the next provider. Raises only
+    when every configured provider failed (or no key is set at all,
+    in which case callers use their labelled fallback).
+
+    A 429 (rate limit) gets a much longer backoff than other errors:
+    the 10-query golden set plus 8 invoice extractions fire ~20 calls
+    in under a minute, and Gemini's free tier rate-limits that burst.
+    """
+    global _last_provider
+    chain = resolve_llm_chain()
+    if not chain:
+        raise RuntimeError(
+            "No LLM API key is set (set LLM_API_KEY or OPENAI_API_KEY).")
+    errors: list[str] = []
+    for provider in chain:
+        try:
+            content = _call_provider(provider, messages, temperature,
+                                     max_tokens)
+        except Exception as exc:
+            errors.append(f"{provider['name']}: {exc}")
+            logger.info("LLM provider %s failed (%s); trying next provider",
+                        provider["name"], exc)
+            continue
+        _last_provider = provider["name"]
+        logger.info("LLM answered via provider %s (model %s)",
+                    provider["name"], provider["model"])
+        return content
+    raise RuntimeError("LLM call failed on all configured providers: "
+                       + "; ".join(errors))

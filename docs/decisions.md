@@ -2684,6 +2684,77 @@
     present in the DOM when opened, no meta line on a free-chat
     message). Local only, NOT pushed.
 
+### 66. Text-LLM failover chain: Groq -> NVIDIA -> Gemini -> OpenAI (2026-12-04 ~22:50 EET).
+    The user asked for a failover chain for the text LLM ("لو فشل
+    groq يحول علي Nvidia ولو فشل يحول علي gemini وهكذا لو عندنا
+    مفاتيح تانيه") and supplied a real NVIDIA API key in chat. The
+    key was verified live before any code was written: GET
+    https://integrate.api.nvidia.com/v1/models returns 31 models,
+    and chat completions work. Model choice, measured live
+    2026-12-04: the default NVIDIA model is
+    nvidia/nemotron-3-nano-omni-30b-a3b-reasoning (a realistic
+    question answered correctly in ~2 s), NOT Mistral Large 4 —
+    mistralai/mistral-large-4-1t-a52b reasons so long that a trivial
+    prompt took 21 s and a realistic prompt at max_tokens=1024
+    produced no reply within 120 s, which would always hit the
+    app's 30 s call timeout; NVIDIA_MODEL overrides the default.
+    Two models are unusable and are NOT in the chain:
+    meta/llama-3.3-70b-instruct is retired (410, end-of-life
+    2026-08-26) and google/gemma-3-12b-it returns 404 "function
+    not found for this account". Implementation: each problem's
+    llm.py (self-contained, decision 33) now has
+    resolve_llm_chain(), an ordered provider registry — [0] is the
+    primary (the existing resolve_llm_config, unchanged when it
+    works: no extra latency, no extra calls), then NVIDIA (base
+    https://integrate.api.nvidia.com/v1, NVIDIA_API_KEY, model
+    NVIDIA_MODEL or the Nemotron default), then Gemini (base
+    https://generativelanguage.googleapis.com/v1beta/openai/,
+    GEMINI_API_KEY, model gemini-2.5-flash-lite hardcoded — there
+    is no GEMINI_TEXT_MODEL knob anywhere; LLM_MODEL is NOT reused
+    because in production it names the Groq model), then OpenAI
+    (base https://api.openai.com/v1, OPENAI_API_KEY, model
+    gpt-4o-mini hardcoded for the same reason). An entry is
+    included only when its key is set and not a placeholder
+    ("your_nvidia_api_key_here" added to every placeholder set);
+    an entry duplicating an earlier (base_url, api_key) pair is
+    skipped, so a primary that already IS Gemini or OpenAI is not
+    tried twice. A future provider is one more _add() call in the
+    registry, not a new code path. chat() tries the chain in
+    order: each provider runs with the existing bounded retries,
+    and a provider that returns a successful non-empty reply wins
+    (the chain stops there); HTTP errors (including 429 after
+    retries), timeouts, network errors and empty/None replies move
+    on to the next provider. chat() raises only when every
+    configured provider failed (or no key is set at all — the
+    labelled fallback, unchanged). The answering provider is
+    recorded: logged on every call and exposed as
+    llm.last_provider_name() ("primary" | "nvidia" | "gemini" |
+    "openai", None before any success). available() is True when
+    the chain is non-empty (so NVIDIA-only also enables the LLM);
+    model_name() reports the first chain entry's model. One
+    incidental fix: the chain stores base URLs without a trailing
+    slash, so the Gemini-default request URL is now
+    ".../openai/chat/completions" instead of the old double-slash
+    ".../openai//chat/completions" (one existing P5 test pinned
+    the double slash and was updated). KEY HANDLING: the real
+    NVIDIA key is NOT in the repo — not in code, .env, .env.example
+    (commented placeholder only), tests (fake "nvapi-test-key-123")
+    or docs; it lives only in Vercel as NVIDIA_API_KEY (added
+    separately) and was used live only transiently in a curl
+    Authorization header for the smoke test. Scope: this is a
+    TEXT-model fallback only — NVIDIA does no web search, so it
+    never replaces Gemini grounding or the Serper/Tavily/Exa/
+    Firecrawl search providers; if all search providers stop, the
+    chat still answers from the model's knowledge with the
+    no-live-data rule. Verification: 12 new tests per problem
+    (chain order, NVIDIA_MODEL override, skip-unconfigured,
+    dedupe, placeholder, primary-success-no-fallback, 500 ->
+    NVIDIA, NVIDIA-timeout -> Gemini, empty-content failure,
+    429-after-retries -> NVIDIA, all-fail raises, NVIDIA-only
+    available) with injected fake httpx.post routing by URL;
+    P1 suite, P2 suite, P3 suite, P4 suite, P5 suite,
+    test_search.py. Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
