@@ -223,9 +223,9 @@
 
   <!-- ============ 1 · RAG ============ -->
   <section class="tool" id="tool-rag">
-    <p class="desc" data-i18n="rag_desc">Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
-    <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each)</label>
-    <input type="file" id="rag-files" accept=".pdf,.txt" multiple>
+    <p class="desc" data-i18n="rag_desc">Upload PDF, TXT or audio (.wav / .mp3) files, then ask questions. Audio is transcribed first and its transcript becomes a searchable document. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
+    <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)</label>
+    <input type="file" id="rag-files" accept=".pdf,.txt,.wav,.mp3" multiple>
     <div class="row">
       <button class="primary" id="rag-upload-btn" data-i18n="rag_upload">Upload</button>
       <button class="secondary" id="rag-docs-btn" data-i18n="rag_refresh_docs">Refresh document list</button>
@@ -403,16 +403,20 @@ const I18N = {
     chat_src_transcript: "Transcript",
     chat_mic_heard: "Heard: ",
     rag_h: "Document Q&A (RAG)",
-    rag_desc: "Upload PDF or TXT files, then ask questions. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.",
-    rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each)",
+    rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)",
+    rag_desc: "Upload PDF, TXT or audio (.wav / .mp3) files, then ask questions. Audio is transcribed first and its transcript becomes a searchable document. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.",
     rag_upload: "Upload",
     rag_refresh_docs: "Refresh document list",
     rag_label_q: "Ask a question",
     rag_q_ph: "e.g. How many days of annual leave do employees get?",
     rag_ask: "Ask",
-    rag_err_nofile: "Choose at least one .pdf or .txt file first.",
+    rag_err_nofile: "Choose at least one .pdf, .txt, .wav or .mp3 file first.",
     rag_uploading: "Uploading…",
     rag_uploaded: "Uploaded {n} document(s), {c} chunks indexed (total {t}).",
+    rag_transcribing: "Transcribing {name}… ({i}/{n})",
+    rag_audio_too_big: "Audio file {name} is over 4.5 MB — skipped (Vercel upload limit).",
+    rag_audio_empty: "No speech recognised in {name} — skipped.",
+    rag_audio_failed: "Could not transcribe {name} — skipped.",
     rag_no_docs: "No documents indexed yet.",
     rag_th_doc: "Document",
     rag_th_chunks: "Chunks",
@@ -597,16 +601,20 @@ const I18N = {
     chat_src_transcript: "التفريغ",
     chat_mic_heard: "سمعت: ",
     rag_h: "أسئلة المستندات (RAG)",
-    rag_desc: "ارفع ملفات PDF أو TXT ثم اسأل. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
-    rag_label_files: "ارفع المستندات (.pdf / .txt، حتى 10 ميجابايت لكل ملف)",
+    rag_desc: "ارفع ملفات PDF أو TXT أو صوت (.wav / .mp3) ثم اسأل. يُفرَّغ الصوت أولاً ويصبح تفريغه مستنداً قابلاً للبحث. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
+    rag_label_files: "ارفع المستندات (.pdf / .txt، حتى 10 ميجابايت لكل ملف) أو الصوت (.wav / .mp3، حتى 4.5 ميجابايت)",
     rag_upload: "رفع",
     rag_refresh_docs: "تحديث قائمة المستندات",
     rag_label_q: "اسأل سؤالاً",
     rag_q_ph: "مثال: كم يوم إجازة سنوية يحصل عليها الموظفون؟",
     rag_ask: "اسأل",
-    rag_err_nofile: "اختر ملف .pdf أو .txt واحداً على الأقل أولاً.",
+    rag_err_nofile: "اختر ملف .pdf أو .txt أو .wav أو .mp3 واحداً على الأقل أولاً.",
     rag_uploading: "جارٍ الرفع…",
     rag_uploaded: "تم رفع {n} من المستندات، وفهرسة {c} مقطعاً (الإجمالي {t}).",
+    rag_transcribing: "جارٍ تفريغ {name}… ({i}/{n})",
+    rag_audio_too_big: "الملف الصوتي {name} أكبر من 4.5 ميجا — تم تخطيه (حد الرفع على Vercel).",
+    rag_audio_empty: "لم يتم التعرف على كلام في {name} — تم تخطيه.",
+    rag_audio_failed: "تعذّر تفريغ {name} — تم تخطيه.",
     rag_no_docs: "لا توجد مستندات مفهرسة بعد.",
     rag_th_doc: "المستند",
     rag_th_chunks: "المقاطع",
@@ -822,16 +830,60 @@ function renderHealth() {
 api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { lastHealth = false; renderHealth(); });
 
 /* ================= 1 · RAG ================= */
+/* ---- RAG: documents go straight to /qa/upload; audio is
+   transcribed first (same /audio/jobs helper as the chat/mic)
+   and its transcript is uploaded as a .txt named after the
+   audio file, so questions about a recording are answered
+   with citations from what was said. */
+function ragAudioExt(name) {
+  const i = (name || "").lastIndexOf(".");
+  return i < 0 ? "" : name.slice(i).toLowerCase();
+}
+function ragSegmentText(job) {
+  const res = (job && job.result) || {};
+  const segs = Array.isArray(res.segments) ? res.segments : [];
+  const fmt = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    const mm = h ? String(m).padStart(2, "0") : String(m);
+    return "[" + (h ? h + ":" + mm : mm) + ":" + String(ss).padStart(2, "0") + "]";
+  };
+  const lines = segs
+    .filter((g) => g && !g.unclear && (g.text || "").trim())
+    .map((g) => fmt(g.start) + " " + g.text.trim());
+  if (lines.length) return lines.join("\n");
+  return (res.transcript || "").trim();
+}
 $("rag-upload-btn").addEventListener("click", async () => {
-  const files = $("rag-files").files;
+  const files = [...$("rag-files").files];
   const box = $("rag-upload-result");
   if (!files.length) { box.innerHTML = '<div class="error">' + esc(t("rag_err_nofile")) + '</div>'; return; }
+  const docs = [], audios = [];
+  for (const f of files) ([".wav", ".mp3"].includes(ragAudioExt(f.name)) ? audios : docs).push(f);
+  const skipped = [];
   const fd = new FormData();
-  for (const f of files) fd.append("files", f);
+  for (const f of docs) fd.append("files", f);
+  for (let i = 0; i < audios.length; i++) {
+    const f = audios[i];
+    if (f.size > CHAT_MAX_UPLOAD_BYTES) { skipped.push(t("rag_audio_too_big", { name: f.name })); continue; }
+    box.innerHTML = '<p class="muted">' + esc(t("rag_transcribing", { name: f.name, i: i + 1, n: audios.length })) + '</p>';
+    let text = "";
+    try {
+      const job = await transcribeAudioFile(f);
+      text = ragSegmentText(job);
+    } catch (e) { skipped.push(t("rag_audio_failed", { name: f.name })); continue; }
+    if (!text) { skipped.push(t("rag_audio_empty", { name: f.name })); continue; }
+    fd.append("files", new File([text], f.name + ".txt", { type: "text/plain" }));
+  }
+  if (![...fd.keys()].length) {
+    box.innerHTML = skipped.map((s) => '<div class="error">' + esc(s) + '</div>').join("");
+    return;
+  }
   box.innerHTML = '<p class="muted">' + esc(t("rag_uploading")) + '</p>';
   try {
     const d = await api("/qa/upload", { method: "POST", body: fd });
-    box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>';
+    box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>'
+      + (skipped.length ? '<p class="muted">' + skipped.map(esc).join("<br>") + '</p>' : "");
     loadDocs();
   } catch (e) { showError(box, e); }
 });

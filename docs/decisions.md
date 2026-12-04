@@ -2114,6 +2114,46 @@
     is pushed as part of decision 53; live re-verification
     pending (browser check running).
 
+### 54. RAG answers questions about audio too (2026-12-04 ~17:54 EET).
+    The user asked for the RAG to handle audio as well
+    ("عايز ال rag يتعامل مع الصوت كمان"). Implementation
+    (web/index.html only, client-side, no server changes):
+    the Document Q&A tab now accepts .wav / .mp3 next to
+    .pdf / .txt. On upload, documents go straight to
+    POST /qa/upload as before; each audio file goes through
+    the existing `transcribeAudioFile` helper (POST
+    /audio/jobs, poll up to 5 min, same as the mic/chat
+    flow), with a per-file progress line, and its
+    transcript is uploaded to /qa/upload as a .txt named
+    after the audio file (e.g. `meeting.mp3.txt`), so it is
+    indexed, chunked and cited exactly like a document.
+    The transcript text is built from the job's segments as
+    `[mm:ss] text` lines (timestamps in the citations), with
+    low-confidence `[unclear]` segments skipped — the same
+    rule as the notes pipeline — falling back to the plain
+    transcript when there are no segments. Guards: audio
+    over 4.5 MB is skipped with a clear message (Vercel
+    request cap, same as the mic flow); a failed transcription
+    or an empty transcript skips that file only and the rest
+    still upload; if nothing is left to upload, only the
+    per-file errors are shown. The docs list then shows
+    `meeting.mp3.txt` as a searchable document, and /qa/ask
+    answers from it with citations (abstaining honestly when
+    the answer is not in the recording). .m4a is NOT
+    accepted in this version (the audio endpoint takes
+    .wav/.mp3 only). The chat tab is untouched — its audio
+    attachments still transcribe into the input for free
+    chat, they are not RAG-indexed. Verification: node
+    --check OK; HTML tag-balance parse clean; page serves
+    locally; jsdom harness with the real page passed all flow
+    tests (pdf + audio → one upload with `meeting.mp3.txt`
+    carrying `[0:00] / [2:15]` timestamped lines and the
+    `[unclear]` segment skipped; too-big / failed / silent
+    audio skipped with errors while the good doc still
+    uploads; lone failing audio → no upload call;
+    plain-transcript fallback). Local only, NOT pushed —
+    waits on his word.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
