@@ -36,13 +36,20 @@
   .new-chat-btn { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: .95rem; font-weight: 600; }
   .new-chat-btn:hover { background: rgba(13,13,13,.05); }
   .new-chat-btn svg { flex-shrink: 0; color: var(--accent); }
-  nav#tabs { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
+  nav#tabs { display: flex; flex-direction: column; gap: 2px; flex: none; overflow-y: auto; }
   nav#tabs button { display: flex; align-items: center; gap: 10px; border: none; background: transparent; color: var(--sidebar-text); padding: 9px 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; width: 100%; }
   nav#tabs button svg { flex-shrink: 0; color: var(--sidebar-muted); }
   nav#tabs button:hover { background: rgba(13,13,13,.05); }
   nav#tabs button.active { background: var(--nav-active); font-weight: 600; }
   nav#tabs button.active svg { color: var(--text); }
   .sidebar-foot { border-top: 1px solid rgba(13,13,13,.12); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); }
+  .recent-chats { border-top: 1px solid rgba(13,13,13,.12); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
+  .recent-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+  .recent-item { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; }
+  .recent-item:hover { background: rgba(13,13,13,.05); }
+  .recent-item.active { background: var(--nav-active); font-weight: 600; }
+  .recent-item .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #health .ok { color: #137333; } #health .bad { color: #C5221F; }
   /* ---- main column + topbar ---- */
@@ -178,6 +185,10 @@
     <button data-tool="tutor"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_tutor">Study Tutor</span></button>
     <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.2 6.2L21 10l-6.8 1.8L12 18l-2.2-6.2L3 10l6.8-1.8L12 2z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
   </nav>
+  <div class="recent-chats" id="recent-chats" hidden>
+    <h3 data-i18n="recent_chats">Recent chats</h3>
+    <div class="recent-list" id="recent-list"></div>
+  </div>
   <div class="sidebar-foot"><div id="health">Checking server…</div></div>
 </aside>
 <div class="nav-backdrop" id="nav-backdrop"></div>
@@ -364,6 +375,8 @@ const I18N = {
     chat_greeting: "Hi! Ask me anything — about your documents, a topic to study, or paste text to simplify. You can also attach a file or record your voice.",
     chat_chip_doc: "Ask about a document",
     chat_chip_mic: "Record your voice",
+    recent_chats: "Recent chats",
+    recent_delete_q: "Delete “{title}”?",
     chat_chip_explain: "Explain a topic",
     chat_chip_explain_text: "Explain photosynthesis",
     chat_err_empty: "Type a message or attach a file first.",
@@ -556,6 +569,8 @@ const I18N = {
     chat_greeting: "مرحباً! اسألني عن أي شيء — عن مستنداتك، أو موضوع للمذاكرة، أو الصق نصاً لتبسيطه. ويمكنك أيضاً إرفاق ملف أو تسجيل صوتك.",
     chat_chip_doc: "اسأل عن مستند",
     chat_chip_mic: "سجّل صوتك",
+    recent_chats: "المحادثات الأخيرة",
+    recent_delete_q: "حذف «{title}»؟",
     chat_chip_explain: "اشرح لي موضوعاً",
     chat_chip_explain_text: "اشرح لي التمثيل الضوئي",
     chat_err_empty: "اكتب رسالة أو أرفق ملفاً أولاً.",
@@ -746,6 +761,7 @@ function applyLang(lang) {
   refreshTypingLabels();
   refreshGreeting();
   renderChatLog();
+  renderRecentChats();
   refreshChatComposer();
   refreshChatTypingLabels();
   if (lastRag) renderRagAnswer(lastRag);
@@ -1141,12 +1157,123 @@ let chatMsgs = [];       /* {who, text, source, grounding, citations, meta, gree
 let chatFile = null;     /* currently attached File, or null */
 let chatTutorSession = newSessionId();
 let chatBusy = false;
-$("chat-new-btn").addEventListener("click", () => {
+let chatId = null;       /* id of the current conversation */
+
+/* ---- recent chats (localStorage, this browser/device only) ---- */
+const CHATS_KEY = "documind-chats";
+const CHATS_MAX = 20, CHAT_MSGS_MAX = 200;
+function loadStoredChats() {
+  try {
+    const raw = localStorage.getItem(CHATS_KEY);
+    if (!raw) return { activeId: null, chats: [] };
+    const data = JSON.parse(raw);
+    if (!data || !Array.isArray(data.chats)) return { activeId: null, chats: [] };
+    return data;
+  } catch (e) { return { activeId: null, chats: [] }; }
+}
+function storeChats(data) {
+  try { localStorage.setItem(CHATS_KEY, JSON.stringify(data)); } catch (e) { /* private mode / quota full */ }
+}
+function chatTitle(msgs) {
+  const first = msgs.find((m) => m.who === "user" && (m.text || "").trim());
+  if (!first) return "";
+  const one = first.text.replace(/\s+/g, " ").trim();
+  return one.length > 36 ? one.slice(0, 36) + "…" : one;
+}
+function saveCurrentChat() {
+  if (!chatMsgs.some((m) => m.who === "user")) return; /* draft: not listed yet */
+  const data = loadStoredChats();
+  const now = Date.now();
+  const msgs = chatMsgs.slice(-CHAT_MSGS_MAX);
+  const rec = data.chats.find((c) => c.id === chatId);
+  if (rec) {
+    rec.msgs = msgs; rec.title = chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now;
+  } else {
+    data.chats.unshift({ id: chatId, title: chatTitle(msgs), session: chatTutorSession, updated: now, msgs });
+  }
+  data.chats.sort((a, b) => b.updated - a.updated);
+  data.chats = data.chats.slice(0, CHATS_MAX);
+  data.activeId = chatId;
+  storeChats(data);
+  renderRecentChats();
+}
+let recentMenuAt = 0; /* last long-press / right-click on a chat item: suppresses the tap that follows it */
+function askDeleteChat(c) {
+  const now = Date.now();
+  if (now - recentMenuAt < 1500) return;
+  recentMenuAt = now;
+  if (confirm(t("recent_delete_q", { title: c.title || t("nav_new_chat") }))) deleteChat(c.id);
+}
+function renderRecentChats() {
+  const data = loadStoredChats();
+  const box = $("recent-chats"), list = $("recent-list");
+  box.hidden = data.chats.length === 0;
+  list.innerHTML = "";
+  data.chats.forEach((c) => {
+    const item = document.createElement("div");
+    item.className = "recent-item" + (c.id === chatId ? " active" : "");
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = c.title || t("nav_new_chat");
+    title.title = c.title || t("nav_new_chat");
+    item.appendChild(title);
+    /* ChatGPT-style: plain rows, no delete button. Delete via
+       long-press (touch) or right-click, with a confirm. */
+    let pressTimer = null;
+    item.addEventListener("contextmenu", (ev) => { ev.preventDefault(); askDeleteChat(c); });
+    item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => askDeleteChat(c), 600); }, { passive: true });
+    item.addEventListener("touchend", () => clearTimeout(pressTimer));
+    item.addEventListener("touchmove", () => clearTimeout(pressTimer));
+    item.addEventListener("click", () => { if (Date.now() - recentMenuAt < 1000) return; openChat(c.id); });
+    list.appendChild(item);
+  });
+}
+function openChat(id) {
+  saveCurrentChat();
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === id);
+  if (!rec) return;
+  chatId = rec.id;
+  chatTutorSession = rec.session || newSessionId();
+  chatMsgs = (rec.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, meta: null, greeting: false }, m));
+  data.activeId = chatId;
+  storeChats(data);
+  renderChatLog();
+  renderRecentChats();
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
+  document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
+  document.body.classList.remove("nav-open");
+  syncTopbar();
+  $("chat-input").focus();
+}
+function deleteChat(id) {
+  const data = loadStoredChats();
+  data.chats = data.chats.filter((c) => c.id !== id);
+  if (data.activeId === id) data.activeId = null;
+  storeChats(data);
+  if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
+  else renderRecentChats();
+}
+function startNewChat() {
+  saveCurrentChat();
+  chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
   chatTutorSession = newSessionId();
   addChatMsg("bot", "", { greeting: true });
+  renderRecentChats();
   $("chat-input").focus();
-});
+}
+function restoreChats() {
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === data.activeId);
+  if (rec && rec.msgs && rec.msgs.length) { openChat(rec.id); return; }
+  chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
+  chatTutorSession = newSessionId();
+  addChatMsg("bot", "", { greeting: true });
+  renderRecentChats();
+}
+
+$("chat-new-btn").addEventListener("click", () => { startNewChat(); });
 
 const CHAT_MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024; /* Vercel payload cap */
 const CHAT_IMG_EXTS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
@@ -1210,6 +1337,7 @@ function renderChatLog() {
 function addChatMsg(who, text, opts) {
   chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, meta: null, greeting: false }, opts || {}));
   renderChatLog();
+  saveCurrentChat();
 }
 function addChatTyping() {
   const log = $("chat-log");
@@ -1223,7 +1351,7 @@ function addChatTyping() {
 function refreshChatTypingLabels() {
   document.querySelectorAll("#chat-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
 }
-addChatMsg("bot", "", { greeting: true });
+restoreChats(); /* restores the last conversation, or starts fresh with the greeting */
 
 /* ---- attach ---- */
 function clearChatFile() {

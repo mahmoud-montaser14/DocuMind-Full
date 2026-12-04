@@ -2060,6 +2060,45 @@
     واعمل بوش بعدها"; Vercel auto-deploys from main; the
     rendered look still needs his eyes on Vercel.
 
+### 53. Recent chats in the sidebar, ChatGPT-style (2026-12-04 ~17:35–17:40 EET).
+    The user asked whether the user can reach recent
+    conversations like ChatGPT ("ممكن اليوزر يوصل للمحادثات
+    الاخيرة زي شات gpt كدا"), approved browser/device storage
+    ("ماشي تتحفظ تلي الجهاز والمتصفح"), and sent a ChatGPT
+    screenshot ("عايزها زي كدا"). Implementation
+    (web/index.html only, Chat tab only): every chat message
+    is saved to localStorage under `documind-chats`
+    (`{activeId, chats: [{id, title, session, updated,
+    msgs}]}`) on each `addChatMsg`; a conversation is listed
+    only after its first user message (a fresh greeting-only
+    chat stays a draft); the title is the first user message
+    (first non-empty one, 36 chars + …); clicking an item
+    reopens that chat (messages + its agent session id
+    reused — the server session may have expired after 24 h,
+    in which case the agent starts fresh under the same id
+    while the transcript stays intact); "New chat" starts a
+    fresh conversation; the last-open chat is restored on
+    reload. Caps: 20 chats, 200 messages per chat;
+    localStorage failures (private mode / quota) are caught
+    and the chat keeps working in-memory. Sidebar, styled
+    from his screenshot: the tools nav is compact at the top
+    and the recent list fills the drawer (`flex: 1`,
+    scrollable); the header is a plain muted label
+    ("المحادثات الأخيرة" / "Recent chats", no uppercase);
+    items are plain title rows, no icons, no visible delete
+    button — delete is via long-press (touch, 600 ms) or
+    right-click, with a confirm dialog; the tap that follows
+    a long-press is suppressed so it does not reopen the
+    chat. The "New chat" button stays at the top (ChatGPT
+    puts it at the bottom; not moved — the ask was the list).
+    Known limit: storage is per browser/device — a chat saved
+    on his phone does not appear on his PC, and clearing
+    browser data erases the history; server-side saving is
+    not possible on Vercel Hobby (files are ephemeral).
+    Verification: node --check OK; HTML tag-balance parse
+    clean; page serves locally. Local only, NOT pushed —
+    waits on his word.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
