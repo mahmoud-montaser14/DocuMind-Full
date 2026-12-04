@@ -86,7 +86,12 @@
   .answer { white-space: pre-wrap; }
   .muted { color: var(--muted); font-size: .9rem; }
   /* ---- chat: no boxed log, messages breathe like ChatGPT/Claude ---- */
-  .chat { min-height: 45vh; }
+  .chat { min-height: 45vh; display: flex; flex-direction: column; }
+  /* Suggestion chips under the welcome message on a fresh chat (ChatGPT-style). */
+  .chat-chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 8px; }
+  .chip-btn { display: inline-flex; align-items: center; gap: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 20px; padding: 9px 14px; cursor: pointer; font-size: .92rem; font-weight: 600; font-family: inherit; }
+  .chip-btn:hover { border-color: var(--text); background: var(--user-bubble); }
+  .chip-btn svg { flex-shrink: 0; }
   .msg { margin: 20px 0; white-space: pre-wrap; line-height: 1.7; overflow-wrap: break-word; }
   .msg.user { background: var(--user-bubble); border-radius: 18px; padding: 10px 16px; margin-inline-start: auto; width: fit-content; max-width: 82%; }
   .msg.bot::before { content: "D"; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: .8rem; font-weight: 700; margin-bottom: 8px; }
@@ -187,7 +192,6 @@
 <main>
   <!-- ============ 0 · Chat ============ -->
   <section class="tool active" id="tool-chat">
-    <p class="desc" data-i18n="chat_desc">One chat for everything: ask your documents, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.</p>
     <div class="chat" id="chat-log"></div>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
@@ -360,6 +364,10 @@ const I18N = {
     chat_remove: "Remove",
     chat_hint: "Attach a document (.pdf / .txt), an audio file (.wav / .mp3 / .m4a), or tap Mic to record your voice. Image reading is coming in phase 2.",
     chat_greeting: "Hi! Ask me anything — about your documents, a topic to study, or paste text to simplify. You can also attach a file or record your voice.",
+    chat_chip_doc: "Ask about a document",
+    chat_chip_mic: "Record your voice",
+    chat_chip_explain: "Explain a topic",
+    chat_chip_explain_text: "Explain photosynthesis",
     chat_err_empty: "Type a message or attach a file first.",
     chat_attached_file: "Attached file: {name}",
     chat_img_phase2: "Image reading is coming in phase 2 — I can't read images yet, so “{name}” wasn't sent anywhere. Attach a PDF or TXT document, or an audio file, instead.",
@@ -548,6 +556,10 @@ const I18N = {
     chat_remove: "إزالة",
     chat_hint: "أرفق مستنداً (.pdf / .txt)، أو ملفاً صوتياً (.wav / .mp3 / .m4a)، أو اضغط «مايك» لتسجيل صوتك. قراءة الصور قادمة في المرحلة الثانية.",
     chat_greeting: "مرحباً! اسألني عن أي شيء — عن مستنداتك، أو موضوع للمذاكرة، أو الصق نصاً لتبسيطه. ويمكنك أيضاً إرفاق ملف أو تسجيل صوتك.",
+    chat_chip_doc: "اسأل عن مستند",
+    chat_chip_mic: "سجّل صوتك",
+    chat_chip_explain: "اشرح لي موضوعاً",
+    chat_chip_explain_text: "اشرح لي التمثيل الضوئي",
     chat_err_empty: "اكتب رسالة أو أرفق ملفاً أولاً.",
     chat_attached_file: "الملف المرفق: {name}",
     chat_img_phase2: "قراءة الصور قادمة في المرحلة الثانية — لا أستطيع قراءة الصور بعد، لذا لم يُرسَل «{name}» إلى أي مكان. أرفق مستند PDF أو TXT، أو ملفاً صوتياً، بدلاً من ذلك.",
@@ -1134,7 +1146,7 @@ let chatBusy = false;
 $("chat-new-btn").addEventListener("click", () => {
   chatMsgs = [];
   chatTutorSession = newSessionId();
-  renderChatLog();
+  addChatMsg("bot", "", { greeting: true });
   $("chat-input").focus();
 });
 
@@ -1178,8 +1190,24 @@ function renderChatLog() {
     div.innerHTML = html;
     log.appendChild(div);
   });
+  /* Fresh chat (welcome message only, no user message yet): show the
+     suggestion chips under it, ChatGPT-style. They vanish once the
+     user sends the first message. */
+  if (!chatMsgs.some((m) => m.who === "user")) {
+    const svgAttach = ($("chat-attach-btn").querySelector("svg") || { outerHTML: "" }).outerHTML;
+    const svgMic = ($("chat-mic-btn").querySelector("svg") || { outerHTML: "" }).outerHTML;
+    const svgBook = (document.querySelector('#tabs button[data-tool="tutor"] svg') || { outerHTML: "" }).outerHTML;
+    const chips = document.createElement("div");
+    chips.className = "chat-chips";
+    chips.innerHTML = '<button type="button" class="chip-btn" data-chip="doc">' + svgAttach + '<span>' + esc(t("chat_chip_doc")) + '</span></button>'
+      + '<button type="button" class="chip-btn" data-chip="mic">' + svgMic + '<span>' + esc(t("chat_chip_mic")) + '</span></button>'
+      + '<button type="button" class="chip-btn" data-chip="explain">' + svgBook + '<span>' + esc(t("chat_chip_explain")) + '</span></button>';
+    log.appendChild(chips);
+    chips.querySelector('[data-chip="doc"]').addEventListener("click", () => $("chat-attach-btn").click());
+    chips.querySelector('[data-chip="mic"]').addEventListener("click", () => $("chat-mic-btn").click());
+    chips.querySelector('[data-chip="explain"]').addEventListener("click", () => { $("chat-input").value = t("chat_chip_explain_text"); $("chat-input").focus(); });
+  }
   log.scrollTop = log.scrollHeight;
-  if ($("tool-chat").classList.contains("active")) window.scrollTo(0, document.body.scrollHeight);
 }
 function addChatMsg(who, text, opts) {
   chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, meta: null, greeting: false }, opts || {}));

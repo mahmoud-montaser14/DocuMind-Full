@@ -1983,29 +1983,41 @@
     itself; page serves. Local only, NOT pushed — and the
     decision-47 push is still held from his "استنا".
 
-### 49. Inter font + ChatGPT-style icons (2026-12-04 ~14:12 EET).
-    Follow-up to decision 48: the user asked for the font and
-    the icons to match ChatGPT too (web/index.html only).
-    Font: Inter (weights 400/500/600/700) loaded from Google
-    Fonts with `display=swap`, first in the body stack
-    (`"Inter", -apple-system, "Segoe UI", Roboto, ...`), so
-    Latin text renders in Inter and Arabic falls back to the
-    system Arabic font (Inter has no Arabic glyphs); if the
-    font fails to load the page falls back gracefully to the
-    system stack. `button, input, textarea, select` now inherit
-    the font explicitly (buttons used to get the browser's
-    default UI font). Message line-height 1.6 -> 1.7
-    (ChatGPT's message leading). Icons (all still inline SVG,
-    18px, stroke 2, round caps, currentColor): New chat is now
-    a square-pen (compose) icon like ChatGPT's; Audio Meeting
-    Notes is now a waveform (audio-lines) like ChatGPT's voice
-    icon; Text Simplifier is now sparkles instead of the old
-    "type" glyph. Kept as-is: chat bubble, file-text doc,
-    book-open tutor, paperclip attach, mic, arrow-up send
-    (inside the black circle), hamburger menu. Verification:
-    node --check OK; HTML tag-balance parse clean; Inter link
-    present; page serves. Local only, NOT pushed — decisions
-    47 + 48 + 49 all wait on his word.
+### 50. ChatGPT-style empty chat screen + fix for the clipped description (2026-12-04 ~16:47 EET).
+    The user opened the chat on his phone and showed a screenshot:
+    the chat description was clipped at the top (only its last
+    line "...للأداة الصحيحة." visible under the sticky topbar)
+    and the rest was a big empty void; then he showed two
+    ChatGPT screenshots (sidebar drawer + clean empty new-chat
+    screen with centred suggestions). Root cause of the clip:
+    `renderChatLog()` ended with
+    `window.scrollTo(0, document.body.scrollHeight)` whenever
+    the chat tab was active, so on every load the page scrolled
+    to the bottom and the description slid under the sticky
+    topbar. Fix (web/index.html only): the scrollTo line is
+    removed; the chat description paragraph is removed
+    (ChatGPT has none — it was the clipped element). On a
+    fresh chat the welcome bot message stays (his "سيب
+    الرسالة الترحيبية", 2026-12-04 ~17:01 EET) and three
+    suggestion chips appear under it — document chip opens
+    the attach picker, mic chip starts the mic recording,
+    explain chip fills the input with "اشرح لي التمثيل
+    الضوئي" / "Explain photosynthesis" and focuses it
+    (no auto-send); the chips vanish once the user sends the
+    first message, and "New chat" restores the same fresh
+    state (welcome + chips). New i18n keys `chat_chip_doc`,
+    `chat_chip_mic`, `chat_chip_explain`,
+    `chat_chip_explain_text` (EN + AR); `.chat` is now a flex
+    column. The sidebar is untouched — saved chat history
+    like ChatGPT's "recent chats" was NOT built; that needs
+    localStorage persistence and is a separate decision if he
+    asks for it. Verification: node --check OK on the
+    extracted script; HTML tag-balance parse clean; page
+    serves locally (smoke server: new strings present,
+    scrollTo gone). Push approved by him ("سيب الرسالة
+    الترحيبية وبعدها اعمل بوش", 2026-12-04 ~17:01 EET);
+    Vercel auto-deploys from main; the rendered look still
+    needs his eyes on Vercel.
 
 ## Limitations
 
