@@ -2781,6 +2781,68 @@
     and a new test pins it in the general free prompt; P3 suite,
     test_search.py. Local only, NOT pushed.
 
+### 68. Enforce the answer language + stop source analysis (2026-12-04 ~23:56 EET).
+
+    A live check (2026-12-04 ~23:51-23:54 EET) showed decision
+    67's prompt rule does NOT hold for messy questions: the
+    Arabic "الزمالك امتى" got an answer that was ~2/3 English
+    analysis ("Based on the provided search results, the most
+    recent upcoming match for Zamalek is against Al Ahly...",
+    "Source 1 (Nov 28, 2026): ...", "Source 2: ...") and only
+    then Arabic bullets — plus confused content (it called
+    Nov 28, 2026 "today" although today is Friday, 4 December
+    2026, and named contradictory opponents: Al Ahly, then
+    Espérance de Tunis, then Tala'ea El Gaish / El Masry). The
+    clean date question ("النهارده اي") came back fully in
+    Arabic, so the rule works when search results are clean and
+    breaks when results conflict and the model starts reasoning
+    about them in English.
+    (a) Prompt hardening, in _GROUNDED_FORMAT (shared by both
+    grounded prompts, Gemini and fallback): the answer must not
+    discuss, compare, or quote the sources — no "Source 1
+    says..." analysis, no reasoning about which source is
+    newest or most reliable; give ONLY the direct answer in the
+    format, in the user's language. And "Today is the date
+    given in this prompt — never treat a date from an article
+    title or a search snippet as today" (both prompts already
+    carry "Today is {today_str()}." just before it). The
+    _LANGUAGE_RULE and _GROUNDED_FORMAT are otherwise intact.
+    (b) Deterministic enforcement — one retry on language
+    mismatch, in _node_free, both grounded branches. A
+    script-ratio detector (_language_mismatch in
+    problem3_agent/agent.py): the dominant script of the
+    question vs the reply, letters only (Arabic letters vs
+    A–Z; digits, punctuation including ؟, and emoji are
+    script-neutral and ignored; no dominant script on either
+    side never mismatches, and a few Latin words such as
+    "beIN Sports" inside an Arabic answer do not count). On
+    mismatch, retry ONCE: the Gemini branch re-runs
+    gemini_grounded_answer with the language rule repeated
+    explicitly ("IMPORTANT: the user's message is in Arabic.
+    Your ENTIRE answer must be in Arabic..."); the
+    fallback-search / main-model branch re-runs llm.chat with
+    the strengthened system prompt, reusing the same search
+    results. The retry's reply is used only if its language
+    matches; otherwise the first reply is kept — no loop, and
+    a matching reply costs nothing extra. The retry is recorded
+    with a single trace step (language_retry_used /
+    language_retry_kept / language_retry_failed): the trace
+    caps at MAX_STEPS = 6 and the fallback path is already
+    five steps deep when a retry happens, so a separate
+    "mismatch" step would push the outcome out of the trace.
+    The tutor path and the RAG path are untouched. Honest
+    limit: the retry enforces language, not factual
+    correctness — if search results are stale or conflicting,
+    the answer can still pick the wrong match; that is a
+    search-quality limit, not a language one. Verification:
+    test_search.py 89 passed (9 detector cases, 3 retry tests
+    per branch, prompt sentences pinned in the two existing
+    format tests); P3 suite 248 passed, 6 skipped. Two
+    pre-existing tests had their stubbed answers fixed to the
+    question's language (they stubbed English answers to Arabic
+    questions, which now correctly triggers the retry). Local
+    only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

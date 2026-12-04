@@ -689,7 +689,7 @@ def test_free_chat_prompt_has_today_and_no_guess_rule(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat",
-                        _stubbed_chat(calls, answer="Today is Friday."))
+                        _stubbed_chat(calls, answer="اليوم هو الجمعة."))
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     body = _chat("s-today", "النهارده اي")
@@ -698,7 +698,9 @@ def test_free_chat_prompt_has_today_and_no_guess_rule(monkeypatch):
     assert f"Today is {today_str()}." in system, system
     assert "31 March 2025" in system, system
     assert "no live data" in system and "do not estimate" in system
-    assert body["reply"] == "Today is Friday."
+    # Decision 68: the stubbed answer is in the question's
+    # language (Arabic), so no language retry fires.
+    assert body["reply"] == "اليوم هو الجمعة."
 
 
 def test_free_chat_grounded_search_used(monkeypatch):
@@ -1118,6 +1120,10 @@ def test_free_chat_grounded_prompt_has_chatgpt_format(monkeypatch):
     assert "Language rule" in system
     assert "SAME language" in system
     assert "Do not switch languages" in system
+    # Decision 68: no source-analysis in the answer, and "today"
+    # is the date given in the prompt, never an article's date.
+    assert "Do not discuss, compare, or quote the sources" in system
+    assert "never treat a date from an article title" in system
 
 
 def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
@@ -1130,7 +1136,7 @@ def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
                         lambda: True)
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
-        _stubbed_chat(calls, answer="Zamalek play MC Alger [1]."))
+        _stubbed_chat(calls, answer="الزمالك يلعب مع مولودية الجزائر [1]."))
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
@@ -1171,8 +1177,14 @@ def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
     assert "Language rule" in calls[0]
     assert "SAME language" in calls[0]
     assert "Do not switch languages" in calls[0]
+    # Decision 68: the same hardening reaches the fallback prompt
+    # — no source-analysis, and "today" is the prompt's date.
+    assert "Do not discuss, compare, or quote the sources" in calls[0]
+    assert "never treat a date from an article title" in calls[0]
     # The marker the model slipped in anyway is stripped (65).
-    assert body["reply"] == "Zamalek play MC Alger."
+    # Decision 68: the stubbed answer is in the question's
+    # language (Arabic), so no language retry fires.
+    assert body["reply"] == "الزمالك يلعب مع مولودية الجزائر."
 
 
 # --- answer in the question's language, decision 67 -----------
@@ -1269,3 +1281,241 @@ def test_free_chat_strips_citation_markers_from_fallback_reply(monkeypatch):
     assert "[1]" not in body["reply"]
     assert "[4]" not in body["reply"]
     assert "  " not in body["reply"]
+
+
+# --- one retry on language mismatch, decision 68 ------------
+
+@pytest.mark.parametrize("question,reply,mismatch", [
+    # The live failure: Arabic question, ~2/3 English analysis.
+    ("الزمالك امتى؟",
+     "Based on the provided search results, the most recent match "
+     "for Zamalek is against Al Ahly.", True),
+    ("الزمالك امتى؟",
+     "مباراة الزمالك القادمة أمام مولودية الجزائر يوم الجمعة.",
+     False),
+    ("When is Zamalek playing?",
+     "Zamalek play MC Alger on Friday at 9 PM.", False),
+    ("When is Zamalek playing?",
+     "مباراة الزمالك يوم الجمعة أمام مولودية الجزائر.", True),
+    # Mixed text is fine while the question's script dominates:
+    # Latin words such as "beIN Sports" inside an Arabic answer.
+    ("الزمالك امتى؟",
+     "مباراة الزمالك أمام مولودية الجزائر على قناة beIN Sports.",
+     False),
+    ("النهارده اي", "اليوم هو الجمعة 4 ديسمبر 2026.", False),
+    # No dominant script on either side: never a mismatch.
+    ("؟", "Hello!", False),
+    ("hello", "؟؟؟", False),
+    ("a ب", "hello", False),
+])
+def test_language_mismatch_detector(question, reply, mismatch):
+    """Decision 68: the script-ratio detector flags a reply
+    dominated by the other script than the question, and only
+    that — mixed answers and script-free texts never retry."""
+    assert agent._language_mismatch(question, reply) is mismatch
+
+
+def _grounding_sequence(results):
+    """Fake gemini_grounded_answer returning the next canned
+    result on each call, recording every system prompt."""
+    calls = []
+    answers = iter(results)
+
+    def fake(message, history, system, api_key):
+        calls.append(system)
+        return next(answers)
+
+    return calls, fake
+
+
+def _gemini_result(text):
+    return {"text": text, "searched": True,
+            "sources": [{"title": "Zamalek vs MC Alger",
+                         "link": "https://example.com/match"}],
+            "queries": ["Zamalek match"]}
+
+
+def test_free_chat_gemini_language_retry_uses_retry_reply(monkeypatch):
+    """Decision 68: a Gemini grounded reply in the wrong language
+    triggers exactly one retry; the retry's matching reply is
+    used, and the retry's system prompt repeats the language
+    rule explicitly."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat([], answer="SHOULD NOT RUN"))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    calls, fake = _grounding_sequence([
+        _gemini_result("Based on the search results, Zamalek play "
+                       "Al Ahly on Friday."),
+        _gemini_result("مباراة الزمالك أمام مولودية الجزائر يوم "
+                       "الجمعة.")])
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        fake)
+    body = _chat("s-lang-retry-gem", "الزمالك امتى؟")
+    assert len(calls) == 2
+    assert "IMPORTANT" not in calls[0]
+    assert "IMPORTANT" in calls[1]
+    assert "in Arabic" in calls[1]
+    assert body["reply"] == ("مباراة الزمالك أمام مولودية الجزائر يوم "
+                             "الجمعة.")
+    actions = [t["action"] for t in body["trace"]]
+    assert "language_retry_used" in actions
+    assert "language_retry_kept" not in actions
+
+
+def test_free_chat_gemini_language_retry_keeps_first_when_still_mismatched(
+        monkeypatch):
+    """Decision 68: when the retry still comes back in the wrong
+    language, the first reply is returned — no third call, no
+    loop."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat([], answer="SHOULD NOT RUN"))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    calls, fake = _grounding_sequence([
+        _gemini_result("Based on the search results, Zamalek play "
+                       "Al Ahly on Friday."),
+        _gemini_result("Source 1 says Zamalek play Al Ahly; "
+                       "Source 2 says Espérance de Tunis.")])
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        fake)
+    body = _chat("s-lang-retry-gem2", "الزمالك امتى؟")
+    assert len(calls) == 2
+    assert body["reply"] == ("Based on the search results, Zamalek "
+                             "play Al Ahly on Friday.")
+    actions = [t["action"] for t in body["trace"]]
+    assert "language_retry_kept" in actions
+    assert "language_retry_used" not in actions
+
+
+def test_free_chat_gemini_no_retry_when_language_matches(monkeypatch):
+    """Decision 68: a matching first reply costs nothing extra —
+    exactly one grounded call, no retry."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat([], answer="SHOULD NOT RUN"))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    calls, fake = _grounding_sequence([
+        _gemini_result("مباراة الزمالك أمام مولودية الجزائر يوم "
+                       "الجمعة.")])
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        fake)
+    body = _chat("s-lang-ok-gem", "الزمالك امتى؟")
+    assert len(calls) == 1
+    assert body["reply"] == ("مباراة الزمالك أمام مولودية الجزائر يوم "
+                             "الجمعة.")
+    actions = [t["action"] for t in body["trace"]]
+
+
+def _sequential_chat(answers):
+    """Fake llm.chat returning the next canned answer on each
+    call, recording every system prompt."""
+    calls = []
+    replies = iter(answers)
+
+    def fake(messages, temperature=0.0, max_tokens=1024,
+             min_interval=None):
+        calls.append(messages[0]["content"])
+        return next(replies)
+
+    return calls, fake
+
+
+def _fallback_serper(monkeypatch):
+    """Gemini fails, Serper answers — the main-model branch with
+    search results, shared by the fallback retry tests."""
+    def failing_grounding(message, history, system, api_key):
+        raise RuntimeError("HTTP 401")
+
+    monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
+                        failing_grounding)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda message: {
+            "provider": "serper",
+            "results": [{"title": "Zamalek vs MC Alger",
+                         "snippet": "Zamalek play MC Alger on "
+                                    "Friday 4 December at 9 PM.",
+                         "link": "https://example.com/match"}],
+            "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.agent.fetch_page_text",
+        lambda url: "FULL ARTICLE: Zamalek play MC Alger Friday.")
+
+
+def test_free_chat_main_model_language_retry_uses_retry_reply(monkeypatch):
+    """Decision 68: the same one-retry rule on the fallback-search
+    branch — the retry reuses the same search results and only
+    the system prompt is strengthened with the language rule."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    calls, fake = _sequential_chat([
+        "Based on the search results, Zamalek play Al Ahly.",
+        "مباراة الزمالك أمام مولودية الجزائر يوم الجمعة."])
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    _fallback_serper(monkeypatch)
+    body = _chat("s-lang-retry-fb", "الزمالك امتى؟")
+    assert len(calls) == 2
+    assert "IMPORTANT" not in calls[0]
+    assert "IMPORTANT" in calls[1]
+    assert "in Arabic" in calls[1]
+    # The retry reuses the same search results.
+    assert "Web search results" in calls[1]
+    assert body["reply"] == ("مباراة الزمالك أمام مولودية الجزائر يوم "
+                             "الجمعة.")
+    actions = [t["action"] for t in body["trace"]]
+    assert "language_retry_used" in actions
+    assert "language_retry_kept" not in actions
+
+
+def test_free_chat_main_model_language_retry_keeps_first_when_still_mismatched(
+        monkeypatch):
+    """Decision 68: a still-mismatched retry on the fallback
+    branch returns the first reply — exactly two calls."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    calls, fake = _sequential_chat([
+        "Based on the search results, Zamalek play Al Ahly.",
+        "Source 1 says Zamalek play Al Ahly; Source 2 says "
+        "Espérance de Tunis."])
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    _fallback_serper(monkeypatch)
+    body = _chat("s-lang-retry-fb2", "الزمالك امتى؟")
+    assert len(calls) == 2
+    assert body["reply"] == ("Based on the search results, Zamalek "
+                             "play Al Ahly.")
+    actions = [t["action"] for t in body["trace"]]
+    assert "language_retry_kept" in actions
+    assert "language_retry_used" not in actions
+
+
+def test_free_chat_main_model_no_retry_when_language_matches(monkeypatch):
+    """Decision 68: a matching first reply on the fallback branch
+    costs nothing extra — exactly one main-model call."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    calls, fake = _sequential_chat([
+        "مباراة الزمالك أمام مولودية الجزائر يوم الجمعة.",
+        "مباراة الزمالك أمام مولودية الجزائر يوم الجمعة."])
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: "fake-key")
+    _fallback_serper(monkeypatch)
+    body = _chat("s-lang-ok-fb", "الزمالك امتى؟")
+    assert len(calls) == 1
+    assert body["reply"] == ("مباراة الزمالك أمام مولودية الجزائر يوم "
+                             "الجمعة.")
+    actions = [t["action"] for t in body["trace"]]

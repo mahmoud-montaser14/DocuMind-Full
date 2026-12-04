@@ -1151,7 +1151,11 @@ _LANGUAGE_RULE = (
 # come from the search results, and the no-guess rule is
 # untouched. Decision 65: no [n] citation numbers in the text —
 # the sources are listed separately in the UI's Sources section,
-# so the answer itself stays clean.
+# so the answer itself stays clean. Decision 68: no
+# source-analysis in the answer (the model used to reason in
+# English about which source was newest when results conflicted)
+# and "today" is the date given in the prompt, never a date
+# from an article title or snippet.
 _GROUNDED_FORMAT = (
     _LANGUAGE_RULE + " "
     "When you answer from web search results, shape the answer "
@@ -1163,7 +1167,13 @@ _GROUNDED_FORMAT = (
     "one short closing line. Keep it tight: no extra paragraphs, "
     "and no facts the sources do not support. Do not put [n] "
     "citation numbers in the answer text — the sources are "
-    "listed separately below the answer.")
+    "listed separately below the answer. Do not discuss, "
+    "compare, or quote the sources in your answer — no "
+    "'Source 1 says...' analysis, no reasoning about which "
+    "source is newest or most reliable. Give ONLY the direct "
+    "answer in the format above, in the user's language. Today "
+    "is the date given in this prompt — never treat a date from "
+    "an article title or a search snippet as today.")
 
 
 _CITATION_MARKER_RE = re.compile(r"\[\d+\]")
@@ -1179,6 +1189,58 @@ def _strip_citation_markers(text: str) -> str:
     text = _CITATION_MARKER_RE.sub("", text)
     text = _PUNCT_SPACE_RE.sub(r"\1", text)
     return re.sub(r" {2,}", " ", text).strip()
+
+
+# Decision 68: script-ratio language detection for the one-retry
+# rule in _node_free. Arabic-script letters vs Latin letters is
+# enough: a reply that is mostly Latin script to a mostly Arabic
+# question (or the reverse) is a language mismatch. Only letters
+# are counted — digits, punctuation (including the Arabic
+# question mark ؟) and emoji are script-neutral and ignored; a
+# text with no clear dominant script never mismatches.
+_ARABIC_SCRIPT_RE = re.compile(
+    r"[\u0621-\u064A\u066E-\u06D3\u06D5\u06FA-\u06FF\u0750-\u077F"
+    r"\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+_LATIN_SCRIPT_RE = re.compile(r"[A-Za-z]")
+
+
+def _dominant_script(text: str) -> str | None:
+    """'arabic', 'latin', or None when neither script dominates
+    (no letters at all, or an exact tie)."""
+    arabic = len(_ARABIC_SCRIPT_RE.findall(text or ""))
+    latin = len(_LATIN_SCRIPT_RE.findall(text or ""))
+    if arabic > latin:
+        return "arabic"
+    if latin > arabic:
+        return "latin"
+    return None
+
+
+def _language_mismatch(question: str, reply: str) -> bool:
+    """True when the question and the reply are dominated by
+    different scripts — e.g. an Arabic question answered with
+    mostly-English analysis. Mixed text is fine as long as the
+    question's script still dominates the reply: a few Latin
+    words such as 'beIN Sports' inside an Arabic answer do not
+    count as a mismatch."""
+    question_script = _dominant_script(question)
+    reply_script = _dominant_script(reply)
+    return (question_script is not None and reply_script is not None
+            and question_script != reply_script)
+
+
+def _language_retry_note(question_is_arabic: bool) -> str:
+    """The language rule, repeated for a retry — explicit and
+    absolute, naming the required language."""
+    if question_is_arabic:
+        return ("IMPORTANT: the user's message is in Arabic. Your "
+                "ENTIRE answer must be in Arabic — every word, "
+                "including the bullet list and the closing line. "
+                "Do not write any English.")
+    return ("IMPORTANT: the user's message is in English. Your "
+            "ENTIRE answer must be in English — every word, "
+            "including the bullet list and the closing line. "
+            "Do not write any Arabic.")
 
 
 def _node_free(state: dict) -> dict:
@@ -1317,10 +1379,47 @@ def _node_free(state: dict) -> dict:
             result = None
         if result is not None and result["text"]:
             grounded = result
-            if result["searched"]:
+            # Decision 68: the grounded answer sometimes comes
+            # back in the wrong language (English analysis of
+            # conflicting sources to an Arabic question). One
+            # retry with the language rule repeated explicitly;
+            # if it still mismatches, the first reply is kept —
+            # no loop, and a matching reply costs nothing extra.
+            # The retry is recorded with a single trace step
+            # (the outcome): the trace caps at MAX_STEPS, and
+            # the fallback path is already five steps deep when
+            # a retry happens, so a separate "mismatch" step
+            # would push the outcome out.
+            if _language_mismatch(clean, grounded["text"]):
+                retry = None
+                try:
+                    retry = gemini_grounded_answer(
+                        clean, history,
+                        grounded_system + "\n"
+                        + _language_retry_note(ar),
+                        gemini_key)
+                except Exception as exc:  # noqa: BLE001 - keep first
+                    trace.add("language_retry_failed",
+                              f"grounded reply came back in the "
+                              f"wrong language; retry failed ({exc}); "
+                              "keeping the first reply")
+                if (retry is not None and retry["text"]
+                        and not _language_mismatch(clean,
+                                                    retry["text"])):
+                    grounded = retry
+                    trace.add("language_retry_used",
+                              "grounded reply came back in the wrong "
+                              "language; retry answered in the right "
+                              "language")
+                else:
+                    trace.add("language_retry_kept",
+                              "grounded reply came back in the wrong "
+                              "language and the retry still mismatched "
+                              "or was empty; keeping the first reply")
+            if grounded["searched"]:
                 trace.add("grounding_used",
                           "Gemini searched the web, "
-                          f"{len(result['sources'])} sources")
+                          f"{len(grounded['sources'])} sources")
             else:
                 trace.add("grounding_no_search",
                           "Gemini answered from memory, no search "
@@ -1448,6 +1547,40 @@ def _node_free(state: dict) -> dict:
         return {"tool": "free_chat", "mode": "rule-based-fallback",
                 "data": {"free_chat": free_data}, "reply": reply,
                 "trace": trace.steps}
+    # Decision 68: the same one-retry rule as the Gemini branch,
+    # for the fallback-search / main-model answer. The retry
+    # reuses the same search results — only the system prompt is
+    # strengthened with the language rule repeated explicitly.
+    # If it still mismatches, the first reply is kept; no loop.
+    # One trace step (the outcome) only — see the Gemini branch
+    # for why the trace cap leaves no room for a separate
+    # "mismatch" step.
+    if _language_mismatch(clean, reply):
+        retry_messages = ([{"role": "system",
+                            "content": system + "\n"
+                            + _language_retry_note(ar)}]
+                          + [{"role": h.get("role", "user"),
+                              "content": h.get("content", "")}
+                             for h in history]
+                          + [{"role": "user", "content": clean}])
+        retry_reply = None
+        try:
+            retry_reply = llm.chat(retry_messages, temperature=0.0,
+                                   max_tokens=1024)
+        except Exception as exc:  # noqa: BLE001 - keep first reply
+            trace.add("language_retry_failed",
+                      f"free reply came back in the wrong language; "
+                      f"retry failed ({exc}); keeping the first reply")
+        if retry_reply and not _language_mismatch(clean, retry_reply):
+            reply = retry_reply
+            trace.add("language_retry_used",
+                      "free reply came back in the wrong language; "
+                      "retry answered in the right language")
+        else:
+            trace.add("language_retry_kept",
+                      "free reply came back in the wrong language "
+                      "and the retry still mismatched or was empty; "
+                      "keeping the first reply")
     updates = {"tool": "free_chat", "mode": "free",
                "data": {"free_chat": free_data},
                # Decision 65: strip any [n] citation markers the
