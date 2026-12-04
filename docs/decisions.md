@@ -1936,6 +1936,77 @@
     الجاذبية" → explain_topic/mode llm, unchanged. Full suite
     355 passed, 10 skipped. Local only, NOT pushed.
 
+### 47. Chat/tutor/RAG replies now render Markdown (2026-12-04 ~13:57 EET).
+    User showed the chat answering a roadmap request with raw
+    Markdown visible (`### المرحلة 1`, `**البرمجة (Python):**`,
+    `` `Pandas` ``) and asked why the text effects don't work.
+    Root cause: there was NO Markdown renderer anywhere — both
+    `addMsg` (tutor) and `renderChatLog` (chat) did
+    `esc(text)`, and `renderRagAnswer` did the same for
+    `d.answer`, so the model's Markdown showed literally.
+    Fix (web/index.html only): new safe `md()` — the text is
+    HTML-escaped FIRST, then `###`/`##`/`#` → headings,
+    `**bold**`, `*italic*`, `` `code` `` → chips, `- ` lists,
+    `1. ` numbered lists, blank-line paragraphs; user messages
+    stay plain-escaped. Applied to bot replies in the chat and
+    the tutor, and to the RAG answer. CSS for the rendered
+    elements (headings, lists, code chips) in the beige/navy/gold
+    theme. Transcripts and audio notes stay literal on purpose.
+    Verification: node --check OK; `md()` run in node on his
+    exact roadmap sample → correct `<h3>`/`<strong>`/`<code>`/
+    `<ol>`/`<ul>`; an XSS probe (`<script>`, `<img onerror>`)
+    is escaped to entities; page serves with the new code.
+    Local only, NOT pushed.
+
+### 48. ChatGPT-style light theme (2026-12-04 ~14:10 EET).
+    User asked for the app's colours and design to be like
+    ChatGPT. This replaces the beige/navy/gold palette from
+    decision 43 (his own palette image) with ChatGPT's light
+    theme (web/index.html only): white page #FFFFFF, light-grey
+    sidebar #F9F9F9, near-black text #0D0D0D, muted #5D5D5D,
+    borders #E5E5E5, black primary actions (send button: black
+    circle, white arrow; primary buttons black/white), grey user
+    bubbles #F4F4F4, grey pill composer #F4F4F4 with no border,
+    grey active-nav pill (the gold inset bar is gone), plain
+    "New chat" row with no border, dark code blocks #0D0D0D
+    (ChatGPT-style), light-grey table headers, re-tinted health
+    colours (#137333 / #C5221F on light) and shadows. The logo
+    mark is now a black rounded square with a white serif "D"
+    (the gold dot is gone; the wordmark is uniform sans, no
+    two-tone "Docu"/"Mind"); the favicon matches. The layout is
+    unchanged (sidebar, centred 768px column, unboxed messages,
+    sticky composer) — it was already ChatGPT-style from
+    decision 37. The decision-47 Markdown chips now sit on the
+    light-grey code-chip style. Verification: node --check OK;
+    WCAG contrast of every key pair >= 5.2:1 (text 19.4:1);
+    no trace of the old palette left except the serif "D"
+    itself; page serves. Local only, NOT pushed — and the
+    decision-47 push is still held from his "استنا".
+
+### 49. Inter font + ChatGPT-style icons (2026-12-04 ~14:12 EET).
+    Follow-up to decision 48: the user asked for the font and
+    the icons to match ChatGPT too (web/index.html only).
+    Font: Inter (weights 400/500/600/700) loaded from Google
+    Fonts with `display=swap`, first in the body stack
+    (`"Inter", -apple-system, "Segoe UI", Roboto, ...`), so
+    Latin text renders in Inter and Arabic falls back to the
+    system Arabic font (Inter has no Arabic glyphs); if the
+    font fails to load the page falls back gracefully to the
+    system stack. `button, input, textarea, select` now inherit
+    the font explicitly (buttons used to get the browser's
+    default UI font). Message line-height 1.6 -> 1.7
+    (ChatGPT's message leading). Icons (all still inline SVG,
+    18px, stroke 2, round caps, currentColor): New chat is now
+    a square-pen (compose) icon like ChatGPT's; Audio Meeting
+    Notes is now a waveform (audio-lines) like ChatGPT's voice
+    icon; Text Simplifier is now sparkles instead of the old
+    "type" glyph. Kept as-is: chat bubble, file-text doc,
+    book-open tutor, paperclip attach, mic, arrow-up send
+    (inside the black circle), hamburger menu. Verification:
+    node --check OK; HTML tag-balance parse clean; Inter link
+    present; page serves. Local only, NOT pushed — decisions
+    47 + 48 + 49 all wait on his word.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
