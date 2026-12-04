@@ -2755,6 +2755,32 @@
     P1 suite, P2 suite, P3 suite, P4 suite, P5 suite,
     test_search.py. Local only, NOT pushed.
 
+### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
+
+    A live check (2026-12-04 ~22:47 EET) showed a grounded
+    free-chat answer to an Arabic question ("الزمالك امتى") coming
+    back entirely in English; the user confirmed it ("جاوب
+    انجليزي فعلا"). The prompts already said "in the user's
+    language" (inside _GROUNDED_FORMAT) and "Reply in the same
+    language as the user", but the wording was soft — a phrase
+    buried mid-sentence — and the model sometimes slipped.
+    Fix (prompt wording only, no logic change): a shared
+    standalone rule, _LANGUAGE_RULE in problem3_agent/agent.py,
+    used in all three free-chat prompts — the Gemini grounded
+    system prompt, the fallback-search Qwen prompt (via
+    _GROUNDED_FORMAT, where it now stands first), and the
+    general (ungrounded) free-chat system prompt:
+    "Language rule: answer in the SAME language as the user's
+    message. If the message is Arabic, answer fully in Arabic;
+    if it is English, answer fully in English. Do not switch
+    languages." The tutor path, the RAG path and the
+    search/grounding logic are untouched. Honest limit: a prompt
+    instruction reduces the slips but cannot guarantee 100%
+    (model non-determinism). Verification: the two decision-63
+    prompt tests now also pin the rule in both grounded prompts,
+    and a new test pins it in the general free prompt; P3 suite,
+    test_search.py. Local only, NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

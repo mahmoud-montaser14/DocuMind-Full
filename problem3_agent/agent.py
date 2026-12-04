@@ -1128,6 +1128,21 @@ def _node_unknown(state: dict) -> dict:
     }
 
 
+# Decision 67: a grounded answer came back entirely in English
+# to an Arabic question (live check 2026-12-04) — the old "in the
+# user's language" phrase was too soft to hold. The language rule
+# is now a standalone, unmissable instruction, first in
+# _GROUNDED_FORMAT and in the free-chat system prompts: answer in
+# the SAME language as the user's message, never switching.
+# Honest limit: a prompt instruction reduces the slips but cannot
+# guarantee 100% (model non-determinism).
+_LANGUAGE_RULE = (
+    "Language rule: answer in the SAME language as the user's "
+    "message. If the message is Arabic, answer fully in Arabic; "
+    "if it is English, answer fully in English. Do not switch "
+    "languages.")
+
+
 # Decision 63: how a web-grounded answer is shaped — like
 # ChatGPT: one short sentence answering the question directly,
 # then a bullet list of the key facts only (one fact per bullet,
@@ -1138,8 +1153,9 @@ def _node_unknown(state: dict) -> dict:
 # the sources are listed separately in the UI's Sources section,
 # so the answer itself stays clean.
 _GROUNDED_FORMAT = (
+    _LANGUAGE_RULE + " "
     "When you answer from web search results, shape the answer "
-    "like this, in the user's language: first one short sentence "
+    "like this: first one short sentence "
     "that answers the question directly, then a bullet list of "
     "the key facts only — one fact per bullet, each starting "
     "with a fitting emoji (for example 🏆 competition, 📅 date, "
@@ -1209,8 +1225,7 @@ def _node_free(state: dict) -> dict:
                   "not limited to it")
     system = (
         "You are a friendly, helpful general assistant chatting "
-        "with the user. Reply in the same language as the user "
-        "(Arabic or English). "
+        "with the user. " + _LANGUAGE_RULE + " "
         f"Today is {today_str()}. "
         f"Your training data ends on {MODEL_KNOWLEDGE_CUTOFF}. Do not "
         "answer from memory about anything after that date, or "
@@ -1268,8 +1283,7 @@ def _node_free(state: dict) -> dict:
     if gemini_key is not None and not rule_says_no_search(clean):
         grounded_system = (
             "You are a friendly, helpful general assistant "
-            "chatting with the user. Reply in the same language "
-            "as the user (Arabic or English). "
+            "chatting with the user. " + _LANGUAGE_RULE + " "
             f"Today is {today_str()}. "
             "You have a web search tool. Use it whenever the "
             "question concerns current events or anything that "

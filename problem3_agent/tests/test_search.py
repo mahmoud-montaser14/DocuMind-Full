@@ -1112,6 +1112,12 @@ def test_free_chat_grounded_prompt_has_chatgpt_format(monkeypatch):
     assert "🏆" in system and "📅" in system
     # Decision 65: the prompt forbids [n] markers in the text.
     assert "Do not put [n]" in system
+    # Decision 67: the language rule is a standalone, explicit
+    # instruction — answer in the SAME language as the message,
+    # never switching.
+    assert "Language rule" in system
+    assert "SAME language" in system
+    assert "Do not switch languages" in system
 
 
 def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
@@ -1159,8 +1165,39 @@ def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
     assert "do not have live data" in calls[0]
     assert "Do not put [n]" in calls[0]
     assert "citing the source after each fact as [n]" not in calls[0]
+    # Decision 67: the same standalone language rule reaches the
+    # fallback prompt — an Arabic question must be answered in
+    # Arabic, never switching languages.
+    assert "Language rule" in calls[0]
+    assert "SAME language" in calls[0]
+    assert "Do not switch languages" in calls[0]
     # The marker the model slipped in anyway is stripped (65).
     assert body["reply"] == "Zamalek play MC Alger."
+
+
+# --- answer in the question's language, decision 67 -----------
+
+def test_free_chat_general_prompt_has_language_rule(monkeypatch):
+    """Decision 67: the general (ungrounded) free-chat system
+    prompt carries the same standalone language rule — an Arabic
+    message gets an Arabic answer, an English one English, with
+    no switching mid-answer."""
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        _stubbed_chat(calls, answer="باريس."))
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    body = _chat("s-lang-general", "ما هي عاصمة فرنسا؟")
+    assert len(calls) == 1
+    system = calls[0]
+    assert "Language rule" in system
+    assert "SAME language" in system
+    assert "If the message is Arabic, answer fully in Arabic" in system
+    assert "Do not switch languages" in system
+    assert body["reply"] == "باريس."
 
 
 # --- no [n] markers in free-chat replies, decision 65 ---------
