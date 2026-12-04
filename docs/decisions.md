@@ -2154,6 +2154,69 @@
     plain-transcript fallback). Local only, NOT pushed —
     waits on his word.
 
+### 55. Smart web search for the free chat (2026-12-04 ~18:26 EET).
+    The user asked whether the regular (free) chat can search
+    Google when it doesn't know something — it couldn't: the
+    free chat only knew what the model was trained on, so a
+    question about anything recent (news, prices, results)
+    was answered from stale knowledge or guessed, labelled
+    "not verified". He approved adding search, and asked for
+    it to be smart about when to use it. Implementation
+    (problem3_agent/search.py new, agent.py `_node_free`,
+    web/index.html badges):
+    - Provider: Serper (Google Search API), free tier 2,500
+      searches/month, no card. The key is optional and lives
+      in the SERPER_API_KEY environment variable (placeholder
+      added to problem3_agent/.env.example); without it the
+      free chat works exactly as before — search is simply
+      off, no error, no change. The key is never in code.
+    - Smart gate, three layers, so search runs only when it
+      should: (1) a narrow rule gate skips messages that
+      clearly never need a search (greetings, thanks, small
+      talk, creative writing, opinions, code, maths — EN and
+      AR); the gate is deliberately narrow so a needed search
+      is never blocked by a keyword. (2) Otherwise one small
+      constrained JSON LLM call (`_decide_search`, same shape
+      as the router, min_interval 2 s) decides whether the
+      message needs up-to-date or external facts and writes
+      a concise search query in the user's language. (3)
+      Only then is Serper called (top 5 results, snippets
+      capped, ~2,000 chars of context, dated with the
+      retrieval date), and the answer call is instructed to
+      use ONLY those results for factual claims, cite them
+      as [n], and say so when they don't cover the answer.
+    - Any failure anywhere (decide call, Serper 401/429/
+      timeout, empty results) falls back to answering
+      without search — the chat never crashes on search.
+      Search is skipped when a document context was supplied
+      (the document wins) and the tutor is untouched (still
+      strict, grounded in notes/docs only).
+    - The answer carries `data.free_chat.search` ({used,
+      query, sources}) and, when search was used, is
+      grounded in the results (grounded=true, source
+      "web search"). The chat UI shows a blue "Web search" /
+      "بحث ويب" badge (new `chat_src_web` key) plus the
+      green grounded badge, and the source domains in the
+      meta line. Costs: one small decide call per non-trivial
+      message, one Serper call per searched question.
+    Verification: 31 new tests in
+    problem3_agent/tests/test_search.py (rule gate EN+AR,
+    config/placeholder, Serper parsing incl. 401 and snippet
+    cap, free-chat wiring end to end through POST /agent/chat
+    with free=true: search used + grounded + trace steps when
+    the decide says yes; no search without a key, for a
+    greeting, or when the decide says no; search failure
+    falls back to a normal answer). P3 suite and full suite
+    re-run (see the push record). node --check OK on the
+    page script; HTML tag-balance clean; jsdom check of the
+    real page: "Web search" / "بحث ويب" labels render and the
+    other source badges are unchanged. Live: the decide step
+    and the no-key/failure fallbacks were exercised with the
+    Groq surrogate; the real Serper end-to-end still needs
+    his key — he must create a free Serper account and add
+    SERPER_API_KEY in Vercel (Production + Preview), same as
+    the Groq key. Local only, NOT pushed — waits on his word.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

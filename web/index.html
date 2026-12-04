@@ -401,6 +401,7 @@ const I18N = {
     chat_src_simplify: "Simplifier",
     chat_src_extract: "Extraction",
     chat_src_transcript: "Transcript",
+    chat_src_web: "Web search",
     chat_mic_heard: "Heard: ",
     rag_h: "Document Q&A (RAG)",
     rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)",
@@ -599,6 +600,7 @@ const I18N = {
     chat_src_simplify: "المبسّط",
     chat_src_extract: "الاستخراج",
     chat_src_transcript: "التفريغ",
+    chat_src_web: "بحث ويب",
     chat_mic_heard: "سمعت: ",
     rag_h: "أسئلة المستندات (RAG)",
     rag_desc: "ارفع ملفات PDF أو TXT أو صوت (.wav / .mp3) ثم اسأل. يُفرَّغ الصوت أولاً ويصبح تفريغه مستنداً قابلاً للبحث. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
@@ -1341,7 +1343,7 @@ const isSimplifyAsk = (text) =>
 
 function chatSourceLabel(source) {
   return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), free: t("chat_src_free"), simplify: t("chat_src_simplify"),
-    transcript: t("chat_src_transcript") }[source] || "";
+    transcript: t("chat_src_transcript"), web: t("chat_src_web") }[source] || "";
 }
 function renderChatLog() {
   const log = $("chat-log");
@@ -1591,9 +1593,21 @@ async function askTutorChat(text, context) {
   const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body) });
   const g = d.grounding || (d.data && d.data.grounding) || {};
-  const meta = [d.intent, d.router, d.mode, d.tool].filter(Boolean).join(" · ");
+  /* A web-searched free answer (decision 55) gets the "Web search"
+     badge and its source domains in the meta line, so the user sees
+     where the facts came from. */
+  const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
+  const metaParts = [d.intent, d.router, d.mode, d.tool].filter(Boolean);
+  if (search && search.used && Array.isArray(search.sources)) {
+    const domains = search.sources.map(function (s) {
+      try { return new URL(s.link).hostname.replace(/^www\./, ""); }
+      catch (e) { return ""; }
+    }).filter(Boolean);
+    if (domains.length) metaParts.push("web: " + domains.join(", "));
+  }
+  const meta = metaParts.join(" · ");
   addChatMsg("bot", d.reply || t("tut_no_reply"), {
-    source: "free",
+    source: (search && search.used) ? "web" : "free",
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     meta: meta || null,
   });

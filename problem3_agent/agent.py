@@ -43,6 +43,8 @@ from langgraph.graph import END, START, StateGraph
 from . import llm
 from .logging_config import Timer, logger, new_trace_id
 from .retrieval import retrieve_note
+from .search import (format_results, rule_says_no_search,
+                     search_config, web_search)
 from .session_docs import (clear_all_session_docs, clear_session_doc,
                            get_session_doc, has_session_doc,
                            retrieve_session_note)
@@ -563,6 +565,41 @@ def _llm_json(prompt: str, min_interval: float | None = None) -> dict:
             if attempt == 1:
                 continue
     raise RuntimeError(f"LLM JSON failed after 1 retry: {last_exc}")
+
+
+_SEARCH_DECIDE_PROMPT = (
+    "You decide whether answering the user's message well requires "
+    "up-to-date or external factual information (current events, "
+    "prices, recent news, sports results, specific facts that may "
+    "have changed since the model was trained). Reply with JSON "
+    "only: {\"needed\": true/false, \"query\": \"<a concise web "
+    "search query in the same language as the message, or empty "
+    "string>\"}. Answer needed=false for greetings, small talk, "
+    "opinions, creative writing, code, maths, and explanations of "
+    "general concepts that do not depend on current events.\n"
+    "Message: {message}")
+
+
+def _decide_search(message: str) -> dict:
+    """Decide (one small JSON LLM call, same shape as the router)
+    whether the free chat needs a web search for this message, and
+    what to search for. Any failure means no search — the chat
+    answers from the model as before, never crashing on the decide
+    step."""
+    try:
+        data = _llm_json(
+            # .replace, not .format: the prompt itself contains
+            # literal JSON braces that .format would try to parse.
+            _SEARCH_DECIDE_PROMPT.replace("{message}", message),
+            min_interval=2.0)
+    except Exception:  # noqa: BLE001 - decide failure = no search
+        return {"needed": False, "query": ""}
+    if not isinstance(data, dict):
+        return {"needed": False, "query": ""}
+    query = data.get("query") or ""
+    query = query.strip() if isinstance(query, str) else ""
+    return {"needed": data.get("needed") is True and bool(query),
+            "query": query}
 
 
 def _llm_explain(topic: str, note: dict | None = None,
@@ -1172,6 +1209,57 @@ def _node_free(state: dict) -> dict:
             "what it actually says.")
     elif note is not None:
         system += (f"\nBackground note ({note['key']}):\n{note['text']}")
+    if not llm.available():
+        trace.add("free_no_llm",
+                  "free chat needs the LLM, which is not available")
+        reply = ("الشات الحر محتاج اتصال بالنموذج اللغوي، وهو مش "
+                 "متاح دلوقتي. جرّب تاني بعد شوية.") if ar else \
+            ("Free chat needs the language model, which is not "
+             "available right now. Please try again in a bit.")
+        return {"tool": "free_chat", "mode": "rule-based-fallback",
+                "data": {"free_chat": {
+                    "grounded": context is not None,
+                    "source": context_source if context is not None
+                    else (note["key"] if note is not None else None),
+                    "verified": False}},
+                "reply": reply,
+                "trace": trace.steps}
+    # Smart web search (decision 55): only when no document
+    # context was supplied (the document wins when it exists),
+    # the search key is configured, and the message is not one
+    # the rule gate clears. The LLM decide step picks the query;
+    # any failure anywhere here means answering without search.
+    search_info = None
+    if context is None:
+        key = search_config()
+        if key is not None and not rule_says_no_search(clean):
+            decision = _decide_search(clean)
+            if decision["needed"]:
+                trace.add("search_decide",
+                          "web search needed, "
+                          f"query={decision['query']!r}")
+                try:
+                    results = web_search(decision["query"], key)
+                except Exception as exc:  # noqa: BLE001 - fall back
+                    trace.add("search_failed",
+                              f"web search failed ({exc}); answering "
+                              "without it")
+                    results = []
+                if results:
+                    search_info = {
+                        "used": True, "query": decision["query"],
+                        "sources": [{"title": r["title"],
+                                     "link": r["link"]} for r in results]}
+                    trace.add("search_used",
+                              f"{len(results)} web results for "
+                              f"{decision['query']!r}")
+                    system += (
+                        f"\n{format_results(results)}\n"
+                        "Answer the question using ONLY the web search "
+                        "results above for factual claims. Cite the "
+                        "source after each fact as [n], matching the "
+                        "numbered list. If the results do not contain "
+                        "the answer, say so instead of inventing it.")
     history = list(state.get("history") or [])[-6:]
     messages = ([{"role": "system", "content": system}]
                 + [{"role": h.get("role", "user"),
@@ -1181,20 +1269,16 @@ def _node_free(state: dict) -> dict:
     # Grounded in the supplied document when one was given (the
     # badge shows its file name); a source note alone never makes
     # a free answer grounded — the model is not limited to it.
-    free_data = {"grounded": context is not None,
-                 "source": context_source if context is not None
-                 else (note["key"] if note is not None else None),
-                 "verified": False}
-    if not llm.available():
-        trace.add("free_no_llm",
-                  "free chat needs the LLM, which is not available")
-        reply = ("الشات الحر محتاج اتصال بالنموذج اللغوي، وهو مش "
-                 "متاح دلوقتي. جرّب تاني بعد شوية.") if ar else \
-            ("Free chat needs the language model, which is not "
-             "available right now. Please try again in a bit.")
-        return {"tool": "free_chat", "mode": "rule-based-fallback",
-                "data": {"free_chat": free_data}, "reply": reply,
-                "trace": trace.steps}
+    # A web-searched answer is grounded in the search results
+    # (source "web search", with the result links in `search`).
+    if search_info is not None:
+        free_data = {"grounded": True, "source": "web search",
+                     "verified": True, "search": search_info}
+    else:
+        free_data = {"grounded": context is not None,
+                     "source": context_source if context is not None
+                     else (note["key"] if note is not None else None),
+                     "verified": False}
     try:
         trace.add("free_chat",
                   "one direct LLM call, no router or verification")
