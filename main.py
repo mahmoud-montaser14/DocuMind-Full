@@ -53,7 +53,18 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Aspirant League — GenAI Intern Assessment (Problems 1–5)",
-              lifespan=lifespan)
+              lifespan=lifespan,
+              # Decision 61: disable FastAPI native telemetry. Vercel's
+              # runtime injects an old opentelemetry-api whose
+              # _logs.get_logger() takes 1 positional arg, while
+              # FastAPI 0.162's telemetry calls it with 3 positionals
+              # + 1 kwarg; when the runtime configures a logger
+              # provider the telemetry middleware crashes EVERY request
+              # with TypeError before any handler runs (production
+              # outage 2026-12-04). Disabling it removes that path
+              # entirely; the app uses no OTel telemetry.
+              telemetry={"tracing": False, "metrics": False,
+                         "logs": False})
 app.include_router(qa_router)
 app.include_router(audio_router)
 app.include_router(agent_router)

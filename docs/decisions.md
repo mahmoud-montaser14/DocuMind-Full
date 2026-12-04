@@ -2472,8 +2472,35 @@
     all-fail, SearXNG skipped when unset, Jina fetch incl. the
     4,000-char cap + failure, agent wiring incl. fetch only
     for snippet-only providers). No live LLM run, no live
-    network (tests use injected http fakes). Local only, NOT
-    pushed — waits on his word (with decisions 56–59).
+    network (tests use injected http fakes). Pushed 2026-12-04 ~20:36 EET
+    (commit a92d845, with decisions 56–60) — and the deployment broke
+    production (see decision 61).
+
+### 61. Disable FastAPI native telemetry — production outage fix (2026-12-04 ~20:45 EET).
+    The a92d845 deployment (decisions 56–60) returned HTTP 500 on EVERY
+    request — /agent/chat, /health, /qa/documents, /audio/voices, even
+    /.well-known/poppy.json — with the sidebar showing "Server not
+    reachable". Vercel runtime logs gave the exact traceback: the crash
+    is inside FastAPI's own native telemetry middleware
+    (fastapi/telemetry/_asgi.py:332), `TypeError: get_logger() takes 1
+    positional argument but 3 positional arguments (and 1 keyword-only
+    argument) were given` — no frame of our code anywhere. Root cause:
+    Vercel's runtime injects an OLD opentelemetry-api whose
+    `_logs.get_logger()` takes only a name, while FastAPI 0.162's
+    telemetry calls it with (name, version, logger_provider,
+    schema_url=...); when the runtime also configures a global logger
+    provider, `NativeTelemetry.enabled()` flips True and the middleware
+    crashes every request before any handler runs. Our code is not at
+    fault — not the search chain, not the date lines. Fix (one line in
+    main.py): `FastAPI(..., telemetry={"tracing": False, "metrics":
+    False, "logs": False})`, which makes `enabled()` False so the
+    middleware short-circuits to the plain app. Verification: a repro
+    script (/tmp/repro-telemetry.py) simulates Vercel's condition
+    (1-arg get_logger monkeypatch + a configured dummy logger provider
+    so enabled() is True) and GETs /health through the real app —
+    before the fix: 500; after: 200 `{"status":"ok"}`. A rollback to the
+    c520d0d deployment (decision 55) was started while the fix was
+    built; the fix rides on the next push (on top of a92d845).
 
 ## Limitations
 
