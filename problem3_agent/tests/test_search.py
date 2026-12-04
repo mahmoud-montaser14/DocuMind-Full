@@ -924,20 +924,33 @@ def test_free_chat_no_fallback_when_all_providers_fail(monkeypatch):
     assert len(calls) == 1
 
 
-def test_free_chat_skips_grounding_with_doc_context(monkeypatch):
-    """A supplied document wins over grounding: the main model
-    answers from the document, Gemini never runs."""
+def test_free_chat_grounds_with_doc_context(monkeypatch):
+    """Decision 62: a supplied document no longer blocks grounding
+    — Gemini runs WITH the document in its prompt, uses it when it
+    covers the question, and searches the web when it does not. The
+    old decision-58 rule ('the document wins, Gemini never runs')
+    is what let a stale transcript hijack every answer."""
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
-        _stubbed_chat(calls, answer="The doc says 48.5 EGP."))
+        _stubbed_chat(calls, answer="SHOULD NOT RUN"))
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
+
+    def _grounded_with_doc(message, history, system, api_key):
+        assert "The dollar is 48.5 EGP today." in system
+        assert "ignore it and answer from the web" in system
+        return {"text": "GROUNDED: the dollar is 48.5 EGP.",
+                "searched": True,
+                "sources": [{"title": "Dollar",
+                             "link": "https://example.com/dollar"}],
+                "queries": ["dollar price today"]}
+
     monkeypatch.setattr(
         "problem3_agent.agent.gemini_grounded_answer",
-        lambda *a, **k: pytest.fail("grounding must not run"))
+        _grounded_with_doc)
     r = client.post("/agent/chat",
                     json={"session_id": "s-doc",
                           "message": "What is the price?",
@@ -946,10 +959,10 @@ def test_free_chat_skips_grounding_with_doc_context(monkeypatch):
                           "context_source": "rates.txt"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["reply"] == "The doc says 48.5 EGP."
+    assert body["reply"] == "GROUNDED: the dollar is 48.5 EGP."
     assert body["grounding"]["grounded"] is True
-    assert body["grounding"]["source"] == "rates.txt"
-    assert len(calls) == 1
+    assert body["grounding"]["source"] == "web search"
+    assert len(calls) == 0  # the main model never ran: Gemini answered
 
 
 # --- free-chat wiring, decision 60 -----------------------------

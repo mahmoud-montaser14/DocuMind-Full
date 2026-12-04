@@ -424,6 +424,45 @@ def list_documents():
             "total_chunks": len(store)}
 
 
+@router.delete("/documents/{doc_id}")
+def delete_document(doc_id: str):
+    """Delete one indexed document (decision 62): remove its chunks
+    from the store AND its file from disk, so a restart does not
+    re-index it. The doc_id is the one GET /documents reports: the
+    saved filename for auto-loaded files, the original filename
+    for files uploaded in this process (their disk name is
+    <8-digit>_<original>). Unknown doc_id -> 404. A doc_id with a
+    path separator or ".." is rejected (400) — it is used as a
+    filename below, so traversal must never reach the disk."""
+    if "/" in doc_id or "\\" in doc_id or ".." in doc_id:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid document id '{doc_id}'.")
+    removed = store.remove_document(doc_id)
+    deleted_files: list[str] = []
+    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
+        if not directory.exists():
+            continue
+        for path in list(directory.iterdir()):
+            if not path.is_file():
+                continue
+            if path.name == doc_id or path.name.endswith("_" + doc_id):
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+                deleted_files.append(path.name)
+    for name in deleted_files:
+        _loaded_files.discard(name)
+    _loaded_files.discard(doc_id)
+    if removed == 0 and not deleted_files:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown document '{doc_id}'.")
+    return {"doc_id": doc_id, "chunks_removed": removed,
+            "files_deleted": deleted_files, "total_chunks": len(store)}
+
+
 @router.post("/ask")
 async def ask(req: AskRequest):
     trace_id = new_trace_id()

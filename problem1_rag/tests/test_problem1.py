@@ -638,3 +638,124 @@ def test_english_golden_behaviour_unchanged():
     r = client.post("/qa/ask", json={"question": "What is the weather in Cairo tomorrow?"})
     assert r.status_code == 200, r.text
     assert r.json()["abstained"]
+
+
+# --- Decision 62: DELETE /qa/documents/{doc_id} ---------------------
+
+
+def test_qa_delete_document_removes_chunks_and_file():
+    """Deleting an indexed document removes its chunks from the
+    list/counts and its saved file from disk, so it can no longer
+    answer questions — the stale-transcript hijack (decision 62)
+    is removable at last."""
+    store.clear()
+    r = client.post("/qa/upload", files=[
+        ("files", ("leave-note.txt",
+                   b"Annual leave is 21 days per year. The maximum annual "
+                   b"leave that can be carried over is 7 days.",
+                   "text/plain")),
+        ("files", ("manual-note.txt",
+                   b"The thermostat needs 24 volts. Install it on a dry wall.",
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    saved_name = [s for s in r.json()["saved_files"]
+                  if s.endswith("_leave-note.txt")][0]
+    assert (UPLOADS_DIR / saved_name).is_file()
+
+    before = client.get("/qa/documents").json()
+    assert [d for d in before["documents"]
+            if d["doc_id"] == "leave-note.txt"], before
+    total_before = before["total_chunks"]
+
+    r = client.delete("/qa/documents/leave-note.txt")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["doc_id"] == "leave-note.txt", body
+    assert body["chunks_removed"] > 0, body
+    assert saved_name in body["files_deleted"], body
+    assert body["total_chunks"] == total_before - body["chunks_removed"], body
+
+    after = client.get("/qa/documents").json()
+    assert not [d for d in after["documents"]
+                if d["doc_id"] == "leave-note.txt"], after
+    assert not (UPLOADS_DIR / saved_name).exists()
+    # The other document is untouched.
+    assert [d for d in after["documents"]
+            if d["doc_id"] == "manual-note.txt"], after
+
+    # The deleted document is really gone: its question abstains.
+    r = client.post("/qa/ask", json={
+        "question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert r.json()["abstained"], r.json()
+
+
+def test_qa_delete_unknown_document_returns_404():
+    r = client.delete("/qa/documents/no-such-document.txt")
+    assert r.status_code == 404, r.text
+
+
+def test_qa_delete_rejects_path_traversal():
+    """A doc_id that tries to escape the uploads folder is
+    rejected 400 — the id is used as a filename."""
+    from fastapi import HTTPException
+
+    from problem1_rag.app import delete_document
+    for bad in ("../secret.txt", "..\\secret.txt", "a/b.txt", ".."):
+        with pytest.raises(HTTPException) as exc:
+            delete_document(bad)
+        assert exc.value.status_code == 400, bad
+
+
+def test_qa_delete_removes_file_so_restart_does_not_reindex(monkeypatch, tmp_path):
+    """The production incident (decision 62): a stale transcript
+    sat in the index and hijacked every answer. Deleting it must
+    also delete its file, so a restart (load_saved_uploads) does
+    not bring it back."""
+    from problem1_rag.app import load_saved_uploads
+    monkeypatch.setattr("problem1_rag.app.UPLOADS_DIR", tmp_path)
+    store.clear()
+    r = client.post("/qa/upload", files=[
+        ("files", ("sampled.mp3.txt",
+                   b"SamplyLED.com sells LED strip lights and LED bulbs.",
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    assert [d for d in client.get("/qa/documents").json()["documents"]
+            if d["doc_id"] == "sampled.mp3.txt"]
+
+    r = client.delete("/qa/documents/sampled.mp3.txt")
+    assert r.status_code == 200, r.text
+    assert list(tmp_path.iterdir()) == [], "saved file must be gone"
+
+    result = load_saved_uploads()
+    assert result["files_loaded"] == 0, result
+    assert not [d for d in store.documents()
+                if d["doc_id"] == "sampled.mp3.txt"]
+
+
+def test_no_score_threshold_separates_unrelated_from_doc_questions():
+    """Decision 62, part B (measured, not assumed): an unrelated
+    Arabic question AND a 'summarize this document' question BOTH
+    score 0.000 against the same English document — the hash
+    retrieval shares no tokens with either — while a topical
+    question scores 0.615. No combined-score threshold can
+    separate 'unrelated' from 'asking about the document', so the
+    abstention `retrieved` list is deliberately NOT gated by
+    score; the hijack is fixed in the free chat instead (the
+    model ignores a document that does not cover the question)."""
+    from problem1_rag.chunking import chunk_text as _chunk_text
+    from problem1_rag.embeddings import VectorStore as _VS
+    from problem1_rag.retrieval import retrieve as _retrieve
+    store = _VS()
+    text = ("SamplyLED.com is an online store for LED lighting. "
+            "SamplyLED offers LED strip lights, LED bulbs and LED "
+            "panels for homes and offices. Customers can order LED "
+            "products on SamplyLED.com and the store ships across "
+            "the country.")
+    for chunk in _chunk_text(text, doc_id="sampled.mp3.txt"):
+        store.add(chunk.id, chunk.doc_id, chunk.text)
+    assert _retrieve(store, "النهارده اي", top_k=5)[0]["combined_score"] < 0.05
+    assert _retrieve(store, "سعر الدولار النهاردة كام؟", top_k=5)[0]["combined_score"] < 0.05
+    assert _retrieve(store, "Summarize this document", top_k=5)[0]["combined_score"] < 0.05
+    assert _retrieve(store, "لخص الملف", top_k=5)[0]["combined_score"] < 0.05
+    assert _retrieve(store, "What is SamplyLED.com about?", top_k=5)[0]["combined_score"] > 0.5

@@ -421,6 +421,8 @@ const I18N = {
     rag_no_docs: "No documents indexed yet.",
     rag_th_doc: "Document",
     rag_th_chunks: "Chunks",
+    rag_delete: "Delete",
+    rag_delete_q: "Delete “{name}”?",
     rag_docs_summary: "{n} document(s), {c} chunks.",
     rag_err_noq: "Type a question first.",
     rag_thinking: "Thinking…",
@@ -620,6 +622,8 @@ const I18N = {
     rag_no_docs: "لا توجد مستندات مفهرسة بعد.",
     rag_th_doc: "المستند",
     rag_th_chunks: "المقاطع",
+    rag_delete: "حذف",
+    rag_delete_q: "حذف «{name}»؟",
     rag_docs_summary: "{n} مستند، {c} مقطعاً.",
     rag_err_noq: "اكتب سؤالاً أولاً.",
     rag_thinking: "جارٍ التفكير…",
@@ -895,9 +899,17 @@ async function loadDocs() {
   try {
     const d = await api("/qa/documents");
     if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("rag_no_docs")) + '</p>'; return; }
-    box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th></tr>' +
-      d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + "</td></tr>").join("") +
+    box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th><th></th></tr>' +
+      d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("rag_delete")) + '">×</button></td></tr>').join("") +
       '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
+    /* Decision 62: per-document delete (× with a confirm step) —
+       removes the document from the index AND from disk, so a
+       restart does not bring it back; then refresh the list. */
+    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+      if (!confirm(t("rag_delete_q", { name: b.dataset.del }))) return;
+      try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
+      catch (e) { showError(box, e); }
+    }));
   } catch (e) { showError(box, e); }
 }
 $("rag-docs-btn").addEventListener("click", loadDocs);
@@ -1584,7 +1596,9 @@ async function askTutorChat(text, context) {
      answers anything (and greets back before explaining). The
      tutor section keeps the strict grounded behaviour. When
      context is given (a document the student asked about), the
-     answer is grounded in it. */
+     model uses it when it covers the question and ignores it
+     otherwise (decision 62) — it no longer answers ONLY from
+     the document. */
   const body = { session_id: chatTutorSession, message: text, free: true };
   if (context) {
     body.context = context.text;

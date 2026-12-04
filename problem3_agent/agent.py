@@ -1153,16 +1153,17 @@ def _node_free(state: dict) -> dict:
     # Explicit document context (the chat's free fallback after a
     # RAG abstention on an attached document) wins over the note
     # lookup: the student asked about a document they just
-    # attached, so the answer is grounded in that document — the
-    # free chat can finally SEE it — instead of answering from
-    # the model's memory.
+    # attached, so the free chat can finally SEE it. Decision 62:
+    # the document is offered as context, not a cage — the model
+    # uses it when it covers the question and ignores it (answering
+    # normally, searching the web when needed) when it does not.
     context = (state.get("context") or "").strip() or None
     context_source = (state.get("context_source") or "").strip() or None
     note = None if context is not None else retrieve_note(clean)
     if context is not None:
         trace.add("free_doc_context",
                   "explicit document context was supplied, so the "
-                  "answer is grounded in it "
+                  "answer uses it when it covers the question "
                   f"({context_source or 'uploaded document'})")
     elif note is not None:
         trace.add("free_note",
@@ -1193,11 +1194,13 @@ def _node_free(state: dict) -> dict:
     if context is not None:
         system += (
             f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
-            "Answer the student's question using ONLY the document "
-            "context above. If the context does not cover something, "
-            "say so instead of inventing it. The student asked about "
-            "this document — give your honest opinion or summary of "
-            "what it actually says.")
+            "Use the document context above when it answers the "
+            "question — for example to summarise it or give your "
+            "honest opinion of what it actually says. When it does "
+            "not cover the question, ignore it and answer normally: "
+            "today's date is given above, and for current or live "
+            "facts use a web search when one is available, or say "
+            "you do not have live data instead of guessing.")
     elif note is not None:
         system += (f"\nBackground note ({note['key']}):\n{note['text']}")
     if not llm.available():
@@ -1216,69 +1219,76 @@ def _node_free(state: dict) -> dict:
                 "reply": reply,
                 "trace": trace.steps}
     history = list(state.get("history") or [])[-6:]
-    # Gemini grounding (decision 58): only when no document
-    # context was supplied (the document wins when it exists),
-    # the Gemini key is configured, and the message is not one
-    # the rule gate clears. One grounded call: Gemini decides
-    # inside it whether the question needs a web search. Any
-    # failure (or an empty answer) means answering with the main
-    # model instead, as if grounding never happened.
+    # Gemini grounding (decision 58, softened by decision 62):
+    # the document context no longer blocks it — Gemini gets the
+    # document too and uses it when it covers the question,
+    # searching the web when it does not. One grounded call:
+    # Gemini decides inside it whether the question needs a web
+    # search. Any failure (or an empty answer) means answering
+    # with the main model instead, as if grounding never happened.
     grounded = None
-    if context is None:
-        gemini_key = gemini_config()
-        if gemini_key is not None and not rule_says_no_search(clean):
-            grounded_system = (
-                "You are a friendly, helpful general assistant "
-                "chatting with the user. Reply in the same language "
-                "as the user (Arabic or English). "
-                f"Today is {today_str()}. "
-                "You have a web search tool. Use it whenever the "
-                "question concerns current events or anything that "
-                "may have changed since your training — prices, "
-                "news, results, recent releases — and answer from "
-                "what you find. If you cannot verify a fact about "
-                "current events, say so instead of guessing. "
-                "Answer any question directly and helpfully, "
-                "whatever the topic is. If you genuinely cannot "
-                "understand what the user means, ask them briefly "
-                "what they meant; do not guess at an answer you "
-                "are unsure of. Keep the answer clear and "
-                "reasonably short.")
-            if note is not None:
-                grounded_system += (
-                    f"\nBackground note ({note['key']}):\n{note['text']}")
-            try:
-                result = gemini_grounded_answer(
-                    clean, history, grounded_system, gemini_key)
-            except Exception as exc:  # noqa: BLE001 - fall back
-                trace.add("grounding_failed",
-                          f"Gemini grounding failed ({exc}); answering "
-                          "with the main model")
-                result = None
-            if result is not None and result["text"]:
-                grounded = result
-                if result["searched"]:
-                    trace.add("grounding_used",
-                              "Gemini searched the web, "
-                              f"{len(result['sources'])} sources")
-                else:
-                    trace.add("grounding_no_search",
-                              "Gemini answered from memory, no search "
-                              "needed")
-            elif result is not None:
-                trace.add("grounding_empty",
-                          "Gemini returned no text; answering with "
-                          "the main model")
-    # Fallback search (decisions 59-60): Gemini is out (no key,
-    # or the call failed, or it returned nothing) — try the
-    # fallback chain (Serper → Tavily → Exa → Firecrawl →
-    # SearXNG, each only when its key is configured). The document
-    # wins when one was supplied, and the rule gate still clears
-    # greetings and the like. The message itself is the query.
+    gemini_key = gemini_config()
+    if gemini_key is not None and not rule_says_no_search(clean):
+        grounded_system = (
+            "You are a friendly, helpful general assistant "
+            "chatting with the user. Reply in the same language "
+            "as the user (Arabic or English). "
+            f"Today is {today_str()}. "
+            "You have a web search tool. Use it whenever the "
+            "question concerns current events or anything that "
+            "may have changed since your training — prices, "
+            "news, results, recent releases — and answer from "
+            "what you find. If you cannot verify a fact about "
+            "current events, say so instead of guessing. "
+            "Answer any question directly and helpfully, "
+            "whatever the topic is. If you genuinely cannot "
+            "understand what the user means, ask them briefly "
+            "what they meant; do not guess at an answer you "
+            "are unsure of. Keep the answer clear and "
+            "reasonably short.")
+        if context is not None:
+            grounded_system += (
+                f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
+                "Use the document context above when it answers "
+                "the question. When it does not cover the "
+                "question, ignore it and answer from the web "
+                "search instead.")
+        if note is not None:
+            grounded_system += (
+                f"\nBackground note ({note['key']}):\n{note['text']}")
+        try:
+            result = gemini_grounded_answer(
+                clean, history, grounded_system, gemini_key)
+        except Exception as exc:  # noqa: BLE001 - fall back
+            trace.add("grounding_failed",
+                      f"Gemini grounding failed ({exc}); answering "
+                      "with the main model")
+            result = None
+        if result is not None and result["text"]:
+            grounded = result
+            if result["searched"]:
+                trace.add("grounding_used",
+                          "Gemini searched the web, "
+                          f"{len(result['sources'])} sources")
+            else:
+                trace.add("grounding_no_search",
+                          "Gemini answered from memory, no search "
+                          "needed")
+        elif result is not None:
+            trace.add("grounding_empty",
+                      "Gemini returned no text; answering with "
+                      "the main model")
+    # Fallback search (decisions 59-60, softened by decision 62):
+    # Gemini is out (no key, or the call failed, or it returned
+    # nothing) — try the fallback chain (Serper → Tavily → Exa →
+    # Firecrawl → SearXNG, each only when its key is configured).
+    # A document context, when supplied, stays in the prompt
+    # alongside the search results; the model uses whichever
+    # covers the question. The rule gate still clears greetings
+    # and the like. The message itself is the query.
     search_info = None
     fetched_text = None
-    if grounded is None and context is None \
-            and not rule_says_no_search(clean):
+    if grounded is None and not rule_says_no_search(clean):
         fallback = fallback_search(clean)
         for name in fallback["failed"]:
             trace.add("search_failed",

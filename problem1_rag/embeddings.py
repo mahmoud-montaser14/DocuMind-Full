@@ -261,6 +261,16 @@ class VectorStore:
         never double-indexes the same files)."""
         self._items.clear()
 
+    def remove_document(self, doc_id: str) -> int:
+        """Remove every chunk of one document (decision 62: the
+        DELETE /qa/documents/{doc_id} endpoint); returns how many
+        chunks were removed (0 when the document is not indexed)."""
+        doomed = [cid for cid, (d, _t, _v) in self._items.items()
+                  if d == doc_id]
+        for cid in doomed:
+            del self._items[cid]
+        return len(doomed)
+
     def documents(self) -> list[dict]:
         """One row per indexed document: its doc_id and chunk count."""
         counts: dict[str, int] = {}

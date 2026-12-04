@@ -1370,14 +1370,19 @@ def test_explain_grounded_in_uploaded_doc(monkeypatch):
 
 def test_free_chat_with_doc_context_is_grounded(monkeypatch):
     """The chat's free fallback after a RAG abstention: when a
-    document context is supplied, the answer is grounded in it
-    (badge source = the file name) instead of being labelled
-    ungrounded — the free chat finally sees the document."""
+    document context is supplied, the answer uses it when it
+    covers the question (badge source = the file name) instead of
+    being labelled ungrounded — the free chat finally sees the
+    document. Decision 62: the instruction is no longer ONLY-the-
+    document — the model ignores the document when it does not
+    cover the question."""
     def _fake_context_chat(messages, temperature=0.0, max_tokens=1024,
                            min_interval=None):
         system = "\n".join(m["content"] for m in messages
                            if m["role"] == "system")
-        assert "using ONLY the document context" in system
+        assert "using ONLY the document context" not in system
+        assert ("When it does not cover the question, ignore it "
+                "and answer normally" in system)
         assert "Mahmoud's GPA is 3.52" in system
         return "FREE: the CV shows a GPA of 3.52."
 
@@ -1385,6 +1390,12 @@ def test_free_chat_with_doc_context_is_grounded(monkeypatch):
                         lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat",
                         _fake_context_chat)
+    # No search keys in this test: the search branches stay off.
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {"provider": None, "results": [],
+                                   "failed": []})
     r = client.post("/agent/chat", json={
         "session_id": "ctx-1", "message": "اي رايك في دا",
         "free": True,
@@ -1397,6 +1408,86 @@ def test_free_chat_with_doc_context_is_grounded(monkeypatch):
     assert body["grounding"]["grounded"] is True, body
     assert body["grounding"]["source"] == "AI Engineer CV.pdf", body
     assert "3.52" in body["reply"], body
+
+
+def test_free_chat_with_doc_context_still_searches_live_facts(monkeypatch):
+    """Decision 62: a document context no longer blocks the web
+    search. When the question is about live facts the document
+    does not cover (the dollar price vs a SamplyLED transcript),
+    the fallback search runs and the answer is grounded in the
+    search results — the stale document must not hijack it."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {
+                            "provider": "tavily",
+                            "results": [{"title": "Dollar rate today",
+                                         "link": "https://example.com/dollar",
+                                         "snippet": "Dollar today.",
+                                         "content": "The dollar is 48.1 EGP today."}],
+                            "failed": []})
+
+    def _fake_search_chat(messages, temperature=0.0, max_tokens=1024,
+                          min_interval=None):
+        system = "\n".join(m["content"] for m in messages
+                           if m["role"] == "system")
+        assert "SamplyLED" in system  # doc context still in the prompt
+        assert "48.1 EGP" in system  # ... alongside the search results
+        return "FREE: the dollar is 48.1 EGP today [1]."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _fake_search_chat)
+    r = client.post("/agent/chat", json={
+        "session_id": "ctx-search",
+        "message": "سعر الدولار النهاردة كام؟",
+        "free": True,
+        "context": "SamplyLED.com sells LED strip lights.",
+        "context_source": "sampled.mp3.txt"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["intent"] == "free_chat", body
+    assert body["grounding"]["grounded"] is True, body
+    assert body["grounding"]["source"] == "web search", body
+    assert body["data"]["free_chat"]["search"]["used"] is True, body
+    assert body["data"]["free_chat"]["search"]["provider"] == "tavily", body
+    assert "48.1" in body["reply"], body
+
+
+def test_free_chat_with_doc_context_answers_date_from_prompt(monkeypatch):
+    """Decision 62: a document context no longer hijacks a
+    question it does not cover. Asked what day it is with a
+    SamplyLED transcript attached, the model answers from the
+    'Today is ...' line in its system prompt, not from the
+    document."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {"provider": None, "results": [],
+                                   "failed": []})
+
+    def _fake_date_chat(messages, temperature=0.0, max_tokens=1024,
+                        min_interval=None):
+        system = "\n".join(m["content"] for m in messages
+                           if m["role"] == "system")
+        assert "Today is" in system
+        assert "SamplyLED" in system  # context present but not a cage
+        return "FREE: today is Friday, 4 December 2026."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _fake_date_chat)
+    r = client.post("/agent/chat", json={
+        "session_id": "ctx-date", "message": "النهارده اي",
+        "free": True,
+        "context": "SamplyLED.com sells LED strip lights.",
+        "context_source": "sampled.mp3.txt"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "4 December 2026" in body["reply"], body
+    assert "SamplyLED" not in body["reply"], body
 
 
 def test_banks_cover_new_topics():

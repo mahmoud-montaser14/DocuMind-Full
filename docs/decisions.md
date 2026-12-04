@@ -2502,6 +2502,67 @@
     c520d0d deployment (decision 55) was started while the fix was
     built; the fix rides on the next push (on top of a92d845).
 
+### 62. Delete a document; a document context no longer hijacks the free chat (2026-12-04 ~21:15 EET).
+    Live incident, verified 2026-12-04 ~21:07–21:10 EET: production's
+    RAG index held exactly ONE stale document — the transcript
+    6dcfa067-f780-472e-a9db-a29b323de22a.mp3.txt (1 chunk, about
+    SamplyLED.com) — and it hijacked EVERY free-chat answer in a
+    fresh chat: "النهارده اي" got a SamplyLED summary instead of
+    the date, and the dollar question got "the document has no
+    dollar prices" or a guessed "48 to 49 EGP" instead of a live
+    search. Three root causes: (1) Problem 1 had NO delete
+    endpoint, so the doc could not be removed; (2) the chat
+    routing sends every message to POST /qa/ask when docs exist,
+    and on abstention calls the free chat WITH the top retrieved
+    chunks as context (ragContext, top 3 / 8000 chars) — and
+    /qa/ask's abstention response includes the top-5 retrieved
+    chunks regardless of score; (3) _node_free's doc-context
+    instruction said "Answer using ONLY the document context",
+    and the Gemini/fallback search branches were skipped entirely
+    whenever any context was supplied. Fix, in four parts. (A)
+    DELETE /qa/documents/{doc_id} (problem1_rag/app.py): removes
+    the document's chunks from the VectorStore (new
+    remove_document() in embeddings.py), deletes its file from
+    disk — the exact saved name and, for files uploaded in this
+    process, the <8-digit>_<original> name, in both uploads/ and
+    the /tmp fallback — and drops it from _loaded_files, so a
+    restart does not re-index it; unknown doc_id -> 404; "/" ,
+    "\\" or ".." in the id -> 400. (B) The abstention `retrieved`
+    list is deliberately NOT gated by score: measured first — an
+    unrelated Arabic question ("النهارده اي", "سعر الدولار
+    النهاردة كام؟") and a "Summarize this document" / "لخص الملف"
+    question BOTH score 0.000 against the same English document
+    (hash retrieval shares no tokens with either), while a
+    topical question ("What is SamplyLED.com about?") scores
+    0.615 — no combined-score threshold can separate "unrelated"
+    from "asking about the document", so no CONTEXT_THRESHOLD
+    was invented; the measurement is pinned in a test instead.
+    (C) _node_free's document instruction is softened
+    (problem3_agent/agent.py): use the document when it answers
+    the question, ignore it and answer normally — today's date
+    from the prompt, live facts via web search, or an honest "no
+    live data" — when it does not cover the question; the Gemini
+    and fallback search branches no longer skip when a context
+    is supplied (Gemini receives the document in its prompt and
+    judges coverage itself). The old decision-58 test that pinned
+    "Gemini never runs with a doc context" was rewritten for the
+    new behaviour. (D) The Document Q&A tab's list gains a per-
+    document × delete button (confirm step, i18n rag_delete /
+    rag_delete_q EN + AR) calling the new endpoint and refreshing
+    the list. Verification: Problem 1 suite 31 passed (5 new:
+    delete removes chunks + file, unknown -> 404, traversal ->
+    400, delete-then-restart does not re-index, the no-threshold
+    measurement); Problem 3 suite 134 passed, 6 skipped (2 new:
+    doc context + live question still searches, doc context +
+    date question answered from the prompt; the doc-context
+    grounding test updated to the new wording); test_search.py 69
+    passed (the grounding-with-doc-context test rewritten);
+    node --check clean and a jsdom smoke test
+    (/tmp/test-rag-delete.js) passes: 2 delete buttons render,
+    confirm shown once, DELETE called with the doc id, list
+    refreshes to 1 doc. Local only, NOT pushed — waits on the
+    full suite + his word (with decisions 56–61).
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
