@@ -2019,6 +2019,47 @@
     Vercel auto-deploys from main; the rendered look still
     needs his eyes on Vercel.
 
+### 51. Remove the chat hint + footer text (2026-12-04 ~17:22 EET).
+    The user circled the two lines under the chat composer on
+    his phone and said "شيل الكلام دا": the chat hint
+    ("أرفق مستنداً (.pdf / .txt)..." / "Attach a document...")
+    and the footer disclaimer ("دوكو مايند — خادم تجريبي
+    واحد..." / "DocuMind — one demo server..."). Both
+    elements are removed from web/index.html (the hint div in
+    the chat section and the whole `<footer>`); the i18n keys
+    `chat_hint`, `footer_a`, `footer_b` are left unused in
+    place (harmless, same as `chat_desc` after decision 50).
+    The other sections' hints (audio, tutor) are untouched.
+    Verification: node --check OK; HTML tag-balance parse
+    clean; page serves locally. PUSHED together with decision
+    52 (commit TBD) on his "اه ... واعمل بوش بعدها".
+
+### 52. Composer pinned to the bottom from the start (2026-12-04 ~17:26 EET).
+    The user asked whether the message box would sit at the
+    bottom of the page from the start after decision 51
+    ("كدا مكان اكتب الرسالة هيكون من اول الصفحه تحت صح؟").
+    Honest answer was no: the composer sat in flow right
+    under the welcome message + chips, with empty space
+    below it on a fresh chat (it only stuck to the bottom
+    while scrolling a long chat). He said yes to pinning it
+    like ChatGPT. Fix (web/index.html CSS only): `body`
+    gains `min-height: 100dvh` (after the 100vh fallback);
+    `main` is now `flex: 1; display: flex; flex-direction:
+    column`; `#tool-chat.active` is a flex column with
+    `flex: 1`, and `#tool-chat .chat` has `flex: 1`, so the
+    log expands and pushes the composer to the bottom of the
+    viewport on load. Scoped to the chat tab only — other
+    tabs keep `display: block` and are visually unchanged
+    (their sections are flex items of the column `main` but
+    keep content height, centred by max-width + auto
+    margins). On a long chat the page still grows and the
+    composer keeps its sticky bottom:16px behaviour while
+    scrolling. Verification: node --check OK; HTML
+    tag-balance parse clean; page serves locally. PUSHED
+    together with decision 51 (commit TBD) on his "اه ...
+    واعمل بوش بعدها"; Vercel auto-deploys from main; the
+    rendered look still needs his eyes on Vercel.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

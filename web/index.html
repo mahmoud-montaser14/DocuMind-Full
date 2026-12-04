@@ -23,7 +23,7 @@
     --user-bubble: #F4F4F4; --nav-active: #ECECEC;
     --green-bg: #E6F4EA; --green-text: #137333; --amber-bg: #FEF3C7; --amber-text: #92400E;
   }
-  body { margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; display: flex; min-height: 100vh; }
+  body { margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; display: flex; min-height: 100vh; min-height: 100dvh; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   /* ---- sidebar (navy 30% of the palette, cream text) ---- */
   .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--sidebar-bg); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; }
@@ -55,9 +55,12 @@
   .lang-toggle button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .nav-toggle { display: none; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 7px 9px; cursor: pointer; color: var(--text); }
   .nav-backdrop { display: none; }
-  main { width: 100%; }
+  main { width: 100%; flex: 1; display: flex; flex-direction: column; }
   section.tool { display: none; max-width: 768px; margin: 0 auto; padding: 28px 20px 32px; }
   section.tool.active { display: block; }
+  /* Chat fills the viewport so the composer sits at the bottom from the start (ChatGPT-style). */
+  #tool-chat.active { display: flex; flex-direction: column; flex: 1; }
+  #tool-chat .chat { flex: 1; }
   section.tool h3 { margin-top: 28px; font-size: 1.1rem; }
   .desc { color: var(--muted); margin: 0 0 18px; font-size: .95rem; }
   label { display: block; font-weight: 600; margin: 16px 0 6px; font-size: .95rem; }
@@ -204,7 +207,6 @@
       <button type="button" class="icon-btn send" id="chat-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
-    <div class="hint" data-i18n="chat_hint">Attach a document (.pdf / .txt), an audio file (.wav / .mp3 / .m4a), or tap Mic to record your voice. Image reading is coming in phase 2.</div>
   </section>
 
   <!-- ============ 1 · RAG ============ -->
@@ -292,10 +294,6 @@
     <div id="simple-result"></div>
   </section>
 </main>
-
-<footer>
-  <span data-i18n="footer_a">DocuMind — one demo server for the five problems. The language model is configured on the server (see </span><code>.env</code><span data-i18n="footer_b">); this page never sees or sends any API key.</span>
-</footer>
 </div>
 
 <script>
