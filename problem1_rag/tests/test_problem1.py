@@ -1138,3 +1138,174 @@ def test_notebook_translation_retry_with_crowded_library(nb_env_66,
     assert body.get("translated_question") == "I want a roadmap"
     assert {c["doc_id"] for c in body["citations"]} == {"roadmap-en.txt"}
     assert sum(1 for c in calls if c[0] == "translate") == 1
+
+
+# --- Decision 66-fix-2b: split-compound translation renders 0.000 ---
+# Second live failure 2026-12-06 ~00:33 EET (deployed e5d13d2, the
+# 66-fix-2a fix already in): the Arabic question "عايز رود ماب"
+# about the English roadmap-en.txt in fresh test notebook
+# "66test2" abstained TWICE (second try after a page reload),
+# although the P1 suite was green and the 2a fix was deployed.
+# Root cause, established by elimination + reproduction:
+#  - the live store path IS the fixed one (deployed e5d13d2,
+#    VectorStore.search pre-filters doc_ids) and the cross-
+#    instance sync heals a fresh store (see the test below);
+#  - a total translation-call failure is unlikely (the LLM chain
+#    was answering in the same round — "What is 2+2?" free chat);
+#  - the split rendering IS fatal: with the translation stubbed
+#    as "I want a road map" the ask abstains end to end at
+#    best_score 0.000, while "I want a roadmap" answers at
+#    0.205 — and a deterministic split rendering predicts exactly
+#    the two identical live abstentions. The live primary is
+#    Groq Qwen, whose rendering cannot be probed from here (its
+#    key lives only in Vercel); Gemini renders "roadmap" via the
+#    same prompt, so the fix makes the retry robust to EITHER
+#    rendering instead of betting on one model. Fix: the retry
+#    also tries the translated question with adjacent content
+#    tokens glued ("road map" -> "roadmap"), a general mechanism
+#    with no word lists — the unglued translation is tried first.
+def test_glued_query_bridges_split_compound():
+    """Unit pin: gluing adjacent content tokens turns a split
+    compound back into the document's single token."""
+    from problem1_rag.app import _glued_query
+    assert _glued_query("I want a road map") == "wantroad roadmap"
+    assert _glued_query("I want a roadmap") == "wantroadmap"
+    # Fewer than two content tokens: no variant.
+    assert _glued_query("roadmap") is None
+    assert _glued_query("") is None
+    assert _glued_query("What is it?") is None
+
+
+def test_notebook_translation_retry_split_rendering(nb_env_66,
+                                                   monkeypatch):
+    """End to end through the notebook chat route: the model
+    renders the borrowed compound as two words ("I want a road
+    map") and the translated retry must still answer — before
+    the 66-fix-2b fix this abstained at best_score 0.000."""
+    from problem1_rag import notebooks as nb
+
+    nb_app = FastAPI()
+    nb_app.include_router(qa_router)
+    nb_app.include_router(nb.router)
+    nb_client = TestClient(nb_app)
+    auth = {"Authorization": "Bearer <redacted>"}
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            {"عايز رود ماب": "I want a road map"},
+                            "Step 1: Learn Python programming and data "
+                            "structures. [roadmap-en.txt#c0].",
+                            calls))
+    # Crowded library, as live: 12 same-topic documents that
+    # outrank the notebook document on dense score.
+    for i in range(12):
+        r = nb_client.post("/qa/upload", headers=auth, files=[
+            ("files", (f"distractor-{i:02d}.txt",
+                       b"This roadmap is for beginners who want to learn "
+                       b"artificial intelligence and become AI engineers.",
+                       "text/plain"))])
+        assert r.status_code == 200, r.text
+    r = nb_client.post("/qa/upload", headers=auth, files=[
+        ("files", ("roadmap-en.txt",
+                   b"AI Engineer Roadmap\n\nStep 1: Learn Python programming "
+                   b"and data structures.\nStep 2: Study machine learning "
+                   b"fundamentals including linear regression and "
+                   b"classification.\nStep 3: Learn deep learning with "
+                   b"TensorFlow and PyTorch.\nStep 4: Study "
+                   b"retrieval-augmented generation (RAG) and large "
+                   b"language models.\nStep 5: Build portfolio projects "
+                   b"and apply for AI engineer jobs.",
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    r = nb_client.post("/notebooks", headers=auth,
+                       json={"title": "66test2"})
+    assert r.status_code == 201, r.text
+    nb_id = r.json()["id"]
+    r = nb_client.post(f"/notebooks/{nb_id}/documents", headers=auth,
+                       json={"doc_id": "roadmap-en.txt"})
+    assert r.status_code in (200, 201), r.text
+    r = nb_client.post("/qa/ask", headers=auth,
+                       json={"question": "عايز رود ماب",
+                             "notebook_id": nb_id})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "Python" in body["answer"], body["answer"]
+    assert body.get("translated_question") == "I want a road map"
+    assert {c["doc_id"] for c in body["citations"]} == {"roadmap-en.txt"}
+    assert sum(1 for c in calls if c[0] == "translate") == 1
+
+
+def test_notebook_ask_heals_store_from_supabase_across_instances(
+        nb_env_66, monkeypatch):
+    """Live-path pin: on Vercel each request may hit a different
+    serverless instance, so the ask must heal its in-memory store
+    from Supabase via sync() — the 66-fix-2a end-to-end test never
+    exercised this (upload and ask share one store there). The
+    upload + notebook happen on "instance 1"; every in-memory
+    store and watermark is then wiped and a fresh SupabaseStore
+    is wired in, so the ask runs on a simulated second instance
+    with a cold store. It must still answer from the notebook's
+    document. This test fails if the sync path breaks."""
+    import problem1_rag.app as qa_app
+    from problem1_rag import notebooks as nb
+    from problem1_rag.tests.test_supabase_store import (
+        _store_with_fake)
+
+    fake, _sb = nb_env_66
+    nb_app = FastAPI()
+    nb_app.include_router(qa_router)
+    nb_app.include_router(nb.router)
+    nb_client = TestClient(nb_app)
+    auth = {"Authorization": "Bearer <redacted>"}
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            {"عايز رود ماب": "I want a roadmap"},
+                            "Step 1: Learn Python programming and data "
+                            "structures. [roadmap-en.txt#c0].",
+                            calls))
+    r = nb_client.post("/qa/upload", headers=auth, files=[
+        ("files", ("roadmap-en.txt",
+                   b"AI Engineer Roadmap\n\nStep 1: Learn Python programming "
+                   b"and data structures.\nStep 2: Study machine learning "
+                   b"fundamentals including linear regression and "
+                   b"classification.\nStep 3: Learn deep learning with "
+                   b"TensorFlow and PyTorch.\nStep 4: Study "
+                   b"retrieval-augmented generation (RAG) and large "
+                   b"language models.\nStep 5: Build portfolio projects "
+                   b"and apply for AI engineer jobs.",
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    r = nb_client.post("/notebooks", headers=auth,
+                       json={"title": "66test2"})
+    assert r.status_code == 201, r.text
+    nb_id = r.json()["id"]
+    r = nb_client.post(f"/notebooks/{nb_id}/documents", headers=auth,
+                       json={"doc_id": "roadmap-en.txt"})
+    assert r.status_code in (200, 201), r.text
+
+    # --- a DIFFERENT Vercel instance serves the ask: fresh
+    # in-memory stores AND a fresh SupabaseStore (fresh watermarks).
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    qa_app.stores.clear()
+    qa_app._histories.clear()
+    qa_app._notebook_histories.clear()
+    qa_app._loaded_files_by_user.clear()
+    sb2 = _store_with_fake(fake)
+    monkeypatch.setattr("problem1_rag.app._sb", sb2)
+    monkeypatch.setattr("problem1_rag.notebooks._sb", sb2)
+    monkeypatch.setattr("problem1_rag.chat_sync._sb", sb2)
+
+    r = nb_client.post("/qa/ask", headers=auth,
+                       json={"question": "عايز رود ماب",
+                             "notebook_id": nb_id})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "Python" in body["answer"], body["answer"]
+    assert {c["doc_id"] for c in body["citations"]} == {"roadmap-en.txt"}

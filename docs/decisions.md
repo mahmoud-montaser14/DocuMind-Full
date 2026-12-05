@@ -3009,6 +3009,78 @@
     parent's step after the push: the same Arabic roadmap
     question in a fresh test notebook must answer grounded.
 
+### 66-fix-2b. Split-compound translation renders 0.000 — the translated retry needs a glued variant (2026-12-06 ~00:35 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    LIVE RESULT (deployed e5d13d2, the 66-fix-2a fix already in,
+    2026-12-06 ~00:33–00:35 EET): checks 1+2 PASSED again —
+    "What is 2+2?" answered "2 + 2 = 4" as free chat, Dark/Light
+    toggle works both directions and persists. Check 3 FAILED
+    AGAIN, twice: in fresh test notebook "66test2" with the
+    English file roadmap-en.txt (1 chunk, notebook showed 1
+    document), the Arabic question "عايز رود ماب" answered
+    literally "I couldn't find this in the uploaded documents.",
+    no citations — identical on the retry after a page reload.
+    Cleanup confirmed on the server: "66test2" + roadmap-en.txt
+    deleted, library back to 4 docs / 61 chunks, his notebooks
+    "LLM"/"00" untouched.
+    ROOT CAUSE (established by elimination + reproduction, not
+    by guessing): the split-word rendering of the borrowed
+    compound. The live store path IS the fixed one — deployed
+    HEAD is e5d13d2 and the working tree matches it, and
+    VectorStore.search pre-filters doc_ids, which is the path
+    the live ask uses (live retrieval is the in-memory
+    VectorStore synced from Supabase, NOT a pgvector search —
+    supabase_store.py has no search; ask() calls
+    retrieve(user_store, ...) after _sync_supabase). The
+    cross-instance sync was PROVEN working: a scratch test that
+    uploads + creates the notebook, then wipes every in-memory
+    store and watermark and swaps in a fresh SupabaseStore
+    (a simulated second Vercel instance) still answers at
+    best_score 0.205 — so the chunk WAS reachable live. A total
+    translation-call failure is unlikely: the LLM chain was
+    answering in the same round ("What is 2+2?" free chat via
+    the same Groq-first chain), and a total chain failure twice
+    in a row contradicts that. The split rendering is proven
+    FATAL end to end: with the translation stubbed as "I want
+    a road map" the ask abstains at best_score 0.000 (the chunk
+    is retrieved by the scoped search but scores 0.000 — "road"
+    / "map" share no token with "roadmap"), while "I want a
+    roadmap" answers at 0.205 — and a deterministic split
+    rendering predicts exactly the two identical live
+    abstentions (temperature 0). One open unknown, stated
+    honestly: the live primary is Groq Qwen qwen3.8-27b, whose
+    rendering cannot be probed from the VM (its key lives only
+    in Vercel); the same prompt through Gemini
+    (gemini-3.5-flash-lite, surrogate key) renders "I want a
+    roadmap" — so the fix makes the retry robust to EITHER
+    rendering instead of betting on one model.
+    FIX (minimal, retry-path only — normal retrieval, the
+    golden evals and the abstention behaviour are untouched):
+    _glued_query() (problem1_rag/app.py) builds one extra
+    retrieval query from the translated question by gluing
+    every adjacent pair of content tokens ("road map" ->
+    "wantroad roadmap"); ask() tries [translated, glued] and
+    takes the first answerable result. Gluing is a general
+    mechanism, not a word list: it bridges ANY split compound,
+    in either language direction, and the unglued translation
+    is tried first, so a glued variant can only add matches,
+    never remove them. The glued query "wantroad roadmap"
+    scores 0.205 against the roadmap chunk — the same as the
+    one-word rendering. Tests (problem1_rag/tests/
+    test_problem1.py, §66-fix-2b, 3 new): unit pin for
+    _glued_query; test_notebook_translation_retry_split_
+    rendering (end to end through the notebook route, crowded
+    12-distractor library, translation stubbed as the split
+    rendering — FAILS on the old code, verified by temporarily
+    reverting the retry block); test_notebook_ask_heals_store_
+    from_supabase_across_instances (the cross-instance live-
+    path pin — upload + notebook, wipe all in-memory state +
+    fresh SupabaseStore, ask must still answer; fails if the
+    sync path breaks). P1 suite 227 passed (was 224). Live
+    re-verification is the parent's step after the push: the
+    same Arabic roadmap question in a fresh test notebook must
+    answer grounded.
+
 ### 79-part. Link extraction: YouTube transcripts + refresh (2026-12-05 ~20:45 EET, BUILT, NOT pushed, NOT live-verified yet).
 
     User request (WhatsApp, 20:26 EET): "عايز لما ابعتله لينك

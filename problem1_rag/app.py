@@ -642,6 +642,26 @@ def _translate_question(question: str) -> str | None:
     return translated
 
 
+def _glued_query(question: str) -> str | None:
+    """One extra retrieval query: every adjacent pair of content
+    tokens glued into a single token ("road map" -> "roadmap").
+
+    Decision 66-fix-2b: a model may translate a borrowed compound
+    as two words while the document spells it as one — hashed
+    bag-of-words retrieval then scores 0.000 for the split form
+    (verified: "I want a road map" scores 0.000 against the
+    roadmap chunk, "I want a roadmap" scores 0.205). Gluing
+    adjacent tokens is a general mechanism, not a word list: it
+    bridges ANY split compound, in either language direction, and
+    the unglued translation is still tried first, so a glued
+    variant can only add matches, never remove them. Returns None
+    when the question has fewer than two content tokens."""
+    tokens = tokenize(question)
+    if len(tokens) < 2:
+        return None
+    return " ".join(a + b for a, b in zip(tokens, tokens[1:]))
+
+
 class AskRequest(BaseModel):
     question: str
     # Decision 75: optional notebook scope — the question is
@@ -918,15 +938,29 @@ async def ask(req: AskRequest,
     if not is_answerable(results):
         translated_question = _translate_question(retrieval_question)
         if translated_question:
-            with Timer("retrieve-translated", trace_id):
-                retry = retrieve(user_store, translated_question,
-                                 top_k=5, doc_ids=doc_ids)
-            if is_answerable(retry):
-                results = retry
-                best = results[0]["combined_score"]
-                logger.info("trace=%s translated retrieval %r -> %r best=%.3f",
-                            trace_id, retrieval_question,
-                            translated_question, best)
+            # Decision 66-fix-2b: the model may translate a
+            # borrowed compound as two words ("I want a road map")
+            # while the document spells it as one ("roadmap") —
+            # the split form scores 0.000 and the retry abstains.
+            # Try the glued variant too; the unglued translation
+            # is tried first, so a glued variant can only add
+            # matches, never remove them.
+            retry_queries = [translated_question]
+            glued = _glued_query(translated_question)
+            if glued and glued != translated_question:
+                retry_queries.append(glued)
+            for retry_question in retry_queries:
+                with Timer("retrieve-translated", trace_id):
+                    retry = retrieve(user_store, retry_question,
+                                     top_k=5, doc_ids=doc_ids)
+                if is_answerable(retry):
+                    results = retry
+                    best = results[0]["combined_score"]
+                    logger.info("trace=%s translated retrieval %r -> %r "
+                                "(via %r) best=%.3f",
+                                trace_id, retrieval_question,
+                                translated_question, retry_question, best)
+                    break
     if not is_answerable(results):
         logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
                     trace_id, best, RELEVANCE_THRESHOLD)
