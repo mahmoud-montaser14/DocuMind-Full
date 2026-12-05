@@ -89,6 +89,11 @@ class FakeSupabase:
         self.chat_sessions: dict = {}
         self.memories: dict = {}
         self._memory_seq = 0
+        # Decision 75: notebooks keyed by id, membership rows
+        # keyed by (notebook_id, doc_id).
+        self.notebooks: dict = {}
+        self.notebook_documents: dict = {}
+        self._notebook_seq = 0
         self.calls: list[tuple[str, str]] = []
         self.fail = False  # when True, every request is a 500
         self.fail_connect = False  # when True, requests raise ConnectError
@@ -145,6 +150,20 @@ class FakeSupabase:
             return self._add_memory(request)
         if path == "/rest/v1/rpc/delete_memory":
             return self._delete_memory(request)
+        if path == "/rest/v1/rpc/create_notebook":
+            return self._create_notebook(request)
+        if path == "/rest/v1/rpc/rename_notebook":
+            return self._rename_notebook(request)
+        if path == "/rest/v1/rpc/delete_notebook":
+            return self._delete_notebook(request)
+        if path == "/rest/v1/rpc/add_notebook_document":
+            return self._add_notebook_document(request)
+        if path == "/rest/v1/rpc/remove_notebook_document":
+            return self._remove_notebook_document(request)
+        if path == "/rest/v1/rpc/list_notebooks":
+            return self._list_notebooks(request)
+        if path == "/rest/v1/rpc/list_notebook_documents":
+            return self._list_notebook_documents(request)
         if path.startswith("/storage/v1/object/documind-uploads/"):
             name = unquote(path[len("/storage/v1/object/documind-uploads/"):])
             user, _service = self._caller(request)
@@ -294,6 +313,17 @@ class FakeSupabase:
         now = self._tick()
         row["deleted_at"] = now
         row["updated_at"] = now
+        # Decision 75 §3: a library-doc delete removes the doc
+        # from every notebook that holds it. The real
+        # delete_document RPC is a soft delete (UPDATE), so the
+        # ON DELETE CASCADE never fires — the RPC itself deletes
+        # the membership rows, and the fake mirrors that.
+        for key in [k for k in self.notebook_documents
+                    if k[1] == p_doc_id
+                    and (p_user_id is None or
+                         self.notebook_documents[k].get("user_id")
+                         == p_user_id)]:
+            del self.notebook_documents[key]
         return httpx.Response(200, json=[{
             "user_id": row["user_id"], "doc_id": row["doc_id"],
             "saved_name": row["saved_name"]}])
@@ -336,6 +366,10 @@ class FakeSupabase:
             "user_id": p_user_id, "session_id": session_id,
             "title": body.get("p_title", ""),
             "messages": body.get("p_messages", []),
+            # Decision 75: the notebook_id round-trips (None for
+            # a plain chat) so the client can open the notebook
+            # view for a notebook thread.
+            "notebook_id": body.get("p_notebook_id"),
             "created_at": old.get("created_at", now),
             "updated_at": now}
         return httpx.Response(204)
@@ -438,6 +472,173 @@ class FakeSupabase:
         del self.memories[p_id]
         return httpx.Response(200, json=[{
             "id": row["id"], "user_id": row["user_id"]}])
+
+    # -- Decision 75: notebooks -------------------------------------
+    def _notebook_owner(self, request, body):
+        """(user_id, notebook row) for the caller's RPC, or the
+        403/empty answer the SQL gives: a token whose user
+        differs from p_user_id gets 403; a signed-in caller
+        passing no p_user_id is rejected; a notebook the caller
+        does not own reads as absent (None row)."""
+        user, _service = self._caller(request)
+        p_user_id = body.get("p_user_id")
+        if p_user_id is None:
+            if user is not None:
+                return None, httpx.Response(
+                    403, json={"message": "notebook: user mismatch"})
+        elif user is not None and p_user_id != user:
+            return None, httpx.Response(
+                403, json={"message": "notebook: user mismatch"})
+        nb_id = body.get("p_id") or body.get("p_notebook_id")
+        row = self.notebooks.get(nb_id) if nb_id else None
+        if nb_id and (row is None or row.get("user_id") != p_user_id):
+            return (p_user_id, None), None
+        return (p_user_id, row), None
+
+    def _create_notebook(self, request):
+        """The create_notebook RPC (decision 75): 403 on a user
+        mismatch; returns the inserted row."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "create_notebook: user mismatch"})
+        self._notebook_seq += 1
+        nb_id = f"nb-{self._notebook_seq:04d}"
+        now = self._tick()
+        self.notebooks[nb_id] = {
+            "id": nb_id, "user_id": p_user_id,
+            "title": body["p_title"], "created_at": now,
+            "updated_at": now}
+        return httpx.Response(200, json=[{
+            "id": nb_id, "title": body["p_title"],
+            "created_at": now, "updated_at": now}])
+
+    def _rename_notebook(self, request):
+        """The rename_notebook RPC: 403 on a user mismatch;
+        empty list when the caller does not own the notebook."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        now = self._tick()
+        row["title"] = body["p_title"]
+        row["updated_at"] = now
+        return httpx.Response(200, json=[{
+            "id": row["id"], "title": row["title"],
+            "updated_at": now}])
+
+    def _delete_notebook(self, request):
+        """The delete_notebook RPC: 403 on a user mismatch;
+        empty list when not owned; the membership rows cascade
+        (library documents are untouched)."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        nb_id = row["id"]
+        del self.notebooks[nb_id]
+        for key in [k for k in self.notebook_documents
+                    if k[0] == nb_id]:
+            del self.notebook_documents[key]
+        return httpx.Response(200, json=[{"id": nb_id}])
+
+    def _add_notebook_document(self, request):
+        """The add_notebook_document RPC: 403 on a user
+        mismatch; empty list when the notebook or the document
+        is not the caller's; 500 'notebook full' at the 50-doc
+        cap and 'already in notebook' on a duplicate, like a
+        real plpgsql RAISE."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        doc_id = body["p_doc_id"]
+        if (p_user_id, doc_id) not in self.documents:
+            return httpx.Response(200, json=[])
+        nb_id = row["id"]
+        if (nb_id, doc_id) in self.notebook_documents:
+            return httpx.Response(
+                500, json={"message": "add_notebook_document: "
+                          "already in notebook"})
+        count = sum(1 for k in self.notebook_documents if k[0] == nb_id)
+        if count >= 50:
+            return httpx.Response(
+                500, json={"message": "add_notebook_document: "
+                          "notebook full"})
+        now = self._tick()
+        self.notebook_documents[(nb_id, doc_id)] = {
+            "notebook_id": nb_id, "doc_id": doc_id,
+            "user_id": p_user_id, "added_at": now}
+        return httpx.Response(200, json=[{
+            "notebook_id": nb_id, "doc_id": doc_id,
+            "added_at": now}])
+
+    def _remove_notebook_document(self, request):
+        """The remove_notebook_document RPC: 403 on a user
+        mismatch; empty list when not owned / not present."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        nb_id = row["id"]
+        doc_id = body["p_doc_id"]
+        key = (nb_id, doc_id)
+        if key not in self.notebook_documents:
+            return httpx.Response(200, json=[])
+        del self.notebook_documents[key]
+        return httpx.Response(200, json=[{
+            "notebook_id": nb_id, "doc_id": doc_id}])
+
+    def _list_notebooks(self, request):
+        """The list_notebooks RPC: the caller's notebooks,
+        newest first, with doc counts; 403 on a user mismatch."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "list_notebooks: user mismatch"})
+        rows = [dict(r) for r in self.notebooks.values()
+                if r.get("user_id") == p_user_id]
+        rows.sort(key=lambda r: r["updated_at"], reverse=True)
+        return httpx.Response(200, json=[{
+            "id": r["id"], "title": r["title"],
+            "doc_count": sum(
+                1 for k in self.notebook_documents if k[0] == r["id"]),
+            "updated_at": r["updated_at"]} for r in rows])
+
+    def _list_notebook_documents(self, request):
+        """The list_notebook_documents RPC: the doc_ids in a
+        notebook, in add order; empty when the notebook is empty
+        OR not owned — the caller checks ownership separately."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        nb_id = row["id"]
+        docs = sorted(
+            (v for k, v in self.notebook_documents.items()
+             if k[0] == nb_id),
+            key=lambda v: v["added_at"])
+        return httpx.Response(200, json=[{"doc_id": v["doc_id"]}
+                                         for v in docs])
 
     def _ingest(self, request):
         user, _service = self._caller(request)

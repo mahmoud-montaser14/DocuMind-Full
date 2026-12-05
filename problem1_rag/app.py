@@ -48,6 +48,12 @@ _history: list[dict] = []  # last Q/A pair, for follow-up questions
 stores: dict[str, VectorStore] = {}
 _histories: dict[str, list] = {}
 _loaded_files_by_user: dict[str, set[str]] = {}
+# Decision 75: follow-up history is per (user, notebook) —
+# None notebook = the whole library. The notebook scopes live
+# in their own dict keyed by (user_id, notebook_id) so that
+# _histories stays keyed by user_id for the library scope
+# (test_auth.py reads _histories["user-a"] directly).
+_notebook_histories: dict[tuple, list] = {}
 
 
 def _context_for(p: Principal):
@@ -57,9 +63,8 @@ def _context_for(p: Principal):
     user_id = p.user_id
     if user_id not in stores:
         stores[user_id] = VectorStore()
-        _histories[user_id] = []
         _loaded_files_by_user[user_id] = set()
-    return stores[user_id], _histories[user_id], _loaded_files_by_user[user_id]
+    return stores[user_id], _history_for(p), _loaded_files_by_user[user_id]
 
 
 def _store_for(p: Principal) -> VectorStore:
@@ -67,9 +72,26 @@ def _store_for(p: Principal) -> VectorStore:
     return _context_for(p)[0]
 
 
-def _history_for(p: Principal) -> list:
-    """The follow-up history list for this principal."""
-    return _context_for(p)[1]
+def _history_for(p: Principal, notebook_id=None) -> list:
+    """The follow-up history list for this principal in this
+    scope (decision 75): notebook_id None = the whole library,
+    otherwise that notebook's own thread — so a follow-up
+    inside a notebook resolves against that notebook's
+    previous Q/A and never against the library chat. The
+    anonymous module-level _history is the library entry."""
+    if notebook_id is None:
+        if p is None or not isinstance(p, Principal) or p.anonymous:
+            return _history
+        user_id = p.user_id
+        if user_id not in _histories:
+            _histories[user_id] = []
+        return _histories[user_id]
+    uid = (p.user_id if p is not None and isinstance(p, Principal)
+           and not p.anonymous else None)
+    key = (uid, notebook_id)
+    if key not in _notebook_histories:
+        _notebook_histories[key] = []
+    return _notebook_histories[key]
 
 
 def _loaded_files_for(p: Principal) -> set[str]:
@@ -247,6 +269,7 @@ def load_saved_uploads() -> dict:
     _loaded_files.clear()
     stores.clear()
     _histories.clear()
+    _notebook_histories.clear()
     _loaded_files_by_user.clear()
     if _sb.enabled():
         if auth_enabled():
@@ -496,6 +519,9 @@ def _rewrite_names_single_policy(rewrite: str, prev_question: str,
 
 class AskRequest(BaseModel):
     question: str
+    # Decision 75: optional notebook scope — the question is
+    # answered from that notebook's documents only.
+    notebook_id: str | None = None
 
 
 @router.post("/upload")
@@ -682,7 +708,7 @@ async def ask(req: AskRequest,
               user: Principal = Depends(require_library_user)):
     if not isinstance(user, Principal):
         user = Principal()
-    user_store, user_history, _loaded = _context_for(user)
+    user_store, _user_history, _loaded = _context_for(user)
     trace_id = new_trace_id()
     question = req.question.strip()
     if not question:
@@ -691,8 +717,46 @@ async def ask(req: AskRequest,
     # deleted before answering — the sync is fail-open, so a
     # Supabase outage never turns an answer into a 500.
     _sync_supabase(user)
-    if len(user_store) == 0:
+    # Decision 75: notebook scope — the notebook must exist and
+    # belong to the caller (else 404, exactly as absent); its doc
+    # list comes fresh from Supabase, not the in-memory cache, so
+    # a doc added on another device counts immediately. An empty
+    # notebook is a 400 of its own (distinct from "No documents
+    # uploaded yet."). Without a notebook the whole library is
+    # the scope, as before.
+    notebook_id = (req.notebook_id or "").strip() or None
+    doc_ids = None
+    if notebook_id is not None:
+        # A notebook belongs to an account — an anonymous caller
+        # has none, and neither does an unconfigured Supabase.
+        if user.anonymous or not _sb.enabled():
+            raise HTTPException(
+                status_code=400,
+                detail="Notebooks need an account.")
+        try:
+            notebooks = _sb.list_notebooks(user.user_id, user.token)
+            doc_ids = _sb.list_notebook_documents(
+                notebook_id, user.user_id, user.token)
+        except SupabaseError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable: {exc}") from exc
+        if notebook_id not in {n["id"] for n in notebooks}:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Unknown notebook '{notebook_id}'.")
+        if not doc_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="This notebook has no documents yet.")
+        doc_ids = set(doc_ids)
+    elif len(user_store) == 0:
         raise HTTPException(status_code=400, detail="No documents uploaded yet.")
+    # Decision 75: the follow-up history is scoped to the
+    # notebook (None = whole library) — a follow-up inside a
+    # notebook resolves against that notebook's previous Q/A
+    # and never against the library chat.
+    user_history = _history_for(user, notebook_id)
     # Rewrite follow-ups BEFORE retrieval, so the relevance gate sees a
     # standalone question. The original question is kept everywhere else.
     rewritten_question: str | None = None
@@ -704,7 +768,8 @@ async def ask(req: AskRequest,
         logger.info("trace=%s follow-up rewrite: %r -> %r",
                     trace_id, question, rewritten_question)
     with Timer("retrieve", trace_id):
-        results = retrieve(user_store, retrieval_question, top_k=5)
+        results = retrieve(user_store, retrieval_question, top_k=5,
+                           doc_ids=doc_ids)
     best = results[0]["combined_score"] if results else 0.0
     if not is_answerable(results):
         logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
@@ -717,6 +782,7 @@ async def ask(req: AskRequest,
         return {"trace_id": trace_id, "answer": "I couldn't find this in the uploaded documents.",
                 "abstained": True, "best_score": round(best, 3),
                 "citations": [], "mode": "abstention",
+                "notebook_id": notebook_id,
                 "retrieved": [{"doc_id": r["doc_id"],
                                "chunk_id": r["chunk_id"],
                                "score": round(r["combined_score"], 3),
@@ -747,5 +813,6 @@ async def ask(req: AskRequest,
     user_history.append({"question": question, "answer": answer})
     return {"trace_id": trace_id, "answer": answer, "abstained": False,
             "best_score": round(best, 3), "citations": citations, "mode": mode,
+            "notebook_id": notebook_id,
             "question": question,
             "rewritten_question": rewritten_question}

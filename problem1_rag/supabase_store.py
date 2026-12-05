@@ -299,8 +299,10 @@ class SupabaseStore:
                            token=None) -> list[dict]:
         """All of the caller's chat sessions, newest first
         (whole message arrays included — the browser merges them
-        into its local cache)."""
-        params = {"select": "session_id,title,messages,updated_at,user_id",
+        into its local cache). Decision 75: notebook_id rides
+        along when the session is a notebook thread."""
+        params = {"select": "session_id,title,messages,updated_at,"
+                            "user_id,notebook_id",
                   "order": "updated_at.desc"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
@@ -312,13 +314,18 @@ class SupabaseStore:
 
     def upsert_chat_session(self, session_id: str, title: str,
                             messages: list, user_id=None,
-                            token=None) -> None:
+                            token=None, notebook_id=None) -> None:
         """Save one session (whole message array) via the
-        upsert_chat_session RPC."""
+        upsert_chat_session RPC. Decision 75: notebook_id is
+        passed through when the session is a notebook thread
+        (session id "nb:<notebook-id>"); omitted otherwise, so
+        plain sessions are unchanged."""
         body = {"p_session_id": session_id, "p_title": title,
                 "p_messages": messages}
         if user_id is not None:
             body["p_user_id"] = user_id
+        if notebook_id is not None:
+            body["p_notebook_id"] = notebook_id
         self._request("POST", "/rest/v1/rpc/upsert_chat_session",
                       json=body, token=token)
 
@@ -388,6 +395,105 @@ class SupabaseStore:
             raise SupabaseError(
                 "delete_memory returned a row for another user")
         return row
+
+    # -- notebooks (decision 75) ------------------------------------
+    # Thin wrappers over the §1 RPCs in supabase_schema_75.sql,
+    # same call pattern as the chat-sync / memory methods above:
+    # PostgREST /rest/v1/rpc/<name> with the caller's JWT, the
+    # RPC checks auth.uid() = p_user_id inside, and a 404-style
+    # empty return maps to None. SupabaseError propagates (the
+    # notebooks router maps 'notebook full' to 400 and
+    # 'already in notebook' to 409).
+    def list_notebooks(self, user_id=None,
+                       token=None) -> list[dict]:
+        """The caller's notebooks, newest first, with doc counts."""
+        body = {}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/list_notebooks",
+                             json=body, token=token)
+        return resp.json()
+
+    def create_notebook(self, title: str, user_id=None,
+                        token=None) -> dict:
+        """Create a notebook; returns the inserted row."""
+        body = {"p_title": title}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/create_notebook",
+                             json=body, token=token)
+        rows = resp.json()
+        if not rows:
+            raise SupabaseError("create_notebook returned no row")
+        return rows[0]
+
+    def rename_notebook(self, notebook_id: str, title: str,
+                        user_id=None, token=None) -> dict | None:
+        """Rename a notebook; None when the caller does not own
+        it (the handler's 404 path)."""
+        body = {"p_id": notebook_id, "p_title": title}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/rename_notebook",
+                             json=body, token=token)
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def delete_notebook(self, notebook_id: str, user_id=None,
+                        token=None) -> dict | None:
+        """Delete a notebook (its notebook_documents cascade;
+        library documents are untouched); None when the caller
+        does not own it (the handler's 404 path)."""
+        body = {"p_id": notebook_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/delete_notebook",
+                             json=body, token=token)
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def list_notebook_documents(self, notebook_id: str, user_id=None,
+                                token=None) -> list[str]:
+        """The doc_ids in a notebook, in add order. Empty when
+        the notebook is empty OR not owned — the caller checks
+        ownership separately when it must tell them apart."""
+        body = {"p_notebook_id": notebook_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request(
+            "POST", "/rest/v1/rpc/list_notebook_documents",
+            json=body, token=token)
+        return [r["doc_id"] for r in resp.json()]
+
+    def add_notebook_document(self, notebook_id: str, doc_id: str,
+                              user_id=None,
+                              token=None) -> dict | None:
+        """Add a document to a notebook; None when the notebook
+        or the document is not the caller's (the handler's 404
+        path). Raises SupabaseError('... already in notebook')
+        on a duplicate and ('... notebook full') at the cap."""
+        body = {"p_notebook_id": notebook_id, "p_doc_id": doc_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request(
+            "POST", "/rest/v1/rpc/add_notebook_document",
+            json=body, token=token)
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def remove_notebook_document(self, notebook_id: str, doc_id: str,
+                                 user_id=None,
+                                 token=None) -> dict | None:
+        """Remove a document from a notebook; None when not
+        owned / not present (the handler's 404 path)."""
+        body = {"p_notebook_id": notebook_id, "p_doc_id": doc_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request(
+            "POST", "/rest/v1/rpc/remove_notebook_document",
+            json=body, token=token)
+        rows = resp.json()
+        return rows[0] if rows else None
 
     # -- reads (raise SupabaseError; callers decide fail-open/closed) -
     def max_updated_at(self, user_id=None, token=None) -> str | None:

@@ -36,14 +36,21 @@ MAX_MESSAGE_CHARS = 20000
 MAX_TITLE_CHARS = 200
 # Message keys the client stores (decision 72 shape); anything
 # else in a stored message is dropped on save, so junk can
-# never accumulate in the jsonb column.
+# never accumulate in the jsonb column. Decision 75 adds
+# "kind": a notebook's generated summary/plan/quiz renders as
+# a bot message with a kind label, and the label must survive
+# the sync or the thread loses it on another device.
 _MESSAGE_KEYS = ("source", "grounding", "citations", "sources",
-                 "meta", "greeting")
+                 "meta", "greeting", "kind")
 
 
 class SessionUpsert(BaseModel):
     title: str = ""
     messages: list = []
+    # Decision 75: a notebook chat thread ("nb:<notebook-id>")
+    # carries its notebook_id, so the client can open the
+    # notebook view instead of the main chat log for it.
+    notebook_id: str | None = None
 
 
 def _validate_messages(messages) -> list[dict]:
@@ -96,6 +103,7 @@ def list_sessions(user: Principal = Depends(require_account_user)):
     return {"sessions": [
         {"session_id": r["session_id"], "title": r.get("title", ""),
          "messages": r.get("messages") or [],
+         "notebook_id": r.get("notebook_id"),
          "updated_at": r.get("updated_at")} for r in rows]}
 
 
@@ -115,7 +123,8 @@ def save_session(session_id: str, req: SessionUpsert,
     messages = _validate_messages(req.messages)
     try:
         _sb.upsert_chat_session(session_id, title, messages,
-                                user.user_id, user.token)
+                                user.user_id, user.token,
+                                notebook_id=req.notebook_id)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,

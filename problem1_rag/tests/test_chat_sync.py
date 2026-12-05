@@ -312,3 +312,49 @@ def test_supabase_down_is_502_on_reads_and_writes(sync_env):
     assert r.status_code == 502, r.text
     r = client.delete("/chat/sessions/chat-1", headers=A)
     assert r.status_code == 502, r.text
+
+
+# --- 7. Decision 75: notebook_id round-trip ---------------------------
+
+
+def test_notebook_id_round_trips_through_upsert_and_list(sync_env):
+    fake, sb = sync_env
+    sb.upsert_chat_session("nb:nb-0001", "Physics", MSGS_A,
+                           "user-a", "user-a", notebook_id="nb-0001")
+    sb.upsert_chat_session("chat-1", "hello from A", MSGS_A,
+                           "user-a", "user-a")
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    by_id = {r["session_id"]: r for r in rows}
+    assert by_id["nb:nb-0001"]["notebook_id"] == "nb-0001"
+    # A plain chat carries no notebook_id.
+    assert by_id["chat-1"]["notebook_id"] is None
+
+
+def test_notebook_id_round_trips_through_the_endpoint(sync_env):
+    fake, sb = sync_env
+    r = client.put("/chat/sessions/nb:nb-0001", headers=A, json={
+        "title": "Physics", "messages": MSGS_A,
+        "notebook_id": "nb-0001"})
+    assert r.status_code == 200, r.text
+    r = client.get("/chat/sessions", headers=A)
+    assert r.status_code == 200, r.text
+    sessions = r.json()["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["session_id"] == "nb:nb-0001"
+    assert sessions[0]["notebook_id"] == "nb-0001"
+
+
+def test_message_kind_key_survives_sync(sync_env):
+    """Decision 75: a notebook's generated summary/plan/quiz is
+    a bot message with a kind label — the label must survive the
+    sync or the thread loses it on another device."""
+    fake, sb = sync_env
+    msgs = [{"who": "user", "text": "summarize"},
+            {"who": "bot", "text": "generated text", "kind": "summary"}]
+    r = client.put("/chat/sessions/nb:nb-0001", headers=A, json={
+        "title": "Physics", "messages": msgs,
+        "notebook_id": "nb-0001"})
+    assert r.status_code == 200, r.text
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert rows[0]["messages"][1] == {
+        "who": "bot", "text": "generated text", "kind": "summary"}

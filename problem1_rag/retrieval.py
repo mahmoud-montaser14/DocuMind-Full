@@ -23,9 +23,17 @@ def _keyword_score(query: str, text: str) -> float:
     return len(q_tokens & t_tokens) / len(q_tokens)
 
 
-def retrieve(store: VectorStore, query: str, top_k: int = 5) -> list[dict]:
-    """Return top-k chunks with combined dense + keyword scores."""
+def retrieve(store: VectorStore, query: str, top_k: int = 5,
+             doc_ids: set | None = None) -> list[dict]:
+    """Return top-k chunks with combined dense + keyword scores.
+
+    Decision 75: when `doc_ids` is given, only chunks whose
+    doc_id is in the set are scored — a notebook-scoped ask
+    sees exactly its own documents. An empty set scores
+    nothing (the caller abstains)."""
     dense = store.search(query, top_k=top_k * 2)
+    if doc_ids is not None:
+        dense = [hit for hit in dense if hit["doc_id"] in doc_ids]
     for hit in dense:
         hit["keyword_score"] = _keyword_score(query, hit["text"])
         # Combined score: dense meaning + exact-term matching.

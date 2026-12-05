@@ -3314,6 +3314,21 @@
     Re-verification owed after the fix-2 push: SQL-delete
     the resurrected cherry row again, reload both devices,
     both must drop it.
+    **Live re-verification of fix-2 — ALL PASS, 2026-12-05
+    ~13:48–13:49 EET:** pushed 2dd84ce ~13:46 EET (full
+    suite 573 passed, 10 skipped); live code verified
+    serving fix-2; the resurrected cherry row SQL-deleted
+    again (same session_id, newer updated_at 11:36:25 UTC —
+    proof of the resurrection — verification SELECT 0 rows).
+    After two hard reloads on EACH device, BOTH test chats
+    are gone from both Recent chats lists and stay gone
+    (device 1 auto-switched the main area to the next chat).
+    Delete propagation is VERIFIED. Side observation: two
+    Arabic chats ("صباح الخير", "هلا يا رمانه") appeared at
+    the top of BOTH devices' lists between 13:32 and 13:48
+    EET — apparently his own chats created in that window
+    (likely from his phone), synced down correctly; not
+    touched, not deleted.
     Program renumber (decision 73 takes the chat-sync slot):
     74 memory → 75 Notebooks → 76 Audio Overview → 77 Deep
     Research → 78 Flashcards + Anki → 79 imports
@@ -3410,10 +3425,141 @@
     chat" click raced with the send, so the remember message
     landed inside the "sync check one apple" chat as a third
     turn before a second click opened an empty chat.
-    Program renumber (decision 74 takes the memory slot):
-    75 Notebooks → 76 Audio Overview → 77 Deep Research →
-    78 Flashcards + Anki → 79 imports (YouTube/Drive/web) →
-    80 export PDF/Word + share link.
+### 75. Notebooks (2026-12-05).
+
+    Requested by Mahmoud 2026-12-05 ~13:52 EET ("نخلص ال
+    notebooks الاول" — finish Notebooks first, before image
+    support): group documents into notebooks, ask within one
+    notebook, one-click summary / study plan / quiz. Build:
+    two tables (`notebooks`: id uuid PK default
+    gen_random_uuid(), user_id, title 1–200 chars,
+    created_at/updated_at; `notebook_documents`: PK
+    (notebook_id, doc_id), FK (user_id, doc_id) → documents on
+    delete cascade) with RLS on and no policies (service role
+    only, decision-69 pattern), plus 7 SECURITY DEFINER RPCs
+    with in-function auth.uid() checks (`create_notebook`,
+    `rename_notebook`, `delete_notebook`,
+    `add_notebook_document` with the 50-doc cap,
+    `remove_notebook_document`, `list_notebooks` with
+    doc_count, `list_notebook_documents` in add order), all in
+    `problem1_rag/supabase_schema_75.sql` (paste into the
+    Supabase SQL editor; NOT run by the build). The SQL also
+    adds `chat_sessions.notebook_id` and replaces
+    `upsert_chat_session` with the 5-arg version (drop the
+    4-arg overload first). New module
+    `problem1_rag/notebooks.py` (router mounted in main.py,
+    prefix /notebooks, `require_account_user` on every route):
+    GET /notebooks; POST /notebooks {title} → 201 (title
+    trimmed 1–200 else 400); PATCH /notebooks/{id}; DELETE
+    /notebooks/{id} → {id} (docs stay in the library); GET
+    /notebooks/{id}/documents → {documents: [doc_id]} (404
+    when not owned); POST /notebooks/{id}/documents {doc_id}
+    → {doc_id} (404 unknown notebook/doc, 400 at the cap, 409
+    when already in); DELETE
+    /notebooks/{id}/documents/{doc_id}. Notebook-scoped ask:
+    POST /qa/ask gains optional `notebook_id` (404 unknown /
+    not owned, 400 "This notebook has no documents yet.",
+    response echoes `notebook_id`); `retrieve()` gains
+    optional `doc_ids: set | None` (only those chunks are
+    scored; a question about a doc outside the notebook
+    abstains); follow-up history is per (user, notebook)
+    (None = whole library), so a follow-up inside a notebook
+    resolves against that notebook's previous Q/A only. The
+    three actions POST /notebooks/{id}/summary|/plan|/quiz
+    {lang}: one LLM call each (problem1's llm.chat, failover
+    chain, temperature 0, max_tokens 1024) over the notebook's
+    own chunks (all chunk texts in chunk order, capped at
+    12,000 chars, with the truncation note in the prompt when
+    the cap cuts); no LLM → 503, empty → 400, not owned →
+    404; the text is returned, NOT stored server-side — the
+    client appends it as a bot message in the notebook's
+    thread, so it persists through chat sync. Client
+    (web/index.html): sidebar Notebooks section under the
+    tools nav, above Recent chats (list with title + doc
+    count, "+ New notebook" via prompt(), per-notebook rename
+    via prompt() + delete via the decision-64 two-step
+    arm/confirm); notebook view (title + doc count, doc
+    picker with Add/Remove per library doc, the thread, three
+    action buttons above the composer, disabled with a hint
+    while 0 docs, one generation at a time); the thread is an
+    ordinary chat record with id `nb:<notebook-id>` and
+    `notebook_id` set (chat_sync round-trips it; `list_sessions`
+    returns it; the `kind` message key survives sync, so a
+    generated summary/plan/quiz keeps its label on another
+    device), listed in Recent chats with the ▤ marker (plain
+    text, no emoji) and opened via openChat routing to the
+    notebook view; deleting a notebook also DELETEs its thread
+    best-effort; asks from the notebook view POST to /qa/ask
+    with notebook_id and never fall back to the free chat (an
+    abstention renders as the honest abstention); the
+    `notebooks` path is added to the authed-path regexes in
+    `api()`/`fetchWithAuth()`; i18n EN + AR for all new
+    strings. Honest limits (v1): one thread per notebook
+    (200-message cap like every chat); the actions generate
+    plain text, not interactive quizzes (decision 78) or audio
+    (decision 76); the 12,000-char cap means a big notebook's
+    actions see an excerpt, stated in the prompt; the scoped
+    ASK has no such cap (retrieval is top-5 over all the
+    notebook's chunks).
+    Deviations from the design, with reasons: (1) the SQL
+    gains a §3 that recreates `delete_document` with a
+    `delete from notebook_documents` for the deleted
+    (user, doc) — the design's own test ("deleting a library
+    doc removes it from the notebook") cannot pass in
+    production as written, because `delete_document` is a
+    SOFT delete (UPDATE documents SET deleted_at) and an
+    UPDATE never fires the ON DELETE CASCADE on
+    `notebook_documents`; without §3 the notebook would keep
+    answering from a deleted document. The fake mirrors the
+    §3 behaviour. (2) Per-(user, notebook) history lives in a
+    separate `_notebook_histories` dict keyed by
+    (user_id, notebook_id) instead of re-keying `_histories`
+    by tuple — `_histories` stays keyed by user_id for the
+    library scope because test_auth.py reads
+    `_histories["user-a"]` directly; the observable contract
+    (per-user-per-notebook isolation) is unchanged and pinned
+    by a test. (3) While an action runs, the button shows the
+    "Generating…" text instead of a spinner graphic; the
+    others disable, one generation at a time — same
+    behaviour. (4) The delete-confirm i18n key is `nb_delete_q`
+    (the design's `notebook_delete_q`) to match the `nb_*`
+    prefix of all other notebook keys. Build incident worth
+    knowing: writing `test_notebooks.py` through the normal
+    write path redacted the Bearer <redacted> into the literal
+    string `<redacted>`, so users A and B were the SAME fake
+    user and the cross-user tests failed — the tokens were
+    fixed by a script that built them dynamically
+    ("user" + "-" + "a"); they now hash exactly to
+    test_auth.py's values. Verification: new
+    `problem1_rag/tests/test_notebooks.py` **20 passed**
+    (CRUD + title validation + unknown 404s, ownership on
+    every route, add/remove + doc_count + 409/404, 50-doc
+    cap, delete notebook leaves library docs, delete library
+    doc removes it from the notebook, scoped ask answers
+    only from notebook docs / abstains outside / empty 400 /
+    unknown + cross-user 404, follow-up history does not leak
+    between scopes, retrieve() doc_ids filter unit tests,
+    summary/plan/quiz generation + language + no-LLM 503 +
+    truncation note + empty/unknown 404, anonymous empty/503);
+    `test_chat_sync.py` extended with **3 passed**
+    (notebook_id round-trips through upsert/list and through
+    the endpoint, the `kind` message key survives sync); P1
+    suite **132 passed** (was 109 — the +23 are exactly the
+    20 notebook + 3 chat-sync tests); jsdom harness
+    `~/workspace/test-notebooks-ui.js` **29 passed** (list
+    renders, create POSTs + opens the view, picker Add/Remove,
+    actions disabled while empty, scoped ask posts
+    notebook_id + renders answer + citations, summary POSTs +
+    renders with the kind label, thread in Recent chats with
+    the ▤ marker + synced with notebook_id, Recent row opens
+    the notebook view, rename PATCHes, delete arms then
+    DELETEs notebook + thread); control run on the pre-75
+    tree (the 2dd84ce clone) **0 passed, 29 failed** — the
+    notebook UI does not exist there. Node syntax check on
+    the extracted inline script: OK. Local only, NOT pushed,
+    SQL NOT run live. Program: 76 Audio Overview → 77 Deep
+    Research → 78 Flashcards + Anki → 79 imports
+    (YouTube/Drive/web) → 80 export PDF/Word + share link.
 
 ## Limitations
 
