@@ -12,7 +12,7 @@ inside one call, whether the question needs a search:
      search (greetings, thanks, small talk, creative writing,
      opinions, code, maths) — those are answered by the main
      model, no Gemini call at all;
-  2. otherwise one Gemini call (gemini-2.5-flash-lite, native
+  2. otherwise one Gemini call (gemini-3.5-flash-lite, native
      generateContent API) with the googleSearch tool: Gemini
      searches when the question needs it and answers from memory
      when it does not. The response carries groundingMetadata —
@@ -69,7 +69,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-GROUNDING_MODEL = "gemini-2.5-flash-lite"
+GROUNDING_MODEL = "gemini-3.5-flash-lite"
 _GENERATE_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     f"{GROUNDING_MODEL}:generateContent")

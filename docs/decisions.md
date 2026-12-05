@@ -2754,6 +2754,66 @@
     available) with injected fake httpx.post routing by URL;
     P1 suite, P2 suite, P3 suite, P4 suite, P5 suite,
     test_search.py. Local only, NOT pushed.
+### 66-fix. Failover chain repair: Gemini model retired, prompt guard, error bodies, max_tokens (2026-12-05 ~20:19 EET).
+    Incident: he asked "عايز رود ماب" in a notebook and got a 500
+    — "LLM call failed on all configured providers: primary: LLM
+    call failed after 3 attempts: Client error '413 Payload Too
+    Large' for url 'https://api.groq.com/openai/v1/chat/completions';
+    nvidia: LLM call failed after 3 attempts: LLM returned an empty
+    reply; gemini: LLM call failed after 3 attempts: Client error
+    '404 Not Found' for url 'https://generativelanguage.googleapis.com/
+    v1beta/openai/chat/completions'". Three separate causes, fixed
+    together:
+    (1) Gemini retirement — CONFIRMED by direct live probe with
+    the vault key: gemini-2.5-flash-lite returns 404 "This model
+    models/gemini-2.5-flash-lite is no longer available to new
+    users. Please update your code to use models/gemini-3.5-flash-lite",
+    while gemini-3.5-flash-lite returns 200 (reply "OK"). The chain's
+    Gemini link (and the P3 grounding call) was dead in all 5 problem
+    modules. Renamed gemini-2.5-flash-lite -> gemini-3.5-flash-lite
+    everywhere it is a live model choice: GEMINI_CHAIN_MODEL in all
+    five llm.py files, GROUNDING_MODEL in problem3_agent/search.py,
+    the two .env.example comments, and the six test assertions
+    (five test_llm_config.py + test_search.py). Historical mentions
+    in this file are left alone.
+    (2) Groq 413 — trigger NOT established: every prompt path traced
+    is bounded far under the Groq model's 131,072-token context (P1
+    ask top_k=5 chunks, notebook plan 12,000-char cap, P3 free chat
+    capped search results + 6-turn history), so no cause is claimed.
+    Instead the fix makes an oversized prompt impossible and the
+    next failure diagnosable: a prompt-size guard in chat() in all
+    five llm.py files (PROMPT_CHAR_BUDGET = 90,000 chars) drops the
+    oldest non-system, non-final messages first, then truncates the
+    longest remaining message keeping its tail, and logs a warning
+    with before/after sizes — the sent prompt can never exceed the
+    budget. And _call_provider now includes the first 500 chars of
+    the provider's response body in the raised RuntimeError (today
+    only the status line surfaces, e.g. "413 Payload Too Large" with
+    no reason), so the next 413/500 carries the provider's own
+    explanation.
+    (3) max_tokens 1024 -> 2048: the chat() default in all five
+    llm.py files, plus the problem3_agent free-chat call sites
+    (agent.py _node_free main + language retry, free_router.py
+    router JSON call). Rationale: both the primary (Groq Qwen
+    qwen3.8-27b) and NVIDIA (Nemotron) are reasoning models, and
+    Groq's own docs warn a restrictive completion budget makes a
+    reasoning model exhaust its budget while still thinking and
+    return an empty/incomplete reply — which matches the NVIDIA
+    "empty reply" symptom seen live (the 120 s Mistral case in
+    decision 66 is the same shape). With the prompt guard in place
+    the total stays far under the 131k context. NOT changed: the
+    tutor-side _llm_json helper (agent.py:561) and the P1 notebook
+    / P4 simplify explicit max_tokens=1024 call sites — out of the
+    free-chat scope of this fix.
+    Tests: new test_llm_guard.py per module (7 checks each: guard
+    passes small prompts unchanged, drops oldest history first,
+    truncates a single huge message keeping its tail, does not
+    mutate its input, chat() truncates an oversized prompt and
+    still calls out, a faked 413 surfaces its body truncated at
+    500 chars, default max_tokens sent is 2048) — 35 checks, all
+    pass. Full 5-problem suite re-run pending at build time; live
+    verification (re-ask "عايز رود ماب" in the notebook) is the
+    parent's step after the push.
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 
@@ -3926,6 +3986,25 @@
     NOT built (phase 2, separate build after this lands):
     the Memory Extraction Engine (screenshot 5) and the
     memory-types/schema changes (screenshots 2–3).
+    **PUSHED 7e5b9d3 + LIVE-VERIFIED ALL PASS 2026-12-05
+    ~19:46–19:48 EET (v=74fix, full suite 652 passed, 10
+    skipped):** all four live checks in his own free chat
+    (no sign-out, no test user): (1) "أنا اسمي إيه؟" with
+    no saved name → "لا أملك أي معلومات محفوظة عن اسمك…"
+    with only the "شات حر ⚠ غير موثّق" badge — NO sources,
+    NO song; (2) after "تذكر أن اسمي محمود" (saved via
+    chat — the account sheet has no add button, only list +
+    delete) → "اسمك محمود." from memory, NO sources; (3)
+    unlisted "أنا بشتغل فين؟" → "لا أملك أي معلومات محفوظة
+    عن مكان عملك…" — NO search; (4) "ما اسم الأغنية «أنا
+    اسمي إيه»؟" → searched the web (green "بحث ويب ✓
+    موثّق" badge, "المصادر (5)"), answered about Ahmed El
+    Fishawy's song. Cleanup: the test name memory was
+    deleted; the Memory section is back to its original
+    empty state. Side note from the run: his LLM notebook
+    now shows 1 document (was 0 after the 75 cleanup) — he
+    added it himself between sessions; untouched by the
+    verification.
 
 ## Limitations
 

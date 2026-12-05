@@ -136,7 +136,7 @@ def test_grounded_answer_parses_sources():
         "What is the price of the dollar today?", [], "You are helpful.",
         "fake-key", http_post=fake_post)
     assert "generateContent" in seen["url"]
-    assert "gemini-2.5-flash-lite" in seen["url"]
+    assert "gemini-3.5-flash-lite" in seen["url"]
     assert seen["key"] == "fake-key"
     assert seen["tools"] == [{"googleSearch": {}}]
     assert result["text"] == "The dollar is 48.5 EGP today."

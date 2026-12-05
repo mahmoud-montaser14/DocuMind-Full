@@ -1638,7 +1638,7 @@ def _node_free(state: dict) -> dict:
     try:
         trace.add("free_chat",
                   "one direct LLM call, no verification")
-        reply = llm.chat(messages, temperature=0.0, max_tokens=1024)
+        reply = llm.chat(messages, temperature=0.0, max_tokens=2048)
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
                   f"the free LLM call failed ({exc}); saying so "
@@ -1668,7 +1668,7 @@ def _node_free(state: dict) -> dict:
         retry_reply = None
         try:
             retry_reply = llm.chat(retry_messages, temperature=0.0,
-                                   max_tokens=1024)
+                                   max_tokens=2048)
         except Exception as exc:  # noqa: BLE001 - keep first reply
             trace.add("language_retry_failed",
                       f"free reply came back in the wrong language; "

@@ -370,7 +370,7 @@ def _llm_json(prompt: str) -> dict:
     last_exc: Exception | None = None
     for attempt in (1, 2):
         try:
-            raw = llm.chat(messages, temperature=0.0, max_tokens=1024,
+            raw = llm.chat(messages, temperature=0.0, max_tokens=2048,
                            min_interval=2.0)
             cleaned = raw.strip()
             if cleaned.startswith("```"):

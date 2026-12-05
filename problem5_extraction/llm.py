@@ -70,11 +70,11 @@ DEFAULT_MODEL = OPENAI_MODEL
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 NVIDIA_DEFAULT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 # Gemini chain entry: hardcoded — there is no GEMINI_TEXT_MODEL knob
-# anywhere in the codebase (gemini-2.5-flash-lite is also the
+# anywhere in the codebase (gemini-3.5-flash-lite is also the
 # grounding model in problem3_agent/search.py). LLM_MODEL is NOT
 # reused here: in production it names the Groq model, which Gemini
 # would reject.
-GEMINI_CHAIN_MODEL = "gemini-2.5-flash-lite"
+GEMINI_CHAIN_MODEL = "gemini-3.5-flash-lite"
 
 logger = logging.getLogger(__name__)
 # Name of the provider that answered the most recent successful
@@ -204,6 +204,71 @@ def last_provider_name() -> str | None:
     return _last_provider
 
 
+# Prompt-size guard (decision 66-fix): Groq rejected a call live
+# with 413 Payload Too Large, but every prompt path traced in the
+# app is bounded far under the model's 131,072-token context, so
+# the exact trigger is not established. Rather than guess, this
+# makes an oversized prompt impossible: anything over the budget
+# is cut down deterministically before any provider is called.
+# 90,000 chars stays far under the 131k context even after the
+# max_tokens=2048 completion budget is added.
+PROMPT_CHAR_BUDGET = 90_000
+_TRUNCATION_MARKER = "[...truncated...]\n"
+
+
+def _guard_prompt_size(messages: list[dict]) -> list[dict]:
+    """Cap the total prompt at PROMPT_CHAR_BUDGET chars.
+
+    Drops the oldest non-system, non-final messages first (stale
+    history turns), then truncates the longest remaining message,
+    keeping its tail so a question at the end survives. The
+    returned list never exceeds the budget. The input list is not
+    mutated. Logs a warning with before/after sizes when anything
+    was cut.
+    """
+    def _size(msgs: list[dict]) -> int:
+        return sum(len(str(m.get("content") or "")) for m in msgs)
+
+    total = _size(messages)
+    if total <= PROMPT_CHAR_BUDGET:
+        return messages
+    guarded = [dict(m) for m in messages]
+    dropped = 0
+    # Drop the oldest droppable messages — never the system message
+    # and never the final message — until under budget or none left.
+    while _size(guarded) > PROMPT_CHAR_BUDGET and len(guarded) > 2:
+        idx = next((i for i, m in enumerate(guarded)
+                    if m.get("role") != "system" and i < len(guarded) - 1),
+                   None)
+        if idx is None:
+            break
+        del guarded[idx]
+        dropped += 1
+    # Still over: truncate the longest message, keeping its tail.
+    # Each pass strictly shrinks the total (or drops the message
+    # when it is already shorter than the marker), so this ends.
+    while _size(guarded) > PROMPT_CHAR_BUDGET and guarded:
+        before = _size(guarded)
+        longest = max(range(len(guarded)),
+                      key=lambda i: len(str(guarded[i].get("content") or "")))
+        content = str(guarded[longest].get("content") or "")
+        excess = before - PROMPT_CHAR_BUDGET
+        keep = max(0, len(content) - excess - len(_TRUNCATION_MARKER))
+        guarded[longest] = dict(guarded[longest])
+        guarded[longest]["content"] = (
+            _TRUNCATION_MARKER + content[len(content) - keep:]
+            if keep else _TRUNCATION_MARKER)
+        if _size(guarded) >= before:
+            if len(guarded) <= 1:
+                break
+            del guarded[longest]
+    after = _size(guarded)
+    logger.warning("Prompt exceeded %d chars (%d); dropped %d message(s), "
+                   "truncated to %d chars",
+                   PROMPT_CHAR_BUDGET, total, dropped, after)
+    return guarded
+
+
 def _call_provider(provider: dict, messages: list[dict],
                    temperature: float, max_tokens: int) -> str:
     """One provider, with the existing bounded retries. Returns the
@@ -243,11 +308,23 @@ def _call_provider(provider: dict, messages: list[dict],
                 elif "429" in str(exc):
                     wait = 10 * (attempt + 1)
                 time.sleep(wait)
-    raise RuntimeError(f"LLM call failed after {MAX_RETRIES + 1} attempts: {last_exc}")
+    # Decision 66-fix: when the provider answers with an HTTP
+    # error, surface the first 500 chars of its response body —
+    # the status line alone ("413 Payload Too Large") says nothing
+    # about why, and the next failure needs to be diagnosable.
+    body = ""
+    resp = getattr(last_exc, "response", None)
+    if resp is not None:
+        try:
+            body = (resp.text or "")[:500]
+        except Exception:  # noqa: BLE001 - body is best-effort only
+            body = ""
+    suffix = f" | provider response body: {body}" if body else ""
+    raise RuntimeError(f"LLM call failed after {MAX_RETRIES + 1} attempts: {last_exc}{suffix}")
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
-         max_tokens: int = 1024) -> str:
+         max_tokens: int = 2048) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -266,6 +343,9 @@ def chat(messages: list[dict], temperature: float = 0.0,
     if not chain:
         raise RuntimeError("No LLM API key is set "
                            "(LLM_API_KEY or OPENAI_API_KEY).")
+    # Decision 66-fix: cap the prompt before any provider sees
+    # it (see _guard_prompt_size).
+    messages = _guard_prompt_size(messages)
     errors: list[str] = []
     for provider in chain:
         try:

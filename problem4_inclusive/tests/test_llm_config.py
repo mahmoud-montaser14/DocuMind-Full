@@ -158,7 +158,7 @@ def test_chain_order_all_keys(monkeypatch):
                                "model": _NVIDIA_MODEL,
                                "api_key": "nvapi-test-key-123"}
     assert chain["gemini"]["base_url"] == GEMINI_URL.rstrip("/")
-    assert chain["gemini"]["model"] == "gemini-2.5-flash-lite"
+    assert chain["gemini"]["model"] == "gemini-3.5-flash-lite"
     assert chain["openai"] == {"name": "openai",
                                "base_url": "https://api.openai.com/v1",
                                "model": "gpt-4o-mini",
