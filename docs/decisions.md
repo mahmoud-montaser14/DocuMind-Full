@@ -2938,6 +2938,77 @@
     notebook (must answer, not abstain) and "What is 2+2?"
     in the main chat (must answer 4 via free chat).
 
+### 66-fix-2a. Scoped retrieval filtered AFTER top-k — the translated retry never reached the notebook's documents (2026-12-06 ~00:12 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    LIVE RESULT (deployed ae19f9d, 2026-12-06 ~00:05 EET): (b)
+    PASSED — "What is 2+2?" in the main chat answered "2 + 2 = 4"
+    as free chat, no abstention sentence, no citations. Dark/light
+    toggle PASSED both directions and persists across reloads.
+    (a) FAILED, twice: in test notebook "66test" with the English
+    file roadmap-en.txt ("AI Engineer Roadmap / Step 1: Learn
+    Python programming and data structures. / Step 2: Study
+    machine learning fundamentals... / Step 3: Learn deep
+    learning with TensorFlow and PyTorch. / Step 4: Study RAG
+    and LLMs. / Step 5: Build portfolio projects and apply for
+    AI engineer jobs."), the Arabic question "عايز رود ماب"
+    answered literally "I couldn't find this in the uploaded
+    documents.", no citations — identical on the retry after a
+    page reload. Cleanup confirmed on the server: "66test" and
+    roadmap-en.txt deleted, notebooks only "LLM" + "00", library
+    back to 4 docs / 61 chunks, his items untouched.
+    ROOT CAUSE (reproduced locally with the real code path):
+    the notebook chat DOES reach ask() — sendNotebookMessage
+    calls POST /qa/ask with notebook_id (web/index.html:2687)
+    and the translation hook is in ask() — but retrieve()
+    (problem1_rag/retrieval.py) took the GLOBAL top-10 dense
+    hits from VectorStore.search and only THEN filtered to the
+    notebook's doc_ids. A 2-token translated question ("I want
+    a roadmap", dense ~0.12 for the notebook chunk) cannot
+    outrank a same-topic library document — the user's 38-chunk
+    "AI Engineer Track Roadmap" PDF scores 0.196–0.447 — so
+    the notebook's chunk never made the global top-10 and the
+    retry returned nothing. Reproduced with a simulated live
+    library (62 chunks) at three crowding levels (20/12/5 PDF
+    chunks mentioning "roadmap"): the translated retry returned
+    0 hits in all three, while the same-language English
+    question answered — which is also why the earlier 66-fix
+    live English test passed and why the P1 suite stayed green:
+    the §66-fix-2 tests index ONE document at a time
+    (_upload_only), so there was nothing to crowd the target
+    out, and strong same-language queries rank their chunks
+    into the top-10 anyway. The second identical live
+    abstention is consistent: the scores are deterministic for
+    the same store contents. FIX (minimal, no behaviour change
+    for the unscoped library path): the doc_ids filter moved
+    into VectorStore.search (problem1_rag/embeddings.py, new
+    optional doc_ids param) BEFORE the top-k cut, and
+    retrieve() passes doc_ids through instead of filtering
+    afterwards. After the fix the same reproduction answers:
+    translated retry returns the notebook chunk, combined
+    0.205 >= 0.12 threshold, at all three crowding levels; the
+    Arabic first retrieval still correctly abstains (zero
+    overlap, now with the chunk visible to scoring). Tests
+    (problem1_rag/tests/test_problem1.py, §66-fix-2a, 2 new):
+    test_scoped_retrieve_filters_before_top_k (retrieve-level,
+    12 same-topic distractors) and
+    test_notebook_translation_retry_with_crowded_library
+    (end to end through POST /qa/ask with notebook_id, FakeSupabase
+    + auth, 12 distractor docs + roadmap-en.txt in the notebook,
+    stubbed translating llm.chat) — both FAIL on the old code
+    (verified by temporarily reverting the two source files)
+    and PASS with the fix. P1 suite 224 passed (was 222).
+    RESIDUAL RISK, stated honestly: if the live model ever
+    renders "رود ماب" as two words ("I want a road map"),
+    the retry still abstains — "road"/"map" share no token
+    with "roadmap" (verified in the reproduction: 1 hit found,
+    combined 0.0). "Roadmap" as one word is the dominant
+    rendering of the borrowed phrase, and the live re-verify
+    will confirm which rendering the model produces; fixing
+    the split-word case would need subword matching, which is
+    out of scope for this bug. Live re-verification is the
+    parent's step after the push: the same Arabic roadmap
+    question in a fresh test notebook must answer grounded.
+
 ### 79-part. Link extraction: YouTube transcripts + refresh (2026-12-05 ~20:45 EET, BUILT, NOT pushed, NOT live-verified yet).
 
     User request (WhatsApp, 20:26 EET): "عايز لما ابعتله لينك

@@ -30,10 +30,11 @@ def retrieve(store: VectorStore, query: str, top_k: int = 5,
     Decision 75: when `doc_ids` is given, only chunks whose
     doc_id is in the set are scored — a notebook-scoped ask
     sees exactly its own documents. An empty set scores
-    nothing (the caller abstains)."""
-    dense = store.search(query, top_k=top_k * 2)
-    if doc_ids is not None:
-        dense = [hit for hit in dense if hit["doc_id"] in doc_ids]
+    nothing (the caller abstains). Decision 66-fix-2a: the
+    scope filter lives in store.search, BEFORE the top-k cut —
+    filtering afterwards dropped the scoped chunks whenever
+    they ranked below the library's global top-10 dense hits."""
+    dense = store.search(query, top_k=top_k * 2, doc_ids=doc_ids)
     for hit in dense:
         hit["keyword_score"] = _keyword_score(query, hit["text"])
         # Combined score: dense meaning + exact-term matching.

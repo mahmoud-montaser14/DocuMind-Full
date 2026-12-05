@@ -989,3 +989,152 @@ def test_translate_question_none_without_llm(monkeypatch):
     from problem1_rag.app import _translate_question
     monkeypatch.setattr("problem1_rag.app.llm.available", lambda: False)
     assert _translate_question("عايز رود ماب") is None
+
+
+# --- Decision 66-fix-2a: scoped retrieval filtered AFTER top-k ---
+# Live failure 2026-12-06 ~00:05 EET (deployed ae19f9d): the Arabic
+# question "عايز رود ماب" about the English roadmap-en.txt in test
+# notebook "66test" abstained twice, although the P1 suite was
+# green. Root cause: retrieve() took the GLOBAL top-10 dense hits
+# and only then filtered to the notebook's doc_ids — a 2-token
+# translated question ("I want a roadmap") cannot outrank a
+# same-topic library document (the user's 38-chunk roadmap PDF),
+# so the notebook's chunk never survived the pre-filter and the
+# retry returned nothing. The §66-fix-2 tests never caught it:
+# _upload_only() leaves exactly one document in the store, so
+# there was nothing to crowd the target out. The fix moves the
+# doc_ids filter into VectorStore.search, BEFORE the top-k cut.
+# These tests index a CROWDED store (same-topic library documents
+# that outrank the notebook document on dense score) and ask
+# through the real notebook route.
+def test_scoped_retrieve_filters_before_top_k():
+    """Retrieve-level pin: with 12 same-topic distractors in the
+    store, a notebook-scoped translated query still finds its
+    own document — the old code returned nothing here."""
+    from problem1_rag.embeddings import VectorStore
+    from problem1_rag.retrieval import is_answerable, retrieve
+    store = VectorStore()
+    for i in range(12):
+        store.add(f"distractor-{i:02d}.txt#c0",
+                  f"distractor-{i:02d}.txt",
+                  "This roadmap is for beginners who want to learn "
+                  "artificial intelligence and become AI engineers.")
+    store.add("roadmap-en.txt#c0", "roadmap-en.txt",
+              "AI Engineer Roadmap\n\nStep 1: Learn Python programming "
+              "and data structures.\nStep 2: Study machine learning "
+              "fundamentals including linear regression and "
+              "classification.")
+    results = retrieve(store, "I want a roadmap", top_k=5,
+                       doc_ids={"roadmap-en.txt"})
+    assert len(results) == 1, results
+    assert results[0]["doc_id"] == "roadmap-en.txt"
+    assert is_answerable(results), results
+    # The unscoped path is unchanged: the distractors still rank
+    # first when no scope is given.
+    unscoped = retrieve(store, "I want a roadmap", top_k=5)
+    assert unscoped[0]["doc_id"] != "roadmap-en.txt"
+    # An empty scope still scores nothing.
+    assert retrieve(store, "I want a roadmap", top_k=5,
+                    doc_ids=set()) == []
+
+
+@pytest.fixture
+def nb_env_66(monkeypatch):
+    """Fake Supabase + auth, wired into app and notebooks, with a
+    client mounting BOTH routers (the module client mounts only
+    the qa router). Mirrors test_notebooks.py's nb_env."""
+    import httpx
+
+    from problem1_rag import app as qa_app
+    from problem1_rag.tests.test_supabase_store import (
+        FakeSupabase, _store_with_fake)
+    fake = FakeSupabase()
+    sb = _store_with_fake(fake)
+    monkeypatch.setattr("problem1_rag.app._sb", sb)
+    monkeypatch.setattr("problem1_rag.notebooks._sb", sb)
+    monkeypatch.setattr("problem1_rag.chat_sync._sb", sb)
+    monkeypatch.setenv("SUPABASE_URL", "https://fake.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-key")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "test-anon-key")
+    auth_client = httpx.Client(
+        transport=httpx.MockTransport(fake.handler),
+        base_url="https://fake.supabase.co")
+    monkeypatch.setattr("problem1_rag.auth._client", auth_client)
+    monkeypatch.setattr("problem1_rag.auth._cache", {})
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    qa_app.stores.clear()
+    qa_app._histories.clear()
+    qa_app._notebook_histories.clear()
+    qa_app._loaded_files_by_user.clear()
+    yield fake, sb
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    qa_app.stores.clear()
+    qa_app._histories.clear()
+    qa_app._notebook_histories.clear()
+    qa_app._loaded_files_by_user.clear()
+
+
+def test_notebook_translation_retry_with_crowded_library(nb_env_66,
+                                                         monkeypatch):
+    """The live failure end to end through the notebook chat
+    route: an Arabic question about the notebook's English doc,
+    with a crowded same-topic library behind it. Before the
+    66-fix-2a fix this abstained — the translated retry's chunks
+    never survived the global top-10 dense pre-filter."""
+    from problem1_rag import notebooks as nb
+
+    nb_app = FastAPI()
+    nb_app.include_router(qa_router)
+    nb_app.include_router(nb.router)
+    nb_client = TestClient(nb_app)
+    auth = {"Authorization": "Bearer <redacted>"}
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            {"عايز رود ماب": "I want a roadmap"},
+                            "Step 1: Learn Python programming and data "
+                            "structures. [roadmap-en.txt#c0].",
+                            calls))
+    # Crowded library: 12 same-topic documents that outrank the
+    # notebook document on dense score for the translated query.
+    for i in range(12):
+        r = nb_client.post("/qa/upload", headers=auth, files=[
+            ("files", (f"distractor-{i:02d}.txt",
+                       b"This roadmap is for beginners who want to learn "
+                       b"artificial intelligence and become AI engineers.",
+                       "text/plain"))])
+        assert r.status_code == 200, r.text
+    r = nb_client.post("/qa/upload", headers=auth, files=[
+        ("files", ("roadmap-en.txt",
+                   b"AI Engineer Roadmap\n\nStep 1: Learn Python programming "
+                   b"and data structures.\nStep 2: Study machine learning "
+                   b"fundamentals including linear regression and "
+                   b"classification.\nStep 3: Learn deep learning with "
+                   b"TensorFlow and PyTorch.\nStep 4: Study "
+                   b"retrieval-augmented generation (RAG) and large "
+                   b"language models.\nStep 5: Build portfolio projects "
+                   b"and apply for AI engineer jobs.",
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    r = nb_client.post("/notebooks", headers=auth,
+                       json={"title": "66test"})
+    assert r.status_code == 201, r.text
+    nb_id = r.json()["id"]
+    r = nb_client.post(f"/notebooks/{nb_id}/documents", headers=auth,
+                       json={"doc_id": "roadmap-en.txt"})
+    assert r.status_code in (200, 201), r.text
+    r = nb_client.post("/qa/ask", headers=auth,
+                       json={"question": "عايز رود ماب",
+                             "notebook_id": nb_id})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "Python" in body["answer"], body["answer"]
+    assert body.get("translated_question") == "I want a roadmap"
+    assert {c["doc_id"] for c in body["citations"]} == {"roadmap-en.txt"}
+    assert sum(1 for c in calls if c[0] == "translate") == 1

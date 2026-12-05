@@ -279,12 +279,26 @@ class VectorStore:
         return [{"doc_id": doc_id, "chunks": n}
                 for doc_id, n in sorted(counts.items())]
 
-    def search(self, query: str, top_k: int = 5) -> list[dict]:
+    def search(self, query: str, top_k: int = 5,
+               doc_ids: set | None = None) -> list[dict]:
+        """Top-k chunks by dense cosine score.
+
+        Decision 66-fix-2a: when `doc_ids` is given, only chunks
+        in the set are scored — the filter runs BEFORE the top-k
+        cut, so a scoped ask never loses its own documents to
+        higher-scoring chunks outside the scope. Before this,
+        retrieval.py took the global top-10 dense hits and
+        filtered afterwards, so a notebook question abstained
+        whenever its chunks ranked below the library's global
+        top-10 — exactly what killed the translated retry live
+        (a 2-token translated question cannot outrank a
+        same-topic library document)."""
         q = embed(query)
         scored = [
             {"chunk_id": cid, "doc_id": doc_id, "text": text,
              "score": cosine(q, vec)}
             for cid, (doc_id, text, vec) in self._items.items()
+            if doc_ids is None or doc_id in doc_ids
         ]
         scored.sort(key=lambda r: r["score"], reverse=True)
         return scored[:top_k]
