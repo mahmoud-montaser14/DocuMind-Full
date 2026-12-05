@@ -2172,8 +2172,19 @@ async function pullChatsFromServer() {
   /* The open chat survives the pull when it is still in the
      merged list (e.g. a reload restores the local active
      chat); after a sign-in the fresh greeting is replaced by
-     the server's most recent chat. */
-  if (activeId && activeId !== chatId) openChat(activeId);
+     the server's most recent chat. Decision 73-fix-2: when
+     the current chat was dropped by this pull (deleted on
+     another device), openChat() must NOT save it first — it
+     saves the current chat before switching, which re-adds
+     the deleted chat locally (synced: false) and PUTs it back
+     to the server. Clear the in-memory current chat first;
+     with nothing left, start a fresh chat (same pattern as
+     deleteChat). */
+  if (activeId !== chatId) {
+    chatId = null; chatMsgs = [];
+    if (activeId) openChat(activeId);
+    else startNewChat();
+  }
 }
 /* ---- per-user memory (decision 74) ----
    Saved facts live on the server, per user; the browser keeps

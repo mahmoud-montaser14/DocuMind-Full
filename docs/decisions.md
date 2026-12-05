@@ -3287,13 +3287,33 @@
     never-synced uploaded once + marked synced, server wins
     on conflict, deleteChat DELETEs, full round trip); a
     control run on the pre-fix tree fails exactly the 6
-    regression checks. Re-verification owed after the push:
-    a fresh post-fix chat, deleted on one device by the user,
-    must be gone on the other after reload. The old "sync
-    check one apple" record predates the fix (no synced flag
-    → treated as never-synced → resurrected once on the
-    first post-fix pull); it is cleaned up by deleting it
-    again in the re-verification flow.
+    regression checks. **Live re-verification of fix-1 —
+    PARTIAL, 2026-12-05 ~13:31–13:32 EET:** the user asked
+    me to do the deletes ("اعملها انت"); the cloud browser
+    cannot open the delete menu NOR DevTools (F12 /
+    Ctrl+Shift+J / Ctrl+Shift+I / right-click all dead), so
+    both test chats were deleted from public.chat_sessions
+    by SQL in the Supabase dashboard instead (SELECT first:
+    exactly 2 rows, both his user_id; DELETE; verification
+    SELECT 0 rows). After two reloads on device 2: "sync
+    check one apple" GONE (fix-1 works) but "delete check
+    two cherry" STILL listed — it was the ACTIVE chat.
+    **Root cause 2 (client):** pullChatsFromServer switches
+    to the new active chat via openChat(), which saves the
+    current chat FIRST — re-adding the just-dropped active
+    chat locally (synced: false) and PUTing it back to the
+    server. **Fix-2 (local only, NOT pushed yet):** when the
+    pull drops the current chat, clear the in-memory chat
+    (chatId = null; chatMsgs = []) before switching (or
+    startNewChat() when nothing is left — same pattern as
+    deleteChat). Harness extended to 18 checks (test 6: the
+    active deleted chat); on the fix-1-only tree test 6
+    fails all 4 checks, reproducing the live result; with
+    fix-2 **18 passed**. Harness now kept at
+    ~/workspace/test-sync-delete-fix.js (/tmp is wiped).
+    Re-verification owed after the fix-2 push: SQL-delete
+    the resurrected cherry row again, reload both devices,
+    both must drop it.
     Program renumber (decision 73 takes the chat-sync slot):
     74 memory → 75 Notebooks → 76 Audio Overview → 77 Deep
     Research → 78 Flashcards + Anki → 79 imports
