@@ -1040,17 +1040,19 @@ def _fake_free_chat(messages, temperature=0.0, max_tokens=1024,
 def test_free_chat_skips_router(monkeypatch):
     """The chat's free mode answers anything: a greeting followed
     by a request is NOT trapped as a greeting and NOT clarified —
-    it goes straight to the model (intent free_chat, router free),
-    and the matching source note is offered as context while the
-    answer stays labelled ungrounded. The same message without
-    the free flag keeps the strict behaviour (explain_topic)."""
+    it goes straight to the model (intent free_chat; the router
+    field now says who decided — keyword here, per decision
+    74-fix — instead of the old "free"), and the matching source
+    note is offered as context while the answer stays labelled
+    ungrounded. The same message without the free flag keeps the
+    strict behaviour (explain_topic)."""
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_free_chat)
     msg = "السلام عليكم هل من الممكن ان تشرح لي الجاذبية"
     body = _chat("free-1", msg, free=True)
     assert body["intent"] == "free_chat", body
-    assert body["router"] == "free", body
+    assert body["router"] == "keyword", body
     assert body["mode"] == "free", body
     assert body["tool"] == "free_chat", body
     assert body["reply"] == "FREE: " + msg, body

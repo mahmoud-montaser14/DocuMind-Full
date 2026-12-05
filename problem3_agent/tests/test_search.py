@@ -739,7 +739,11 @@ def test_free_chat_grounded_search_used(monkeypatch):
 
 def test_free_chat_grounded_no_search(monkeypatch):
     """Gemini may answer from memory when no search is needed —
-    the reply is used, labelled ungrounded, main model unused."""
+    the reply is used, labelled ungrounded, main model unused.
+    Decision 74-fix: an explain-question ("Explain
+    photosynthesis") is now a general_question that skips
+    grounding, so this case uses a lookup question (the
+    capital) that still routes to grounding."""
     calls = []
     monkeypatch.setattr("problem3_agent.agent.llm.available",
                         lambda: True)
@@ -750,12 +754,12 @@ def test_free_chat_grounded_no_search(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.gemini_grounded_answer",
         _stubbed_grounding({
-            "text": "Photosynthesis is how plants make food.",
+            "text": "The capital of Japan is Tokyo.",
             "searched": False, "sources": [], "queries": []}))
-    body = _chat("s-noground", "Explain photosynthesis")
+    body = _chat("s-noground", "Tell me about the capital of Japan")
     assert "search" not in body["data"]["free_chat"]
     assert body["grounding"]["grounded"] is False
-    assert body["reply"].startswith("Photosynthesis")
+    assert body["reply"].startswith("The capital of Japan")
     actions = [t["action"] for t in body["trace"]]
     assert "grounding_no_search" in actions
     assert calls == []

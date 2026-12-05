@@ -42,12 +42,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from . import llm
+from .free_router import route_free_chat, select_memories
 from .logging_config import Timer, logger, new_trace_id
 from .retrieval import retrieve_note
 from .search import (SNIPPET_ONLY_PROVIDERS, fallback_search,
                      fetch_page_text, format_results, gemini_config,
-                     gemini_grounded_answer, rule_says_no_search,
-                     today_str)
+                     gemini_grounded_answer, today_str)
 from .session_docs import (clear_all_session_docs, clear_session_doc,
                            get_session_doc, has_session_doc,
                            retrieve_session_note)
@@ -1002,13 +1002,15 @@ def _node_route(state: dict) -> dict:
     clean = state["message"]
     session = state  # the graph state IS the session
     if state.get("free"):
-        # Free chat: no router at all — no greeting trap, no
+        # Free chat: no TUTOR router — no greeting trap, no
         # clarification, no "unknown". The message is answered
         # directly by the free node (the unified chat screen's
-        # mode). The tutor section never sets this flag.
+        # mode), whose own router (decision 74-fix) decides the
+        # tool policy there. The tutor section never sets this
+        # flag.
         trace.add("free_chat",
-                  "free chat: no router — the message is answered "
-                  "directly, whatever it is")
+                  "free chat: the tutor router is skipped — the "
+                  "message is answered directly, whatever it is")
         return {"intent": "free_chat", "topic": "",
                 "router": "free", "trace": trace.steps}
     pending = state.get("pending_clarification")
@@ -1261,14 +1263,43 @@ def _with_memories(prompt: str, memories: str | None) -> str:
             f"the answer):\n{memories}")
 
 
+# Decision 74-fix: personal-memory rules, in BOTH free-chat
+# system prompts (plain and grounded) — the base text, not
+# conditional on memories existing. The model must answer
+# questions about the user from the saved facts and the
+# conversation first, never by searching the web for the user's
+# own information, and never invent a name or personal detail.
+# The rules are the safety net for the router: even when a
+# personal question is misrouted to the grounded path, the
+# model still answers from memory, not from a search.
+_PERSONAL_MEMORY_RULES = (
+    "Personal memory rules: if the user asks about themselves — "
+    "their name, age, job, preferences, or anything they told "
+    "you before — answer from the saved facts above and from "
+    "this conversation first. Never use a web search for "
+    "personal information the user already gave you. "
+    "If no such fact is saved, say plainly, in the user's "
+    "language, that you do not have it saved — never invent a "
+    "name or any personal detail.")
+
+
 def _node_free(state: dict) -> dict:
     """Free chat: answer the message directly with one LLM call —
-    no router, no verification, no clarification, no topic
-    restriction. The free chat is a GENERAL assistant, not a
-    study tutor: it answers whatever the user asks, in a normal
-    conversational way. If the user greets and asks something, the
-    prompt tells the model to greet back briefly and then answer,
-    not stop at the greeting. A source note is offered as context
+    no verification, no clarification, no topic restriction. The
+    free chat is a GENERAL assistant, not a study tutor: it
+    answers whatever the user asks, in a normal conversational
+    way. The free-chat router (decision 74-fix) decides the tool
+    policy first: personal questions are answered from the
+    user's saved memories and the conversation only — never
+    searched; external questions may use the grounded search;
+    greetings, creative writing, and code/calculation never
+    search. The router's contract is the screenshot-4 one:
+    profile_lookup / conversation_recall / memory_update /
+    general_question / current_information / external_search,
+    with memory_keys naming which saved facts to load. If the
+    user greets and asks something, the prompt tells the model
+    to greet back briefly and then answer, not stop at the
+    greeting. A source note is offered as context
     when one matches the message, but the answer is never limited
     to it and is always labelled ungrounded (grounded False) —
     this is a free answer from the model's knowledge, not a
@@ -1283,6 +1314,26 @@ def _node_free(state: dict) -> dict:
     trace = _new_trace(state)
     clean = state["message"]
     ar = is_arabic(clean)
+    # Decision 74-fix: the free-chat router decides the tool
+    # policy before anything runs — personal questions are
+    # answered from memory and the conversation only (never
+    # searched), external questions may use the grounded search,
+    # and greetings / creative / code requests never search.
+    # The router field says who decided ("keyword" or "llm"),
+    # like the tutor router's. The decision is recorded as a
+    # trace step only when it matters (a memory intent, or an
+    # LLM decision) — the trace caps at MAX_STEPS, and the
+    # fallback-search path is already five steps deep when a
+    # language retry happens, so a routine step here would
+    # push that outcome out (decision 68).
+    free_route = route_free_chat(clean)
+    if (free_route["intent"] in ("profile_lookup",
+                                 "conversation_recall",
+                                 "memory_update")
+            or free_route["by"] == "llm"):
+        trace.add("free_router",
+                  f"intent={free_route['intent']}: "
+                  f"{free_route['reason']} ({free_route['by']})")
     # Explicit document context (the chat's free fallback after a
     # RAG abstention on an attached document) wins over the note
     # lookup: the student asked about a document they just
@@ -1302,6 +1353,22 @@ def _node_free(state: dict) -> dict:
         trace.add("free_memories",
                   "saved memories were supplied, so they are "
                   "offered as context to the free chat")
+    # Decision 74-fix (screenshot-4 contract): for the memory
+    # intents the router's memory_keys select WHICH saved facts
+    # the answer is built from, instead of injecting all of
+    # them. Anything else may need any stored fact as context
+    # (e.g. the user's city for a weather question), so it
+    # keeps all memories.
+    prompt_memories = memories
+    if (memories is not None
+            and free_route["intent"] in ("profile_lookup",
+                                         "conversation_recall")):
+        prompt_memories = select_memories(
+            memories, free_route["memory_keys"])
+        if prompt_memories != memories:
+            trace.add("free_memory_keys",
+                      f"memory keys {free_route['memory_keys']} "
+                      "selected the saved facts for this answer")
     if context is not None:
         trace.add("free_doc_context",
                   "explicit document context was supplied, so the "
@@ -1332,6 +1399,7 @@ def _node_free(state: dict) -> dict:
         "provided below, you may use it when it is relevant, but "
         "you are not limited to it. Keep the answer clear and "
         "reasonably short.")
+    system += "\n" + _PERSONAL_MEMORY_RULES
     if context is not None:
         system += (
             f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
@@ -1344,7 +1412,7 @@ def _node_free(state: dict) -> dict:
             "you do not have live data instead of guessing.")
     elif note is not None:
         system += (f"\nBackground note ({note['key']}):\n{note['text']}")
-    system = _with_memories(system, memories)
+    system = _with_memories(system, prompt_memories)
     if not llm.available():
         trace.add("free_no_llm",
                   "free chat needs the LLM, which is not available")
@@ -1359,6 +1427,7 @@ def _node_free(state: dict) -> dict:
                     else (note["key"] if note is not None else None),
                     "verified": False}},
                 "reply": reply,
+                "router": free_route["by"],
                 "trace": trace.steps}
     history = list(state.get("history") or [])[-6:]
     # Gemini grounding (decision 58, softened by decision 62):
@@ -1370,7 +1439,7 @@ def _node_free(state: dict) -> dict:
     # with the main model instead, as if grounding never happened.
     grounded = None
     gemini_key = gemini_config()
-    if gemini_key is not None and not rule_says_no_search(clean):
+    if gemini_key is not None and free_route["need_web_search"]:
         grounded_system = (
             "You are a friendly, helpful general assistant "
             "chatting with the user. " + _LANGUAGE_RULE + " "
@@ -1387,6 +1456,7 @@ def _node_free(state: dict) -> dict:
             "what they meant; do not guess at an answer you "
             "are unsure of. Keep the answer clear and "
             "reasonably short. " + _GROUNDED_FORMAT)
+        grounded_system += "\n" + _PERSONAL_MEMORY_RULES
         if context is not None:
             grounded_system += (
                 f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
@@ -1397,7 +1467,8 @@ def _node_free(state: dict) -> dict:
         if note is not None:
             grounded_system += (
                 f"\nBackground note ({note['key']}):\n{note['text']}")
-        grounded_system = _with_memories(grounded_system, memories)
+        grounded_system = _with_memories(grounded_system,
+                                         prompt_memories)
         try:
             result = gemini_grounded_answer(
                 clean, history, grounded_system, gemini_key)
@@ -1467,7 +1538,7 @@ def _node_free(state: dict) -> dict:
     # and the like. The message itself is the query.
     search_info = None
     fetched_text = None
-    if grounded is None and not rule_says_no_search(clean):
+    if grounded is None and free_route["need_web_search"]:
         fallback = fallback_search(clean)
         for name in fallback["failed"]:
             trace.add("search_failed",
@@ -1554,6 +1625,7 @@ def _node_free(state: dict) -> dict:
         updates = {"tool": "free_chat", "mode": "free",
                    "data": {"free_chat": free_data},
                    "reply": _strip_citation_markers(grounded["text"]),
+                   "router": free_route["by"],
                    "trace": trace.steps}
         if note is not None:
             updates["last_topic"] = canonical_topic(note["key"])
@@ -1565,7 +1637,7 @@ def _node_free(state: dict) -> dict:
                 + [{"role": "user", "content": clean}])
     try:
         trace.add("free_chat",
-                  "one direct LLM call, no router or verification")
+                  "one direct LLM call, no verification")
         reply = llm.chat(messages, temperature=0.0, max_tokens=1024)
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
@@ -1575,6 +1647,7 @@ def _node_free(state: dict) -> dict:
             ("Something went wrong while answering — please try again.")
         return {"tool": "free_chat", "mode": "rule-based-fallback",
                 "data": {"free_chat": free_data}, "reply": reply,
+                "router": free_route["by"],
                 "trace": trace.steps}
     # Decision 68: the same one-retry rule as the Gemini branch,
     # for the fallback-search / main-model answer. The retry
@@ -1615,6 +1688,7 @@ def _node_free(state: dict) -> dict:
                # Decision 65: strip any [n] citation markers the
                # model slipped into the free reply.
                "reply": _strip_citation_markers(reply),
+               "router": free_route["by"],
                "trace": trace.steps}
     if note is not None:
         updates["last_topic"] = canonical_topic(note["key"])

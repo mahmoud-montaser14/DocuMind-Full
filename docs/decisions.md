@@ -3824,6 +3824,108 @@
     re-running for the push; live-verify the fix on a fresh
     notebook, then final cleanup (delete Physics + all test
     docs; keep LLM).
+    **75-add-fix PUSHED 8dc4852 + LIVE-VERIFIED + CLEANUP DONE
+    2026-12-05 ~18:56–18:58 EET (v=75h):** fresh "QuickAdd"
+    notebook created via the dialog (default tab Sources with
+    the empty state); quick-add fix-test.txt → the row appeared
+    IMMEDIATELY in the Sources list with "إزالة", count 1, no
+    navigation — fix confirmed. Cleanup: QuickAdd deleted,
+    Physics deleted, all 7 library docs deleted one by one
+    (7→0, empty state "لا توجد مستندات مفهرسة بعد."); final
+    state after hard refresh: sidebar shows ONLY "LLM — 0
+    مستند", library empty, still signed in. Two minor UX
+    notes (not blockers, not fixed): (a) a recurring
+    one-render lag elsewhere — delete-confirm clicks and some
+    sidebar counts only show on the next render, and a rapid
+    double-tap on a delete button armed the wrong row (both
+    files were deleted in the end); (b) after deleting an
+    open notebook its page stays displayed as an orphan view
+    until navigation (the sidebar is the correct list).
+    Decision 75 (+75-add +75-redesign +75-add-fix) is now
+    COMPLETE and live-verified. Next in the program: 76 Audio
+    Overview. (Also pending: the memory-first free-chat fix
+    from the ChatGPT memory review — see the 74-fix entry.)
+    **74-fix — free-chat intent router (BUILT 2026-12-05
+    ~19:00–19:15 EET, NOT pushed, NOT live-verified yet):**
+    the gap from the ChatGPT "حل مشكلة الذاكرة" review: free
+    chat (`_node_free`) gated search only with
+    `rule_says_no_search`, which covers greetings/creative/
+    opinions/code — NOT personal questions like "أنا اسمي
+    إيه؟", so the grounded search could run for the user's own
+    name (the exact screenshot bug). First plan was static
+    personal-question patterns; REPLACED 2026-12-05 ~19:00 EET
+    at his request ("عايز حل ذكي مش حاجات ثابته كدا") with
+    the SMART version, then refined ~19:05 EET to the exact
+    screenshot-4 contract ("Intelligent Memory Router") from
+    the ChatGPT design screenshots he shared. New module
+    `problem3_agent/free_router.py`: hybrid router mirroring
+    the decision-21 contract (general signals first, one
+    constrained LLM JSON call only when the signals cannot
+    decide, keyword result kept on LLM failure, bounded
+    cache, response carries `router` = keyword|llm). Six base
+    intents: profile_lookup (stored fact about the user —
+    answer from saved facts, never search), conversation_
+    recall (what was said earlier — answer from history),
+    memory_update (a fact being told — no search; the
+    extraction engine is phase 2, NOT built here),
+    general_question (stable knowledge + greetings/creative/
+    code mapped here — no search), current_information
+    (live prices/news/weather/results — search allowed),
+    external_search (web lookup of a thing in the world —
+    song/film/book/capital — search allowed). The router
+    returns the screenshot-4 JSON: intent + memory_keys +
+    need_conversation_history + need_web_search + confidence;
+    memory_keys (name/age/job/city/preferences/family/phone/
+    birthday) tell the generator WHICH saved facts to load —
+    `select_memories` filters the "- fact" string to the
+    relevant lines for the memory intents only (empty keys or
+    a filter matching nothing returns all memories, so a
+    missed match never starves the answer; other intents keep
+    all memories, e.g. the user's city for a weather
+    question). Stage 1 signals are general, not question
+    lists: memory-update statements first, then live/current
+    concepts → current_information, media/lookup concepts →
+    external_search (checked BEFORE personal signals, so "ما
+    اسم الأغنية «أنا اسمي إيه»؟" is external_search even
+    though it quotes the name question), recall shapes →
+    conversation_recall, first-person reference / possessive
+    attributes → profile_lookup (this is what classifies
+    UNLISTED personal questions — "أنا بشتغل فين؟" → job,
+    "عندي كام سنة؟" → age, "ايه أكتر أكل بحبه؟" →
+    preferences — with no list of them anywhere). Two
+    traps found while building: bare "لي" had to leave the
+    first-person tokens ("اشرح لي" uses it as "to me", and
+    routed as personal); bare "مدينه"/"عمر" must not be
+    detection signals ("مدينه نصر", "عمر الشريف") — only
+    possessive forms are. `_node_free` now routes first and
+    the route's need_web_search replaces both
+    `rule_says_no_search` gates; the plain and grounded system
+    prompts both carry PERSONAL MEMORY RULES (answer personal
+    questions from saved facts/history first, never search
+    for personal info, never invent a name, say plainly when
+    nothing is saved). Tests: new
+    `problem3_agent/tests/test_free_router.py` (46 checks:
+    unlisted personal → profile_lookup + keys, song →
+    external_search, news/price → current_information,
+    memory_update, conversation_recall, greeting/creative/
+    code → general_question, when/explain/date signals
+    ("الزمالك امتى؟" stays search-allowed, "النهارده اي" and
+    "Explain photosynthesis" need no search), LLM fallback +
+    cache + failure keeps keyword + invalid intent/keys
+    handling,
+    select_memories incl. Arabic lines and the no-match
+    fallback, agent-level: name question never grounds and
+    loads only the name fact, song question still grounds
+    with the rules in the grounded prompt, memory update
+    never searches, ambiguous message → router field llm).
+    Two pre-existing tests were updated for intended behaviour
+    changes: test_free_chat_grounded_no_search now uses a
+    capital question (explain-questions skip grounding as
+    general_question) and test_free_chat_skips_router now
+    expects router "keyword" instead of the retired "free".
+    NOT built (phase 2, separate build after this lands):
+    the Memory Extraction Engine (screenshot 5) and the
+    memory-types/schema changes (screenshots 2–3).
 
 ## Limitations
 
