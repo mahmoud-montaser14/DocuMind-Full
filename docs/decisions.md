@@ -2880,10 +2880,29 @@
     today's behaviour. Verification: P1 suite **65 passed** (55
     pre-existing unchanged + 10 new Supabase tests, including
     the scoring-identity proof, >1000-chunk pagination, and the
-    no-leak check). Full suite + live verification pending
-    (parent runs the full suite as the push gate; live check:
-    upload, cold start, ask from a fresh instance). Local only,
-    NOT pushed.
+    no-leak check). Full suite **526 passed, 10 skipped, 0
+    failed**. **PUSHED a61cf67 (49e3e3e..a61cf67)**. **LIVE
+    VERIFIED — first attempt FAILED 2026-12-05 ~02:03–02:08 EET:**
+    every upload returned "Supabase POST /rest/v1/rpc/
+    ingest_document → HTTP 403: permission denied for table
+    chunks". Root cause: tables created by raw SQL carry NO
+    grants for service_role — bypassing RLS is not the same as
+    having table privileges. Fix: `GRANT ALL ON documents,
+    chunks TO service_role` + `GRANT EXECUTE ON ingest_document`
+    + `ALTER FUNCTION ingest_document SECURITY DEFINER` (run in
+    the SQL editor ~02:11 EET, verified: service_role holds all
+    7 privileges on both tables, prosecdef true). The fix was
+    also added to `supabase_schema.sql` so a fresh setup works.
+    **Re-verification ALL PASS ~02:11–02:12 EET:** upload →
+    "Uploaded 1 document(s), 1 chunks indexed (total 1).";
+    "When does the Zorblex project launch?" → "The Zorblex
+    project launches on 17 June 2027 [doc#c0].", Answered +
+    llm-grounded, citation persist-test-doc.txt#c0, score 0.442;
+    Supabase confirmed (documents row + matching Storage
+    object); a FRESH tab still listed the doc and answered
+    identically — persistence across instances PROVEN; the test
+    doc was then deleted via the two-step confirm and the
+    library starts empty.
 
 ## Limitations
 

@@ -78,6 +78,17 @@ on conflict (id) do nothing;
 -- No Storage policies: only service_role can read/write objects.
 -- (Storage enforces RLS; with no policies anon gets nothing.)
 
+-- FIX (2026-12-05, found by live verification): tables created by
+-- raw SQL carry NO grants for service_role, so the RPC failed with
+-- "permission denied for table chunks" even though service_role
+-- bypasses RLS. The grants below are mandatory, and the function
+-- is SECURITY DEFINER so it runs as its owner (postgres) whatever
+-- role calls it. Without these, uploads 502.
+grant all on public.documents to service_role;
+grant all on public.chunks to service_role;
+grant execute on function public.ingest_document(text, text, text, text, integer, jsonb) to service_role;
+alter function public.ingest_document(text, text, text, text, integer, jsonb) security definer;
+
 -- Maintenance, NOT part of the build — run by hand when wanted:
 -- delete from public.documents
 --  where deleted_at < now() - interval '30 days';  -- chunks CASCADE
