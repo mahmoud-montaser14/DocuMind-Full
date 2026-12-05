@@ -2675,7 +2675,16 @@ async function renderNotebookDocs() {
         else await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ doc_id: d.doc_id }) });
         await renderNotebookDocs();
         await loadNotebooks();
-      } catch (e) { btn.disabled = false; }
+      } catch (e) {
+        /* 75-fix-2: a failed add/remove used to fail SILENTLY
+           (the button just re-enabled) — that hid the live
+           "user_id is ambiguous" RPC error for hours. Show it. */
+        btn.disabled = false;
+        const err = document.createElement("p");
+        err.className = "error";
+        err.textContent = (e && e.message) || t("api_error", { status: "" });
+        $("nb-docs").prepend(err);
+      }
     });
     row.appendChild(title);
     row.appendChild(btn);

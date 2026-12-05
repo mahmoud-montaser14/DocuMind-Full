@@ -504,3 +504,40 @@ def test_anonymous_notebooks(anon_env):
         "question": "anything", "notebook_id": "nb-0001"})
     assert r.status_code == 400, r.text
     assert "Notebooks need an account" in r.json()["detail"]
+
+
+# --- 8. Static SQL guard: the 75-fix-2 live bug ------------------------
+# Live 2026-12-05 ~16:19 EET the Add button did nothing: the POST
+# returned 502 "column reference \"user_id\" is ambiguous".
+# add_notebook_document RETURNS TABLE (notebook_id, user_id,
+# doc_id, added_at), so those names are OUT parameters in
+# PL/pgSQL — a BARE column reference (user_id, notebook_id,
+# doc_id) is ambiguous against them and the function fails on
+# its FIRST CALL (CREATE OR REPLACE does not plan the body, and
+# the FakeSupabase never runs real SQL, so no local test caught
+# it). Every column reference in that function must be qualified
+# with its table name.
+import re as _re
+
+
+def test_add_notebook_document_sql_has_no_bare_column_refs():
+    sql = (Path(__file__).resolve().parents[1]
+           / "supabase_schema_75.sql").read_text()
+    start = sql.index("create or replace function "
+                       "public.add_notebook_document(")
+    end = sql.index("grant execute on function",
+                    start)
+    body = sql[start:end]
+    # The qualified forms the fix uses.
+    for needle in ("notebooks.user_id = p_user_id",
+                   "documents.user_id = p_user_id",
+                   "documents.doc_id = p_doc_id",
+                   "notebook_documents.notebook_id = p_notebook_id",
+                   "notebook_documents.doc_id = p_doc_id"):
+        assert needle in body, needle
+    # No BARE reference may remain: a column name not preceded
+    # by a qualifier (word char or dot).
+    for col in ("user_id", "notebook_id", "doc_id"):
+        bare = _re.findall(r"(?<![\w.])" + col + r"\s*=\s*p_",
+                           body)
+        assert bare == [], (col, bare)

@@ -3601,6 +3601,53 @@
     section but did not list the LLM notebook after a hard
     refresh while t2 (?v=75c) did — check list consistency
     across tabs on the re-verification.
+    **75-fix-2 — the Add button is REALLY broken (root cause
+    found 2026-12-05 ~17:37 EET):** the 75-fix push (e43472c,
+    dialog works — "Physics" created live) re-verified steps
+    1–4 PASS, but step 5 FAIL: Add clicks (2× + hard refresh)
+    left both notebooks at 0 docs, no error anywhere. The
+    user's 9 clicks were not user error. SQL diagnostics
+    proved it is a WRITE failure: `notebook_documents` holds
+    0 rows for the user (both notebooks exist; the 3 docs
+    exist with deleted_at NULL). Reproduced as test user B
+    via curl: POST /notebooks/{id}/documents → **502
+    "Supabase POST /rest/v1/rpc/add_notebook_document ->
+    HTTP 400: column reference \"user_id\" is ambiguous"**.
+    Cause: the function RETURNS TABLE (notebook_id, user_id,
+    doc_id, added_at), so those names are PL/pgSQL OUT
+    parameters — the BARE references `user_id = p_user_id`
+    (×2), `doc_id = p_doc_id` (×2), `notebook_id =
+    p_notebook_id` (×2) are ambiguous against them. The
+    function fails on its FIRST CALL; CREATE OR REPLACE never
+    plans the body, and the FakeSupabase never runs real SQL,
+    so nothing local caught it. Fix: qualify every column
+    reference with its table (`notebooks.user_id`,
+    `documents.user_id`, `documents.doc_id`,
+    `notebook_documents.notebook_id/doc_id`); audit found the
+    other 75 RPCs already qualified (rename/delete use
+    `notebooks.user_id`; §3 delete_document uses qualified
+    forms; upsert's ON CONFLICT target is not a SELECT).
+    Also: the Add/Remove click handler used to swallow the
+    error silently — it now prepends a visible `.error` line
+    with the message into #nb-docs. Tests: new static test
+    `test_add_notebook_document_sql_has_no_bare_column_refs`
+    (fails on the pre-fix SQL — control run found all 6 bare
+    refs); jsdom harness extended to 33 (fail-injection check
+    30: a 502 add shows the error; 31: the doc stays out).
+    Lesson: a new RPC needs a REAL live call as its smoke
+    test — existence checks (prosecdef) cannot catch this.
+    SQL fix run live (function only, 2026-12-05 ~17:4x EET);
+    re-test as B via curl next, then full suite + push +
+    resume the browser verification from step 5.
+    **SQL fix LIVE + curl re-test PASS (2026-12-05 ~17:41
+    EET):** the fixed function ran in the SQL editor
+    ("Success. No rows returned"; prosecdef true, still
+    SECURITY DEFINER). As test user B via curl: POST add →
+    **200 {"doc_id": "physics-doc-1.txt"}**; GET list →
+    **["physics-doc-1.txt"]**; duplicate add → **409** with
+    the right message. The Add bug is fixed at the DB layer.
+    (B's Test notebook still holds that one doc — cleanup
+    with B's user at the end of the verification.)
 
 ## Limitations
 

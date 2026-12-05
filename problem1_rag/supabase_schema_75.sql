@@ -183,23 +183,23 @@ begin
   if not exists (select 1 from public.notebooks
                  where id = p_notebook_id
                    and (p_user_id is null
-                        or user_id = p_user_id)) then
+                        or notebooks.user_id = p_user_id)) then
     return;
   end if;
   if not exists (select 1 from public.documents
-                 where doc_id = p_doc_id
+                 where documents.doc_id = p_doc_id
                    and (p_user_id is null
-                        or user_id = p_user_id)) then
+                        or documents.user_id = p_user_id)) then
     return;
   end if;
   if exists (select 1 from public.notebook_documents
-             where notebook_id = p_notebook_id
-               and doc_id = p_doc_id) then
+             where notebook_documents.notebook_id = p_notebook_id
+               and notebook_documents.doc_id = p_doc_id) then
     raise exception 'add_notebook_document: already in notebook';
   end if;
   select count(*) into v_count
     from public.notebook_documents
-    where notebook_id = p_notebook_id;
+    where notebook_documents.notebook_id = p_notebook_id;
   if v_count >= 50 then
     raise exception 'add_notebook_document: notebook full';
   end if;
