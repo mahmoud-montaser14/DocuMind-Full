@@ -30,6 +30,7 @@ from .logging_config import Timer, logger, new_trace_id
 from .pdf_loader import DocumentLoadError, extract_text
 from .prompts import SYSTEM_PROMPT, build_user_prompt
 from .retrieval import RELEVANCE_THRESHOLD, is_answerable, retrieve
+from .supabase_store import SupabaseError, supabase as _sb
 
 router = APIRouter(prefix="/qa", tags=["problem1-rag"])
 store = VectorStore()
@@ -144,6 +145,47 @@ def _save_upload_unique(filename: str, data: bytes) -> str:
     )
 
 
+def _new_saved_name(filename: str) -> str:
+    """<8-digit-random>_<original-filename>, without touching disk.
+
+    Same scheme as _save_upload_unique, for the Supabase path
+    (decision 69): the file bytes go to Storage, so no local name
+    needs allocating. Collisions are as unlikely as the disk
+    path's first draw (1 in 90M); the ingest RPC keys on doc_id,
+    not on the saved name.
+    """
+    random_number = secrets.randbelow(90_000_000) + 10_000_000
+    return f"{random_number}_{filename}"
+
+
+def _sync_supabase() -> None:
+    """Best-effort watermark sync (decision 69). Never raises: a
+    sync failure must never turn an answerable question into a 500
+    — the in-memory cache answers instead, possibly stale."""
+    try:
+        _sb.sync(store, _loaded_files)
+    except Exception as exc:  # sync() itself never raises; belt and braces
+        logger.info("supabase sync failed (fail-open): %s", exc)
+
+
+def _delete_disk_files(doc_id: str) -> list[str]:
+    """Unlink saved files matching doc_id in both upload dirs."""
+    deleted_files: list[str] = []
+    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
+        if not directory.exists():
+            continue
+        for path in list(directory.iterdir()):
+            if not path.is_file():
+                continue
+            if path.name == doc_id or path.name.endswith("_" + doc_id):
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+                deleted_files.append(path.name)
+    return deleted_files
+
+
 def load_saved_uploads() -> dict:
     """Rebuild the in-memory index from the shared uploads/ folder.
 
@@ -161,6 +203,19 @@ def load_saved_uploads() -> dict:
     store.clear()
     _history.clear()
     _loaded_files.clear()
+    if _sb.enabled():
+        # Decision 69: the durable library lives in Supabase; the
+        # disk scan below is only for the unconfigured case. If
+        # Supabase is unreachable at startup, return an EMPTY index
+        # (never fall back to disk — disk files on Vercel are stale
+        # and could resurrect remotely deleted documents); the next
+        # request's sync heals the index.
+        try:
+            return _sb.load_all(store, _loaded_files)
+        except SupabaseError as exc:
+            logger.error("auto-load: Supabase unreachable: %s", exc)
+            return {"files_loaded": 0, "files_skipped": [],
+                    "chunks_indexed": 0, "total_chunks": 0}
     files_loaded = 0
     files_skipped: list[dict] = []
     chunks_indexed = 0
@@ -402,10 +457,40 @@ async def upload(files: list[UploadFile] = File(...)):
     docs = []
     saved_files: list[str] = []
     for (name, data), text in zip(validated, texts):
-        saved_name = _save_upload_unique(name, data)
+        chunks = chunk_text(text, doc_id=name)
+        if _sb.enabled():
+            # Decision 69: write through to Supabase (Storage PUT,
+            # then the atomic ingest RPC, then memory). A Supabase
+            # failure rejects the file with 502 — nothing indexed,
+            # nothing saved locally.
+            saved_name = _new_saved_name(name)
+            mime = ("application/pdf" if name.lower().endswith(".pdf")
+                    else "text/plain")
+            try:
+                _sb.put_object(saved_name, data, mime)
+            except SupabaseError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Supabase unavailable, '{name}' was not indexed: {exc}",
+                ) from exc
+            try:
+                _sb.ingest(name, saved_name, name, mime, len(data),
+                           [{"i": i, "t": c.text}
+                            for i, c in enumerate(chunks)])
+            except SupabaseError as exc:
+                try:
+                    _sb.delete_object(saved_name)
+                except SupabaseError:
+                    pass
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Supabase unavailable, '{name}' was not indexed: {exc}",
+                ) from exc
+        else:
+            saved_name = _save_upload_unique(name, data)
         saved_files.append(saved_name)
         with Timer("chunk+index", trace_id):
-            for chunk in chunk_text(text, doc_id=name):
+            for chunk in chunks:
                 store.add(chunk.id, chunk.doc_id, chunk.text)
                 indexed += 1
         docs.append({"filename": name, "saved_as": saved_name, "chars": len(text)})
@@ -419,6 +504,7 @@ def list_documents():
     """What is currently indexed (doc_id + chunk count per document),
     including files auto-loaded from uploads/ on startup — so the
     reviewer can see what is searchable without asking a question."""
+    _sync_supabase()
     docs = store.documents()
     return {"documents": docs, "total_documents": len(docs),
             "total_chunks": len(store)}
@@ -433,25 +519,45 @@ def delete_document(doc_id: str):
     for files uploaded in this process (their disk name is
     <8-digit>_<original>). Unknown doc_id -> 404. A doc_id with a
     path separator or ".." is rejected (400) — it is used as a
-    filename below, so traversal must never reach the disk."""
+    filename below, so traversal must never reach the disk.
+
+    Decision 69: when Supabase is configured, the document is
+    soft-deleted in Postgres (so other instances learn it through
+    the sync) and its Storage object is deleted first; a missing
+    row falls through to today's 404 path, and a Supabase failure
+    is a 502 with memory untouched.
+    """
     if "/" in doc_id or "\\" in doc_id or ".." in doc_id:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid document id '{doc_id}'.")
+    if _sb.enabled():
+        try:
+            row = _sb.get_document(doc_id)
+        except SupabaseError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable, '{doc_id}' was not deleted: {exc}",
+            ) from exc
+        if row is not None:
+            try:
+                _sb.soft_delete(doc_id)
+                _sb.delete_object(row["saved_name"])
+            except SupabaseError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Supabase unavailable, '{doc_id}' was not deleted: {exc}",
+                ) from exc
+            removed = store.remove_document(doc_id)
+            deleted_files = _delete_disk_files(doc_id)
+            for name in deleted_files:
+                _loaded_files.discard(name)
+            _loaded_files.discard(row["saved_name"])
+            _loaded_files.discard(doc_id)
+            return {"doc_id": doc_id, "chunks_removed": removed,
+                    "files_deleted": deleted_files, "total_chunks": len(store)}
     removed = store.remove_document(doc_id)
-    deleted_files: list[str] = []
-    for directory in (UPLOADS_DIR, _TMP_UPLOADS_DIR):
-        if not directory.exists():
-            continue
-        for path in list(directory.iterdir()):
-            if not path.is_file():
-                continue
-            if path.name == doc_id or path.name.endswith("_" + doc_id):
-                try:
-                    path.unlink()
-                except OSError:
-                    continue
-                deleted_files.append(path.name)
+    deleted_files = _delete_disk_files(doc_id)
     for name in deleted_files:
         _loaded_files.discard(name)
     _loaded_files.discard(doc_id)
@@ -469,6 +575,10 @@ async def ask(req: AskRequest):
     question = req.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is empty.")
+    # Decision 69: pull any documents other instances uploaded or
+    # deleted before answering — the sync is fail-open, so a
+    # Supabase outage never turns an answer into a 500.
+    _sync_supabase()
     if len(store) == 0:
         raise HTTPException(status_code=400, detail="No documents uploaded yet.")
     # Rewrite follow-ups BEFORE retrieval, so the relevance gate sees a

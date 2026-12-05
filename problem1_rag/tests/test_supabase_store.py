@@ -1,0 +1,488 @@
+"""Decision 69 tests — Supabase-backed persistent library.
+
+All tests use an in-memory fake Supabase behind httpx.MockTransport:
+no network, no real project. The fake implements the same REST
+surface the store uses (PostgREST documents/chunks, the
+ingest_document RPC, Storage objects).
+"""
+import json
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import unquote
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from problem1_rag import app as qa_app
+from problem1_rag.chunking import chunk_text
+from problem1_rag.embeddings import VectorStore
+from problem1_rag.retrieval import retrieve
+from problem1_rag.supabase_store import SupabaseError, SupabaseStore
+
+app = FastAPI()
+app.include_router(qa_app.router)
+client = TestClient(app)
+SAMPLES = Path(__file__).resolve().parents[1] / "sample_docs"
+
+LEAVE_TEXT = ("Annual leave is 21 days per year. The maximum annual "
+              "leave that can be carried over is 7 days; the rest is "
+              "forfeited.")
+MANUAL_TEXT = "The thermostat needs 24 volts. Install it on a dry wall."
+
+
+class FakeSupabase:
+    """In-memory Supabase: documents + chunks tables, Storage objects.
+
+    Timestamps come from a fake clock that ticks one second per
+    write, so updated_at ordering is deterministic.
+    """
+
+    def __init__(self):
+        self.documents: dict[str, dict] = {}
+        self.chunks: dict[str, dict] = {}
+        self.objects: dict[str, tuple[bytes, str]] = {}
+        self.calls: list[tuple[str, str]] = []
+        self.fail = False  # when True, every request is a 500
+        self._clock = datetime(2026, 12, 5, 0, 0, 0, tzinfo=timezone.utc)
+
+    def _tick(self) -> str:
+        self._clock += timedelta(seconds=1)
+        return self._clock.isoformat()
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        method = request.method
+        path = request.url.path
+        params = request.url.params
+        self.calls.append((method, path))
+        if self.fail:
+            return httpx.Response(500, json={"message": "fake outage"})
+        if path == "/rest/v1/documents":
+            return self._documents(method, params, request)
+        if path == "/rest/v1/chunks":
+            return self._chunks(params)
+        if path == "/rest/v1/rpc/ingest_document":
+            return self._ingest(request)
+        if path.startswith("/storage/v1/object/documind-uploads/"):
+            name = unquote(path[len("/storage/v1/object/documind-uploads/"):])
+            if method == "PUT":
+                self.objects[name] = (bytes(request.content),
+                                      request.headers.get("Content-Type", ""))
+                return httpx.Response(200, json={"Key": name})
+            if method == "DELETE":
+                if name not in self.objects:
+                    return httpx.Response(404, json={"message": "not found"})
+                del self.objects[name]
+                return httpx.Response(200, json={})
+        return httpx.Response(404, json={"message": "unknown route"})
+
+    def _documents(self, method, params, request):
+        if method == "GET":
+            rows = [dict(r) for r in self.documents.values()]
+            if params.get("deleted_at") == "is.null":
+                rows = [r for r in rows if r.get("deleted_at") is None]
+            if params.get("doc_id", "").startswith("eq."):
+                rows = [r for r in rows
+                        if r["doc_id"] == params["doc_id"][3:]]
+            if params.get("updated_at", "").startswith("gt."):
+                since = params["updated_at"][3:]
+                rows = [r for r in rows if r["updated_at"] > since]
+            order = params.get("order", "")
+            if order.startswith("updated_at.desc"):
+                rows.sort(key=lambda r: r["updated_at"], reverse=True)
+            elif order.startswith("updated_at"):
+                rows.sort(key=lambda r: r["updated_at"])
+            elif order.startswith("doc_id"):
+                rows.sort(key=lambda r: r["doc_id"])
+            rows = self._project(rows, params.get("select", "*"))
+            offset = int(params.get("offset", 0))
+            limit = int(params.get("limit", 1000))
+            return httpx.Response(200, json=rows[offset:offset + limit])
+        if method == "PATCH":
+            body = json.loads(request.content or b"{}")
+            if params.get("doc_id", "").startswith("eq."):
+                doc_id = params["doc_id"][3:]
+                row = self.documents.get(doc_id)
+                if row is None:
+                    return httpx.Response(200, json=[])
+                row.update(body)
+                row["updated_at"] = self._tick()
+                return httpx.Response(200, json=[row])
+            return httpx.Response(400,
+                                  json={"message": "doc_id filter required"})
+        return httpx.Response(405, json={"message": "method not allowed"})
+
+    def _chunks(self, params):
+        rows = [dict(r) for r in self.chunks.values()]
+        if params.get("doc_id", "").startswith("in.("):
+            v = params["doc_id"]
+            inner = v[4:-1] if v.endswith(")") else v[4:]
+            # Strip the outer quotes first, then split on "," — the
+            # first/last elements carry only one quote each, so
+            # stripping a character off every element would eat
+            # real filename characters.
+            if inner.startswith('"') and inner.endswith('"'):
+                inner = inner[1:-1]
+            wanted = ([s.replace('""', '"')
+                       for s in inner.split('","')] if inner else [])
+            rows = [r for r in rows if r["doc_id"] in wanted]
+        rows.sort(key=lambda r: (r["doc_id"], r["chunk_index"]))
+        rows = self._project(rows, params.get("select", "*"))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 1000))
+        return httpx.Response(200, json=rows[offset:offset + limit])
+
+    @staticmethod
+    def _project(rows, select):
+        if select == "*":
+            return rows
+        cols = [c.strip() for c in select.split(",")]
+        return [{c: r.get(c) for c in cols} for r in rows]
+
+    def _ingest(self, request):
+        body = json.loads(request.content or b"{}")
+        doc_id = body["p_doc_id"]
+        now = self._tick()
+        self.chunks = {cid: r for cid, r in self.chunks.items()
+                       if r["doc_id"] != doc_id}
+        old = self.documents.get(doc_id, {})
+        self.documents[doc_id] = {
+            "doc_id": doc_id, "saved_name": body["p_saved_name"],
+            "original_name": body["p_original_name"],
+            "mime": body["p_mime"], "size_bytes": body["p_size_bytes"],
+            "chunk_count": len(body["p_chunks"]),
+            "created_at": old.get("created_at", now),
+            "updated_at": now, "deleted_at": None}
+        for c in body["p_chunks"]:
+            cid = f"{doc_id}#c{c['i']}"
+            self.chunks[cid] = {"chunk_id": cid, "doc_id": doc_id,
+                                "chunk_index": c["i"], "text": c["t"]}
+        return httpx.Response(204)
+
+
+def _store_with_fake(fake: FakeSupabase) -> SupabaseStore:
+    transport = httpx.MockTransport(fake.handler)
+    http_client = httpx.Client(transport=transport,
+                               base_url="https://fake.supabase.co")
+    return SupabaseStore(url="https://fake.supabase.co",
+                         service_key="test-service-key",
+                         client=http_client)
+
+
+@pytest.fixture
+def sb_env(monkeypatch):
+    """Fresh fake Supabase + enabled store wired into the app.
+
+    Clears the module-level store/history/loaded-files before and
+    after, so Supabase tests never leak into (or from) the
+    memory-only tests.
+    """
+    fake = FakeSupabase()
+    sb = _store_with_fake(fake)
+    monkeypatch.setattr("problem1_rag.app._sb", sb)
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    yield fake, sb
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+
+
+# --- 1. Config -------------------------------------------------------
+
+
+def test_supabase_disabled_without_real_config(monkeypatch):
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    assert not SupabaseStore().enabled()
+    monkeypatch.setenv("SUPABASE_URL", "https://abc.supabase.co")
+    assert not SupabaseStore().enabled()  # key missing
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY",
+                       "your_service_role_key_here")
+    assert not SupabaseStore().enabled()  # placeholder key
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-key")
+    assert SupabaseStore().enabled()
+    monkeypatch.setenv("SUPABASE_URL", "https://your-project.supabase.co")
+    assert not SupabaseStore().enabled()  # placeholder URL
+
+
+# --- 2. Upload write-through ------------------------------------------
+
+
+def test_upload_writes_through_to_supabase(sb_env):
+    fake, _sb = sb_env
+    r = client.post("/qa/upload", files=[
+        ("files", ("leave-note.txt", LEAVE_TEXT.encode(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    saved_name = body["saved_files"][0]
+    assert re.fullmatch(r"\d{8}_leave-note\.txt", saved_name), saved_name
+    # Nothing saved locally on the Supabase path.
+    assert not (qa_app.UPLOADS_DIR / saved_name).exists()
+    # Storage PUT got the exact bytes under the saved name.
+    assert saved_name in fake.objects
+    assert fake.objects[saved_name][0] == LEAVE_TEXT.encode()
+    # The RPC got the exact chunk rows chunk_text() produces.
+    row = fake.documents["leave-note.txt"]
+    assert row["saved_name"] == saved_name
+    assert row["original_name"] == "leave-note.txt"
+    expected = chunk_text(LEAVE_TEXT, doc_id="leave-note.txt")
+    stored = sorted((c for c in fake.chunks.values()
+                     if c["doc_id"] == "leave-note.txt"),
+                    key=lambda c: c["chunk_index"])
+    assert [c["text"] for c in stored] == [c.text for c in expected]
+    assert [c["chunk_id"] for c in stored] == [c.id for c in expected]
+    # Memory indexed too.
+    assert [d for d in client.get("/qa/documents").json()["documents"]
+            if d["doc_id"] == "leave-note.txt"]
+
+
+# --- 3. Scoring identity (the proof) ----------------------------------
+
+
+def _baseline_store() -> VectorStore:
+    store = VectorStore()
+    for p in sorted(SAMPLES.glob("*.txt")):
+        for chunk in chunk_text(p.read_text(encoding="utf-8"), doc_id=p.name):
+            store.add(chunk.id, chunk.doc_id, chunk.text)
+    return store
+
+
+def _supabase_loaded_store(fake: FakeSupabase) -> VectorStore:
+    sb = _store_with_fake(fake)
+    for p in sorted(SAMPLES.glob("*.txt")):
+        text = p.read_text(encoding="utf-8")
+        chunks = chunk_text(text, doc_id=p.name)
+        sb.put_object(f"00000001_{p.name}", text.encode(), "text/plain")
+        sb.ingest(p.name, f"00000001_{p.name}", p.name, "text/plain",
+                  len(text.encode()),
+                  [{"i": i, "t": c.text} for i, c in enumerate(chunks)])
+    store = VectorStore()
+    sb.load_all(store, set())
+    return store
+
+
+def test_scoring_identical_between_supabase_and_memory(sb_env):
+    fake, _sb = sb_env
+    memory = _baseline_store()
+    loaded = _supabase_loaded_store(fake)
+    questions = [
+        "How many days of annual leave do employees get?",
+        "كم عدد أيام الإجازة السنوية التي يحصل عليها الموظفون؟",
+        "What is the weather in Cairo tomorrow?",
+    ]
+    for q in questions:
+        a = [(r["chunk_id"], round(r["combined_score"], 6))
+             for r in retrieve(memory, q, top_k=5)]
+        b = [(r["chunk_id"], round(r["combined_score"], 6))
+             for r in retrieve(loaded, q, top_k=5)]
+        assert a == b, q
+    # The abstaining question scores below threshold in both.
+    assert retrieve(loaded, questions[2], top_k=5)[0]["combined_score"] < 0.12
+
+
+# --- 4. Startup load ---------------------------------------------------
+
+
+def test_startup_load_rebuilds_from_supabase_only(sb_env, monkeypatch,
+                                                  tmp_path):
+    fake, sb = sb_env
+    # Pre-populate Supabase directly (as if another instance uploaded).
+    sb.ingest("leave-note.txt", "12345678_leave-note.txt", "leave-note.txt",
+              "text/plain", len(LEAVE_TEXT),
+              [{"i": 0, "t": LEAVE_TEXT}])
+    # A disk file exists too — it must be IGNORED when Supabase is on.
+    monkeypatch.setattr("problem1_rag.app.UPLOADS_DIR", tmp_path)
+    (tmp_path / "99999999_disk-only.txt").write_text(MANUAL_TEXT)
+    result = qa_app.load_saved_uploads()
+    assert result["files_loaded"] == 1, result
+    assert result["files_skipped"] == []
+    assert result["chunks_indexed"] == 1
+    assert result["total_chunks"] == 1
+    assert [d["doc_id"] for d in qa_app.store.documents()] == ["leave-note.txt"]
+    r = client.post("/qa/ask", json={
+        "question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+
+
+# --- 5. Cross-instance sync --------------------------------------------
+
+
+def test_cross_instance_sync_via_ask(sb_env):
+    fake, sb = sb_env
+    r = client.post("/qa/upload", files=[
+        ("files", ("leave-note.txt", LEAVE_TEXT.encode(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    # Instance B: a fresh in-memory store, same Supabase.
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    sb._watermark = None
+    sb._watermark_dt = None
+    assert qa_app.store.documents() == []
+    # One /qa/documents call (sync) makes the document visible.
+    body = client.get("/qa/documents").json()
+    assert [d for d in body["documents"]
+            if d["doc_id"] == "leave-note.txt"], body
+    # A second sync is only the watermark query — no chunk fetch.
+    chunk_calls_before = [c for c in fake.calls if c[1] == "/rest/v1/chunks"]
+    client.get("/qa/documents")
+    chunk_calls_after = [c for c in fake.calls if c[1] == "/rest/v1/chunks"]
+    assert chunk_calls_after == chunk_calls_before
+
+
+# --- 6. Delete propagates ----------------------------------------------
+
+
+def test_delete_propagates_to_other_instances(sb_env):
+    fake, sb = sb_env
+    r = client.post("/qa/upload", files=[
+        ("files", ("leave-note.txt", LEAVE_TEXT.encode(), "text/plain")),
+        ("files", ("manual-note.txt", MANUAL_TEXT.encode(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    saved = [s for s in r.json()["saved_files"]
+             if s.endswith("_leave-note.txt")][0]
+    # Instance B syncs and sees both docs.
+    store_b = VectorStore()
+    loaded_b: set[str] = set()
+    sb_b = _store_with_fake(fake)
+    sb_b.sync(store_b, loaded_b)
+    assert {d["doc_id"] for d in store_b.documents()} == {
+        "leave-note.txt", "manual-note.txt"}
+    # Delete in A.
+    r = client.delete("/qa/documents/leave-note.txt")
+    assert r.status_code == 200, r.text
+    assert r.json()["chunks_removed"] > 0
+    assert saved not in fake.objects  # Storage DELETE was called
+    assert fake.documents["leave-note.txt"]["deleted_at"] is not None
+    assert not [d for d in client.get("/qa/documents").json()["documents"]
+                if d["doc_id"] == "leave-note.txt"]
+    # B's next sync removes it; a fresh load never resurrects it.
+    sb_b.sync(store_b, loaded_b)
+    assert {d["doc_id"] for d in store_b.documents()} == {"manual-note.txt"}
+    store_c = VectorStore()
+    sb_c = _store_with_fake(fake)
+    sb_c.load_all(store_c, set())
+    assert {d["doc_id"] for d in store_c.documents()} == {"manual-note.txt"}
+
+
+# --- 7. Supabase down ---------------------------------------------------
+
+
+def test_supabase_down_fails_closed_on_writes_and_open_on_reads(sb_env):
+    fake, sb = sb_env
+    # Upload while healthy so memory has something to answer from.
+    r = client.post("/qa/upload", files=[
+        ("files", ("leave-note.txt", LEAVE_TEXT.encode(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    assert len(qa_app.store) > 0
+    fake.fail = True
+    # Upload -> 502, nothing indexed, no rows written.
+    before = len(qa_app.store)
+    r = client.post("/qa/upload", files=[
+        ("files", ("other-note.txt", MANUAL_TEXT.encode(), "text/plain"))])
+    assert r.status_code == 502, r.text
+    assert len(qa_app.store) == before
+    assert "other-note.txt" not in fake.documents
+    assert not [d for d in client.get("/qa/documents").json()["documents"]
+                if d["doc_id"] == "other-note.txt"]
+    # Ask still answers from memory (fail-open).
+    r = client.post("/qa/ask", json={
+        "question": "How many days of annual leave do employees get?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    # Delete -> 502, memory untouched.
+    r = client.delete("/qa/documents/leave-note.txt")
+    assert r.status_code == 502, r.text
+    assert [d for d in qa_app.store.documents()
+            if d["doc_id"] == "leave-note.txt"]
+
+
+# --- 8. Pagination ------------------------------------------------------
+
+
+def test_pagination_loads_more_than_1000_chunks(sb_env):
+    fake, sb = sb_env
+    sentences = [f"Sentence number {i} about annual leave and working days."
+                 for i in range(6000)]
+    text = " ".join(sentences)
+    chunks = chunk_text(text, doc_id="big-doc.txt", size=200, overlap=20)
+    assert len(chunks) > 1000, len(chunks)
+    sb.ingest("big-doc.txt", "12345678_big-doc.txt", "big-doc.txt",
+              "text/plain", len(text.encode()),
+              [{"i": i, "t": c.text} for i, c in enumerate(chunks)])
+    store = VectorStore()
+    sb2 = _store_with_fake(fake)
+    result = sb2.load_all(store, set())
+    assert result["chunks_indexed"] == len(chunks), result
+    assert len(store) == len(chunks)
+    assert store.documents() == [{"doc_id": "big-doc.txt",
+                                  "chunks": len(chunks)}]
+    # The fake served more than one 500-row page.
+    chunk_calls = [c for c in fake.calls if c[1] == "/rest/v1/chunks"]
+    assert len(chunk_calls) >= 3, chunk_calls
+    # The last chunk round-trips exactly.
+    assert store.search("Sentence number 5999", top_k=1)
+
+
+# --- 9. Stable identity ---------------------------------------------------
+
+
+def test_stable_identity_across_restart(sb_env):
+    fake, sb = sb_env
+    r = client.post("/qa/upload", files=[
+        ("files", ("leave-policy.txt", LEAVE_TEXT.encode(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    saved_name = r.json()["saved_files"][0]
+    assert saved_name != "leave-policy.txt"  # it has the random prefix
+    assert [d["doc_id"] for d in
+            client.get("/qa/documents").json()["documents"]] == ["leave-policy.txt"]
+    # Simulate a restart: empty memory, fresh watermark, reload.
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    sb._watermark = None
+    sb._watermark_dt = None
+    result = qa_app.load_saved_uploads()
+    assert result["files_loaded"] == 1, result
+    docs = client.get("/qa/documents").json()["documents"]
+    assert [d["doc_id"] for d in docs] == ["leave-policy.txt"], docs
+
+
+# --- 10. No leak ----------------------------------------------------------
+
+
+def test_no_key_leaks(sb_env):
+    fake, sb = sb_env
+    # The module never logs the key or an Authorization header.
+    source = (Path(__file__).resolve().parents[1]
+              / "supabase_store.py").read_text()
+    assert source.count("Authorization") == 1  # only the header builder
+    for line in source.splitlines():
+        if "logger." in line:
+            assert "Authorization" not in line
+            assert "_key" not in line
+            assert "headers" not in line.lower()
+    # .env.example carries placeholders only.
+    env_example = (Path(__file__).resolve().parents[2]
+                   / ".env.example").read_text()
+    for line in env_example.splitlines():
+        if "SUPABASE" in line and "=" in line \
+                and not line.strip().startswith("#"):
+            raise AssertionError(
+                f"uncommented Supabase line in .env.example: {line}")
+    assert "your_supabase_service_role_key_here" in env_example
+    assert "your_supabase_anon_key_here" in env_example
+    # A Supabase error message never contains the key.
+    fake.fail = True
+    with pytest.raises(SupabaseError) as exc:
+        sb.put_object("x.txt", b"x", "text/plain")
+    assert "test-service-key" not in str(exc.value)

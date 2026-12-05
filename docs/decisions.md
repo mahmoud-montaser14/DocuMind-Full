@@ -2843,6 +2843,48 @@
     questions, which now correctly triggers the retry). Local
     only, NOT pushed.
 
+### 69. Persistent document library on Supabase (2026-12-05).
+
+    Problem: the RAG index lives only in a function instance's
+    memory (and its /tmp files), so every cold start wipes the
+    library and instances cannot see each other's documents. Fix:
+    Supabase Storage bucket `documind-uploads` for file bytes +
+    Postgres tables `documents` / `chunks` for chunk text, behind
+    a new self-contained `problem1_rag/supabase_store.py` (raw
+    REST over httpx, no supabase-py). The in-memory `VectorStore`
+    stays as a cache; upload writes through (Storage PUT, then
+    the atomic `ingest_document` RPC, then memory), startup loads
+    from Postgres, and a watermark sync (`max(updated_at)`, one
+    cheap query per `/qa/ask` / `/qa/documents`) pulls only
+    new/changed docs, with soft deletes (`deleted_at`) so
+    deletions propagate. Scoring is untouched and provably
+    identical: the scorer is a deterministic hash of chunk text,
+    so only text is stored and vectors are recomputed at load —
+    no pgvector, no embedding API (the scoring-identity test pins
+    identical top-5 chunk_ids + combined_scores, EN + AR + one
+    abstaining question). RLS is on with no policies (service
+    role only; auth is decision 70). Behaviour with Supabase
+    unconfigured is byte-identical to today. Migration: none
+    exists — no document persists anywhere today, so the library
+    starts empty and users re-upload. One-time SQL lives at
+    `problem1_rag/supabase_schema.sql` (paste into the Supabase
+    SQL editor; NOT run by the build — no live project existed
+    yet). Two small deviations from the design: a
+    `get_document(doc_id)` getter was added (the §3 sketch had
+    no read for one row, but §4.4's delete needs the saved name
+    first), and `_real_url` also rejects "your-" placeholders
+    (the placeholder URL is your-project.supabase.co, hyphen,
+    which the generic "your_" check misses). The doc_id is now
+    the ORIGINAL filename in every Supabase path (a restart used
+    to re-index under the saved filename); the disk path keeps
+    today's behaviour. Verification: P1 suite **65 passed** (55
+    pre-existing unchanged + 10 new Supabase tests, including
+    the scoring-identity proof, >1000-chunk pagination, and the
+    no-leak check). Full suite + live verification pending
+    (parent runs the full suite as the push gate; live check:
+    upload, cold start, ask from a fresh instance). Local only,
+    NOT pushed.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good
