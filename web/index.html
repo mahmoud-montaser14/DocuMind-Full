@@ -228,9 +228,12 @@
   .auth-tabs button { flex: 1; border: none; background: transparent; color: var(--muted); padding: 8px 10px; border-radius: 999px; cursor: pointer; font-size: .95rem; font-weight: 600; }
   .auth-tabs button.active { background: #0D0D0D; color: #fff; }
   .auth-modal-card label { display: block; margin: 12px 0 6px; font-weight: 600; font-size: .95rem; }
-  .auth-modal-card input[type="email"], .auth-modal-card input[type="password"] { width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; background: var(--surface); color: var(--text); }
-  .auth-modal-card input[type="email"]:focus, .auth-modal-card input[type="password"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13,13,13,.12); }
+  .auth-modal-card input[type="email"], .auth-modal-card input[type="password"], .auth-modal-card input[type="text"] { width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; background: var(--surface); color: var(--text); }
+  .auth-modal-card input[type="email"]:focus, .auth-modal-card input[type="password"]:focus, .auth-modal-card input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13,13,13,.12); }
   .auth-submit { width: 100%; margin-top: 18px; }
+  /* Decision 75-fix: buttons row of the notebook name dialog. */
+  .nb-dialog-btns { display: flex; gap: 8px; margin-top: 18px; }
+  .nb-dialog-btns button { flex: 1; }
   .auth-foot { text-align: center; margin: 16px 0 0; }
   .linklike { background: none; border: none; color: var(--accent); cursor: pointer; font-size: .9rem; padding: 0; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -476,6 +479,21 @@
     <p class="muted auth-foot"><button type="button" class="linklike" id="auth-switch">No account? Create one</button></p>
   </div>
 </div>
+<!-- Decision 75-fix: notebook create/rename use this in-page
+     dialog, NOT window.prompt() — a native prompt auto-dismisses
+     in the automated browser (verified live 2026-12-05: the
+     "+ New notebook" button never produced a dialog there), and
+     an in-page dialog looks better on real browsers too. -->
+<div id="nb-dialog" class="auth-modal" hidden>
+  <div class="auth-modal-card">
+    <div class="auth-title" id="nb-dialog-title"></div>
+    <input type="text" id="nb-dialog-input" maxlength="200" autocomplete="off">
+    <div class="nb-dialog-btns">
+      <button type="button" class="primary" id="nb-dialog-save" data-i18n="nb_dialog_save">Save</button>
+      <button type="button" class="secondary" id="nb-dialog-cancel" data-i18n="nb_dialog_cancel">Cancel</button>
+    </div>
+  </div>
+</div>
 <!-- Decision 71: ChatGPT-style profile sheet. Only rows that
      exist in DocuMind: Email / Workspace / Plan (static),
      Language (moves the topbar toggle here — there is exactly
@@ -595,6 +613,8 @@ const I18N = {
     nb_new: "+ New notebook",
     nb_name_prompt: "Notebook name:",
     nb_rename_prompt: "Rename notebook:",
+    nb_dialog_save: "Save",
+    nb_dialog_cancel: "Cancel",
     nb_delete_q: "Delete notebook “{title}”? Its documents stay in your library.",
     nb_delete_confirm: "Confirm delete?",
     nb_docs: "Documents",
@@ -865,6 +885,8 @@ const I18N = {
     nb_new: "+ دفتر جديد",
     nb_name_prompt: "اسم الدفتر:",
     nb_rename_prompt: "إعادة تسمية الدفتر:",
+    nb_dialog_save: "حفظ",
+    nb_dialog_cancel: "إلغاء",
     nb_delete_q: "حذف الدفتر «{title}»؟ مستنداته تفضل في مكتبتك.",
     nb_delete_confirm: "تأكيد الحذف؟",
     nb_docs: "المستندات",
@@ -2430,7 +2452,7 @@ function renderNotebooks() {
     ren.setAttribute("aria-label", t("nb_rename_prompt"));
     ren.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      const name = prompt(t("nb_rename_prompt"), n.title);
+      const name = await askNotebookName(t("nb_rename_prompt"), n.title);
       if (name === null) return;
       const title2 = (name || "").trim();
       if (!title2 || title2 === n.title) return;
@@ -2486,8 +2508,38 @@ async function deleteNotebook(id) {
   await loadNotebooks();
   renderRecentChats();
 }
+/* Decision 75-fix: notebook name entry is an in-page dialog,
+   not window.prompt() — a native prompt auto-dismisses in the
+   automated browser (verified live 2026-12-05). Resolves with
+   the typed value, or null on cancel / backdrop / Escape. */
+let _nbDialogResolve = null;
+function askNotebookName(title, initial) {
+  return new Promise((resolve) => {
+    _nbDialogResolve = resolve;
+    $("nb-dialog-title").textContent = title;
+    const input = $("nb-dialog-input");
+    input.value = initial || "";
+    input.setAttribute("aria-label", title);
+    $("nb-dialog").hidden = false;
+    input.focus();
+    input.select();
+  });
+}
+function closeNbDialog(value) {
+  $("nb-dialog").hidden = true;
+  const resolve = _nbDialogResolve;
+  _nbDialogResolve = null;
+  if (resolve) resolve(value === undefined ? null : value);
+}
+$("nb-dialog-save").addEventListener("click", () => closeNbDialog($("nb-dialog-input").value));
+$("nb-dialog-cancel").addEventListener("click", () => closeNbDialog(null));
+$("nb-dialog").addEventListener("click", (e) => { if (e.target === $("nb-dialog")) closeNbDialog(null); });
+$("nb-dialog-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); closeNbDialog($("nb-dialog-input").value); }
+  if (e.key === "Escape") closeNbDialog(null);
+});
 $("notebook-new-btn").addEventListener("click", async () => {
-  const name = prompt(t("nb_name_prompt"));
+  const name = await askNotebookName(t("nb_name_prompt"), "");
   if (name === null) return;
   const title = (name || "").trim();
   if (!title) return;

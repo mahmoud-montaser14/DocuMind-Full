@@ -3560,6 +3560,47 @@
     SQL NOT run live. Program: 76 Audio Overview → 77 Deep
     Research → 78 Flashcards + Anki → 79 imports
     (YouTube/Drive/web) → 80 export PDF/Word + share link.
+    SQL 75 ran live 2026-12-05 ~14:19 EET ("Success. No rows
+    returned"; both tables + all 9 RPCs SECURITY DEFINER +
+    notebook_id on chat_sessions verified). Full suite GREEN
+    **596 passed, 10 skipped** (was 573 — the +23 are the
+    notebook tests). **PUSHED 09cb8ef (2dd84ce..09cb8ef)
+    ~14:29 EET**; Vercel dashboard confirms it is the
+    Current Production Deployment (Ready, 14:29:47 EET) and a
+    direct curl of the live index.html serves the notebook UI
+    (172 matches, nb_* keys present).
+    **75-fix — native prompt() replaced by an in-page dialog
+    (built 2026-12-05 ~16:0x EET, NOT pushed yet):** live
+    verification found the "+ New notebook" button dead in the
+    cloud browser — create/rename used window.prompt(), which
+    auto-dismisses there (tried: plain/double click, Enter,
+    native pixel click, typing after click, on v=75b and v=75c;
+    rename ✎ behaved the same). Fix: `askNotebookName()` —
+    one shared in-page dialog (`#nb-dialog`, reusing the
+    auth-modal card styles) with a text input + Save/Cancel,
+    Enter to save, Escape/backdrop to cancel; i18n keys
+    `nb_dialog_save` / `nb_dialog_cancel` (EN+AR). No server
+    change. jsdom harness updated (the dialog is driven
+    instead of a prompt stub): **31 passed** (29 + the 2 new
+    dialog-opens checks). **Live-verification state:** the
+    signed-in Env-1 window beat the stale cache via
+    /index.html?v=75b/c (a plain ?v= on / did NOT beat it —
+    the proxy/browser cache keys on the path), UI switched to
+    Arabic, all 3 test docs uploaded + indexed; Mahmoud took
+    over the browser himself ~15:58–16:00 EET and created a
+    notebook named "LLM" (not "Physics"), deleted
+    physics-doc-1.txt from the library (the task re-uploaded
+    it — library back to 3 docs / 3 chunks), and clicked "Add"
+    9 times in the LLM notebook with the count staying "0
+    مستند" — the Add flow has never been exercised live by the
+    automation, so the re-verification must click Add ONCE per
+    doc, wait, and report the exact result/error per click
+    instead of rapid clicks. The LLM notebook (0 docs) is his
+    — leave it; the verification creates "Physics" separately.
+    Open question: tab t1 (?v=75) showed the Notebooks
+    section but did not list the LLM notebook after a hard
+    refresh while t2 (?v=75c) did — check list consistency
+    across tabs on the re-verification.
 
 ## Limitations
 
