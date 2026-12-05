@@ -3,11 +3,15 @@
 One place decides what a URL becomes as a library document:
 
 - YouTube URLs (youtu.be, youtube.com/watch?v=, /shorts/, /live/,
-  /embed/) fetch the video TRANSCRIPT (youtube-transcript-api,
-  no key) — Arabic first, then English, then any available
-  transcript (manual before auto-generated). The transcript is
-  stored as plain text with a [mm:ss] marker at the start of
-  each segment line.
+  /embed/) fetch the video TRANSCRIPT — Arabic first, then
+  English, then any available transcript (manual before
+  auto-generated). The transcript is stored as plain text with
+  a [mm:ss] marker at the start of each segment line. The
+  first source is youtube-transcript-api (fast when it
+  works); when it fails, yt-dlp is tried (decision 79-fix-2:
+  the API is IP-blocked from Vercel's shared egress IPs, and
+  yt-dlp's android player client often works where the API
+  is blocked).
 - Every other http(s) URL fetches the page's readable text via
   Jina Reader (keyless, same shape as problem3_agent's
   fetch_page_text — kept local: each problem stays
@@ -31,8 +35,13 @@ stay bounded for the chunker and the Vercel function.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
+import html
+import os
 import re
+import shutil
+import tempfile
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -119,6 +128,178 @@ def _youtube_video_id(url: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _truncate_at_word(text: str,
+                       limit: int = TRANSCRIPT_ERROR_MAX_CHARS) -> str:
+    """Truncate to at most `limit` chars, at a word boundary,
+    with an ellipsis marker when truncated — so a status line
+    never ends mid-word (decision 79-fix-2: the 300-char cut
+    left "...blocked b)"). The boundary is used only when it
+    keeps more than half the text; a single long word (no
+    space past the halfway point) is cut at the limit instead
+    of collapsing to the class name."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    space = cut.rfind(" ")
+    if space > limit // 2:
+        cut = cut[:space]
+    return cut + "…"
+
+
+# Decision 79-fix-2: yt-dlp subtitle language rounds — Arabic,
+# then English, then any available language. yt-dlp's own
+# process_subtitles prefers a manual track over an
+# auto-generated one for the same language, so each round
+# already carries the manual-before-auto preference.
+_YTDLP_SUBTITLE_LANGS_ROUNDS = (["ar"], ["en"], [".*"])
+_YTDLP_NOT_INSTALLED = "yt-dlp is not installed"
+
+_VTT_TIMESTAMP_RE = re.compile(
+    r"^(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,]\d{3}\s*-->\s*"
+    r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,]\d{3}")
+
+
+def _parse_vtt(text: str) -> list[str]:
+    """WebVTT -> [mm:ss]-marked lines, the same shape the
+    youtube-transcript-api path produces.
+
+    Skips the WEBVTT header and NOTE blocks, ignores cue
+    identifiers and cue settings, strips inline tags
+    (<c.colorE5E5E5>, per-word timestamps <00:00:01.000>),
+    unescapes entities, joins multi-line cues with a space,
+    and drops consecutive duplicate lines (auto-captions
+    repeat the same text across overlapping cues)."""
+    lines: list[str] = []
+    start: int | None = None
+    pending: list[str] = []
+
+    def flush() -> None:
+        nonlocal pending
+        if start is None or not pending:
+            pending = []
+            return
+        joined = html.unescape(
+            " ".join(p.strip() for p in pending if p.strip()))
+        pending = []
+        if not joined:
+            return
+        # Duplicate of the previous line (overlapping cues)?
+        if lines and lines[-1].split(" ", 1)[1] == joined:
+            return
+        lines.append(f"[{start // 60:02d}:{start % 60:02d}] {joined}")
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            flush()
+            start = None
+            continue
+        if line.startswith("WEBVTT") or line.startswith("NOTE"):
+            continue
+        match = _VTT_TIMESTAMP_RE.match(line)
+        if match:
+            flush()
+            hours = int(match.group(1) or 0)
+            start = hours * 3600 + int(match.group(2)) * 60 \
+                + int(match.group(3))
+            continue
+        if start is not None:
+            # Cue text (may span lines); strip inline tags.
+            pending.append(re.sub(r"<[^>]*>", "", line))
+        # Else: a cue identifier or header metadata — ignore.
+    flush()
+    return lines
+
+
+def _pick_ytdlp_vtt(files: list[str]) -> str:
+    """The VTT file to use when a round wrote several (the
+    '.*' round): prefer English, else the first alphabetically
+    — deterministic, and English is the most useful fallback
+    language for the user."""
+    for path in files:
+        lang = _vtt_lang(path)
+        if lang == "en" or lang.startswith("en-"):
+            return path
+    return files[0]
+
+
+def _vtt_lang(path: str) -> str:
+    """The subtitle language from a yt-dlp file name
+    <video-id>.<lang>.vtt (the id has no dots)."""
+    stem = os.path.basename(path)
+    if stem.endswith(".vtt"):
+        stem = stem[:-4]
+    return stem.split(".", 1)[1] if "." in stem else "unknown"
+
+
+def _fetch_youtube_transcript_ytdlp(
+        video_id: str, ytdlp_factory=None) -> tuple[str, str]:
+    """The video transcript via yt-dlp subtitle download, as
+    ([mm:ss]-marked lines, language).
+
+    Decision 79-fix-2: youtube-transcript-api is IP-blocked
+    from Vercel's shared egress IPs (live: RequestBlocked on
+    a captioned TED talk). yt-dlp fetches subtitles through
+    different YouTube player clients — android first, then
+    web — and often works where the API is blocked. Only
+    subtitles are downloaded (skip_download); each language
+    round writes into its own temp dir under /tmp, which is
+    removed afterwards. The factory is injectable for tests;
+    otherwise a real yt_dlp.YoutubeDL is built. Raises
+    TranscriptUnavailable on any failure — the caller falls
+    back to the video page."""
+    try:
+        import yt_dlp
+    except ImportError as exc:
+        raise TranscriptUnavailable(_YTDLP_NOT_INSTALLED) from exc
+    factory = ytdlp_factory or yt_dlp.YoutubeDL
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    for langs in _YTDLP_SUBTITLE_LANGS_ROUNDS:
+        tmpdir = tempfile.mkdtemp(prefix="ytdlp-subs-")
+        try:
+            opts = {
+                "skip_download": True,
+                "writesubtitles": True,
+                "writeautomaticsub": True,
+                "subtitleslangs": langs,
+                "subtitlesformat": "vtt/best",
+                "outtmpl": os.path.join(tmpdir, "%(id)s.%(ext)s"),
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                # Bound the fallback: the API path already spent
+                # ~60 s failing, and a Vercel function must not
+                # hang indefinitely on a second source.
+                "socket_timeout": 20,
+                "retries": 2,
+                "extractor_args": {
+                    "youtube": {"player_client": ["android", "web"]}},
+            }
+            try:
+                with factory(opts) as ydl:
+                    ydl.extract_info(url, download=True)
+            except Exception as exc:
+                raise TranscriptUnavailable(str(exc)) from exc
+            vtt_files = sorted(glob.glob(
+                os.path.join(tmpdir, "*.vtt")))
+            if not vtt_files:
+                continue
+            path = _pick_ytdlp_vtt(vtt_files)
+            with open(path, encoding="utf-8") as handle:
+                lines = _parse_vtt(handle.read())
+            if not lines:
+                continue
+            body = "\n".join(lines).strip()
+            if not body:
+                continue
+            return body[:MAX_LINK_TEXT_CHARS], _vtt_lang(path)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    raise TranscriptUnavailable(
+        f"No subtitle track found for video '{video_id}' "
+        "via yt-dlp.")
+
+
 def _fetch_youtube_transcript(video_id: str, api=None) -> tuple[str, str]:
     """The video transcript as ([mm:ss]-marked lines, language).
 
@@ -202,22 +383,25 @@ def _fetch_link_text(url: str, http_get=None) -> str:
 
 
 def _fetch_link_content(url: str, http_get=None,
-                        yt_api=None) -> tuple[str, str, str | None,
+                        yt_api=None,
+                        ytdlp_factory=None) -> tuple[str, str, str | None,
                                               str | None]:
     """The link's extractable text as (body, source, language,
     transcript_error).
 
     YouTube URLs try the transcript first ("transcript", with
-    its language code) and fall back to the Jina video page
-    ("page", None) when no transcript exists or the fetch
+    its language code) — youtube-transcript-api, then yt-dlp
+    (decision 79-fix-2) — and fall back to the Jina video page
+    ("page", None) when no transcript exists or every fetch
     fails. Every other URL goes straight to the Jina page.
     transcript_error is None except when a YouTube URL fell
     back to the page: then it is the truncated "Class:
-    message" of the transcript failure, so the caller can
-    show WHY (decision 79-fix — the live failure surfaced
-    no reason at all). Raises (httpx error / ValueError)
-    only when every source failed — the caller turns that
-    into a 502.
+    message" of the LAST transcript failure (the yt-dlp one
+    when yt-dlp ran; the API one when yt-dlp is not
+    installed), so the caller can show WHY (decision 79-fix
+    — the live failure surfaced no reason at all). Raises
+    (httpx error / ValueError) only when every source failed
+    — the caller turns that into a 502.
     """
     video_id = _youtube_video_id(url)
     if video_id is not None:
@@ -228,21 +412,52 @@ def _fetch_link_content(url: str, http_get=None,
         except Exception as exc:
             # Any transcript failure (no captions, video
             # unavailable, request failed, library error)
-            # falls back to the video page — the transcript
-            # is best-effort, never a reason to fail the add.
-            # But the reason is no longer swallowed: live,
-            # both a captioned TED talk and the user's video
-            # fell back after ~60 s with no visible cause.
+            # falls through to the yt-dlp attempt, then to
+            # the video page — the transcript is best-effort,
+            # never a reason to fail the add. But the reason
+            # is no longer swallowed: live, both a captioned
+            # TED talk and the user's video fell back after
+            # ~60 s with no visible cause.
             # TranscriptUnavailable wraps the real failure
             # as its __cause__, so unwrap one level for the
             # real class; log the video id only, never the
             # URL (it can carry tracking params).
             cause = exc.__cause__ if exc.__cause__ is not None else exc
-            transcript_error = (
-                f"{type(cause).__name__}: {cause}"
-                )[:TRANSCRIPT_ERROR_MAX_CHARS]
+            transcript_error = _truncate_at_word(
+                f"{type(cause).__name__}: {cause}")
             logger.warning(
                 "YouTube transcript fetch failed for video %s: %s",
+                video_id, transcript_error)
+        # Decision 79-fix-2: the API is IP-blocked from
+        # Vercel's shared egress IPs (live RequestBlocked on
+        # a captioned TED talk) — yt-dlp's android player
+        # client often works where the API is blocked, so it
+        # is tried before giving up on the transcript.
+        try:
+            body, language = _fetch_youtube_transcript_ytdlp(
+                video_id, ytdlp_factory=ytdlp_factory)
+            return body, "transcript", language, None
+        except TranscriptUnavailable as exc:
+            if str(exc) == _YTDLP_NOT_INSTALLED:
+                # yt-dlp absent: keep the API error — it is
+                # the real reason, not the missing package.
+                pass
+            else:
+                cause = (exc.__cause__
+                         if exc.__cause__ is not None else exc)
+                transcript_error = _truncate_at_word(
+                    f"{type(cause).__name__}: {cause}")
+                logger.warning(
+                    "yt-dlp transcript fetch failed for video %s: %s",
+                    video_id, transcript_error)
+        except Exception as exc:
+            # Anything unexpected in the yt-dlp path (a file
+            # read, the VTT parse) also falls back to the
+            # page — never fails the add.
+            transcript_error = _truncate_at_word(
+                f"{type(exc).__name__}: {exc}")
+            logger.warning(
+                "yt-dlp transcript fetch failed for video %s: %s",
                 video_id, transcript_error)
     else:
         transcript_error = None

@@ -12,7 +12,9 @@ the fake enforces the same owner checks in Python as a
 test-double of the policies, and the live checklist (§6)
 does the two-real-users check.
 """
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import httpx
@@ -858,11 +860,26 @@ def test_fetch_youtube_transcript_timestamp_markers():
         "[00:00] First.", "[00:05] Second.", "[00:10] Third."]
 
 
+def _stub_ytdlp_missing(monkeypatch):
+    """Stub the yt-dlp fallback as "not installed" (decision
+    79-fix-2): the content path then keeps the API error as
+    the reason, and — critically — never runs the real yt-dlp
+    against the network in tests. The 79-fix tests below stub
+    only the API fetch, so without this the real yt-dlp
+    would fire on every one of them."""
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (
+            _ for _ in ()).throw(
+                lk.TranscriptUnavailable(lk._YTDLP_NOT_INSTALLED)))
+
+
 def test_fetch_link_content_youtube_falls_back_to_page(monkeypatch):
     monkeypatch.setattr(
         lk, "_fetch_youtube_transcript",
         lambda video_id, api=None: (_ for _ in ()).throw(
             lk.TranscriptUnavailable("no captions")))
+    _stub_ytdlp_missing(monkeypatch)
 
     class Resp:
         text = "Video page text."
@@ -887,6 +904,7 @@ def test_fetch_link_content_youtube_error_falls_back_to_page(monkeypatch):
         lk, "_fetch_youtube_transcript",
         lambda video_id, api=None: (_ for _ in ()).throw(
             RuntimeError("boom")))
+    _stub_ytdlp_missing(monkeypatch)
 
     class Resp:
         text = "Video page text."
@@ -935,6 +953,7 @@ def test_fetch_link_content_youtube_error_carries_real_class(monkeypatch):
             lk, "_fetch_youtube_transcript",
             lambda video_id, api=None, k=kind: (
                 _ for _ in ()).throw(_boom(k)))
+        _stub_ytdlp_missing(monkeypatch)
         _body, source, _lang, err = lk._fetch_link_content(
             YT_URL, http_get=lambda *a, **k: Resp())
         assert source == "page"
@@ -954,6 +973,7 @@ def test_fetch_link_content_youtube_error_unwraps_cause(monkeypatch):
     monkeypatch.setattr(
         lk, "_fetch_youtube_transcript",
         lambda video_id, api=None: (_ for _ in ()).throw(wrapped))
+    _stub_ytdlp_missing(monkeypatch)
 
     class Resp:
         text = "Video page text."
@@ -974,6 +994,7 @@ def test_fetch_link_content_youtube_error_truncated(monkeypatch):
         lk, "_fetch_youtube_transcript",
         lambda video_id, api=None: (_ for _ in ()).throw(
             RuntimeError("x" * 500)))
+    _stub_ytdlp_missing(monkeypatch)
 
     class Resp:
         text = "Video page text."
@@ -1241,3 +1262,286 @@ def test_library_link_anonymous(anon_env, monkeypatch):
     assert r.json()["source"] == "page"
     r = client.get("/qa/documents")
     assert r.json()["documents"], r.text
+
+
+# --- 11. yt-dlp transcript fallback (decision 79-fix-2) ---------
+# youtube-transcript-api is IP-blocked from Vercel's shared
+# egress IPs (live RequestBlocked on a captioned TED talk),
+# so yt-dlp — android player client first — is tried when
+# the API fails. All fakes: no network, no real yt-dlp run.
+
+_VTT_EN = """WEBVTT
+Kind: captions
+Language: en
+
+00:00:00.500 --> 00:00:03.000
+Hello, and welcome.
+
+00:00:03.500 --> 00:00:06.000 align:start position:0%
+This is the <c.colorE5E5E5>second</c> line
+with a continuation.
+
+NOTE a comment block
+still a comment
+
+00:01:05.000 --> 00:01:08.000
+Third line &amp; more.
+
+00:01:08.000 --> 00:01:10.000
+Third line &amp; more.
+"""
+
+_VTT_AR = """WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+مرحبا بالجميع.
+"""
+
+_VTT_FR = """WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+Bonjour a tous.
+"""
+
+
+class _FakeDownloadError(Exception):
+    """Stands in for yt_dlp.utils.DownloadError in fakes."""
+
+
+class _FakeYoutubeDL:
+    """Fake yt_dlp.YoutubeDL: writes VTT files for the
+    requested subtitle language into the outtmpl dir."""
+
+    def __init__(self, opts, subs=None, error=None):
+        self._opts = opts
+        self._subs = subs or {}
+        self._error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def extract_info(self, url, download=False):
+        if self._error is not None:
+            raise self._error
+        if not download:
+            return {"id": YT_ID}
+        tmpdir = os.path.dirname(self._opts.get("outtmpl", ""))
+        for lang in self._opts.get("subtitleslangs", []):
+            if lang == ".*":
+                wanted = list(self._subs)
+            else:
+                wanted = [lang] if lang in self._subs else []
+            for want in wanted:
+                path = os.path.join(tmpdir, f"{YT_ID}.{want}.vtt")
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(self._subs[want])
+        return {"id": YT_ID}
+
+
+def test_parse_vtt_markers_tags_and_duplicates():
+    # Header, cue settings, inline tags, entities, NOTE
+    # blocks and the repeated auto-caption line are all
+    # handled; only [mm:ss]-marked content lines survive.
+    assert lk._parse_vtt(_VTT_EN) == [
+        "[00:00] Hello, and welcome.",
+        "[00:03] This is the second line with a continuation.",
+        "[01:05] Third line & more.",
+    ]
+
+
+def test_parse_vtt_cue_ids_and_hours():
+    vtt = ("WEBVTT\n\n"
+           "abc123\n"
+           "00:00:01.000 --> 00:00:02.000\n"
+           "Identified cue.\n\n"
+           "01:02:03.000 --> 01:02:05.000\n"
+           "An hour in.\n")
+    assert lk._parse_vtt(vtt) == [
+        "[00:01] Identified cue.", "[62:03] An hour in."]
+
+
+def test_fetch_ytdlp_transcript_prefers_arabic():
+    factory = lambda opts: _FakeYoutubeDL(
+        opts, subs={"en": _VTT_EN, "ar": _VTT_AR})
+    body, lang = lk._fetch_youtube_transcript_ytdlp(
+        YT_ID, ytdlp_factory=factory)
+    assert lang == "ar"
+    assert body == "[00:00] مرحبا بالجميع."
+
+
+def test_fetch_ytdlp_transcript_rounds_and_options():
+    # Only English exists: the Arabic round writes nothing,
+    # the English round succeeds — and the options prove the
+    # design (android client first, subtitles only, /tmp).
+    seen = []
+
+    def factory(opts):
+        seen.append(opts)
+        return _FakeYoutubeDL(opts, subs={"en": _VTT_EN})
+
+    body, lang = lk._fetch_youtube_transcript_ytdlp(
+        YT_ID, ytdlp_factory=factory)
+    assert lang == "en"
+    assert body.startswith("[00:00] Hello, and welcome.")
+    assert [o["subtitleslangs"] for o in seen] == [["ar"], ["en"]]
+    opts = seen[-1]
+    assert opts["skip_download"] is True
+    assert opts["writesubtitles"] is True
+    assert opts["writeautomaticsub"] is True
+    assert opts["subtitlesformat"] == "vtt/best"
+    assert opts["quiet"] is True and opts["no_warnings"] is True
+    assert opts["extractor_args"]["youtube"]["player_client"] == [
+        "android", "web"]
+    assert opts["outtmpl"].startswith(tempfile.gettempdir())
+
+
+def test_fetch_ytdlp_transcript_any_language():
+    # Neither Arabic nor English: the '.*' round takes
+    # whatever track exists.
+    factory = lambda opts: _FakeYoutubeDL(opts, subs={"fr": _VTT_FR})
+    body, lang = lk._fetch_youtube_transcript_ytdlp(
+        YT_ID, ytdlp_factory=factory)
+    assert lang == "fr"
+    assert body == "[00:00] Bonjour a tous."
+
+
+def test_fetch_ytdlp_transcript_no_subs():
+    factory = lambda opts: _FakeYoutubeDL(opts, subs={})
+    with pytest.raises(lk.TranscriptUnavailable):
+        lk._fetch_youtube_transcript_ytdlp(YT_ID, ytdlp_factory=factory)
+
+
+def test_fetch_ytdlp_transcript_error_wraps_cause():
+    factory = lambda opts: _FakeYoutubeDL(
+        opts, error=_FakeDownloadError("HTTP Error 403: Forbidden"))
+    with pytest.raises(lk.TranscriptUnavailable) as excinfo:
+        lk._fetch_youtube_transcript_ytdlp(YT_ID, ytdlp_factory=factory)
+    assert isinstance(excinfo.value.__cause__, _FakeDownloadError)
+
+
+def test_fetch_ytdlp_temp_dir_cleaned_up(monkeypatch):
+    created = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def spy_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
+    factory = lambda opts: _FakeYoutubeDL(opts, subs={"en": _VTT_EN})
+    lk._fetch_youtube_transcript_ytdlp(YT_ID, ytdlp_factory=factory)
+    assert created
+    assert all(not os.path.exists(path) for path in created)
+
+
+def test_fetch_link_content_api_fails_then_ytdlp_succeeds(monkeypatch):
+    # The API is blocked, yt-dlp saves the transcript: the
+    # add is a transcript, not a page fallback.
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("blocked")))
+    factory = lambda opts: _FakeYoutubeDL(opts, subs={"en": _VTT_EN})
+    body, source, lang, err = lk._fetch_link_content(
+        YT_URL, ytdlp_factory=factory)
+    assert (source, lang, err) == ("transcript", "en", None)
+    assert body.startswith("[00:00] Hello, and welcome.")
+
+
+def test_fetch_link_content_both_fail_carries_ytdlp_error(monkeypatch):
+    # Both transcript sources failed: the page fallback
+    # carries the yt-dlp reason (the last attempt), with
+    # the real class unwrapped.
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("api blocked")))
+    inner = _FakeDownloadError("HTTP Error 403: Forbidden")
+    wrapped = lk.TranscriptUnavailable("yt-dlp failed")
+    wrapped.__cause__ = inner
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (
+            _ for _ in ()).throw(wrapped))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    body, source, lang, err = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert (body, source, lang) == ("Video page text.", "page", None)
+    assert err == "_FakeDownloadError: HTTP Error 403: Forbidden"
+
+
+def test_fetch_link_content_api_succeeds_never_calls_ytdlp(monkeypatch):
+    # The fast path still wins: yt-dlp must not run when
+    # the API works.
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: ("[00:00] API line.", "en"))
+
+    def _boom(video_id, ytdlp_factory=None):
+        raise AssertionError("yt-dlp must not run when the API works")
+
+    monkeypatch.setattr(lk, "_fetch_youtube_transcript_ytdlp", _boom)
+    body, source, lang, err = lk._fetch_link_content(YT_URL)
+    assert (body, source, lang, err) == (
+        "[00:00] API line.", "transcript", "en", None)
+
+
+def test_truncate_at_word():
+    assert lk._truncate_at_word("short") == "short"
+    assert lk._truncate_at_word("x" * 300) == "x" * 300
+    # A long message with spaces: cut at a word boundary,
+    # never mid-word, with the ellipsis marker.
+    long_msg = "RuntimeError: " + " ".join(["word"] * 100)
+    err = lk._truncate_at_word(long_msg)
+    assert len(err) <= lk.TRANSCRIPT_ERROR_MAX_CHARS == 300
+    assert err.endswith("…")
+    assert err[:-1].endswith("word")
+    assert "…" not in err[:-1]
+    # One long word: cut at the limit, not collapsed to
+    # the class name.
+    one_word = "RuntimeError: " + "x" * 500
+    err = lk._truncate_at_word(one_word)
+    assert len(err) == 300
+    assert err.startswith("RuntimeError: ")
+    assert err.endswith("…")
+
+
+def test_fetch_link_content_error_truncated_at_word(monkeypatch):
+    # Decision 79-fix-2: the 300-char cut left
+    # "...blocked b)" — the reason now ends at a word
+    # boundary instead.
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("api blocked")))
+    long_reason = " ".join(["blocked"] * 60)
+    wrapped = lk.TranscriptUnavailable("yt-dlp failed")
+    wrapped.__cause__ = RuntimeError(long_reason)
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (
+            _ for _ in ()).throw(wrapped))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    _body, source, _lang, err = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert source == "page"
+    assert err.startswith("RuntimeError: ")
+    assert len(err) <= 300
+    assert err.endswith("…")
+    assert err[:-1].endswith("blocked")

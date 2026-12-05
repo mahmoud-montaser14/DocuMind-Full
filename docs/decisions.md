@@ -2974,6 +2974,87 @@
     notebook and read the reason off the status — the
     fix (alternate source / proxy / timedtext) follows
     from what it says.
+    **DIAGNOSIS CONFIRMED live 2026-12-05 ~21:49 EET (TED
+    video iG9CE55wbtY, commit 83a6ca9):** the status showed
+    "RequestBlocked: Could not retrieve a transcript...
+    YouTube is blocking requests from your IP... You have
+    done too many requests and your IP has been blocked".
+    youtube-transcript-api is IP-blocked from Vercel's
+    shared egress IPs. The video HAS captions — the
+    failure is the block, not missing captions. Free
+    middlemen were already tested and are all dead
+    (youtubetotranscript.com = Cloudflare challenge;
+    Invidious = anti-bot/down; Piped = down; Jina on the
+    legacy timedtext URL = empty). The remaining free route
+    is yt-dlp (decision 79-fix-2 below).
+
+### 79-fix-2. yt-dlp subtitle fallback for the blocked transcript API (2026-12-05 ~21:50 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    youtube-transcript-api is IP-blocked from Vercel (see
+    79-fix diagnosis above: RequestBlocked on a captioned
+    TED talk). yt-dlp fetches subtitles through different
+    YouTube player clients — android first, then web — and
+    often works where the API is blocked, because the block
+    targets the web InnerTube client the API uses. It can
+    only be proven live on Vercel (YouTube is blocked from
+    this VM entirely), so it is built, tested stubbed here,
+    and live-verified by the parent.
+    problem1_rag/links.py: _fetch_link_content now tries
+    the API first (fast when it works), then
+    _fetch_youtube_transcript_ytdlp, then the Jina page.
+    The yt-dlp path runs yt_dlp.YoutubeDL with
+    skip_download + writesubtitles + writeautomaticsub,
+    subtitleslangs ar, then en, then ".*" (regex — any
+    language), subtitlesformat vtt/best, outtmpl under a
+    per-round temp dir in /tmp (removed afterwards),
+    quiet, no_warnings, noplaylist, socket_timeout 20,
+    retries 2 (bounds the fallback — the API path already
+    spent ~60 s failing), extractor_args youtube
+    player_client ["android", "web"]. yt-dlp's own
+    process_subtitles prefers a manual track over an
+    auto-generated one for the same language, so each
+    round already carries the manual-before-auto
+    preference; the ".*" round prefers an English file
+    when several are written. The VTT is parsed into the
+    same [mm:ss]-marked lines the API path produces
+    (header/NOTE/cue ids/cue settings skipped, inline
+    tags stripped, entities unescaped, multi-line cues
+    joined, consecutive duplicate lines dropped). If
+    yt-dlp also fails, transcript_error becomes the
+    yt-dlp failure reason (same "Class: message" shape);
+    if yt-dlp is not installed, the API error is kept
+    (it is the real reason, not the missing package).
+    Cosmetic fix from the live check: the 300-char
+    truncation cut a word mid-way ("...blocked b)") —
+    _truncate_at_word now cuts at the last space that
+    keeps more than half the text, then an ellipsis
+    marker (a single long word is cut at the limit
+    instead of collapsing to the class name).
+    requirements.txt: yt-dlp==2026.11.23 (~24 MB
+    installed — Vercel bundle 419 + 24 = ~443 MB, under
+    the 500 MB limit). Tests (stubbed, never network):
+    test_notebooks.py 56 -> 69 (§11: VTT parsing incl.
+    headers/tags/duplicates/cue ids/hours, language
+    rounds + exact yt-dlp options, any-language round,
+    no-subs, error wrapping, temp-dir cleanup,
+    API-fails-then-ytdlp-succeeds, both-fail carries the
+    yt-dlp error, API-success never calls yt-dlp,
+    word-boundary truncation incl. the through-content
+    case). The five 79-fix content tests that stubbed
+    only the API fetch now also stub yt-dlp as missing —
+    otherwise the REAL yt-dlp would fire against the
+    network in tests. P1 suite 188 passed; jsdom harness
+    54/54 (no client change). Live proof pending: re-add
+    the TED link in a TEST notebook — the status must say
+    a transcript was added (with [mm:ss] lines), not the
+    page fallback.
+    Honest limit: yt-dlp from Vercel's IPs may be blocked
+    too — the android client usually bypasses the web
+    block, but it is not guaranteed; the live check is
+    the only proof. Latency note: on a blocked video the
+    API failure (~60 s) plus the yt-dlp attempt now
+    precede the page fallback — a slow add, but it
+    returns content either way.
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 

@@ -17,6 +17,11 @@ httpx==0.28.1
 # problem1_rag: YouTube transcripts for "Add source" links
 # (decision 79-part) — small pure-Python package, no key.
 youtube-transcript-api==1.2.6
+# Decision 79-fix-2: yt-dlp subtitle fallback — the API is
+# IP-blocked from Vercel's shared egress IPs; yt-dlp's
+# android player client often works where it is blocked.
+# Pure Python, ~24 MB installed (extractors + JS runtimes).
+yt-dlp==2026.11.23
 numpy==2.2.6
 python-dotenv==1.0.1
 # problem2_audio: ASR (lazy imports in asr.py / diarize.py)
