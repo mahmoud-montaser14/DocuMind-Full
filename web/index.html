@@ -2018,7 +2018,13 @@ function saveCurrentChat() {
   if (rec) {
     rec.msgs = msgs; rec.title = chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now;
   } else {
-    data.chats.unshift({ id: chatId, title: chatTitle(msgs), session: chatTutorSession, updated: now, msgs });
+    /* Decision 73-fix: a new local chat has never been
+       uploaded (synced: false). The pull only uploads a chat
+       the server has never seen when it was never synced —
+       a synced chat missing from the server was deleted on
+       another device and must be dropped locally, never
+       re-uploaded, or every pull resurrects deletes. */
+    data.chats.unshift({ id: chatId, title: chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false });
   }
   data.chats.sort((a, b) => b.updated - a.updated);
   data.chats = data.chats.slice(0, CHATS_MAX);
@@ -2095,7 +2101,11 @@ function deleteChat(id) {
    Signed in, the server is the source of truth: every local
    save is also PUT to /chat/sessions, sign-in pulls the server
    list (merge: the server wins per id; a local-only session is
-   uploaded once — never overwriting server data), and a delete
+   uploaded once — never overwriting server data — and only
+   when it was never synced: a synced session missing from the
+   server was deleted on another device and is dropped locally,
+   never re-uploaded — decision 73-fix, the live delete check
+   caught the old code resurrecting deletes), and a delete
    is also DELETEed on the server. Every call is best-effort
    and never blocks the UI or fails a local save. Anonymous
    stays local-only. The sync covers the message log, NOT the
@@ -2110,6 +2120,14 @@ function syncChatToServer() {
   api("/chat/sessions/" + encodeURIComponent(chatId), {
     method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [] })
+  }).then(() => {
+    /* Decision 73-fix: only a successful PUT marks the chat
+       synced. A failed PUT leaves synced false, so the next
+       pull retries the upload instead of treating the chat
+       as deleted elsewhere. */
+    const d2 = loadStoredChats();
+    const r2 = d2.chats.find((c) => c.id === chatId);
+    if (r2) { r2.synced = true; storeChats(d2); }
   }).catch(() => { /* offline / server down: the local copy stays */ });
 }
 async function pullChatsFromServer() {
@@ -2121,24 +2139,32 @@ async function pullChatsFromServer() {
   const local = loadStoredChats();
   const byId = new Map(serverSessions.map((s) => [s.session_id, s]));
   /* Migration, once per session: a local chat the server has
-     never seen is uploaded; a server chat always wins over the
-     local copy with the same id. */
+     never seen is uploaded — but ONLY when it was never
+     synced. A chat this device already synced, now missing
+     from the server, was deleted on another device: drop it
+     locally instead of re-uploading it. (Decision 73-fix:
+     the old code re-uploaded every local-only chat on every
+     pull, so a delete on device 2 was resurrected by device
+     1's next pull — verified live 2026-12-05.) */
+  const failedUploads = [];
   for (const c of local.chats) {
-    if (!byId.has(c.id)) {
-      try {
-        await api("/chat/sessions/" + encodeURIComponent(c.id), {
-          method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: c.title || "", messages: c.msgs || [] })
-        });
-      } catch (e) { /* keep it local; the next pull retries */ }
+    if (byId.has(c.id)) continue;
+    if (c.synced) continue; /* deleted elsewhere: drop it */
+    try {
+      await api("/chat/sessions/" + encodeURIComponent(c.id), {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: c.title || "", messages: c.msgs || [] })
+      });
       byId.set(c.id, { session_id: c.id, title: c.title || "", messages: c.msgs || [], updated_at: c.updated || 0 });
-    }
+    } catch (e) { failedUploads.push(c); /* keep it local; the next pull retries */ }
   }
   const merged = [...byId.values()].map((s) => ({
     id: s.session_id, title: s.title || "", session: null,
     updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
-    msgs: Array.isArray(s.messages) ? s.messages : []
+    msgs: Array.isArray(s.messages) ? s.messages : [],
+    synced: true
   }));
+  merged.push(...failedUploads);
   merged.sort((a, b) => b.updated - a.updated);
   const activeId = merged.some((c) => c.id === chatId) ? chatId : (merged[0] ? merged[0].id : null);
   storeChats({ activeId, chats: merged.slice(0, CHATS_MAX) });

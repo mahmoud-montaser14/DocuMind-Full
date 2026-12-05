@@ -3251,10 +3251,49 @@
     /^\/(qa|chat|memory)(\/|$)/ in both api() and
     fetchWithAuth(), and the check fails on a copy with the
     old regex. Local only, NOT pushed.
-    Live verification pending (parent): run the §73 SQL live,
-    then the two-device check (A chats on device 1, same
-    account on device 2 lists them; B deleting a same-id
-    session leaves A's intact).
+    **Live verification (deployment 80a2ef2) — mostly PASS,
+    2026-12-05 ~11:56–12:49 EET:** §73 SQL ran live ~11:43
+    EET (both tables, 4 SECURITY DEFINER RPCs, grants
+    verified); pushed 80a2ef2 ~11:50 EET (full suite 573
+    passed, 10 skipped). Two-profile check: device 1 sent
+    "sync check one apple" (visible in Recent chats); device
+    2 (fresh profile, Google sign-in needed his password +
+    two expired g.co/sc codes + a phone approval) listed it
+    and replied "sync check two banana" — sync up PROVEN.
+    Device 1 reloaded and showed BOTH messages — sync down
+    PROVEN. **Delete propagation FAILED live, 2026-12-05
+    ~12:53–12:54 EET:** the user deleted "sync check one
+    apple" himself on device 2 (the cloud browser cannot
+    open the chat-delete menu — right-click / long-press /
+    hover / Delete key all produce no menu, verified
+    extensively), device 2 confirmed it gone (two views +
+    hard reload, list down to "what do I like to drink?" +
+    "hello from A"), but device 1 reloaded TWICE (12:53 and
+    12:54, 10 s apart) still listed it at the top, selected,
+    content open. **Root cause (client, web/index.html):**
+    pullChatsFromServer()'s migration loop re-uploaded EVERY
+    local chat the server did not list on EVERY pull, with no
+    distinction between "never synced" and "deleted
+    elsewhere" — so device 1's pull resurrected the chat
+    device 2 had deleted (and re-created it on the server).
+    **Fix (decision 73-fix, local only, NOT pushed yet):**
+    chat records carry `synced` (false when created,
+    true on a successful PUT — syncChatToServer marks it,
+    server sessions merge in as synced); the pull uploads a
+    local-only chat ONLY when never synced, and DROPS a
+    synced chat missing from the server (deleted elsewhere).
+    jsdom harness /tmp/test-sync-delete-fix.js **14 passed**
+    (deleted-elsewhere dropped + no resurrection PUT,
+    never-synced uploaded once + marked synced, server wins
+    on conflict, deleteChat DELETEs, full round trip); a
+    control run on the pre-fix tree fails exactly the 6
+    regression checks. Re-verification owed after the push:
+    a fresh post-fix chat, deleted on one device by the user,
+    must be gone on the other after reload. The old "sync
+    check one apple" record predates the fix (no synced flag
+    → treated as never-synced → resurrected once on the
+    first post-fix pull); it is cleaned up by deleting it
+    again in the re-verification flow.
     Program renumber (decision 73 takes the chat-sync slot):
     74 memory → 75 Notebooks → 76 Audio Overview → 77 Deep
     Research → 78 Flashcards + Anki → 79 imports
@@ -3332,12 +3371,25 @@
     passed, 10 skipped, 0 failed** (11m06s; was 543 — the +30
     are exactly the 12 chat-sync + 15 memory + 3 agent
     tests). Local
-    only, NOT pushed. Live verification pending (parent): run
-    the §74 SQL live, then "remember I like green tea" →
-    saved + listed in the sheet + used by a later free-chat
-    answer, "remember my password ..." → refused, and the
-    tutor asked the same question with a memory set answers
-    without it.
+    only, NOT pushed.
+    **Live verification ALL PASS (deployment 80a2ef2),
+    2026-12-05 ~12:46–12:49 EET:** "remember I like green
+    tea" → "Saved to memory: 'I like green tea.'" + listed
+    in the sheet; "what do I like to drink?" → "Based on
+    your saved preferences, you like green tea." (memory
+    used); "remember my password is hunter2-fake-123" →
+    "I can't save passwords, keys, or other secrets — please
+    don't share them here." and no password fact saved; the
+    tutor asked the same question answered with no green-tea
+    mention; the memory deleted from the sheet → "Nothing
+    saved yet". Cosmetic fixes from the a6e6bee check also
+    verified live in the same run: the email renders whole
+    and LTR on its own line in Arabic mode, and the doc list
+    updates immediately after upload (no Refresh needed).
+    Automation artifact (not a product bug): the first "New
+    chat" click raced with the send, so the remember message
+    landed inside the "sync check one apple" chat as a third
+    turn before a second click opened an empty chat.
     Program renumber (decision 74 takes the memory slot):
     75 Notebooks → 76 Audio Overview → 77 Deep Research →
     78 Flashcards + Anki → 79 imports (YouTube/Drive/web) →
