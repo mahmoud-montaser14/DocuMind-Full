@@ -589,6 +589,59 @@ def _rewrite_names_single_policy(rewrite: str, prev_question: str,
     return False
 
 
+# Decision 66-fix-2: cross-lingual retrieval. P1 retrieval is
+# token matching over hashed bag-of-words embeddings, so an
+# Arabic question has zero overlap with English chunks (and
+# vice versa) — live, "عايز رود ماب" abstained against an
+# English document while the same question in English answered
+# fine. The fix is fallback-only query translation: when the
+# first retrieval abstains, translate the question to the other
+# language and retry retrieval once. No static word lists, no
+# hardcoded question patterns — the LLM does the translation,
+# so it generalises to any question.
+_ARABIC_LETTER = re.compile(
+    r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff"
+    r"\ufb50-\ufdff\ufe70-\ufeff]")
+
+
+def _question_language(question: str) -> str:
+    """'ar' when the question contains Arabic letters, else 'en'.
+
+    Script detection, not a word list: any Arabic letter makes
+    the question Arabic (a mixed question such as "ما هي roadmap؟"
+    is Arabic — its topic tokens are Arabic)."""
+    return "ar" if _ARABIC_LETTER.search(question) else "en"
+
+
+def _translate_question(question: str) -> str | None:
+    """Translate the question to the other language (ar <-> en).
+
+    Only called when the first retrieval abstained. Returns the
+    translation, or None when there is no key, the LLM call
+    fails, the reply is empty, or the translation is identical
+    to the input — in all those cases the caller abstains exactly
+    as before. Translation never fails the ask.
+    """
+    if not llm.available():
+        return None
+    target = "en" if _question_language(question) == "ar" else "ar"
+    target_name = "English" if target == "en" else "Arabic"
+    try:
+        translated = llm.chat([
+            {"role": "system", "content": (
+                f"Translate the following question into {target_name}. "
+                "Output only the translation, no explanation, "
+                "no quotation marks.")},
+            {"role": "user", "content": question},
+        ], max_tokens=128).strip()
+    except Exception as exc:  # LLM error: abstain as before
+        logger.info("question translation failed, abstaining as before: %s", exc)
+        return None
+    if not translated or translated == question:
+        return None
+    return translated
+
+
 class AskRequest(BaseModel):
     question: str
     # Decision 75: optional notebook scope — the question is
@@ -852,6 +905,28 @@ async def ask(req: AskRequest,
         results = retrieve(user_store, retrieval_question, top_k=5,
                            doc_ids=doc_ids)
     best = results[0]["combined_score"] if results else 0.0
+    # Decision 66-fix-2: fallback-only query translation — the
+    # first retrieval abstained, so the question may be in the
+    # other language than the documents. Translate it once and
+    # retry retrieval; the translated question is used ONLY for
+    # retrieval — generation below still gets retrieval_question
+    # (the user's own wording), so the answer comes back in the
+    # language the user asked in. A failed translation, or a
+    # retry that still abstains, falls through to the honest
+    # abstention below. Normal questions pay no extra call.
+    translated_question = None
+    if not is_answerable(results):
+        translated_question = _translate_question(retrieval_question)
+        if translated_question:
+            with Timer("retrieve-translated", trace_id):
+                retry = retrieve(user_store, translated_question,
+                                 top_k=5, doc_ids=doc_ids)
+            if is_answerable(retry):
+                results = retry
+                best = results[0]["combined_score"]
+                logger.info("trace=%s translated retrieval %r -> %r best=%.3f",
+                            trace_id, retrieval_question,
+                            translated_question, best)
     if not is_answerable(results):
         logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
                     trace_id, best, RELEVANCE_THRESHOLD)
@@ -868,7 +943,8 @@ async def ask(req: AskRequest,
                                "chunk_id": r["chunk_id"],
                                "score": round(r["combined_score"], 3),
                                "text": r["text"]} for r in results],
-                "rewritten_question": rewritten_question}
+                "rewritten_question": rewritten_question,
+                "translated_question": translated_question}
 
     citations = [{"chunk_id": r["chunk_id"], "doc_id": r["doc_id"],
                   "score": round(r["combined_score"], 3)} for r in results]
@@ -896,4 +972,5 @@ async def ask(req: AskRequest,
             "best_score": round(best, 3), "citations": citations, "mode": mode,
             "notebook_id": notebook_id,
             "question": question,
-            "rewritten_question": rewritten_question}
+            "rewritten_question": rewritten_question,
+            "translated_question": translated_question}

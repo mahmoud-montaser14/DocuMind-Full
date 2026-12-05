@@ -2838,6 +2838,106 @@
     answer IS the abstention string, fall back to /agent/chat
     instead of showing it.
 
+### 66-fix-2. Cross-lingual retrieval + abstention-text fallback (2026-12-05 ~23:42 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    The two follow-ups queued by the 66-fix live verification,
+    built together after the 79-part link work landed.
+    (a) CROSS-LINGUAL ABSTENTION: P1 retrieval is token
+    matching over hashed bag-of-words embeddings, so an Arabic
+    question has zero overlap with English chunks (and vice
+    versa) — live, "عايز رود ماب" abstained against an English
+    document while the same question in English answered fine.
+    Fix (problem1_rag/app.py): fallback-only query
+    translation. In ask(), when the first retrieval is below
+    the relevance gate, _translate_question() translates the
+    retrieval question to the other language (script detection
+    in _question_language(): any Arabic letter -> 'ar', else
+    'en') via the existing LLM chat() — system prompt
+    "Translate the following question into English. Output
+    only the translation, no explanation, no quotation marks."
+    (target name flips for Arabic) — and retrieval is retried
+    once. The translated question is used ONLY for retrieval:
+    generation still gets the user's own wording, so the
+    answer comes back in the language the user asked in. The
+    response carries "translated_question" (null when no
+    translation ran) on both the abstention and the success
+    path. Translation runs ONLY on abstention — normal
+    questions pay no extra call (one extra short LLM call,
+    max_tokens 128, only when the first retrieval abstained).
+    A failed translation (no key, LLM error, empty reply, or
+    a reply identical to the input) returns None and the ask
+    abstains exactly as before — translation never fails the
+    ask. No static word lists, no hardcoded question
+    patterns: the LLM does the translation, so it
+    generalises. Tests (problem1_rag/tests/test_problem1.py,
+    §66-fix-2, 9 checks, all stubbed): Arabic annual-leave
+    question vs English-only store answers 21 days after
+    translation; an unlisted second Arabic case (sick leave)
+    answers 10, not the Arabic policy's 14; the mirror
+    direction (English sick-leave question vs Arabic-only
+    store) answers 14; a question absent in both languages
+    still abstains with generation never called; no
+    translation call when the first retrieval passes; a
+    failing translation abstains safely with a 200; language
+    detection (Arabic, English, mixed "ما هي roadmap؟" ->
+    ar, "2+2" -> en); the translation prompt wording; None
+    without an LLM. P1 suite 222 passed.
+    (b) FREE-CHAT MISROUTING — NOT APPLIED YET (see below):
+    main chat routes to /qa/ask whenever library documents
+    exist, and the client falls back to /agent/chat only when
+    /qa/ask returns mode=abstention or an error. Live, "What
+    is 2+2?" passed the relevance gate spuriously (digit "2"
+    matched roadmap chunks), so /qa/ask returned mode
+    llm-grounded with the answer text BEING the abstention
+    sentence — and the question never reached free chat. THE
+    FIX (to apply onto the NEW index.html design when it
+    arrives — the current file is being replaced by the user,
+    so no edit was left in web/index.html): the abstention
+    string is exactly "I couldn't find this in the uploaded
+    documents." (P1 prompts.py SYSTEM_PROMPT, app.py:863).
+    Add, next to the routing helpers (RAG_RELEVANCE_THRESHOLD
+    / docContextRelevant / ragContext), this constant and
+    helper:
+      const RAG_ABSTENTION_TEXT = "I couldn't find this in the uploaded documents.";
+      function isRagAbstention(d) {
+        return !!d && (d.abstained === true ||
+          (typeof d.answer === "string" && d.answer.trim() === RAG_ABSTENTION_TEXT));
+      }
+    Then, in the MAIN-chat send flow ONLY, replace the
+    /qa/ask branch condition `if (!d.abstained)` with
+    `if (!isRagAbstention(d))` in BOTH places it occurs:
+    (1) routeText() — the no-attachment path (the "What is
+    2+2?" case): the RAG-answer branch becomes the fallback
+    branch, i.e. an answer that IS the abstention sentence
+    falls through to askTutorChat(text, docContextRelevant
+    (text, d) ? ragContext(d) : null) exactly like
+    mode=abstention; (2) the file-attachment branch of
+    sendChat() — same one-line condition change, same
+    fallback. Do NOT touch the notebook chat
+    (sendNotebookMessage): its abstention is the honest
+    answer by design and it never falls back. Do NOT touch
+    the RAG tab (renderRagAnswer): it renders the answer
+    as-is. Harness tests for (b) are written in
+    ~/workspace/test-notebooks-ui.js (checks 28b, 54–56,
+    fake /qa/ask modes + fake /agent/chat): 28b notebook
+    abstention stays with no free-chat call; 54 a RAG answer
+    that IS the abstention sentence falls back to free chat;
+    55 a real RAG answer shows as-is; 56 an /qa/ask error
+    still falls back. Against the CURRENT (unfixed) file
+    the harness gives 57 passed, 1 failed — the single
+    failure IS check 54, which proves the test detects the
+    missing fix. RE-RUN the harness against the new design
+    after applying (b); all 58 must pass. NOTE (2026-12-05
+    ~23:45 EET): the user pulled the latest GitHub version
+    (befc6da) locally and may edit web/index.html himself —
+    before any push, pull his changes into the working tree
+    first (or he pushes first and the parent pulls); never
+    push from the VM tree alone while he has unpushed local
+    edits. Live verification for (a)+(b) is the parent's
+    step after the push: Arabic roadmap question in a test
+    notebook (must answer, not abstain) and "What is 2+2?"
+    in the main chat (must answer 4 via free chat).
+
 ### 79-part. Link extraction: YouTube transcripts + refresh (2026-12-05 ~20:45 EET, BUILT, NOT pushed, NOT live-verified yet).
 
     User request (WhatsApp, 20:26 EET): "عايز لما ابعتله لينك
@@ -3222,6 +3322,21 @@
     must now answer (not abstain). NOTE: the user's existing
     Arabic-only TED doc needs a re-add (refresh) to pick up
     the English section.
+    **PUSHED befc6da + LIVE-VERIFIED ALL PASS 2026-12-05
+    ~23:35–23:39 EET (full suite 751 passed, 10 skipped):
+    TED link re-added in a test notebook → "تمت إضافة
+    تفريغ الفيديو", 22 chunks (vs 10 before — both
+    languages stored). English question → full grounded
+    answer with citations [doc#c10, #c0, #c3] (schools
+    squander talents, subject hierarchy, dance vs maths).
+    Arabic question → full grounded answer in Arabic with
+    citations [doc#c1, #c2] (creativity = reading, fear of
+    mistakes). Cleanup done; his notebooks (LLM, 00) and 4
+    docs (61 chunks) untouched. Minor: no [mm:ss] markers
+    appeared in the answer text itself (chunks carry them;
+    the model cited chunk ids instead) — cosmetic, not a
+    failure. His own youtu.be page doc (8 chunks) still
+    needs a re-add to pick up the transcript.**
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 
@@ -4413,6 +4528,70 @@
     now shows 1 document (was 0 after the 75 cleanup) — he
     added it himself between sessions; untouched by the
     verification.
+
+### UI redesign (dark mode) — merged 2026-12-05 (BUILT, NOT pushed, NOT live-verified yet).
+
+    The user sent a redesigned web/index.html (178 KB, his
+    own restyle of the befc6da file) and asked for the
+    missing modifications to be put on it. The merge took
+    his file as the base — his design wins on styling and
+    layout, the current file wins on functionality — and a
+    full audit (function inventory, element ids, fetch
+    endpoints, localStorage keys, event listeners, i18n
+    keys used by t() and data-i18n) found the design
+    functionally complete except for one key (below).
+    What the design changed: dark mode via `html.dark`
+    CSS variables (all colours through var(--accent) /
+    var(--surface) / etc., logo SVG fills included);
+    studio cards restyled with an icon per card
+    (`.nb-studio-icon`); a Theme row in the account sheet
+    (Light / Dark buttons); the 4 "coming soon" studio
+    cards for Slide deck / Reports / Video overview /
+    Infographic removed (3 working + 3 soon remain:
+    Summary / Study plan / Quiz + Audio overview /
+    Flashcards / Mind map); decision comments stripped
+    from the code; `initLang()` replaced by `initApp()`,
+    which reads both `documind-lang` and
+    `documind-theme` and applies them on load. One
+    i18n key was missing in the design and was ported
+    back: `ext_raw` ("Raw JSON" / "JSON الخام") — the
+    audio-meeting-notes renderer uses it for the raw-JSON
+    details label, and without it the label would have
+    rendered as the raw key "ext_raw". Everything else
+    the audit checked is identical: all 112 functions,
+    all 120 element ids, all 28 fetch endpoints, both
+    localStorage keys, all listeners and data-tools.
+    Dark-mode toggle: already present in his design and
+    left alone — Light/Dark buttons in the account sheet,
+    `applyTheme()` toggles the `dark` class on
+    `documentElement` and persists `documind-theme` in
+    localStorage, `initApp()` applies the stored theme on
+    load. Verified in jsdom: default is light, Dark click
+    adds the class and stores "dark", Light click reverts,
+    a stored "dark" applies on load. No
+    prefers-color-scheme default — his design defaults to
+    light; left as designed. Fix (b) from §66-fix-2
+    landed on the new design: `RAG_ABSTENTION_TEXT` +
+    `isRagAbstention(d)` next to the routing helpers and
+    `if (!d.abstained)` replaced by
+    `if (!isRagAbstention(d))` in BOTH main-chat places
+    (routeText() and the file-attachment branch of
+    sendChat()); the notebook chat and the RAG tab are
+    untouched. Verification: `node --check` on the
+    extracted inline script passes; the jsdom harness
+    gives 58 passed, 0 failed — including check 54 (a
+    RAG answer that IS the abstention sentence falls
+    back to free chat) and 28b/55/56; the functional
+    audit re-run against the merged file shows no
+    missing functionality. Deliberately NOT carried
+    over: the 4 removed soon cards (his layout choice),
+    the stripped decision comments (documentation, not
+    behaviour), and the Arabic `memory_secret` string,
+    which his design rewrote in English with an Arabic
+    tail — left as his copy. Live verification is the
+    parent's step after the push: "What is 2+2?" in the
+    main chat (must answer 4 via free chat) plus a dark
+    / light toggle check in a real browser.
 
 ## Limitations
 

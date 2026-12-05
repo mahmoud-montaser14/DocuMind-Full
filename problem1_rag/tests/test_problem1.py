@@ -763,3 +763,229 @@ def test_no_score_threshold_separates_unrelated_from_doc_questions():
     assert _retrieve(store, "Summarize this document", top_k=5)[0]["combined_score"] < 0.05
     assert _retrieve(store, "لخص الملف", top_k=5)[0]["combined_score"] < 0.05
     assert _retrieve(store, "What is SamplyLED.com about?", top_k=5)[0]["combined_score"] > 0.5
+
+
+# --- Decision 66-fix-2: fallback-only query translation ---------
+# Live 2026-12-05: an Arabic question about an English document
+# abstained ("عايز رود ماب"), while the same question in English
+# answered fine — token retrieval has zero cross-lingual overlap.
+# The fix translates the question once, only when the first
+# retrieval abstains, and retries. These tests index ONE
+# language's document at a time (the shared store is cleared
+# first and the full set restored afterwards), with a stubbed
+# LLM that translates by a small map — the production code has
+# no word lists; the fake is only the stand-in for the model.
+def _upload_only(*names):
+    store.clear()
+    files = [("files", (n, (SAMPLES_1 / n).read_bytes(), "text/plain"))
+             for n in names]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+
+def _upload_all():
+    files = [("files", (p.name, p.read_bytes(), "text/plain"))
+             for p in sorted(SAMPLES_1.glob("*.txt"))]
+    r = client.post("/qa/upload", files=files)
+    assert r.status_code == 200, r.text
+
+
+def _fake_translating_chat(translations, generation_answer, calls):
+    """Fake llm.chat: translation calls (system prompt asks to
+    translate) return the mapped translation; generation calls
+    return the canned grounded answer. Every call is recorded
+    in `calls` as ('translate'|'generate', system, user)."""
+    def fake_chat(messages, **kwargs):
+        system = messages[0]["content"]
+        user = messages[1]["content"] if len(messages) > 1 else ""
+        if "Translate the following question into" in system:
+            calls.append(("translate", system, user))
+            return translations.get(user, user)
+        calls.append(("generate", system, user))
+        return generation_answer
+    return fake_chat
+
+
+def test_translation_retry_arabic_question_english_doc(monkeypatch):
+    """Arabic annual-leave question, English-only store: first
+    retrieval abstains, the translated retry answers 21 days."""
+    calls = []
+    translations = {"كم عدد أيام الإجازة السنوية التي يستحقها الموظفون؟":
+                    "How many days of annual leave do employees get?"}
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            translations,
+                            "Annual leave is 21 days per year [leave-policy.txt#c0].",
+                            calls))
+    _upload_only("leave-policy.txt")
+    try:
+        r = client.post("/qa/ask", json={"question": "كم عدد أيام الإجازة السنوية التي يستحقها الموظفون؟"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert not body["abstained"], body
+        assert "21" in body["answer"], body["answer"]
+        assert body.get("translated_question") == "How many days of annual leave do employees get?"
+        assert {c["doc_id"] for c in body["citations"]} == {"leave-policy.txt"}
+        assert sum(1 for c in calls if c[0] == "translate") == 1
+    finally:
+        _upload_all()
+
+
+def test_translation_retry_arabic_sick_leave_english_doc(monkeypatch):
+    """Unlisted second Arabic case: sick leave (10 days) exists
+    only in the English document — the Arabic question must
+    answer 10, not hallucinate the Arabic policy's 14."""
+    calls = []
+    translations = {"كم عدد أيام الإجازة المرضية في السنة؟":
+                    "How many days of sick leave do employees get per year?"}
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            translations,
+                            "Sick leave is 10 days per year [leave-policy.txt#c0].",
+                            calls))
+    _upload_only("leave-policy.txt")
+    try:
+        r = client.post("/qa/ask", json={"question": "كم عدد أيام الإجازة المرضية في السنة؟"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert not body["abstained"], body
+        assert "10" in body["answer"], body["answer"]
+        assert body.get("translated_question") == "How many days of sick leave do employees get per year?"
+    finally:
+        _upload_all()
+
+
+def test_translation_retry_english_question_arabic_doc(monkeypatch):
+    """Mirror direction: an English sick-leave question against
+    an Arabic-only store answers 14 days after translation."""
+    calls = []
+    translations = {"How many days of sick leave do employees get per year?":
+                    "كم عدد أيام الإجازة المرضية في السنة؟"}
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            translations,
+                            "Sick leave is 14 days per year [arabic-leave-policy.txt#c0].",
+                            calls))
+    _upload_only("arabic-leave-policy.txt")
+    try:
+        r = client.post("/qa/ask", json={"question": "How many days of sick leave do employees get per year?"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert not body["abstained"], body
+        assert "14" in body["answer"], body["answer"]
+        assert body.get("translated_question") == "كم عدد أيام الإجازة المرضية في السنة؟"
+        assert {c["doc_id"] for c in body["citations"]} == {"arabic-leave-policy.txt"}
+    finally:
+        _upload_all()
+
+
+def test_translation_both_languages_still_abstains(monkeypatch):
+    """A question absent from the documents in both languages
+    still abstains — translation is attempted once, generation
+    is never called."""
+    calls = []
+    translations = {"What is the weather in Cairo tomorrow?":
+                    "ما هو الطقس في القاهرة غدا؟"}
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(translations, "unused", calls))
+    _upload_only("leave-policy.txt")
+    try:
+        r = client.post("/qa/ask", json={"question": "What is the weather in Cairo tomorrow?"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["abstained"], body
+        assert body.get("translated_question") == "ما هو الطقس في القاهرة غدا؟"
+        assert sum(1 for c in calls if c[0] == "translate") == 1
+        assert not any(c[0] == "generate" for c in calls)
+    finally:
+        _upload_all()
+
+
+def test_no_translation_when_first_retrieval_passes(monkeypatch):
+    """Normal questions pay no extra call: a same-language
+    question that retrieves fine never reaches the translator."""
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            {},
+                            "Annual leave is 21 days per year [leave-policy.txt#c0].",
+                            calls))
+    _upload_only("leave-policy.txt")
+    try:
+        r = client.post("/qa/ask", json={"question": "How many days of annual leave do employees get?"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert not body["abstained"], body
+        assert "21" in body["answer"], body["answer"]
+        assert body.get("translated_question") is None
+        assert not any(c[0] == "translate" for c in calls)
+    finally:
+        _upload_all()
+
+
+def test_translation_failure_abstains_safely(monkeypatch):
+    """A failing translation never crashes the ask: it abstains
+    exactly as before, with a 200."""
+    calls = []
+
+    def failing_chat(messages, **kwargs):
+        system = messages[0]["content"]
+        if "Translate the following question into" in system:
+            calls.append(("translate", system, ""))
+            raise RuntimeError("provider down")
+        calls.append(("generate", system, ""))
+        return "unused"
+
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat", failing_chat)
+    _upload_only("leave-policy.txt")
+    try:
+        r = client.post("/qa/ask", json={"question": "كم عدد أيام الإجازة السنوية التي يستحقها الموظفون؟"})
+        assert r.status_code == 200, r.text
+        assert r.json()["abstained"], r.json()
+        assert not any(c[0] == "generate" for c in calls)
+    finally:
+        _upload_all()
+
+
+def test_question_language_detection():
+    from problem1_rag.app import _question_language
+    assert _question_language("عايز رود ماب") == "ar"
+    assert _question_language("What is the roadmap to become an AI engineer?") == "en"
+    assert _question_language("ما هي roadmap؟") == "ar"
+    assert _question_language("What is 2+2?") == "en"
+    assert _question_language("") == "en"
+
+
+def test_translate_question_prompt_and_identity(monkeypatch):
+    """The translation prompt names the target language and asks
+    for the translation only; an identical 'translation' is no
+    translation at all (None)."""
+    from problem1_rag.app import _translate_question
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat(
+                            {"عايز رود ماب": "I want a roadmap"},
+                            "unused", calls))
+    assert _translate_question("عايز رود ماب") == "I want a roadmap"
+    kind, system, user = calls[0]
+    assert kind == "translate"
+    assert "Translate the following question into English" in system
+    assert "Output only the translation" in system
+    assert user == "عايز رود ماب"
+    # Identity: the model returning the input unchanged is None.
+    monkeypatch.setattr("problem1_rag.app.llm.chat",
+                        _fake_translating_chat({}, "unused", calls))
+    assert _translate_question("عايز رود ماب") is None
+
+
+def test_translate_question_none_without_llm(monkeypatch):
+    from problem1_rag.app import _translate_question
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: False)
+    assert _translate_question("عايز رود ماب") is None

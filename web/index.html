@@ -9,12 +9,9 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <title>DocuMind — Document Q&amp;A, Audio Notes, Study Tutor, Simplifier</title>
 <style>
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
   button, input, textarea, select { font-family: inherit; }
   :root {
-    /* ChatGPT-style light theme: white page, light-grey sidebar,
-       near-black text, black primary actions. (Replaces the
-       beige/navy/gold palette from decision 43.) */
     --bg: #FFFFFF; --sidebar-bg: #F9F9F9; --surface: #FFFFFF;
     --sidebar-text: #0D0D0D; --sidebar-muted: #5D5D5D;
     --text: #0D0D0D; --muted: #5D5D5D; --border: #E5E5E5;
@@ -23,10 +20,18 @@
     --user-bubble: #F4F4F4; --nav-active: #ECECEC;
     --green-bg: #E6F4EA; --green-text: #137333; --amber-bg: #FEF3C7; --amber-text: #92400E;
   }
+  html.dark {
+    --bg: #0F172A; --sidebar-bg: #1E293B; --surface: #1E293B;
+    --sidebar-text: #F8FAFC; --sidebar-muted: #94A3B8;
+    --text: #F8FAFC; --muted: #94A3B8; --border: #334155;
+    --accent: #38BDF8; --accent-hover: #0EA5E9; --accent-soft: #334155;
+    --accent-text: #0F172A;
+    --user-bubble: #334155; --nav-active: #334155;
+    --green-bg: #064E3B; --green-text: #34D399; --amber-bg: #78350F; --amber-text: #FBBF24;
+  }
   body { margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; display: flex; min-height: 100vh; min-height: 100dvh; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  /* ---- sidebar (navy 30% of the palette, cream text) ---- */
-  .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--sidebar-bg); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; }
+  .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--border); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; }
   .brand { display: flex; align-items: flex-start; gap: 10px; padding: 4px 8px 0; }
   .brand .logo-mark { flex-shrink: 0; margin-top: 1px; }
   .brand h1 { margin: 0; font-family: inherit; font-size: 1.35rem; font-weight: 600; letter-spacing: .01em; color: var(--sidebar-text); line-height: 1.1; }
@@ -34,32 +39,32 @@
   .brand p { margin: 4px 0 0; font-size: .78rem; color: var(--sidebar-muted); line-height: 1.4; }
   .brand .brand-text { min-width: 0; }
   .new-chat-btn { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: .95rem; font-weight: 600; }
-  .new-chat-btn:hover { background: rgba(13,13,13,.05); }
+  .new-chat-btn:hover { background: rgba(13,13,13,.08); }
+  html.dark .new-chat-btn:hover { background: rgba(255,255,255,.08); }
   .new-chat-btn svg { flex-shrink: 0; color: var(--accent); }
   nav#tabs { display: flex; flex-direction: column; gap: 2px; flex: none; overflow-y: auto; }
   nav#tabs button { display: flex; align-items: center; gap: 10px; border: none; background: transparent; color: var(--sidebar-text); padding: 9px 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; width: 100%; }
   nav#tabs button svg { flex-shrink: 0; color: var(--sidebar-muted); }
   nav#tabs button:hover { background: rgba(13,13,13,.05); }
+  html.dark nav#tabs button:hover { background: rgba(255,255,255,.05); }
   nav#tabs button.active { background: var(--nav-active); font-weight: 600; }
   nav#tabs button.active svg { color: var(--text); }
-  .sidebar-foot { border-top: 1px solid rgba(13,13,13,.12); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
   .sidebar-signin { width: 100%; }
   .sidebar-signin[hidden] { display: none; }
   .sidebar-avatar-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 4px; border-radius: 10px; cursor: pointer; align-self: flex-start; }
   .sidebar-avatar-btn[hidden] { display: none; }
   .sidebar-avatar-btn:hover { background: rgba(13,13,13,.05); }
-  .recent-chats { border-top: 1px solid rgba(13,13,13,.12); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .recent-chats[hidden] { display: none; } /* display:flex would otherwise override the hidden attribute */
+  .recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .recent-chats[hidden] { display: none; }
   .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   .recent-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   .recent-item { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; }
   .recent-item:hover { background: rgba(13,13,13,.05); }
+  html.dark .recent-item:hover { background: rgba(255,255,255,.05); }
   .recent-item.active { background: var(--nav-active); font-weight: 600; }
   .recent-item .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* Decision 75: notebooks in the sidebar, above Recent chats.
-     A notebook thread in Recent chats carries the ▤ marker
-     (plain text, no emoji) and its own row class. */
-  .notebooks { border-top: 1px solid rgba(13,13,13,.12); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; }
+  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; }
   .notebooks[hidden] { display: none; }
   .notebooks h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
@@ -72,14 +77,10 @@
   .notebook-row .mini-btn:hover { background: rgba(13,13,13,.08); color: var(--text); }
   .notebook-row .mini-btn.armed { background: #FCE8E6; color: #B3261E; font-weight: 600; }
   .notebook-new { margin: 4px 10px 0; text-align: start; }
-  /* Decision 75: the notebook view fills the viewport like the
-     chat tab, so its composer sits at the bottom too. */
   #tool-notebook.active { display: flex; flex-direction: column; flex: 1; }
   #tool-notebook .chat { flex: 1; }
   .nb-doc-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
   .nb-doc-row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* Decision 75-redesign: NotebookLM-style 3-tab notebook view
-     (RTL order: Sources | Chat | Studio). */
   .nb-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .nb-header h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nb-count { color: var(--muted); font-size: .9rem; white-space: nowrap; }
@@ -96,16 +97,17 @@
   .nb-chips { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
   .nb-chip { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 9px 14px; cursor: pointer; font-size: .95rem; color: var(--text); }
   .nb-chip:disabled { opacity: .55; cursor: default; }
-  .nb-studio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .nb-studio-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; cursor: pointer; text-align: start; color: var(--text); }
+  .nb-studio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .nb-studio-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; cursor: pointer; text-align: start; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
+  .nb-studio-card:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
   .nb-studio-card:disabled { opacity: .6; cursor: default; }
-  .nb-studio-label { font-weight: 700; }
-  .nb-studio-desc { font-size: .85rem; color: var(--muted); }
-  .nb-soon-badge { font-size: .75rem; font-weight: 700; color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 2px 8px; }
+  .nb-studio-icon { color: var(--accent); display: flex; align-items: center; justify-content: center; margin-bottom: 4px; }
+  .nb-studio-label { font-weight: 700; font-size: 1rem; }
+  .nb-studio-desc { font-size: .85rem; color: var(--muted); line-height: 1.4; }
+  .nb-soon-badge { font-size: .75rem; font-weight: 700; color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 2px 8px; margin-top: auto; }
   .nb-kind { font-size: .8rem; font-weight: 600; color: var(--sidebar-muted); margin-bottom: 4px; }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #health .ok { color: #137333; } #health .bad { color: #C5221F; }
-  /* ---- main column + topbar ---- */
+  #health .ok { color: #137333; } html.dark #health .ok { color: #34D399; } #health .bad { color: #C5221F; }
   .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .topbar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
   .topbar h2 { margin: 0; font-size: 1.05rem; font-weight: 650; }
@@ -113,9 +115,8 @@
   .nav-toggle { display: none; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 7px 9px; cursor: pointer; color: var(--text); }
   .nav-backdrop { display: none; }
   main { width: 100%; flex: 1; display: flex; flex-direction: column; }
-  section.tool { display: none; max-width: 768px; margin: 0 auto; padding: 28px 20px 32px; }
+  section.tool { display: none; max-width: 768px; margin: 0 auto; padding: 28px 20px 32px; width: 100%; }
   section.tool.active { display: block; }
-  /* Chat fills the viewport so the composer sits at the bottom from the start (ChatGPT-style). */
   #tool-chat.active { display: flex; flex-direction: column; flex: 1; }
   #tool-chat .chat { flex: 1; }
   section.tool h3 { margin-top: 28px; font-size: 1.1rem; }
@@ -127,27 +128,26 @@
   textarea { min-height: 110px; resize: vertical; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   button.primary { background: var(--accent); color: var(--accent-text); border: none; padding: 10px 18px; border-radius: 10px; cursor: pointer; font-size: 1rem; font-weight: 700; }
-  button.primary:hover { background: var(--accent-hover); }
+  button.primary:hover { background: var(--accent-hover); opacity: 0.95; }
   button.primary:disabled { opacity: .55; cursor: default; }
   button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 9px 14px; border-radius: 10px; cursor: pointer; font-size: .95rem; }
   button.secondary:hover { border-color: var(--text); }
   .hint { font-size: .85rem; color: var(--muted); margin-top: 6px; }
   .error { background: #fdecea; border: 1px solid #f5c6c2; color: #8a1f1a; padding: 10px 12px; border-radius: 10px; margin-top: 12px; white-space: pre-wrap; }
+  html.dark .error { background: #7F1D1D; border-color: #991B1B; color: #FEE2E2; }
   .result { margin-top: 16px; }
-  .card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-top: 10px; background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-top: 10px; background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.04); }
   .badge { display: inline-block; font-size: .8rem; font-weight: 700; padding: 2px 8px; border-radius: 20px; margin-inline-end: 6px; }
   .badge.green { background: var(--green-bg); color: var(--green-text); }
   .badge.amber { background: var(--amber-bg); color: var(--amber-text); }
-  .badge.grey { background: #F4F4F4; color: #5D5D5D; }
-  .badge.blue { background: #ECECEC; color: #0D0D0D; }
+  .badge.grey { background: var(--accent-soft); color: var(--muted); }
+  .badge.blue { background: var(--accent-soft); color: var(--text); }
   table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: .95rem; }
   th, td { text-align: start; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { background: var(--sidebar-bg); color: var(--sidebar-text); }
   .answer { white-space: pre-wrap; }
   .muted { color: var(--muted); font-size: .9rem; }
-  /* ---- chat: no boxed log, messages breathe like ChatGPT/Claude ---- */
   .chat { min-height: 45vh; display: flex; flex-direction: column; }
-  /* Suggestion chips under the welcome message on a fresh chat (ChatGPT-style). */
   .chat-chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 8px; }
   .chip-btn { display: inline-flex; align-items: center; gap: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 20px; padding: 9px 14px; cursor: pointer; font-size: .92rem; font-weight: 600; font-family: inherit; }
   .chip-btn:hover { border-color: var(--text); background: var(--user-bubble); }
@@ -160,7 +160,6 @@
   .msg .g-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 1px 8px; border-radius: 20px; margin-top: 6px; }
   .msg .g-badge.grounded { background: var(--green-bg); color: var(--green-text); }
   .msg .g-badge.ungrounded { background: var(--amber-bg); color: var(--amber-text); }
-  /* Markdown rendered from model replies (chat, tutor, RAG). */
   .msg p, .answer p { margin: 0 0 8px; }
   .msg p:last-child, .answer p:last-child { margin-bottom: 0; }
   .msg h1, .msg h2, .msg h3, .answer h1, .answer h2, .answer h3 { margin: 14px 0 6px; line-height: 1.35; }
@@ -175,14 +174,14 @@
   .msg.typing span.dot:nth-child(3) { animation-delay: .4s; }
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-  /* ---- composer: rounded bar, sticky at the bottom ---- */
-  .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: #F4F4F4; border: none; border-radius: 28px; box-shadow: none; padding: 8px 8px 8px 12px; }
+  .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding: 8px 8px 8px 12px; }
   .composer input[type="text"] { flex: 1; min-width: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; }
   .composer input[type="text"]:focus { outline: none; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
   .icon-btn:hover { background: rgba(0,0,0,.06); color: var(--text); }
+  html.dark .icon-btn:hover { background: rgba(255,255,255,.1); }
   .icon-btn.send { background: var(--accent); color: var(--accent-text); }
-  .icon-btn.send:hover { background: var(--accent-hover); color: var(--accent-text); }
+  .icon-btn.send:hover { opacity: 0.9; color: var(--accent-text); }
   .icon-btn.mic-rec { background: #b3261e; color: #fff; }
   .attach-bar { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: .9rem; }
   .attach-bar[hidden] { display: none; }
@@ -193,36 +192,25 @@
   .msg .sources ul { margin: 4px 0 0; padding-inline-start: 18px; }
   .msg .sources a { color: var(--accent); }
   button.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
-  /* ---- auth (decision 70): modal ---- */
   .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; flex-shrink: 0; }
-  /* ---- account sheet (decision 71): ChatGPT-style profile
-       sheet. A full-height panel from the inline-start side
-       over a backdrop; the red Sign out button is pinned to
-       the bottom of the panel. ---- */
   .account-sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: flex; justify-content: flex-start; }
   .account-sheet[hidden] { display: none; }
-  .account-sheet-card { position: relative; width: min(360px, 92vw); height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; }
+  .account-sheet-card { position: relative; width: min(360px, 92vw); height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; border-inline-end: 1px solid var(--border); }
   .account-sheet-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
   .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; }
   .account-avatar-big { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: 1.7rem; flex-shrink: 0; }
   .account-name { margin-top: 12px; font-size: 1.15rem; font-weight: 700; overflow-wrap: break-word; }
   .account-sub { font-size: .9rem; color: var(--muted); }
   .account-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; }
-  .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; }
+  .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
   .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; flex-wrap: wrap; }
   .account-row + .account-row { border-top: 1px solid var(--border); }
   .account-row-label { font-weight: 600; }
   .account-row-value { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; }
-  /* The email is one long token: in Arabic mode the longer label
-     squeezes the value column and `anywhere` broke it mid-word
-     ("gmail.co / m"). The row wraps instead, so the email drops
-     to its own full-width line and stays whole, left-to-right. */
   #account-email { direction: ltr; unicode-bidi: isolate; overflow-wrap: break-word; word-break: normal; }
-  .account-lang { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; }
-  .account-lang button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
-  .account-lang button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
-  /* Decision 74: the Memory section in the account sheet —
-     one row per saved fact, with a small delete button. */
+  .account-lang, .account-theme { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; }
+  .account-lang button, .account-theme button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
+  .account-lang button.active, .account-theme button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .account-memory-row { display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
   .account-memory-row + .account-memory-row { border-top: 1px solid var(--border); }
   .account-memory-text { flex: 1; min-width: 0; font-size: .95rem; overflow-wrap: anywhere; }
@@ -233,27 +221,23 @@
   .account-signout:hover { background: #8f1d18; }
   .auth-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
   .auth-modal[hidden] { display: none; }
-  /* Decision 71 extension: ChatGPT-style sign-in card — logo +
-     subtitle header, Google first, lined divider, segmented
-     tabs, labelled fields, full-width submit. */
-  .auth-modal-card { position: relative; background: var(--surface); border-radius: 16px; padding: 28px 28px 24px; width: 100%; max-width: 420px; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+  .auth-modal-card { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 28px 28px 24px; width: 100%; max-width: 420px; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
   .auth-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
   .auth-head { text-align: center; margin-bottom: 20px; }
   .auth-logo { width: 44px; height: 44px; }
   .auth-title { font-size: 1.3rem; font-weight: 700; margin-top: 8px; }
   .auth-subtitle { color: var(--muted); font-size: .95rem; margin: 4px 0 0; }
-  .auth-google { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px; font-size: .95rem; font-weight: 600; cursor: pointer; }
-  .auth-google:hover { background: #f8f9fa; }
+  .auth-google { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px; font-size: .95rem; font-weight: 600; cursor: pointer; }
+  .auth-google:hover { background: var(--accent-soft); }
   .auth-divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: .9rem; margin: 18px 0 16px; }
   .auth-divider-line { flex: 1; height: 1px; background: var(--border); }
   .auth-tabs { display: flex; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 999px; padding: 3px; margin-bottom: 18px; }
   .auth-tabs button { flex: 1; border: none; background: transparent; color: var(--muted); padding: 8px 10px; border-radius: 999px; cursor: pointer; font-size: .95rem; font-weight: 600; }
-  .auth-tabs button.active { background: #0D0D0D; color: #fff; }
+  .auth-tabs button.active { background: var(--accent); color: var(--accent-text); }
   .auth-modal-card label { display: block; margin: 12px 0 6px; font-weight: 600; font-size: .95rem; }
   .auth-modal-card input[type="email"], .auth-modal-card input[type="password"], .auth-modal-card input[type="text"] { width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; background: var(--surface); color: var(--text); }
   .auth-modal-card input[type="email"]:focus, .auth-modal-card input[type="password"]:focus, .auth-modal-card input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13,13,13,.12); }
   .auth-submit { width: 100%; margin-top: 18px; }
-  /* Decision 75-fix: buttons row of the notebook name dialog. */
   .nb-dialog-btns { display: flex; gap: 8px; margin-top: 18px; }
   .nb-dialog-btns button { flex: 1; }
   .auth-foot { text-align: center; margin: 16px 0 0; }
@@ -261,7 +245,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { background: var(--green-bg); color: var(--green-text); padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
   .seg { border-inline-start: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
-  .seg.unclear { border-inline-start-color: #c98a00; background: #FFF8E1; }
+  .seg.unclear { border-inline-start-color: #c98a00; background: rgba(201,138,0,0.1); }
   .seg .who { font-weight: 700; font-size: .85rem; color: var(--text); }
   .seg .when { font-size: .8rem; color: var(--muted); }
   details { margin-top: 10px; }
@@ -269,7 +253,6 @@
   pre { background: #0D0D0D; color: #ECECEC; padding: 10px; border-radius: 10px; overflow-x: auto; font-size: .85rem; }
   .counter { font-size: .85rem; color: var(--muted); text-align: end; }
   footer { max-width: 768px; margin: 0 auto; padding: 0 20px 30px; color: var(--muted); font-size: .85rem; }
-  /* ---- mobile: sidebar becomes an overlay drawer ---- */
   @media (max-width: 820px) {
     .sidebar { position: fixed; top: 0; bottom: 0; inset-inline-start: 0; z-index: 50; height: 100dvh; transform: translateX(-105%); transition: transform .2s ease; box-shadow: 0 0 40px rgba(0,0,0,.25); }
     html[dir="rtl"] .sidebar { transform: translateX(105%); }
@@ -285,11 +268,11 @@
 <aside class="sidebar" aria-label="DocuMind">
   <div class="brand">
     <svg class="logo-mark" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-      <rect x="1" y="1" width="38" height="38" rx="11" fill="#0D0D0D"/>
-      <text x="20" y="27.5" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" fill="#FFFFFF">D</text>
+      <rect x="1" y="1" width="38" height="38" rx="11" fill="var(--accent)"/>
+      <text x="20" y="27.5" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" fill="var(--accent-text)">D</text>
     </svg>
     <span class="brand-text">
-      <h1>Docu<span class="wm-mind">Mind</span></h1>
+      <h1>Docu<span class="wm-mind" style="color:var(--accent);">Mind</span></h1>
       <p data-i18n="header_sub">Ask your documents, turn meetings into notes, study with a tutor, simplify text for young readers.</p>
     </span>
   </div>
@@ -304,9 +287,6 @@
     <button data-tool="tutor"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_tutor">Study Tutor</span></button>
     <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.2 6.2L21 10l-6.8 1.8L12 18l-2.2-6.2L3 10l6.8-1.8L12 2z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
   </nav>
-  <!-- Decision 75: notebooks — one per subject, each holding
-       some of the user's library documents. Shown only while
-       signed in (notebooks need an account). -->
   <div class="notebooks" id="notebooks" hidden>
     <h3 data-i18n="nb_title">Notebooks</h3>
     <div class="notebook-list" id="notebook-list"></div>
@@ -316,10 +296,6 @@
     <h3 data-i18n="recent_chats">Recent chats</h3>
     <div class="recent-list" id="recent-list"></div>
   </div>
-  <!-- Decision 71: account lives at the sidebar bottom,
-       ChatGPT-style. Signed out: a Sign in button. Signed in:
-       the avatar circle — tapping it opens the profile sheet.
-       Hidden entirely while the library is unconfigured. -->
   <div class="sidebar-foot">
     <div id="health">Checking server…</div>
     <button type="button" class="secondary sidebar-signin" id="sidebar-signin-btn" data-i18n="auth_sign_in" hidden>Sign in</button>
@@ -337,7 +313,6 @@
 </div>
 
 <main>
-  <!-- ============ 0 · Chat ============ -->
   <section class="tool active" id="tool-chat">
     <div class="chat" id="chat-log"></div>
     <div class="attach-bar" id="chat-attach" hidden>
@@ -353,10 +328,6 @@
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
   </section>
 
-  <!-- ============ 0b · Notebook (decision 75) ============ -->
-  <!-- Decision 75-redesign: NotebookLM-style 3-tab view (RTL
-       order: Sources | Chat | Studio). No share menu, no mic /
-       camera buttons — those are later follow-ups, not built. -->
   <section class="tool" id="tool-notebook">
     <div class="nb-header">
       <button type="button" class="icon-btn" id="nb-back-btn" aria-label="Back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></button>
@@ -374,10 +345,6 @@
         <p class="nb-empty-title" data-i18n="nb_sources_empty_title">إضافة مصدر للبدء</p>
         <p class="muted" data-i18n="nb_sources_empty_text">أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.</p>
       </div>
-      <!-- Decision 75-add: quick-add lives here — a file (or
-           audio, transcribed first) or a link, straight into
-           this notebook. Picked items become normal library
-           documents and are added through the existing add path. -->
       <button type="button" class="primary nb-add-source" id="nb-add-source-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
       <input type="file" id="nb-quick-files" accept=".pdf,.txt,.wav,.mp3" multiple hidden>
       <div class="nb-link-row">
@@ -409,51 +376,52 @@
     <div class="nb-panel" id="nb-panel-studio" hidden>
       <div class="nb-studio-grid">
         <button type="button" class="nb-studio-card" id="nb-summary-btn" data-action="summary">
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+          </span>
           <span class="nb-studio-label" data-i18n="nb_summary">Summary</span>
           <span class="nb-studio-desc" data-i18n="nb_studio_summary_desc">The key points from your sources on one page.</span>
         </button>
         <button type="button" class="nb-studio-card" id="nb-plan-btn" data-action="plan">
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          </span>
           <span class="nb-studio-label" data-i18n="nb_plan">Study plan</span>
           <span class="nb-studio-desc" data-i18n="nb_studio_plan_desc">An ordered plan for what to learn from your sources.</span>
         </button>
         <button type="button" class="nb-studio-card" id="nb-quiz-btn" data-action="quiz">
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          </span>
           <span class="nb-studio-label" data-i18n="nb_quiz">Quiz</span>
           <span class="nb-studio-desc" data-i18n="nb_studio_quiz_desc">5 multiple-choice questions from your sources.</span>
         </button>
         <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          </span>
           <span class="nb-studio-label" data-i18n="nb_studio_audio">Audio overview</span>
           <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
         </button>
         <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          </span>
           <span class="nb-studio-label" data-i18n="nb_studio_flashcards">Flashcards</span>
           <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
         </button>
         <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          </span>
           <span class="nb-studio-label" data-i18n="nb_studio_mindmap">Mind map</span>
           <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
         </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
-          <span class="nb-studio-label" data-i18n="nb_studio_slides">Slide deck</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
-        </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
-          <span class="nb-studio-label" data-i18n="nb_studio_reports">Reports</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
-        </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
-          <span class="nb-studio-label" data-i18n="nb_studio_video">Video overview</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
-        </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
-          <span class="nb-studio-label" data-i18n="nb_studio_chart">Infographic</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
-        </button>
       </div>
-      <p class="muted" data-i18n="nb_studio_note">سيتم حفظ نواتج الاستوديو هنا.</p>
+      <p class="muted" style="margin-top: 16px;" data-i18n="nb_studio_note">سيتم حفظ نواتج الاستوديو هنا.</p>
     </div>
   </section>
 
-  <!-- ============ 1 · RAG ============ -->
   <section class="tool" id="tool-rag">
     <p class="desc" data-i18n="rag_desc">Upload PDF, TXT or audio (.wav / .mp3) files, then ask questions. Audio is transcribed first and its transcript becomes a searchable document. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
     <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)</label>
@@ -462,16 +430,10 @@
       <button class="primary" id="rag-upload-btn" data-i18n="rag_upload">Upload</button>
       <button class="secondary" id="rag-docs-btn" data-i18n="rag_refresh_docs">Refresh document list</button>
     </div>
-    <!-- Decision 79-part: add a link to the library — same
-         extraction as the notebook quick-add (YouTube
-         transcript first, page otherwise). -->
     <div class="row">
       <input type="url" id="rag-link" data-i18n-ph="rag_link_ph" placeholder="Paste a link…">
       <button type="button" class="secondary" id="rag-link-btn" data-i18n="rag_add_link">Add link</button>
     </div>
-    <!-- Decision 70: shown only when the library needs a
-         session and the visitor is signed out; the upload and
-         ask buttons are disabled with it. -->
     <p class="muted" id="rag-signin-note" hidden><span data-i18n="auth_need_sign_in">Sign in to use your document library.</span> <button type="button" class="secondary" id="rag-signin-btn" data-i18n="auth_sign_in">Sign in</button></p>
     <div id="rag-upload-result"></div>
     <div id="rag-docs"></div>
@@ -481,7 +443,6 @@
     <div id="rag-answer"></div>
   </section>
 
-  <!-- ============ 2 · Audio ============ -->
   <section class="tool" id="tool-audio">
     <p class="desc" data-i18n="aud_desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
     <label for="audio-file" data-i18n="aud_label_file">Upload audio (.wav / .mp3)</label>
@@ -506,7 +467,6 @@
     <div id="voice-result"></div>
   </section>
 
-  <!-- ============ 3 · Tutor ============ -->
   <section class="tool" id="tool-tutor">
     <p class="desc" data-i18n="tut_desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
     <div class="row" style="margin-top:0">
@@ -528,7 +488,6 @@
     <div class="hint" data-i18n="tut_hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي”. Answers carry a badge: grounded in a source note, or not verified.</div>
   </section>
 
-  <!-- ============ 4 · Simplifier ============ -->
   <section class="tool" id="tool-simplify">
     <p class="desc" data-i18n="sim_desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
     <label for="simple-text" data-i18n="sim_label">Passage (max 2000 characters)</label>
@@ -550,24 +509,14 @@
   </section>
 </main>
 </div>
-<!-- Decision 70: one auth modal, two tabs (Sign in / Create
-     account). Google on top, divider, email + password below.
-     Reuses the existing button/error styles; no new page.
-     (Placed BEFORE the script so the elements exist when its
-     listeners are registered.)
-     Decision 71 extension: ChatGPT-style card — logo + subtitle
-     header, Google first with a G mark, lined "or" divider,
-     segmented tabs, labelled fields, full-width submit. The
-     subtitle and the password label are owned by
-     renderAuthModal() (they change with the active tab), as
-     are the submit button and the switch link. -->
+
 <div id="auth-modal" class="auth-modal" hidden>
   <div class="auth-modal-card">
     <button type="button" class="auth-close" id="auth-close-btn" aria-label="Close">×</button>
     <div class="auth-head">
       <svg class="auth-logo" width="44" height="44" viewBox="0 0 40 40" aria-hidden="true">
-        <rect x="1" y="1" width="38" height="38" rx="11" fill="#0D0D0D"/>
-        <text x="20" y="27.5" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" fill="#FFFFFF">D</text>
+        <rect x="1" y="1" width="38" height="38" rx="11" fill="var(--accent)"/>
+        <text x="20" y="27.5" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" fill="var(--accent-text)">D</text>
       </svg>
       <div class="auth-title">DocuMind</div>
       <p class="auth-subtitle" id="auth-subtitle"></p>
@@ -590,11 +539,7 @@
     <p class="muted auth-foot"><button type="button" class="linklike" id="auth-switch">No account? Create one</button></p>
   </div>
 </div>
-<!-- Decision 75-fix: notebook create/rename use this in-page
-     dialog, NOT window.prompt() — a native prompt auto-dismisses
-     in the automated browser (verified live 2026-12-05: the
-     "+ New notebook" button never produced a dialog there), and
-     an in-page dialog looks better on real browsers too. -->
+
 <div id="nb-dialog" class="auth-modal" hidden>
   <div class="auth-modal-card">
     <div class="auth-title" id="nb-dialog-title"></div>
@@ -605,11 +550,7 @@
     </div>
   </div>
 </div>
-<!-- Decision 71: ChatGPT-style profile sheet. Only rows that
-     exist in DocuMind: Email / Workspace / Plan (static),
-     Language (moves the topbar toggle here — there is exactly
-     one place to switch language), About (static text).
-     Sign out is the red button pinned to the bottom. -->
+
 <div id="account-sheet" class="account-sheet" hidden role="dialog" aria-label="Account">
   <div class="account-sheet-card">
     <button type="button" class="account-sheet-close" id="account-sheet-close-btn" aria-label="Close">×</button>
@@ -630,6 +571,12 @@
         <span class="account-lang" role="group" aria-label="Language / اللغة">
           <button type="button" id="account-lang-en">English</button>
           <button type="button" id="account-lang-ar">عربي</button>
+        </span>
+      </div>
+      <div class="account-row"><span class="account-row-label">Theme / المظهر</span>
+        <span class="account-theme" role="group" aria-label="Theme">
+          <button type="button" id="account-theme-light">Light</button>
+          <button type="button" id="account-theme-dark">Dark</button>
         </span>
       </div>
     </div>
@@ -653,11 +600,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-/* Small, safe Markdown renderer for model replies (chat, tutor, RAG).
-   The text is HTML-escaped FIRST, so no markup from the model can
-   reach the page; only the Markdown below becomes elements.
-   Supports: #/##/### headings, **bold**, *italic*, `code` chips,
-   "- " bullet lists, "1. " numbered lists, blank-line paragraphs. */
+
 function md(text) {
   const codes = [];
   let s = esc(text == null ? "" : String(text));
@@ -682,10 +625,6 @@ function md(text) {
   return out.replace(/\u0001(\d+)\u0001/g, function (_, i) { return "<code>" + codes[+i] + "</code>"; });
 }
 
-/* ================= i18n: Arabic / English UI =================
-   UI chrome only. Content (answers, transcripts,
-   server messages, mode strings, file names) is never translated:
-   it follows the question / the audio / the document. */
 const I18N = {
   en: {
     title: "DocuMind — Document Q&A, Audio Notes, Study Tutor, Simplifier",
@@ -719,7 +658,6 @@ const I18N = {
     chat_chip_mic: "Record your voice",
     recent_chats: "Recent chats",
     recent_delete_q: "Delete “{title}”?",
-    /* Decision 75: notebooks. */
     nb_title: "Notebooks",
     nb_new: "+ New notebook",
     nb_name_prompt: "Notebook name:",
@@ -777,10 +715,6 @@ const I18N = {
     nb_studio_audio: "Audio overview",
     nb_studio_flashcards: "Flashcards",
     nb_studio_mindmap: "Mind map",
-    nb_studio_slides: "Slide deck",
-    nb_studio_reports: "Reports",
-    nb_studio_video: "Video overview",
-    nb_studio_chart: "Infographic",
     nb_soon: "Soon",
     nb_studio_note: "Studio outputs will be saved here.",
     chat_chip_explain: "Explain a topic",
@@ -840,27 +774,7 @@ const I18N = {
     rag_th_chunk: "Chunk",
     rag_th_score: "Score",
     rag_best: "Best match score: ",
-    ext_h: "Invoice Extraction",
-    ext_desc: "Upload an invoice (PDF or TXT, max 10 MB). It is converted to structured JSON. Missing values come back as null — never guessed.",
-    ext_label: "Upload an invoice (.pdf / .txt)",
-    ext_btn: "Extract",
-    ext_err_nofile: "Choose a .pdf or .txt invoice first.",
-    ext_extracting: "Extracting…",
-    ext_inv_no: "Invoice number",
-    ext_date: "Date",
-    ext_seller: "Seller",
-    ext_buyer: "Buyer",
-    ext_total: "Total",
-    ext_currency: "Currency",
-    ext_items: "Line items",
-    ext_it_desc: "Description",
-    ext_it_qty: "Qty",
-    ext_it_price: "Unit price",
-    ext_missing: "Missing fields",
-    ext_missing_n: "{n} missing",
-    ext_warnings: "Consistency warnings",
     ext_raw: "Raw JSON",
-    ext_null: "null",
     aud_h: "Audio Meeting Notes",
     aud_desc: "Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.",
     aud_label_file: "Upload audio (.wav / .mp3)",
@@ -1031,7 +945,6 @@ const I18N = {
     chat_chip_mic: "سجّل صوتك",
     recent_chats: "المحادثات الأخيرة",
     recent_delete_q: "حذف «{title}»؟",
-    /* Decision 75: notebooks. */
     nb_title: "دفاتر الملاحظات",
     nb_new: "+ دفتر جديد",
     nb_name_prompt: "اسم الدفتر:",
@@ -1089,10 +1002,6 @@ const I18N = {
     nb_studio_audio: "ملف صوتي",
     nb_studio_flashcards: "البطاقات التعليمية",
     nb_studio_mindmap: "خريطة ذهنية",
-    nb_studio_slides: "مجموعة الشرائح",
-    nb_studio_reports: "التقارير",
-    nb_studio_video: "الفيديو",
-    nb_studio_chart: "المخطط البياني",
     nb_soon: "قريباً",
     nb_studio_note: "سيتم حفظ نواتج الاستوديو هنا.",
     chat_chip_explain: "اشرح لي موضوعاً",
@@ -1152,6 +1061,7 @@ const I18N = {
     rag_th_chunk: "المقطع",
     rag_th_score: "الدرجة",
     rag_best: "أفضل درجة مطابقة: ",
+    ext_raw: "JSON الخام",
     ext_h: "استخراج الفواتير",
     ext_desc: "ارفع فاتورة (PDF أو TXT، حتى 10 ميجابايت). تُحوَّل إلى JSON منظّم. القيم المفقودة تعود فارغة — ولا تُخمَّن أبداً.",
     ext_label: "ارفع فاتورة (.pdf / .txt)",
@@ -1308,31 +1218,39 @@ const I18N = {
     account_memory_delete: "احذف هذه الذكرى",
     memory_saved: "تم الحفظ في الذاكرة: «{content}»",
     memory_nothing: "لا يوجد شيء يمكن تذكره في هذه الرسالة.",
-    memory_secret: "لا أستطيع حفظ كلمات المرور أو المفاتيح أو الأسرار — من فضلك لا تشاركها هنا.",
+    memory_secret: "I can't save passwords, keys, or other secrets — من فضلك لا تشاركها هنا.",
     memory_need_sign_in: "الذاكرة تحتاج حساب — سجّل الدخول أولًا ثم اطلب مني أن أتذكرها."
   }
 };
+
 let uiLang = "en";
+let uiTheme = "light";
+
 function t(key, vars) {
   let s = (I18N[uiLang] && I18N[uiLang][key]) || I18N.en[key] || key;
   if (vars) for (const k in vars) s = s.split("{" + k + "}").join(String(vars[k]));
   return s;
 }
-/* Last rendered state, so switching language re-renders it. */
-let lastHealth = null;   /* null = not loaded yet, false = failed, object = /health data */
-let lastRag = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
+
+let lastHealth = null, lastRag = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
 let greetingEl = null;
+
+function applyTheme(theme) {
+  uiTheme = theme === "dark" ? "dark" : "light";
+  try { localStorage.setItem("documind-theme", uiTheme); } catch (e) {}
+  document.documentElement.classList.toggle("dark", uiTheme === "dark");
+  $("account-theme-light").classList.toggle("active", uiTheme === "light");
+  $("account-theme-dark").classList.toggle("active", uiTheme === "dark");
+}
 
 function applyLang(lang) {
   uiLang = (lang === "ar") ? "ar" : "en";
-  try { localStorage.setItem("documind-lang", uiLang); } catch (e) { /* private mode */ }
+  try { localStorage.setItem("documind-lang", uiLang); } catch (e) {}
   document.documentElement.lang = uiLang;
   document.documentElement.dir = uiLang === "ar" ? "rtl" : "ltr";
   document.title = t("title");
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
-  /* Decision 71: the language toggle lives in the account
-     sheet now — one place to switch, no topbar toggle. */
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
   renderHealth();
@@ -1342,8 +1260,6 @@ function applyLang(lang) {
   refreshGreeting();
   renderChatLog();
   renderRecentChats();
-  /* Decision 75: re-render the notebooks list, the open
-     notebook's thread (kind labels) and its doc picker. */
   renderNotebooks();
   if (currentNotebook) { renderNotebookLog(); renderNotebookDocs(); setNotebookActionsEnabled(); }
   refreshChatComposer();
@@ -1356,19 +1272,15 @@ function applyLang(lang) {
   loadVoices();
   syncTopbar();
 }
+
 $("account-lang-en").addEventListener("click", () => applyLang("en"));
 $("account-lang-ar").addEventListener("click", () => applyLang("ar"));
+$("account-theme-light").addEventListener("click", () => applyTheme("light"));
+$("account-theme-dark").addEventListener("click", () => applyTheme("dark"));
 
 async function api(path, options) {
-  /* Decision 73/74/75: /chat/*, /memory/* and /notebooks/* are
-     authenticated exactly like /qa/* — same token, same
-     pre-emptive refresh, same refresh-on-401 + one retry.
-     /agent/*, /audio/* and /learn/* stay open. */
   const isAuthed = /^\/(qa|chat|memory|notebooks)(\/|$)/.test(path);
   if (isAuthed) {
-    /* Pre-emptive refresh: a token expiring within 60 s is
-       refreshed before the call, so users are not signed out
-       mid-chat. */
     const s = authSession();
     if (s && s.access_token && s.expires_at && s.expires_at - Date.now() < 60000) {
       await refreshAuth();
@@ -1376,15 +1288,10 @@ async function api(path, options) {
   }
   let res = await fetchWithAuth(path, options);
   if (res.status === 401 && isAuthed) {
-    /* One refresh + one retry; a second 401 means the session
-       is dead — clear it and fall through as signed-out. */
     if (await refreshAuth()) {
       res = await fetchWithAuth(path, options);
     }
     if (res.status === 401) {
-      /* Decision 72: a dead session is a sign-out — save the
-         outgoing user's chat first, then start fresh as anon.
-         Decision 74: their in-memory memories go with it. */
       saveCurrentChat();
       clearAuthSession();
       userMemories = [];
@@ -1404,33 +1311,16 @@ async function api(path, options) {
   return data;
 }
 
-/* ================= Auth (decision 70) =================
-   Raw GoTrue REST, no supabase-js. Session in localStorage
-   `documind-auth`: {access_token, refresh_token,
-   user: {id, email}, expires_at}. The server verifies every
-   /qa/*, /chat/* and /memory/* token against GoTrue; the
-   browser attaches the token to those calls only — never to
-   /agent/*, /audio/* or /learn/*. A 401 refreshes once and
-   retries; a second 401 clears the session and the call falls
-   through as signed-out, never as an error bubble. */
-let supabaseCfg = null; /* {supabase_configured, supabase_url, supabase_anon_key} */
+let supabaseCfg = null;
 function authSession() {
   try { return JSON.parse(localStorage.getItem("documind-auth") || "null"); } catch (e) { return null; }
 }
-function saveAuthSession(s) {
-  try { localStorage.setItem("documind-auth", JSON.stringify(s)); } catch (e) { /* private mode */ }
-}
-function clearAuthSession() {
-  try { localStorage.removeItem("documind-auth"); } catch (e) { /* private mode */ }
-}
+function saveAuthSession(s) { try { localStorage.setItem("documind-auth", JSON.stringify(s)); } catch (e) {} }
+function clearAuthSession() { try { localStorage.removeItem("documind-auth"); } catch (e) {} }
 function isSignedIn() {
   const s = authSession();
   return !!(supabaseCfg && supabaseCfg.supabase_configured && s && s.access_token);
 }
-/* The access token is a JWT; its payload carries sub (user id)
-   and email. Decoded here for DISPLAY only (the topbar
-   initial) — access is decided by the server, never by this
-   decode. */
 function jwtPayload(token) {
   try {
     const part = (token || "").split(".")[1];
@@ -1438,26 +1328,16 @@ function jwtPayload(token) {
     return JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")));
   } catch (e) { return null; }
 }
-/* Decision 71: the display name for the profile sheet — the
-   full name when GoTrue has one (Google sign-in fills
-   user_metadata.full_name), else null (callers fall back to
-   the email prefix). */
 function sessionName(d, payload, fallback) {
   const meta = (d && d.user && d.user.user_metadata) || (payload && payload.user_metadata) || {};
-  return meta.full_name || meta.name || (payload && payload.name) ||
-    (fallback && fallback.name) || null;
+  return meta.full_name || meta.name || (payload && payload.name) || (fallback && fallback.name) || null;
 }
 async function refreshAuth() {
-  /* The refresh needs the Supabase URL + anon key from /config.
-     A /qa/* call can 401 before /config resolves (the module-
-     level loadDocs fires first), so fetch the config inline
-     when it is not loaded yet — a fresh GET, never the shared
-     loadConfig promise, so this cannot deadlock with it. */
   if (!supabaseCfg) {
     try {
       const r = await fetch("/config");
       if (r.ok) supabaseCfg = await r.json();
-    } catch (e) { /* fall through to the checks below */ }
+    } catch (e) {}
   }
   const s = authSession();
   if (!s || !s.refresh_token || !supabaseCfg || !supabaseCfg.supabase_configured) return false;
@@ -1470,11 +1350,6 @@ async function refreshAuth() {
     if (!res.ok) { clearAuthSession(); syncTopbar(); return false; }
     const d = await res.json();
     const payload = jwtPayload(d.access_token);
-    /* Decision 72: a refresh that changes identity IS a user
-       switch — save the outgoing user's chat first (the
-       session is still theirs here), then start the incoming
-       user fresh. A same-user refresh only re-saves the
-       current chat under the same key: harmless. */
     saveCurrentChat();
     const prevUserId = chatUserId();
     saveAuthSession({
@@ -1484,9 +1359,6 @@ async function refreshAuth() {
       expires_at: Date.now() + (d.expires_in || 3600) * 1000
     });
     if (chatUserId() !== prevUserId) { resetChatForUser(); pullChatsFromServer(); loadMemories(); loadNotebooks(); }
-    /* A refreshed session is a changed session: re-render the
-       topbar so the account area always follows the current
-       token (decision-70 fix). */
     syncTopbar();
     return true;
   } catch (e) { return false; }
@@ -1506,14 +1378,8 @@ async function loadConfig() {
   catch (e) { supabaseCfg = { supabase_configured: false }; }
   syncTopbar();
   loadDocs();
-  /* Decision 73/74/75: a signed-in reload pulls the server's
-     chat list, memories and notebooks (covers the Google OAuth
-     callback load too — handleOAuthCallback runs before this). */
   if (isSignedIn()) { pullChatsFromServer(); loadMemories(); loadNotebooks(); }
 }
-/* Google OAuth returns to /#access_token=...&refresh_token=...:
-   parse it into the session, then strip the hash — a token
-   must never sit in a shareable URL. */
 function handleOAuthCallback() {
   if (!location.hash || location.hash.length < 2) return;
   const params = new URLSearchParams(location.hash.slice(1));
@@ -1538,7 +1404,6 @@ function showError(container, err) {
 }
 function badge(text, kind) { return '<span class="badge ' + kind + '">' + esc(text) + '</span>'; }
 
-/* ---- tabs ---- */
 function syncTopbar() {
   const active = document.querySelector("#tabs button.active");
   if (active) $("topbar-title").textContent = active.textContent.trim();
@@ -1548,11 +1413,6 @@ function syncTopbar() {
   syncRagGate();
 }
 
-/* Decision 71: the account area lives at the sidebar bottom
-   (ChatGPT-style). Hidden while the library is unconfigured;
-   otherwise a Sign in button, or the avatar circle (initial
-   from the CURRENT session's live access token, as the
-   decision-70 fix does). */
 function renderSidebarAccount() {
   const signin = $("sidebar-signin-btn"), avatar = $("sidebar-avatar-btn");
   if (!signin || !avatar) return;
@@ -1567,16 +1427,11 @@ function renderSidebarAccount() {
     $("sidebar-initial").textContent = email ? email[0].toUpperCase() : "?";
     $("sidebar-initial").title = email ? t("auth_welcome", { email }) : "";
   } else {
-    /* Signed out: no letter may linger while the button is hidden. */
     $("sidebar-initial").textContent = "";
     $("sidebar-initial").title = "";
   }
 }
 
-/* Decision 71: the profile sheet. The email always comes from
-   the CURRENT session's live access token (as the decision-70
-   fix does for the initial); the name is the session's full
-   name when GoTrue has one, else the email prefix. */
 function accountSessionEmail() {
   const s = authSession();
   const payload = s && s.access_token ? jwtPayload(s.access_token) : null;
@@ -1596,15 +1451,10 @@ function accountInitials(name, email) {
   if (parts.length === 1) return parts[0][0].toUpperCase();
   return email ? email[0].toUpperCase() : "?";
 }
-/* Filled from the current session on every sync, so the sheet
-   can never show a previous user's name or email. A no-op
-   while signed out. */
+
 function renderAccountSheet() {
   const sheet = $("account-sheet");
   if (!sheet) return;
-  /* Decision 74: the Memory section renders on every sync —
-     signed out it shows the empty state, signed in the
-     caller's saved facts. */
   renderMemories();
   if (!isSignedIn()) return;
   const email = accountSessionEmail();
@@ -1614,6 +1464,8 @@ function renderAccountSheet() {
   $("account-email").textContent = email;
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
+  $("account-theme-light").classList.toggle("active", uiTheme === "light");
+  $("account-theme-dark").classList.toggle("active", uiTheme === "dark");
   $("account-sheet-close-btn").setAttribute("aria-label", t("account_close"));
 }
 function openAccountSheet() {
@@ -1627,9 +1479,6 @@ function closeAccountSheet() {
   if (sheet) sheet.hidden = true;
 }
 
-/* Decision 70: the RAG tab needs a session when the library
-   is configured — upload + ask are disabled with a note while
-   signed out, enabled otherwise (or always, unconfigured). */
 function syncRagGate() {
   const needSignIn = !!(supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn());
   const up = $("rag-upload-btn"), ask = $("rag-ask-btn");
@@ -1641,17 +1490,12 @@ function syncRagGate() {
   if (note) note.hidden = !needSignIn;
 }
 
-/* Decision 70: one auth modal, two tabs (Sign in / Create
-   account). Google on top, email + password below. */
 let authMode = "signin";
 function renderAuthModal() {
   const modal = $("auth-modal");
   if (!modal) return;
   $("auth-tab-signin").classList.toggle("active", authMode === "signin");
   $("auth-tab-signup").classList.toggle("active", authMode === "signup");
-  /* Decision 71 extension: the subtitle and the password label
-     also follow the tab — the 6-character note shows only on
-     the sign-up tab. */
   $("auth-subtitle").textContent = t(authMode === "signin" ? "auth_subtitle_signin" : "auth_subtitle_signup");
   $("auth-password-label").textContent = t(authMode === "signin" ? "auth_password" : "auth_password_min");
   $("auth-submit-btn").textContent = t(authMode === "signin" ? "auth_sign_in" : "auth_create_account");
@@ -1674,8 +1518,6 @@ function showAuthError(msg) {
 }
 function finishSignIn(d) {
   const payload = jwtPayload(d.access_token);
-  /* Decision 72: save the outgoing user's chat under THEIR key
-     before the session is overwritten. */
   saveCurrentChat();
   saveAuthSession({
     access_token: d.access_token,
@@ -1686,9 +1528,6 @@ function finishSignIn(d) {
   closeAuthModal();
   clearRagTab();
   resetChatForUser();
-  /* Decision 73/74/75: pull the incoming user's server chats
-     (merging + one-time migration), their memories and their
-     notebooks. */
   pullChatsFromServer();
   loadMemories();
   loadNotebooks();
@@ -1716,8 +1555,6 @@ async function authEmail() {
         return;
       }
       if (d && d.access_token) { finishSignIn(d); return; }
-      /* Email confirmation is ON: no session yet — the user
-         confirms by email, then signs in. */
       showAuthError(t("auth_check_email"));
       return;
     }
@@ -1736,11 +1573,6 @@ async function authEmail() {
     $("auth-submit-btn").disabled = false;
   }
 }
-/* Decision-70 fix: signing out (or switching users) must not
-   leave the previous user's RAG answer or error banner on
-   screen — the tab is per-user, so its rendered state is
-   cleared with the session. loadDocs() repopulates the list
-   itself right after. */
 function clearRagTab() {
   lastRag = null;
   const ans = $("rag-answer"), up = $("rag-upload-result");
@@ -1756,12 +1588,8 @@ async function signOut() {
         method: "POST",
         headers: { "apikey": supabaseCfg.supabase_anon_key, "Authorization": "Bearer " + s.access_token }
       });
-    } catch (e) { /* best effort */ }
+    } catch (e) {}
   }
-  /* Decision 72: save the outgoing user's chat under THEIR key
-     before the session is cleared — otherwise the current
-     conversation would be lost on sign-out. Decision 74: their
-     in-memory memories go with it. */
   saveCurrentChat();
   clearAuthSession();
   userMemories = [];
@@ -1802,7 +1630,6 @@ document.querySelectorAll("#tabs button").forEach((btn) => {
 $("nav-toggle").addEventListener("click", () => document.body.classList.toggle("nav-open"));
 $("nav-backdrop").addEventListener("click", () => document.body.classList.remove("nav-open"));
 
-/* ---- health ---- */
 function renderHealth() {
   const el = $("health");
   if (lastHealth === null) { el.innerHTML = esc(t("health_checking")); return; }
@@ -1813,12 +1640,6 @@ function renderHealth() {
 }
 api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { lastHealth = false; renderHealth(); });
 
-/* ================= 1 · RAG ================= */
-/* ---- RAG: documents go straight to /qa/upload; audio is
-   transcribed first (same /audio/jobs helper as the chat/mic)
-   and its transcript is uploaded as a .txt named after the
-   audio file, so questions about a recording are answered
-   with citations from what was said. */
 function ragAudioExt(name) {
   const i = (name || "").lastIndexOf(".");
   return i < 0 ? "" : name.slice(i).toLowerCase();
@@ -1838,14 +1659,7 @@ function ragSegmentText(job) {
   if (lines.length) return lines.join("\n");
   return (res.transcript || "").trim();
 }
-/* Decision 79-part: one status line for a link add, in both
-   places links are added (notebook quick-add, RAG tab). The
-   server reports source ("transcript" | "page") and whether
-   the document was refreshed; a YouTube URL that fell back
-   to the video page says so explicitly. Decision 79-fix: a
-   fallback that carries a transcript_error also shows the
-   reason (already truncated server-side), so the user sees
-   WHY there is no transcript. */
+
 function linkStatusMessage(d, url) {
   const isYT = /(?:youtu\.be|youtube\.com)/i.test(url || "");
   if (d.source === "transcript") return t(d.refreshed ? "nb_link_refreshed_transcript" : "nb_link_added_transcript", { name: d.doc_id });
@@ -1899,9 +1713,6 @@ $("rag-upload-btn").addEventListener("click", async () => {
     const d = await api("/qa/upload", { method: "POST", body: fd });
     box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>'
       + (skipped.length ? '<p class="muted">' + skipped.map(esc).join("<br>") + '</p>' : "");
-    /* Optimistic list refresh: merge the uploaded files into the
-       last known list and render it at once, so the new documents
-       appear immediately instead of waiting on the fetch below. */
     if (_lastDocs) {
       const docs = [..._lastDocs.documents];
       for (const f of d.documents) {
@@ -1913,17 +1724,11 @@ $("rag-upload-btn").addEventListener("click", async () => {
     }
     loadDocs();
   } catch (e) {
-    /* Decision 70: a dead session surfaces the sign-in prompt,
-       never a red error bubble. */
     if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
     showError(box, e);
   }
 });
 
-/* Decision 64: the armed delete button, if any. A tap anywhere
-   else disarms it — the button's own click stops propagation, so
-   the document listener only fires for taps outside it. A list
-   refresh destroys the button, so loadDocs clears the reference. */
 let _ragDeleteArmed = null;
 function disarmRagDelete() {
   if (_ragDeleteArmed) {
@@ -1935,11 +1740,6 @@ function disarmRagDelete() {
 }
 document.addEventListener("click", () => disarmRagDelete());
 
-/* The document list, rendered from a /qa/documents payload.
-   Kept separate from loadDocs() so an upload can render the
-   list optimistically from its own response instead of waiting
-   on the next fetch (the live check found the list only
-   updating after a manual Refresh). */
 let _lastDocs = null;
 function renderDocsList(d) {
   const box = $("rag-docs");
@@ -1949,12 +1749,6 @@ function renderDocsList(d) {
   box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th><th></th></tr>' +
     d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("rag_delete")) + '">×</button></td></tr>').join("") +
     '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
-  /* Decision 64: the per-doc delete is a two-step in-page
-     confirm — NO native confirm() dialog, so it behaves the
-     same in a real browser and in automated checks (decision
-     62's native confirm was auto-dismissed by the automation,
-     so the delete never happened live). First tap arms the
-     button ("Confirm delete?"), second tap deletes. */
   box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     if (b.dataset.armed !== "1") {
@@ -1978,8 +1772,6 @@ async function loadDocs() {
     const d = await api("/qa/documents");
     renderDocsList(d);
   } catch (e) {
-    /* Decision 70: signed out, the tab shows the sign-in prompt
-       in place of the document list. */
     if (e && e.signedOut) {
       box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="rag-docs-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
       $("rag-docs-signin-btn").addEventListener("click", () => openAuthModal("signin"));
@@ -2015,7 +1807,6 @@ $("rag-ask-btn").addEventListener("click", async () => {
     lastRag = d;
     renderRagAnswer(d);
   } catch (e) {
-    /* Decision 70: a dead session surfaces the sign-in prompt. */
     if (e && e.signedOut) {
       box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="rag-ask-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
       $("rag-ask-signin-btn").addEventListener("click", () => openAuthModal("signin"));
@@ -2026,7 +1817,6 @@ $("rag-ask-btn").addEventListener("click", async () => {
 });
 $("rag-question").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag-ask-btn").click(); });
 
-/* ================= 2 · Audio ================= */
 let audioPoll = null;
 function renderAudioStatus(s) {
   const box = $("audio-status");
@@ -2125,7 +1915,6 @@ $("voice-enroll-btn").addEventListener("click", async () => {
   } catch (e) { showError(box, e); }
 });
 
-/* ================= 3 · Tutor ================= */
 const isArabicText = (s) => /[\u0600-\u06FF]/.test(s || "");
 function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36); }
 let sessionId = newSessionId();
@@ -2138,7 +1927,7 @@ $("tutor-new-btn").addEventListener("click", () => {
   renderTutorDoc();
   greetingEl = addMsg("bot", t("tut_new_session_msg"));
 });
-/* ---- Tutor document: one PDF per session, grounding answers ---- */
+
 let tutorDoc = null;
 function renderTutorDoc() {
   const line = $("tutor-doc");
@@ -2162,10 +1951,6 @@ $("tutor-upload-btn").addEventListener("click", () => { $("tutor-file").click();
 $("tutor-file").addEventListener("change", async () => {
   const f = $("tutor-file").files[0];
   if (!f) return;
-  // The live site rejects request bodies over 4.5 MB, so a small
-  // file goes up in one request while a bigger one is split into
-  // 4 MB pieces (up to 50 MB total) — a book no longer fails the
-  // upload for being big.
   const MAX_SINGLE_PDF_BYTES = 4.5 * 1024 * 1024;
   const MAX_TUTOR_PDF_BYTES = 50 * 1024 * 1024;
   const TUTOR_CHUNK_BYTES = 4 * 1024 * 1024;
@@ -2174,10 +1959,6 @@ $("tutor-file").addEventListener("change", async () => {
     $("tutor-file").value = "";
     return;
   }
-  // fetch() has no timeout of its own: without one, a slow upload
-  // or a slow server (cold start, big PDF) leaves the UI stuck on
-  // "Uploading…" forever. Give up after 50 s with a clear message;
-  // a retry hits a warm server and usually succeeds.
   const post = (path, body, ms) => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), ms);
@@ -2215,7 +1996,7 @@ $("tutor-file").addEventListener("change", async () => {
   }
 });
 $("tutor-doc-remove").addEventListener("click", async () => {
-  try { await api("/agent/doc?session_id=" + encodeURIComponent(sessionId), { method: "DELETE" }); } catch (e) { /* already gone */ }
+  try { await api("/agent/doc?session_id=" + encodeURIComponent(sessionId), { method: "DELETE" }); } catch (e) {}
   tutorDoc = null;
   renderTutorDoc();
   addMsg("bot", t("tut_doc_removed"));
@@ -2293,31 +2074,12 @@ $("tutor-send-btn").addEventListener("click", () => {
 });
 $("tutor-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tutor-send-btn").click(); });
 
-/* ================= 0 · Chat =================
-   One chat over the existing APIs. No new backend: the chat is a
-   UI orchestrator. Routing:
-   - image attached -> friendly phase-2 message, never sent.
-   - document attached -> upload + /qa/ask (abstain -> free chat with the retrieved chunks as context).
-   - audio attached -> /audio/jobs (transcript shown, then routed as text).
-   - no attachment -> simplify intent? /learn/simplify : docs exist?
-     /qa/ask (abstain/error -> tutor) : /agent/chat (shared session).
-   Mic: MediaRecorder -> WAV 16 kHz mono (the server only accepts
-   .wav/.mp3) -> /audio/jobs -> transcript goes into the input for
-   editing, never auto-sent. */
-let chatMsgs = [];       /* {who, text, source, grounding, citations, meta, greeting} */
-let chatFile = null;     /* currently attached File, or null */
+let chatMsgs = [];
+let chatFile = null;
 let chatTutorSession = newSessionId();
 let chatBusy = false;
-let chatId = null;       /* id of the current conversation */
+let chatId = null;
 
-/* ---- recent chats (localStorage, this browser/device only) ---- */
-/* Decision 72: chats are per-user — one key per user id, so two
-   people on the same device never see each other's history.
-   Signed out = "anon". The legacy shared key `documind-chats`
-   migrates once into the anon key. Decision 73: localStorage is
-   now the OFFLINE CACHE — signed in, the server holds the same
-   chats (see syncChatToServer / pullChatsFromServer below) and
-   another device with the same account shows them. */
 const CHATS_KEY_BASE = "documind-chats";
 function chatUserId() {
   const s = authSession();
@@ -2335,7 +2097,7 @@ function migrateLegacyChats() {
       localStorage.setItem(anonKey, legacy);
     }
     localStorage.removeItem(CHATS_KEY_BASE);
-  } catch (e) { /* private mode */ }
+  } catch (e) {}
 }
 const CHATS_MAX = 20, CHAT_MSGS_MAX = 200;
 function loadStoredChats() {
@@ -2348,7 +2110,7 @@ function loadStoredChats() {
   } catch (e) { return { activeId: null, chats: [] }; }
 }
 function storeChats(data) {
-  try { localStorage.setItem(chatsKey(), JSON.stringify(data)); } catch (e) { /* private mode / quota full */ }
+  try { localStorage.setItem(chatsKey(), JSON.stringify(data)); } catch (e) {}
 }
 function chatTitle(msgs) {
   const first = msgs.find((m) => m.who === "user" && (m.text || "").trim());
@@ -2357,13 +2119,8 @@ function chatTitle(msgs) {
   return one.length > 36 ? one.slice(0, 36) + "…" : one;
 }
 function saveCurrentChat() {
-  /* Decision 75: a notebook thread (id "nb:<notebook-id>")
-     saves even with no user message yet — a generated
-     summary/plan/quiz is a bot-only thread and must still
-     persist — and its title stays the notebook title, never
-     the first question. */
   const nbId = chatId && chatId.indexOf("nb:") === 0 ? chatId.slice(3) : null;
-  if (!nbId && !chatMsgs.some((m) => m.who === "user")) return; /* draft: not listed yet */
+  if (!nbId && !chatMsgs.some((m) => m.who === "user")) return;
   const data = loadStoredChats();
   const now = Date.now();
   const msgs = chatMsgs.slice(-CHAT_MSGS_MAX);
@@ -2372,12 +2129,6 @@ function saveCurrentChat() {
   if (rec) {
     rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null;
   } else {
-    /* Decision 73-fix: a new local chat has never been
-       uploaded (synced: false). The pull only uploads a chat
-       the server has never seen when it was never synced —
-       a synced chat missing from the server was deleted on
-       another device and must be dropped locally, never
-       re-uploaded, or every pull resurrects deletes. */
     data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null });
   }
   data.chats.sort((a, b) => b.updated - a.updated);
@@ -2385,12 +2136,9 @@ function saveCurrentChat() {
   data.activeId = chatId;
   storeChats(data);
   renderRecentChats();
-  /* Decision 73: the local save is also sent to the server
-     (signed in only, best-effort — a failed call never fails
-     the local save). */
   syncChatToServer();
 }
-let recentMenuAt = 0; /* last long-press / right-click on a chat item: suppresses the tap that follows it */
+let recentMenuAt = 0;
 function askDeleteChat(c) {
   const now = Date.now();
   if (now - recentMenuAt < 1500) return;
@@ -2404,16 +2152,12 @@ function renderRecentChats() {
   list.innerHTML = "";
   data.chats.forEach((c) => {
     const item = document.createElement("div");
-    /* Decision 75: a notebook thread carries the ▤ marker
-       (plain text, no emoji) and its own row class. */
     item.className = "recent-item" + (c.id === chatId ? " active" : "") + (c.notebook_id ? " notebook-chat" : "");
     const title = document.createElement("span");
     title.className = "title";
     title.textContent = (c.notebook_id ? "▤ " : "") + (c.title || t("nav_new_chat"));
     title.title = c.title || t("nav_new_chat");
     item.appendChild(title);
-    /* ChatGPT-style: plain rows, no delete button. Delete via
-       long-press (touch) or right-click, with a confirm. */
     let pressTimer = null;
     item.addEventListener("contextmenu", (ev) => { ev.preventDefault(); askDeleteChat(c); });
     item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => askDeleteChat(c), 600); }, { passive: true });
@@ -2428,8 +2172,6 @@ function openChat(id) {
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === id);
   if (!rec) return;
-  /* Decision 75: a notebook thread opens the notebook view,
-     not the main chat log. */
   if (rec.notebook_id) { openNotebook(rec.notebook_id); return; }
   chatId = rec.id;
   chatTutorSession = rec.session || newSessionId();
@@ -2449,28 +2191,10 @@ function deleteChat(id) {
   data.chats = data.chats.filter((c) => c.id !== id);
   if (data.activeId === id) data.activeId = null;
   storeChats(data);
-  /* Decision 73: the delete is also sent to the server, so the
-     chat does not come back on another device. Best-effort:
-     a failed call leaves the local delete in place. */
   if (isSignedIn()) api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => {});
   if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
-/* ---- cross-device sync (decision 73) ----
-   Signed in, the server is the source of truth: every local
-   save is also PUT to /chat/sessions, sign-in pulls the server
-   list (merge: the server wins per id; a local-only session is
-   uploaded once — never overwriting server data — and only
-   when it was never synced: a synced session missing from the
-   server was deleted on another device and is dropped locally,
-   never re-uploaded — decision 73-fix, the live delete check
-   caught the old code resurrecting deletes), and a delete
-   is also DELETEed on the server. Every call is best-effort
-   and never blocks the UI or fails a local save. Anonymous
-   stays local-only. The sync covers the message log, NOT the
-   tutor's server-side session (24h expiry, per device): a
-   synced chat reopened on another device shows its history
-   with a fresh tutor session. */
 function syncChatToServer() {
   if (!isSignedIn() || !chatId) return;
   const data = loadStoredChats();
@@ -2478,53 +2202,37 @@ function syncChatToServer() {
   if (!rec) return;
   api("/chat/sessions/" + encodeURIComponent(chatId), {
     method: "PUT", headers: { "Content-Type": "application/json" },
-    /* Decision 75: a notebook thread carries its notebook_id,
-       so another device opens the notebook view for it. */
     body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null })
   }).then(() => {
-    /* Decision 73-fix: only a successful PUT marks the chat
-       synced. A failed PUT leaves synced false, so the next
-       pull retries the upload instead of treating the chat
-       as deleted elsewhere. */
     const d2 = loadStoredChats();
     const r2 = d2.chats.find((c) => c.id === chatId);
     if (r2) { r2.synced = true; storeChats(d2); }
-  }).catch(() => { /* offline / server down: the local copy stays */ });
+  }).catch(() => {});
 }
 async function pullChatsFromServer() {
   if (!isSignedIn()) return;
   let server;
   try { server = await api("/chat/sessions"); }
-  catch (e) { return; /* keep the local list */ }
+  catch (e) { return; }
   const serverSessions = (server && Array.isArray(server.sessions)) ? server.sessions : [];
   const local = loadStoredChats();
   const byId = new Map(serverSessions.map((s) => [s.session_id, s]));
-  /* Migration, once per session: a local chat the server has
-     never seen is uploaded — but ONLY when it was never
-     synced. A chat this device already synced, now missing
-     from the server, was deleted on another device: drop it
-     locally instead of re-uploading it. (Decision 73-fix:
-     the old code re-uploaded every local-only chat on every
-     pull, so a delete on device 2 was resurrected by device
-     1's next pull — verified live 2026-12-05.) */
   const failedUploads = [];
   for (const c of local.chats) {
     if (byId.has(c.id)) continue;
-    if (c.synced) continue; /* deleted elsewhere: drop it */
+    if (c.synced) continue;
     try {
       await api("/chat/sessions/" + encodeURIComponent(c.id), {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: c.title || "", messages: c.msgs || [], notebook_id: c.notebook_id || null })
       });
       byId.set(c.id, { session_id: c.id, title: c.title || "", messages: c.msgs || [], updated_at: c.updated || 0, notebook_id: c.notebook_id || null });
-    } catch (e) { failedUploads.push(c); /* keep it local; the next pull retries */ }
+    } catch (e) { failedUploads.push(c); }
   }
   const merged = [...byId.values()].map((s) => ({
     id: s.session_id, title: s.title || "", session: null,
     updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
     msgs: Array.isArray(s.messages) ? s.messages : [],
-    /* Decision 75: the notebook_id rides along, so a notebook
-       thread opens the notebook view on this device too. */
     notebook_id: s.notebook_id || null,
     synced: true
   }));
@@ -2533,31 +2241,14 @@ async function pullChatsFromServer() {
   const activeId = merged.some((c) => c.id === chatId) ? chatId : (merged[0] ? merged[0].id : null);
   storeChats({ activeId, chats: merged.slice(0, CHATS_MAX) });
   renderRecentChats();
-  /* The open chat survives the pull when it is still in the
-     merged list (e.g. a reload restores the local active
-     chat); after a sign-in the fresh greeting is replaced by
-     the server's most recent chat. Decision 73-fix-2: when
-     the current chat was dropped by this pull (deleted on
-     another device), openChat() must NOT save it first — it
-     saves the current chat before switching, which re-adds
-     the deleted chat locally (synced: false) and PUTs it back
-     to the server. Clear the in-memory current chat first;
-     with nothing left, start a fresh chat (same pattern as
-     deleteChat). */
   if (activeId !== chatId) {
     chatId = null; chatMsgs = [];
     if (activeId) openChat(activeId);
     else startNewChat();
   }
 }
-/* ---- per-user memory (decision 74) ----
-   Saved facts live on the server, per user; the browser keeps
-   them only in memory (never localStorage). They are injected
-   into the free chat only — the tutor never sees them. A fact
-   is saved only when the user explicitly asks ("remember ..."):
-   the server extracts it with one constrained LLM call and
-   refuses secrets. */
-let userMemories = []; /* [{id, content}] */
+
+let userMemories = [];
 async function loadMemories() {
   if (!isSignedIn()) { userMemories = []; renderMemories(); return; }
   try {
@@ -2567,15 +2258,8 @@ async function loadMemories() {
   renderMemories();
 }
 function formatMemories() {
-  /* The 20 most recent facts, newest first — bounded so the
-     prompt stays small. */
   return userMemories.slice(0, 20).map((m) => "- " + m.content).join("\n");
 }
-/* \b is ASCII-only in JS, so it never matches after an Arabic
-   word — the boundary is an explicit lookahead instead (end of
-   text, or whitespace / punctuation). "افتكرت" ("I remembered")
-   must NOT match: the next char is an Arabic letter, not a
-   boundary. */
 const REMEMBER_RE = /^\s*(please\s+)?(remember|افتكر|احفظ|تذكر|اتذكر)(?=$|[\s.,!؟،:;])/i;
 function isRememberAsk(text) { return REMEMBER_RE.test(text || ""); }
 async function handleRememberAsk(text) {
@@ -2613,7 +2297,7 @@ function renderMemories() {
     del.setAttribute("aria-label", t("account_memory_delete"));
     del.addEventListener("click", async () => {
       try { await api("/memory/" + encodeURIComponent(m.id), { method: "DELETE" }); }
-      catch (e) { return; /* keep the row */ }
+      catch (e) { return; }
       userMemories = userMemories.filter((x) => x.id !== m.id);
       renderMemories();
     });
@@ -2622,26 +2306,13 @@ function renderMemories() {
     list.appendChild(row);
   });
 }
-/* ---- notebooks (decision 75) ----
-   A notebook groups some of the user's library documents.
-   Its chat thread is an ordinary chat record with id
-   "nb:<notebook-id>" and notebook_id set, so it syncs through
-   the decision-73 chat sync (its title stays the notebook
-   title — saveCurrentChat pins that) and appears in Recent
-   chats with the ▤ marker. The thread reuses the main chat's
-   chatId/chatMsgs state: opening a notebook swaps the active
-   chat, and the notebook view renders the same messages with
-   kind labels for generated texts. Asks go to /qa/ask with
-   notebook_id and never fall back to the free chat — an
-   abstention inside a notebook renders as the honest
-   abstention. The three actions generate plain text with one
-   LLM call each; the text is appended as a bot message with a
-   kind label, so it persists through chat sync. */
-let notebooks = []; /* [{id, title, doc_count, updated_at}] */
-let currentNotebook = null; /* the open notebook's id, or null */
-let notebookDocs = []; /* doc_ids in the open notebook */
-let nbBusy = false; /* one generation at a time per notebook */
+
+let notebooks = [];
+let currentNotebook = null;
+let notebookDocs = [];
+let nbBusy = false;
 let _nbDeleteArmed = null;
+
 async function loadNotebooks() {
   const box = $("notebooks");
   if (!isSignedIn()) { notebooks = []; box.hidden = true; renderNotebooks(); return; }
@@ -2684,7 +2355,7 @@ function renderNotebooks() {
         await api("/notebooks/" + encodeURIComponent(n.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: title2 }) });
         await loadNotebooks();
         if (currentNotebook === n.id) { $("nb-view-title").textContent = title2; renderRecentChats(); }
-      } catch (e) { /* keep the old title */ }
+      } catch (e) {}
     });
     const del = document.createElement("button");
     del.type = "button";
@@ -2694,10 +2365,6 @@ function renderNotebooks() {
     del.setAttribute("aria-label", t("nb_delete_q", { title: n.title }));
     del.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      /* Two-step in-page confirm, decision-64 pattern: first
-         tap arms the button ("Confirm delete?"), second tap
-         deletes. No native confirm() — the automation can
-         click it too. */
       if (del.dataset.armed !== "1") {
         if (_nbDeleteArmed) { _nbDeleteArmed.dataset.armed = ""; _nbDeleteArmed.textContent = "×"; _nbDeleteArmed.classList.remove("armed"); }
         del.dataset.armed = "1";
@@ -2719,9 +2386,7 @@ function renderNotebooks() {
 }
 async function deleteNotebook(id) {
   try { await api("/notebooks/" + encodeURIComponent(id), { method: "DELETE" }); }
-  catch (e) { return; /* keep the row */ }
-  /* The notebook's thread goes with it (best-effort — the
-     notebook itself is already gone). */
+  catch (e) { return; }
   const threadId = "nb:" + id;
   const data = loadStoredChats();
   data.chats = data.chats.filter((c) => c.id !== threadId);
@@ -2732,10 +2397,7 @@ async function deleteNotebook(id) {
   await loadNotebooks();
   renderRecentChats();
 }
-/* Decision 75-fix: notebook name entry is an in-page dialog,
-   not window.prompt() — a native prompt auto-dismisses in the
-   automated browser (verified live 2026-12-05). Resolves with
-   the typed value, or null on cancel / backdrop / Escape. */
+
 let _nbDialogResolve = null;
 function askNotebookName(title, initial) {
   return new Promise((resolve) => {
@@ -2771,8 +2433,9 @@ $("notebook-new-btn").addEventListener("click", async () => {
     const row = await api("/notebooks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
     await loadNotebooks();
     if (row && row.id) openNotebook(row.id);
-  } catch (e) { /* stay put */ }
+  } catch (e) {}
 });
+
 function showNotebookView() {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.remove("active"));
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-notebook"));
@@ -2783,16 +2446,12 @@ function showNotebookView() {
   document.body.classList.remove("nav-open");
 }
 function closeNotebookView() {
-  /* Back to the main chat tab (used on sign-out / user switch:
-     the next user's notebooks are a different list). */
   currentNotebook = null;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
   syncTopbar();
 }
 async function openNotebook(id) {
-  /* Save the outgoing chat (main or another notebook) first,
-     exactly like openChat. */
   saveCurrentChat();
   const nb = notebooks.find((n) => n.id === id);
   currentNotebook = id;
@@ -2806,10 +2465,6 @@ async function openNotebook(id) {
   notebookDocs = [];
   $("nb-view-title").textContent = (nb && nb.title) || (rec && rec.title) || "";
   renderNotebookLog();
-  /* Default tab is by doc count (NotebookLM behaviour):
-     Sources when the notebook is empty, Chat otherwise. The
-     choice is kept while the notebook is open — only opening
-     one resets it. */
   await renderNotebookDocs();
   showNotebookTab(notebookDocs.length === 0 ? "sources" : "chat");
   setNotebookActionsEnabled();
@@ -2819,8 +2474,7 @@ async function openNotebook(id) {
   document.body.classList.remove("nav-open");
   syncTopbar();
 }
-/* Decision 75-redesign: the three notebook tabs (RTL order:
-   Sources | Chat | Studio). */
+
 let nbTab = "chat";
 function showNotebookTab(tab) {
   nbTab = tab;
@@ -2834,8 +2488,6 @@ function showNotebookTab(tab) {
   $("nb-tab-" + t).addEventListener("click", () => showNotebookTab(t));
 });
 $("nb-back-btn").addEventListener("click", () => closeNotebookView());
-/* Suggestion chips: fill the composer with the chip text and
-   focus it — the user sends. */
 document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((chip) => {
   chip.addEventListener("click", () => {
     if (chip.disabled) return;
@@ -2843,9 +2495,6 @@ document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((chip) => {
     $("notebook-input").focus();
   });
 });
-/* Studio cards: a working card runs its action, the result is
-   appended to the thread, and the view switches to Chat to
-   show it. Coming-soon cards are disabled and run nothing. */
 document.querySelectorAll(".nb-studio-card[data-action]").forEach((card) => {
   card.addEventListener("click", async () => {
     await runNotebookAction(card.dataset.action);
@@ -2853,7 +2502,6 @@ document.querySelectorAll(".nb-studio-card[data-action]").forEach((card) => {
   });
 });
 function renderNotebookWelcome() {
-  /* The welcome block shows only while the thread is empty. */
   $("nb-welcome").hidden = chatMsgs.length > 0;
 }
 function renderNotebookLog() {
@@ -2867,7 +2515,6 @@ function renderNotebookLog() {
     const text = m.text || "";
     div.dir = isArabicText(text) ? "rtl" : "ltr";
     let html = "";
-    /* A generated summary/plan/quiz carries its kind label. */
     if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
     html += m.who === "bot" ? md(text) : esc(text);
     const src = chatSourceLabel(m.source);
@@ -2900,8 +2547,6 @@ function addNotebookTyping() {
 }
 function setNotebookActionsEnabled() {
   const empty = notebookDocs.length === 0;
-  /* Studio cards and the composer need at least one source;
-     the chips too (with a hint saying to add a source first). */
   ["nb-summary-btn", "nb-plan-btn", "nb-quiz-btn"].forEach((id) => { $(id).disabled = empty || nbBusy; });
   document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((c) => { c.disabled = empty; });
   $("nb-chips-hint").hidden = !empty;
@@ -2917,8 +2562,6 @@ async function renderNotebookDocs() {
   notebookDocs = (docs && Array.isArray(docs.documents)) ? docs.documents : [];
   const lib = (_lastDocs && Array.isArray(_lastDocs.documents)) ? _lastDocs.documents : [];
   $("nb-view-count").textContent = t("nb_docs_count", { n: notebookDocs.length });
-  /* NotebookLM-style empty state: shown while the notebook
-     holds no documents. */
   $("nb-sources-empty").hidden = notebookDocs.length > 0;
   if (!lib.length) {
     box.innerHTML = '<p class="muted">' + esc(t("nb_no_docs")) + '</p>';
@@ -2949,9 +2592,6 @@ async function renderNotebookDocs() {
         await renderNotebookDocs();
         await loadNotebooks();
       } catch (e) {
-        /* 75-fix-2: a failed add/remove used to fail SILENTLY
-           (the button just re-enabled) — that hid the live
-           "user_id is ambiguous" RPC error for hours. Show it. */
         btn.disabled = false;
         const err = document.createElement("p");
         err.className = "error";
@@ -2965,16 +2605,6 @@ async function renderNotebookDocs() {
   });
   setNotebookActionsEnabled();
 }
-/* Decision 75-add: quick-add inside a notebook — upload a file
-   (.pdf/.txt, or audio .wav/.mp3 transcribed first) or paste a
-   link. Same flow as the RAG tab's upload loop: documents go
-   straight to /qa/upload, audio is transcribed with
-   transcribeAudioFile + ragSegmentText and its transcript is
-   uploaded as a .txt, then each uploaded document is added to
-   this notebook through the existing add path. Per-file status
-   in #nb-quick-status; any failure shows a visible .error line,
-   never silent. If the upload succeeds but the add fails, the
-   document stays in the library and the error names that. */
 $("nb-add-source-btn").addEventListener("click", () => { $("nb-quick-files").click(); });
 $("nb-quick-files").addEventListener("change", async () => {
   const files = [...$("nb-quick-files").files];
@@ -3022,11 +2652,6 @@ $("nb-quick-files").addEventListener("change", async () => {
   lines.push(...failed.map((s) => '<div class="error">' + esc(s) + '</div>'));
   lines.push(...skipped.map((s) => '<div class="error">' + esc(s) + '</div>'));
   box.innerHTML = lines.join("");
-  /* 75-add-fix: renderNotebookDocs() builds the picker rows
-     from _lastDocs (the library snapshot), so the library
-     must be re-fetched FIRST — the old order rendered the
-     picker with the stale snapshot and the new row only
-     appeared after navigating away and back (live 2026-12-05). */
   await loadDocs();
   await renderNotebookDocs();
   await loadNotebooks();
@@ -3042,9 +2667,6 @@ $("nb-quick-link-btn").addEventListener("click", async () => {
     const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
     input.value = "";
     box.innerHTML = '<p class="muted">' + esc(linkStatusMessage(d, url)) + '</p>';
-    /* 75-add-fix: same stale-_lastDocs lag as the file
-       quick-add — re-fetch the library before re-rendering
-       the picker, so the new row appears immediately. */
     await loadDocs();
     await renderNotebookDocs();
     await loadNotebooks();
@@ -3064,8 +2686,6 @@ async function sendNotebookMessage() {
   try {
     const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text, notebook_id: currentNotebook }) });
     typing.remove();
-    /* No free-chat fallback inside a notebook: an abstention
-       is the honest answer. */
     addNotebookMsg("bot", d.answer, { source: d.abstained ? null : "rag", citations: d.citations || [], meta: d.mode || null });
   } catch (e) {
     typing.remove();
@@ -3079,16 +2699,12 @@ async function runNotebookAction(kind) {
   nbBusy = true;
   setNotebookActionsEnabled();
   const btn = $("nb-" + kind + "-btn");
-  /* The Studio card carries a label span + description — update
-     the label only, so the card keeps its shape while it runs. */
   const label = btn.querySelector(".nb-studio-label") || btn;
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
     const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/" + kind, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: uiLang }) });
     typing.remove();
-    /* The generated text is a bot message with a kind label —
-       it persists through chat sync like any other message. */
     addNotebookMsg("bot", d.text || t("tut_no_reply"), { kind: d.kind || kind });
   } catch (e) {
     typing.remove();
@@ -3099,8 +2715,7 @@ async function runNotebookAction(kind) {
     setNotebookActionsEnabled();
   }
 }
-/* Studio cards are wired above (they run the action and switch
-   to the Chat tab); coming-soon cards are disabled. */
+
 function startNewChat() {
   saveCurrentChat();
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
@@ -3110,15 +2725,7 @@ function startNewChat() {
   renderRecentChats();
   $("chat-input").focus();
 }
-/* Decision 72: a user change starts a FRESH chat — no messages
-   and no tutor session may leak across users. Call AFTER the
-   new session is saved (or the old one cleared), so
-   loadStoredChats() already reads the incoming user's key.
-   Unlike startNewChat() it does NOT save first: the caller
-   saves under the outgoing user's key before the switch. */
 function resetChatForUser() {
-  /* Decision 75: a user change also closes any open notebook —
-     the next user's notebooks are a different list. */
   closeNotebookView();
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
@@ -3138,7 +2745,7 @@ function restoreChats() {
 
 $("chat-new-btn").addEventListener("click", () => { startNewChat(); });
 
-const CHAT_MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024; /* Vercel payload cap */
+const CHAT_MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024;
 const CHAT_IMG_EXTS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 const CHAT_DOC_EXTS = [".pdf", ".txt"];
 const CHAT_AUDIO_EXTS = [".wav", ".mp3", ".m4a"];
@@ -3153,8 +2760,6 @@ function chatSourceLabel(source) {
   return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), free: t("chat_src_free"), simplify: t("chat_src_simplify"),
     transcript: t("chat_src_transcript"), web: t("chat_src_web") }[source] || "";
 }
-/* Decision 63: a source's display name is its title, or its
-   domain when the title is missing — never an invented title. */
 function domainOf(link) {
   try { return new URL(link).hostname.replace(/^www\./, ""); }
   catch (e) { return ""; }
@@ -3180,11 +2785,6 @@ function renderChatLog() {
     }
     if (m.citations && m.citations.length)
       html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
-    /* Decision 63: a grounded free-chat answer lists its sources
-       (ChatGPT-style) — only the sources the response actually
-       carries, as clickable links. Decision 65: collapsed by
-       default — the "المصادر / Sources (n)" summary opens the
-       list only when the user taps it. */
     if (m.sources && m.sources.length)
       html += '<details class="sources"><summary>' + esc(t("chat_sources")) + ' (' + m.sources.length + ')</summary><ul>' +
         m.sources.map((s) => {
@@ -3195,9 +2795,6 @@ function renderChatLog() {
     div.innerHTML = html;
     log.appendChild(div);
   });
-  /* Fresh chat (welcome message only, no user message yet): show the
-     suggestion chips under it, ChatGPT-style. They vanish once the
-     user sends the first message. */
   if (!chatMsgs.some((m) => m.who === "user")) {
     const svgAttach = ($("chat-attach-btn").querySelector("svg") || { outerHTML: "" }).outerHTML;
     const svgMic = ($("chat-mic-btn").querySelector("svg") || { outerHTML: "" }).outerHTML;
@@ -3231,10 +2828,9 @@ function addChatTyping() {
 function refreshChatTypingLabels() {
   document.querySelectorAll("#chat-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
 }
-migrateLegacyChats(); /* decision 72: once, before any chat is read */
-restoreChats(); /* restores the last conversation, or starts fresh with the greeting */
+migrateLegacyChats();
+restoreChats();
 
-/* ---- attach ---- */
 function clearChatFile() {
   chatFile = null;
   $("chat-file").value = "";
@@ -3257,7 +2853,6 @@ $("chat-file").addEventListener("change", () => {
 });
 $("chat-attach-remove").addEventListener("click", clearChatFile);
 
-/* ---- mic: MediaRecorder -> 16 kHz mono WAV -> /audio/jobs ---- */
 let mediaRecorder = null, micChunks = [], micStream = null, micRecording = false;
 function refreshChatComposer() {
   const micBtn = $("chat-mic-btn");
@@ -3269,18 +2864,16 @@ function pickMimeType() {
   if (typeof MediaRecorder === "undefined") return null;
   const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", ""];
   for (const mt of candidates) {
-    try { if (!mt || MediaRecorder.isTypeSupported(mt)) return mt; } catch (e) { /* ignore */ }
+    try { if (!mt || MediaRecorder.isTypeSupported(mt)) return mt; } catch (e) {}
   }
   return "";
 }
 async function blobToWav16k(blob) {
-  /* The server only accepts .wav/.mp3. Browsers record webm/mp4,
-     so decode in-browser and re-encode as 16 kHz mono WAV. */
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) throw new Error("no AudioContext");
   const ctx = new AC();
   try {
-    if (ctx.resume) { try { await ctx.resume(); } catch (e) { /* ignore */ } }
+    if (ctx.resume) { try { await ctx.resume(); } catch (e) {} }
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     const targetRate = 16000;
     const n = buf.length, nCh = buf.numberOfChannels;
@@ -3305,7 +2898,7 @@ async function blobToWav16k(blob) {
     wstr(36, "data"); v.setUint32(40, pcm.length * 2, true);
     return new Blob([header, pcm.buffer], { type: "audio/wav" });
   } finally {
-    if (ctx.close) { try { await ctx.close(); } catch (e) { /* ignore */ } }
+    if (ctx.close) { try { await ctx.close(); } catch (e) {} }
   }
 }
 $("chat-mic-btn").addEventListener("click", async () => {
@@ -3343,7 +2936,7 @@ $("chat-mic-btn").addEventListener("click", async () => {
   addChatMsg("bot", t("chat_recording"));
 });
 function stopMic() {
-  if (mediaRecorder && mediaRecorder.state !== "inactive") { try { mediaRecorder.stop(); } catch (e) { /* ignore */ } }
+  if (mediaRecorder && mediaRecorder.state !== "inactive") { try { mediaRecorder.stop(); } catch (e) {} }
   if (micStream) { micStream.getTracks().forEach((tr) => tr.stop()); micStream = null; }
   micRecording = false;
   refreshChatComposer();
@@ -3373,7 +2966,6 @@ async function onMicStopped() {
   }
 }
 
-/* ---- shared audio helper: POST /audio/jobs, poll if async ---- */
 async function transcribeAudioFile(file) {
   const fd = new FormData();
   fd.append("file", file);
@@ -3388,17 +2980,12 @@ async function transcribeAudioFile(file) {
   return job;
 }
 
-/* ---- routing over the existing endpoints ---- */
-/* Decision 64: the retrieved chunks are only handed to the free
-   chat when they are actually relevant to the message. A
-   greeting ("hello") over an indexed document used to get a fake
-   "Grounded · <doc>" badge, because the /qa/ask abstention
-   response always carries the top chunks. Relevant = the top
-   retrieved score clears the P1 answerability threshold (0.12),
-   or the message explicitly asks about the document — a
-   "Summarize this document" scores 0.000 against an unrelated
-   document (decision 62), so the score alone cannot catch it. */
 const RAG_RELEVANCE_THRESHOLD = 0.12;
+const RAG_ABSTENTION_TEXT = "I couldn't find this in the uploaded documents.";
+function isRagAbstention(d) {
+  return !!d && (d.abstained === true ||
+    (typeof d.answer === "string" && d.answer.trim() === RAG_ABSTENTION_TEXT));
+}
 const DOC_WORDS = ["summarize", "summary", "document", "this file",
   "the file", "لخص", "ملخص", "المستند", "الملف", "الوثيقة", "الكتاب"];
 function docContextRelevant(text, d) {
@@ -3411,33 +2998,17 @@ function docContextRelevant(text, d) {
   const lower = (text || "").toLowerCase();
   return DOC_WORDS.some((w) => lower.indexOf(w) !== -1);
 }
-/* The top retrieved chunks of an abstained /qa/ask, as document
-   context for the free chat: the model can finally SEE the
-   attached document and answer about it instead of abstaining
-   again. Top 3 chunks, capped, with their source file names. */
 function ragContext(d) {
   const chunks = (d && d.retrieved) || [];
   if (!chunks.length) return null;
   const text = chunks.slice(0, 3).map((r) => r.text || "").filter(Boolean).join("\n\n").slice(0, 8000);
   if (!text) return null;
   const source = [...new Set(chunks.slice(0, 3).map((r) =>
-    // The RAG store keys documents by their saved file name,
-    // which carries a random numeric prefix ("25204002_CV.pdf");
-    // the badge shows the original file name instead.
     (r.doc_id || "").replace(/^\d+_/, "")).filter(Boolean))].join(", ");
   return { text, source: source || null };
 }
 async function askTutorChat(text, context) {
-  /* The chat is free: no router, no restrictions — the model
-     answers anything (and greets back before explaining). The
-     tutor section keeps the strict grounded behaviour. When
-     context is given (a document the student asked about), the
-     model uses it when it covers the question and ignores it
-     otherwise (decision 62) — it no longer answers ONLY from
-     the document. */
   const body = { session_id: chatTutorSession, message: text, free: true };
-  /* Decision 74: the caller's saved memories ride along with
-     the free chat only (the tutor never gets them). */
   const mems = formatMemories();
   if (mems) body.memories = mems;
   if (context) {
@@ -3447,12 +3018,6 @@ async function askTutorChat(text, context) {
   const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body) });
   const g = d.grounding || (d.data && d.data.grounding) || {};
-  /* Decision 65: a free-chat message carries no meta line — the
-     internal trace parts (intent/router/mode/tool) and the
-     "web: <domains>" list are dropped; the badges (Web search /
-     Grounded ✓ / Not verified) and the Sources section already
-     convey what matters. The full source list rides along
-     (decision 63) so the message can render a Sources section. */
   const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
   addChatMsg("bot", d.reply || t("tut_no_reply"), {
@@ -3470,10 +3035,6 @@ async function routeText(text) {
     return;
   }
   if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
-    /* Decision 70: signed out, the library is private — skip
-       the /qa/* doc step entirely and answer from
-       search/knowledge, with the same "Not verified" honesty.
-       No 401 ever surfaces in the chat flow. */
     await askTutorChat(text);
     return;
   }
@@ -3483,19 +3044,13 @@ async function routeText(text) {
     try {
       const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: text }) });
-      if (!d.abstained) {
+      if (!isRagAbstention(d)) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
         return;
       }
-      /* Abstained: the documents don't cover it as a factual
-         question — fall through to the free chat, WITH the
-         retrieved chunks only when they are relevant to the
-         message (decision 64): a greeting or an unrelated
-         question gets no document context and no fake Grounded
-         badge, while a summary request still does. */
       await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
       return;
-    } catch (e) { /* ask failed (e.g. no documents): fall through to the tutor. */ }
+    } catch (e) {}
   }
   await askTutorChat(text);
 }
@@ -3514,9 +3069,6 @@ async function sendChat() {
   $("chat-send-btn").disabled = true;
   const typing = addChatTyping();
   try {
-    /* Decision 74: an explicit "remember ..." goes to /memory,
-       not to the free chat — the request is answered by the
-       save confirmation, and nothing is saved without asking. */
     if (!file && isRememberAsk(text)) {
       typing.remove();
       await handleRememberAsk(text);
@@ -3547,8 +3099,6 @@ async function sendChat() {
       return;
     }
     if (file && isDocFile(file)) {
-      /* Decision 70: a document goes to the private library —
-         signed out, say so instead of attempting the upload. */
       if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
         typing.remove();
         addChatMsg("bot", t("auth_need_sign_in"));
@@ -3567,20 +3117,15 @@ async function sendChat() {
       try {
         const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: text }) });
-        if (!d.abstained) {
+        if (!isRagAbstention(d)) {
           addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
         } else {
-          /* The RAG abstention is never the final answer in the
-             chat: the free chat answers instead, with the
-             retrieved chunks as context only when they are
-             relevant to the message (decision 64). */
           await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
         }
       } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
       finally { t2.remove(); }
       return;
     }
-    /* No attachment: route the text. */
     try { await routeText(text); } finally { typing.remove(); }
   } catch (e) {
     typing.remove();
@@ -3593,7 +3138,6 @@ async function sendChat() {
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
 $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send-btn").click(); });
 
-/* ================= 4 · Simplifier ================= */
 $("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });
 $("simple-sample-btn").addEventListener("click", async () => {
   const box = $("simple-result");
@@ -3630,11 +3174,14 @@ $("simple-btn").addEventListener("click", async () => {
   } catch (e) { showError(box, e); }
 });
 
-/* ---- language init: stored choice wins, default English ---- */
-(function initLang() {
-  let stored = null;
-  try { stored = localStorage.getItem("documind-lang"); } catch (e) { stored = null; }
-  applyLang(stored === "ar" ? "ar" : "en");
+(function initApp() {
+  let storedLang = null, storedTheme = null;
+  try {
+    storedLang = localStorage.getItem("documind-lang");
+    storedTheme = localStorage.getItem("documind-theme");
+  } catch (e) {}
+  applyLang(storedLang === "ar" ? "ar" : "en");
+  applyTheme(storedTheme === "dark" ? "dark" : "light");
 })();
 </script>
 </body>
