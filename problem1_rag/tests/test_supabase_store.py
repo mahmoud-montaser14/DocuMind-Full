@@ -37,40 +37,101 @@ LEAVE_TEXT = ("Annual leave is 21 days per year. The maximum annual "
 MANUAL_TEXT = "The thermostat needs 24 volts. Install it on a dry wall."
 
 
+class _Documents(dict):
+    """documents table keyed by (user_id, doc_id).
+
+    Decision-70 extension: two users uploading the same filename
+    are different rows, so the key must include the owner. The
+    decision-69 tests read the table by plain doc_id
+    (fake.documents["leave-note.txt"]); that lookup returns the
+    anonymous (service-role) row, i.e. the (None, doc_id) entry.
+    Handlers use the (user_id, doc_id) key directly.
+    """
+
+    def __getitem__(self, doc_id):
+        if isinstance(doc_id, tuple):
+            return super().__getitem__(doc_id)
+        return super().__getitem__((None, doc_id))
+
+    def __contains__(self, doc_id):
+        if isinstance(doc_id, tuple):
+            return super().__contains__(doc_id)
+        return super().__contains__((None, doc_id))
+
+    def get(self, doc_id, default=None):
+        if isinstance(doc_id, tuple):
+            return super().get(doc_id, default)
+        return super().get((None, doc_id), default)
+
+
 class FakeSupabase:
     """In-memory Supabase: documents + chunks tables, Storage objects.
 
     Timestamps come from a fake clock that ticks one second per
     write, so updated_at ordering is deterministic.
+
+    Decision 70: rows carry user_id, and the handlers enforce
+    ownership like the RLS policies do (a test-double of them):
+    a Bearer token other than the service key IS the fake user
+    id, and reads/writes are scoped to it. The service key
+    bypasses the checks, like the real service_role. A fake
+    GET /auth/v1/user answers {id, email} for any token except
+    the known-bad ones ("bad-token", "expired-token") and the
+    service key, which get 401.
     """
 
     def __init__(self):
-        self.documents: dict[str, dict] = {}
-        self.chunks: dict[str, dict] = {}
+        self.documents: _Documents = _Documents()
+        self.chunks: dict = {}
         self.objects: dict[str, tuple[bytes, str]] = {}
         self.calls: list[tuple[str, str]] = []
         self.fail = False  # when True, every request is a 500
+        self.fail_connect = False  # when True, requests raise ConnectError
         self._clock = datetime(2026, 12, 5, 0, 0, 0, tzinfo=timezone.utc)
 
     def _tick(self) -> str:
         self._clock += timedelta(seconds=1)
         return self._clock.isoformat()
 
+    @staticmethod
+    def _caller(request: httpx.Request):
+        """(user_id, is_service_role) from the Authorization header.
+
+        Bearer <token>: "test-service-key" is the service role
+        (bypasses ownership, like real Supabase); any other token
+        is the fake user id itself; no token is anonymous.
+        """
+        auth = request.headers.get("Authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if token == "test-service-key":
+            return None, True
+        if not token:
+            return None, False
+        return token, False
+
     def handler(self, request: httpx.Request) -> httpx.Response:
         method = request.method
         path = request.url.path
         params = request.url.params
         self.calls.append((method, path))
+        if self.fail_connect:
+            raise httpx.ConnectError("fake unreachable", request=request)
         if self.fail:
             return httpx.Response(500, json={"message": "fake outage"})
+        if path == "/auth/v1/user":
+            return self._userinfo(request)
         if path == "/rest/v1/documents":
             return self._documents(method, params, request)
         if path == "/rest/v1/chunks":
-            return self._chunks(params)
+            return self._chunks(params, request)
         if path == "/rest/v1/rpc/ingest_document":
             return self._ingest(request)
         if path.startswith("/storage/v1/object/documind-uploads/"):
             name = unquote(path[len("/storage/v1/object/documind-uploads/"):])
+            user, _service = self._caller(request)
+            if user is not None and not name.startswith(user + "/"):
+                return httpx.Response(
+                    403, json={"message": "object outside own prefix"})
             if method == "PUT":
                 self.objects[name] = (bytes(request.content),
                                       request.headers.get("Content-Type", ""))
@@ -82,11 +143,26 @@ class FakeSupabase:
                 return httpx.Response(200, json={})
         return httpx.Response(404, json={"message": "unknown route"})
 
+    def _userinfo(self, request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("Authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if (not token or token in {"bad-token", "expired-token"}
+                or token == "test-service-key"):
+            return httpx.Response(401, json={"message": "invalid token"})
+        return httpx.Response(
+            200, json={"id": token, "email": f"{token}@example.com"})
+
     def _documents(self, method, params, request):
+        user, _service = self._caller(request)
         if method == "GET":
             rows = [dict(r) for r in self.documents.values()]
+            if user is not None:
+                rows = [r for r in rows if r.get("user_id") == user]
             if params.get("deleted_at") == "is.null":
                 rows = [r for r in rows if r.get("deleted_at") is None]
+            if params.get("user_id", "").startswith("eq."):
+                rows = [r for r in rows
+                        if r.get("user_id") == params["user_id"][3:]]
             if params.get("doc_id", "").startswith("eq."):
                 rows = [r for r in rows
                         if r["doc_id"] == params["doc_id"][3:]]
@@ -108,7 +184,7 @@ class FakeSupabase:
             body = json.loads(request.content or b"{}")
             if params.get("doc_id", "").startswith("eq."):
                 doc_id = params["doc_id"][3:]
-                row = self.documents.get(doc_id)
+                row = self.documents.get((user, doc_id))
                 if row is None:
                     return httpx.Response(200, json=[])
                 row.update(body)
@@ -118,8 +194,14 @@ class FakeSupabase:
                                   json={"message": "doc_id filter required"})
         return httpx.Response(405, json={"message": "method not allowed"})
 
-    def _chunks(self, params):
+    def _chunks(self, params, request):
+        user, _service = self._caller(request)
         rows = [dict(r) for r in self.chunks.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
         if params.get("doc_id", "").startswith("in.("):
             v = params["doc_id"]
             inner = v[4:-1] if v.endswith(")") else v[4:]
@@ -146,13 +228,21 @@ class FakeSupabase:
         return [{c: r.get(c) for c in cols} for r in rows]
 
     def _ingest(self, request):
+        user, _service = self._caller(request)
         body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            # RLS simulation: the RPC raises on a user mismatch.
+            return httpx.Response(
+                403, json={"message": "ingest_document: user mismatch"})
         doc_id = body["p_doc_id"]
         now = self._tick()
-        self.chunks = {cid: r for cid, r in self.chunks.items()
-                       if r["doc_id"] != doc_id}
-        old = self.documents.get(doc_id, {})
-        self.documents[doc_id] = {
+        self.chunks = {k: r for k, r in self.chunks.items()
+                       if not (r["doc_id"] == doc_id
+                               and r.get("user_id") == p_user_id)}
+        old = self.documents.get((p_user_id, doc_id), {})
+        self.documents[(p_user_id, doc_id)] = {
+            "user_id": p_user_id,
             "doc_id": doc_id, "saved_name": body["p_saved_name"],
             "original_name": body["p_original_name"],
             "mime": body["p_mime"], "size_bytes": body["p_size_bytes"],
@@ -161,8 +251,9 @@ class FakeSupabase:
             "updated_at": now, "deleted_at": None}
         for c in body["p_chunks"]:
             cid = f"{doc_id}#c{c['i']}"
-            self.chunks[cid] = {"chunk_id": cid, "doc_id": doc_id,
-                                "chunk_index": c["i"], "text": c["t"]}
+            self.chunks[(p_user_id, cid)] = {
+                "user_id": p_user_id, "chunk_id": cid, "doc_id": doc_id,
+                "chunk_index": c["i"], "text": c["t"]}
         return httpx.Response(204)
 
 
@@ -172,6 +263,7 @@ def _store_with_fake(fake: FakeSupabase) -> SupabaseStore:
                                base_url="https://fake.supabase.co")
     return SupabaseStore(url="https://fake.supabase.co",
                          service_key="test-service-key",
+                         anon_key="test-anon-key",
                          client=http_client)
 
 
@@ -189,10 +281,16 @@ def sb_env(monkeypatch):
     qa_app.store.clear()
     qa_app._history.clear()
     qa_app._loaded_files.clear()
+    qa_app.stores.clear()
+    qa_app._histories.clear()
+    qa_app._loaded_files_by_user.clear()
     yield fake, sb
     qa_app.store.clear()
     qa_app._history.clear()
     qa_app._loaded_files.clear()
+    qa_app.stores.clear()
+    qa_app._histories.clear()
+    qa_app._loaded_files_by_user.clear()
 
 
 # --- 1. Config -------------------------------------------------------

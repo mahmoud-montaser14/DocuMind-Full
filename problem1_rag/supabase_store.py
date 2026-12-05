@@ -82,12 +82,20 @@ class SupabaseStore:
     SupabaseError on failure, except sync(), which never raises.
     """
 
-    def __init__(self, url=None, service_key=None, client=None):
+    def __init__(self, url=None, service_key=None, anon_key=None,
+                 client=None):
         self._url_arg = url
         self._key_arg = service_key
+        self._anon_arg = anon_key
         self._client = client
         self._watermark: str | None = None
         self._watermark_dt: datetime | None = None
+        # Decision 70: per-user watermarks. The anonymous (no-user)
+        # watermark keeps the legacy attributes above, so the
+        # decision-69 tests that reset them keep working; a user
+        # id maps to its own (watermark, datetime) pair here.
+        self._user_watermarks: dict[str, tuple[str | None,
+                                               datetime | None]] = {}
 
     @property
     def _url(self) -> str | None:
@@ -101,13 +109,43 @@ class SupabaseStore:
             return self._key_arg
         return _real_env("SUPABASE_SERVICE_ROLE_KEY")
 
+    @property
+    def _anon_key(self) -> str | None:
+        """The publishable anon key (decision 70): what request
+        paths send as `apikey` next to the user's JWT. Never the
+        service key — the anon key is public by design."""
+        if self._anon_arg:
+            return self._anon_arg
+        return _real_env("SUPABASE_ANON_KEY")
+
+    @property
+    def url(self) -> str | None:
+        """Public read-only view (GET /config serves it)."""
+        return self._url
+
+    @property
+    def anon_key(self) -> str | None:
+        """Public read-only view (GET /config serves it)."""
+        return self._anon_key
+
     def enabled(self) -> bool:
         return bool(self._url and self._key)
 
     # -- transport ----------------------------------------------------
-    def _headers(self) -> dict:
-        return {"apikey": self._key,
-                "Authorization": f"Bearer {self._key}"}
+    def _headers(self, token=None) -> dict:
+        """Request headers. With a user token (decision 70): the
+        anon key + the user's JWT, so RLS enforces ownership.
+        Without one: the service key (the decision-69 path —
+        anonymous local runs and tests). There is deliberately NO
+        silent upgrade: a caller that has a token must pass it;
+        the app layer guarantees that (require_library_user 401s
+        first), so a token-less call while configured is a caller
+        bug, not a case to paper over."""
+        if token is not None:
+            apikey, bearer = self._anon_key, token
+        else:
+            apikey, bearer = self._key, self._key
+        return {"apikey": apikey, "Authorization": f"Bearer {bearer}"}
 
     def _http(self):
         if self._client is not None:
@@ -115,10 +153,11 @@ class SupabaseStore:
         self._client = httpx.Client(base_url=self._url, timeout=_TIMEOUT)
         return self._client
 
-    def _request(self, method: str, path: str, headers=None, **kwargs):
+    def _request(self, method: str, path: str, headers=None, token=None,
+                 **kwargs):
         if not self.enabled():
             raise SupabaseError("Supabase is not configured")
-        merged = self._headers()
+        merged = self._headers(token)
         if headers:
             merged.update(headers)
         try:
@@ -136,7 +175,7 @@ class SupabaseStore:
             )
         return resp
 
-    def _paged_get(self, path: str, params: dict) -> list[dict]:
+    def _paged_get(self, path: str, params: dict, token=None) -> list[dict]:
         """GET all rows, following PostgREST pagination at _PAGE."""
         rows: list[dict] = []
         offset = 0
@@ -144,93 +183,156 @@ class SupabaseStore:
             page_params = dict(params)
             page_params["limit"] = _PAGE
             page_params["offset"] = offset
-            page = self._request("GET", path, params=page_params).json()
+            page = self._request("GET", path, params=page_params,
+                                 token=token).json()
             rows.extend(page)
             if len(page) < _PAGE:
                 return rows
             offset += len(page)
 
+    # -- per-user watermarks (decision 70) ---------------------------
+    def _get_watermark(self, user_id):
+        if user_id is None:
+            return self._watermark, self._watermark_dt
+        return self._user_watermarks.get(user_id, (None, None))
+
+    def _set_watermark(self, user_id, watermark, watermark_dt):
+        if user_id is None:
+            self._watermark = watermark
+            self._watermark_dt = watermark_dt
+        else:
+            self._user_watermarks[user_id] = (watermark, watermark_dt)
+
     # -- writes (raise SupabaseError; the app maps to 502) -----------
-    def put_object(self, name: str, data: bytes, mime: str) -> None:
-        path = f"/storage/v1/object/{BUCKET}/{quote(name, safe='')}"
-        self._request("PUT", path, content=data,
+    # Decision 70: every method takes (user_id, token). Both
+    # default to None, which keeps the decision-69 anonymous /
+    # service-role path (and its tests) working unchanged: the
+    # object key is the bare saved name and no user_id filter is
+    # sent. The app's request path always passes both when
+    # configured (require_library_user guarantees a token), so a
+    # user-scoped call is never silently downgraded there.
+    def put_object(self, name: str, data: bytes, mime: str,
+                   user_id=None, token=None) -> None:
+        # Storage objects live under <user_id>/<saved_name>, so the
+        # first path segment IS the owner (the §2 Storage policy
+        # enforces exactly that).
+        key = f"{user_id}/{name}" if user_id else name
+        path = f"/storage/v1/object/{BUCKET}/{quote(key, safe='')}"
+        self._request("PUT", path, content=data, token=token,
                       headers={"Content-Type": mime})
 
-    def delete_object(self, name: str) -> None:
+    def delete_object(self, name: str, user_id=None, token=None) -> None:
         """Delete a Storage object; a missing object is OK."""
-        path = f"/storage/v1/object/{BUCKET}/{quote(name, safe='')}"
+        key = f"{user_id}/{name}" if user_id else name
+        path = f"/storage/v1/object/{BUCKET}/{quote(key, safe='')}"
         try:
-            self._request("DELETE", path)
+            self._request("DELETE", path, token=token)
         except SupabaseError as exc:
             if exc.status_code == 404:
                 return
             raise
 
     def ingest(self, doc_id, saved_name, original_name, mime,
-               size_bytes, chunks: list[dict]) -> None:
-        """Atomic ingest via the ingest_document RPC (see schema)."""
-        self._request("POST", "/rest/v1/rpc/ingest_document", json={
+               size_bytes, chunks: list[dict],
+               user_id=None, token=None) -> None:
+        """Atomic ingest via the ingest_document RPC (see schema).
+
+        With a user, p_user_id is sent and the RPC raises unless
+        auth.uid() = p_user_id (it is SECURITY DEFINER, so the
+        check inside it is the enforcement)."""
+        body = {
             "p_doc_id": doc_id, "p_saved_name": saved_name,
             "p_original_name": original_name, "p_mime": mime,
             "p_size_bytes": size_bytes,
-            "p_chunks": [{"i": c["i"], "t": c["t"]} for c in chunks]})
+            "p_chunks": [{"i": c["i"], "t": c["t"]} for c in chunks]}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        self._request("POST", "/rest/v1/rpc/ingest_document", json=body,
+                      token=token)
 
-    def soft_delete(self, doc_id: str) -> None:
+    def soft_delete(self, doc_id: str, user_id=None, token=None) -> None:
         """Mark a document deleted (deleted_at = now); the row stays
         so other instances learn the delete through the sync."""
         now = datetime.now(timezone.utc).isoformat()
-        self._request("PATCH", "/rest/v1/documents",
-                      params={"doc_id": f"eq.{doc_id}"},
-                      json={"deleted_at": now})
+        params = {"doc_id": f"eq.{doc_id}"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        self._request("PATCH", "/rest/v1/documents", params=params,
+                      json={"deleted_at": now}, token=token)
 
     # -- reads (raise SupabaseError; callers decide fail-open/closed) -
-    def max_updated_at(self) -> str | None:
-        resp = self._request("GET", "/rest/v1/documents", params={
-            "select": "updated_at", "order": "updated_at.desc", "limit": 1})
+    def max_updated_at(self, user_id=None, token=None) -> str | None:
+        params = {"select": "updated_at", "order": "updated_at.desc",
+                  "limit": 1}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        resp = self._request("GET", "/rest/v1/documents", params=params,
+                             token=token)
         rows = resp.json()
         return rows[0]["updated_at"] if rows else None
 
-    def live_documents(self) -> list[dict]:
-        return self._paged_get("/rest/v1/documents", {
-            "select": "*", "deleted_at": "is.null", "order": "doc_id.asc"})
+    def live_documents(self, user_id=None, token=None) -> list[dict]:
+        params = {"select": "*", "deleted_at": "is.null",
+                  "order": "doc_id.asc"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        return self._paged_get("/rest/v1/documents", params, token=token)
 
-    def get_document(self, doc_id: str) -> dict | None:
-        """One document row (for the saved name on delete), or None."""
-        resp = self._request("GET", "/rest/v1/documents", params={
-            "select": "doc_id,saved_name,original_name,deleted_at,updated_at",
-            "doc_id": f"eq.{doc_id}", "limit": 1})
+    def get_document(self, doc_id: str, user_id=None,
+                     token=None) -> dict | None:
+        """One document row (for the saved name on delete), or None.
+
+        Scoped by user when one is given: another user's doc is
+        treated exactly as absent (the caller falls through to
+        its 404 path and never learns the doc exists)."""
+        params = {"select": "doc_id,saved_name,original_name,deleted_at,updated_at",
+                  "doc_id": f"eq.{doc_id}", "limit": 1}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        resp = self._request("GET", "/rest/v1/documents", params=params,
+                             token=token)
         rows = resp.json()
         return rows[0] if rows else None
 
-    def changed_documents(self, since: str) -> list[dict]:
+    def changed_documents(self, since: str, user_id=None,
+                          token=None) -> list[dict]:
         """Rows (live AND soft-deleted) updated after `since`."""
-        return self._paged_get("/rest/v1/documents", {
-            "select": "*", "updated_at": f"gt.{since}",
-            "order": "updated_at.asc"})
+        params = {"select": "*", "updated_at": f"gt.{since}",
+                  "order": "updated_at.asc"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        return self._paged_get("/rest/v1/documents", params, token=token)
 
-    def chunks_for(self, doc_ids: list[str]) -> list[dict]:
+    def chunks_for(self, doc_ids: list[str], user_id=None,
+                   token=None) -> list[dict]:
         """Chunks of the given docs, paginated at _PAGE rows."""
         if not doc_ids:
             return []
         quoted = ",".join('"' + d.replace('"', '""') + '"' for d in doc_ids)
-        return self._paged_get("/rest/v1/chunks", {
-            "select": "chunk_id,doc_id,chunk_index,text",
-            "doc_id": f"in.({quoted})",
-            "order": "doc_id.asc,chunk_index.asc"})
+        params = {"select": "chunk_id,doc_id,chunk_index,text",
+                  "doc_id": f"in.({quoted})",
+                  "order": "doc_id.asc,chunk_index.asc"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        return self._paged_get("/rest/v1/chunks", params, token=token)
 
     # -- sync / load (sync never raises) ------------------------------
-    def sync(self, store, loaded_files: set[str]) -> dict:
+    def sync(self, store, loaded_files: set[str], user_id=None,
+             token=None) -> dict:
         """Pull new/changed documents into the in-memory store.
 
         Watermark sync: one cheap max(updated_at) query; when
         nothing changed, no further traffic. Never raises: any
         Supabase failure is logged and the in-memory cache is left
-        untouched (fail-open for reads).
+        untouched (fail-open for reads). The watermark is
+        per-user (decision 70): one user's sync never hides
+        another user's changes.
         """
         if not self.enabled():
             return {"checked": False, "changed": 0}
+        watermark, watermark_dt = self._get_watermark(user_id)
         try:
-            latest = self.max_updated_at()
+            latest = self.max_updated_at(user_id, token)
         except SupabaseError as exc:
             logger.info("supabase sync: watermark check failed: %s", exc)
             return {"checked": False, "changed": 0, "error": str(exc)}
@@ -241,17 +343,17 @@ class SupabaseStore:
         except ValueError:
             logger.info("supabase sync: unparsable updated_at %r", latest)
             return {"checked": False, "changed": 0}
-        if self._watermark_dt is not None and latest_dt <= self._watermark_dt:
+        if watermark_dt is not None and latest_dt <= watermark_dt:
             return {"checked": True, "changed": 0}
-        since = self._watermark or _EPOCH
+        since = watermark or _EPOCH
         try:
-            changed = self.changed_documents(since)
+            changed = self.changed_documents(since, user_id, token)
         except SupabaseError as exc:
             logger.info("supabase sync: changed-documents fetch failed: %s", exc)
             return {"checked": False, "changed": 0, "error": str(exc)}
         live_ids = [r["doc_id"] for r in changed if not r.get("deleted_at")]
         try:
-            rows = self.chunks_for(live_ids) if live_ids else []
+            rows = self.chunks_for(live_ids, user_id, token) if live_ids else []
         except SupabaseError as exc:
             logger.info("supabase sync: chunk fetch failed: %s", exc)
             return {"checked": False, "changed": 0, "error": str(exc)}
@@ -280,28 +382,27 @@ class SupabaseStore:
                 new_wm = max(new_wm, _parse_ts(row["updated_at"]))
             except (ValueError, KeyError):
                 pass
-        self._watermark_dt = new_wm
-        self._watermark = new_wm.isoformat()
+        self._set_watermark(user_id, new_wm.isoformat(), new_wm)
         return {"checked": True, "changed": changed_count}
 
-    def load_all(self, store, loaded_files: set[str]) -> dict:
+    def load_all(self, store, loaded_files: set[str], user_id=None,
+                 token=None) -> dict:
         """Rebuild the in-memory index from Postgres (startup).
 
         Raises SupabaseError when Supabase is unreachable — the
         caller logs and returns an empty index instead of falling
         back to disk.
         """
-        docs = self.live_documents()
+        docs = self.live_documents(user_id, token)
         doc_ids = [d["doc_id"] for d in docs]
-        rows = self.chunks_for(doc_ids) if doc_ids else []
+        rows = self.chunks_for(doc_ids, user_id, token) if doc_ids else []
         for chunk in rows:
             store.add(chunk["chunk_id"], chunk["doc_id"], chunk["text"])
         for doc in docs:
             loaded_files.add(doc["saved_name"])
         if docs:
             latest = max(_parse_ts(d["updated_at"]) for d in docs)
-            self._watermark_dt = latest
-            self._watermark = latest.isoformat()
+            self._set_watermark(user_id, latest.isoformat(), latest)
         return {"files_loaded": len(docs), "files_skipped": [],
                 "chunks_indexed": len(rows), "total_chunks": len(store)}
 

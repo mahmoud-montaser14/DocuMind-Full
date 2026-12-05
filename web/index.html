@@ -144,6 +144,25 @@
   .msg .sources ul { margin: 4px 0 0; padding-inline-start: 18px; }
   .msg .sources a { color: var(--accent); }
   button.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
+  /* ---- auth (decision 70): topbar area + modal ---- */
+  .auth-area { display: flex; align-items: center; gap: 8px; }
+  .auth-area[hidden] { display: none; }
+  #auth-user { display: flex; align-items: center; gap: 8px; }
+  #auth-user[hidden] { display: none; }
+  .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; }
+  .auth-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .auth-modal[hidden] { display: none; }
+  .auth-modal-card { position: relative; background: var(--surface); border-radius: 14px; padding: 22px; width: 100%; max-width: 380px; box-shadow: 0 8px 30px rgba(0,0,0,.2); }
+  .auth-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
+  .auth-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .auth-tabs button { flex: 1; border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 9px 10px; border-radius: 10px; cursor: pointer; font-size: .95rem; font-weight: 600; }
+  .auth-tabs button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .auth-google { width: 100%; margin-bottom: 4px; }
+  .auth-divider { text-align: center; margin: 10px 0 0; }
+  .auth-modal-card label { margin-top: 12px; }
+  .auth-modal-card .row { margin-top: 16px; }
+  .auth-modal-card .row .primary { flex: 1; }
+  .linklike { background: none; border: none; color: var(--accent); cursor: pointer; font-size: .9rem; padding: 0; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { background: var(--green-bg); color: var(--green-text); padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
   .seg { border-inline-start: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
@@ -202,6 +221,16 @@
   <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
   <h2 id="topbar-title">Chat</h2>
   <span class="spacer"></span>
+  <!-- Decision 70: account area. Hidden entirely while the
+       library is unconfigured; signed out it shows Sign in,
+       signed in it shows the user's initial + Sign out. -->
+  <div id="auth-area" class="auth-area" hidden>
+    <button type="button" class="secondary" id="auth-signin-btn" data-i18n="auth_sign_in">Sign in</button>
+    <span id="auth-user" hidden>
+      <span class="auth-initial" id="auth-initial" title=""></span>
+      <button type="button" class="secondary" id="auth-signout-btn" data-i18n="auth_sign_out">Sign out</button>
+    </span>
+  </div>
   <div class="lang-toggle" role="group" aria-label="Language / اللغة">
     <button type="button" id="lang-en">English</button>
     <button type="button" id="lang-ar">عربي</button>
@@ -234,6 +263,10 @@
       <button class="primary" id="rag-upload-btn" data-i18n="rag_upload">Upload</button>
       <button class="secondary" id="rag-docs-btn" data-i18n="rag_refresh_docs">Refresh document list</button>
     </div>
+    <!-- Decision 70: shown only when the library needs a
+         session and the visitor is signed out; the upload and
+         ask buttons are disabled with it. -->
+    <p class="muted" id="rag-signin-note" hidden><span data-i18n="auth_need_sign_in">Sign in to use your document library.</span> <button type="button" class="secondary" id="rag-signin-btn" data-i18n="auth_sign_in">Sign in</button></p>
     <div id="rag-upload-result"></div>
     <div id="rag-docs"></div>
     <label for="rag-question" data-i18n="rag_label_q">Ask a question</label>
@@ -310,6 +343,33 @@
     <div id="simple-result"></div>
   </section>
 </main>
+</div>
+<!-- Decision 70: one auth modal, two tabs (Sign in / Create
+     account). Google on top, divider, email + password below.
+     Reuses the existing button/error styles; no new page.
+     (Placed BEFORE the script so the elements exist when its
+     listeners are registered.) -->
+<div id="auth-modal" class="auth-modal" hidden>
+  <div class="auth-modal-card">
+    <button type="button" class="auth-close" id="auth-close-btn" aria-label="Close">×</button>
+    <div class="auth-tabs" role="group">
+      <button type="button" id="auth-tab-signin" data-i18n="auth_sign_in">Sign in</button>
+      <button type="button" id="auth-tab-signup" data-i18n="auth_create_account">Create account</button>
+    </div>
+    <button type="button" class="primary auth-google" id="auth-google-btn" data-i18n="auth_google">Continue with Google</button>
+    <p class="muted auth-divider" data-i18n="auth_or">or</p>
+    <label for="auth-email" data-i18n="auth_email">Email</label>
+    <input type="email" id="auth-email" autocomplete="email">
+    <label for="auth-password" data-i18n="auth_password_min">Password (at least 6 characters)</label>
+    <input type="password" id="auth-password" autocomplete="current-password">
+    <div id="auth-error" class="error" hidden></div>
+    <!-- The submit button and the switch link have NO data-i18n:
+         renderAuthModal() owns their labels (they change with the
+         active tab), and it runs from syncTopbar() so a language
+         switch re-renders them too. -->
+    <div class="row"><button type="button" class="primary" id="auth-submit-btn">Sign in</button></div>
+    <p class="muted"><button type="button" class="linklike" id="auth-switch">No account? Create one</button></p>
+  </div>
 </div>
 
 <script>
@@ -551,7 +611,26 @@ const I18N = {
     sim_original: "Original text",
     footer_a: "DocuMind — one demo server for the five problems. The language model is configured on the server (see ",
     footer_b: "); this page never sees or sends any API key.",
-    api_error: "Request failed: {status}"
+    api_error: "Request failed: {status}",
+    auth_sign_in: "Sign in",
+    auth_sign_up: "Sign up",
+    auth_sign_out: "Sign out",
+    auth_create_account: "Create account",
+    auth_have_account: "Already have an account? Sign in",
+    auth_no_account: "No account? Create one",
+    auth_email: "Email",
+    auth_password: "Password",
+    auth_password_min: "Password (at least 6 characters)",
+    auth_google: "Continue with Google",
+    auth_or: "or",
+    auth_signing_in: "Signing in…",
+    auth_check_email: "Check your email to confirm your account, then sign in.",
+    auth_invalid: "Wrong email or password.",
+    auth_email_exists: "An account with this email already exists — sign in instead.",
+    auth_need_sign_in: "Sign in to use your document library.",
+    auth_session_expired: "Your session expired — sign in again.",
+    auth_welcome: "Signed in as {email}",
+    auth_sign_out_done: "Signed out."
   },
   ar: {
     title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
@@ -754,7 +833,26 @@ const I18N = {
     sim_original: "النص الأصلي",
     footer_a: "دوكو مايند — خادم تجريبي واحد للمشكلات الخمس. النموذج اللغوي مضبوط على الخادم (انظر ",
     footer_b: ")؛ هذه الصفحة لا ترى أي مفتاح API ولا ترسله.",
-    api_error: "فشل الطلب: {status}"
+    api_error: "فشل الطلب: {status}",
+    auth_sign_in: "تسجيل الدخول",
+    auth_sign_up: "إنشاء حساب",
+    auth_sign_out: "تسجيل الخروج",
+    auth_create_account: "إنشاء حساب",
+    auth_have_account: "لديك حساب؟ سجّل الدخول",
+    auth_no_account: "ليس لديك حساب؟ أنشئ واحداً",
+    auth_email: "البريد الإلكتروني",
+    auth_password: "كلمة المرور",
+    auth_password_min: "كلمة المرور (6 أحرف على الأقل)",
+    auth_google: "المتابعة مع Google",
+    auth_or: "أو",
+    auth_signing_in: "جارٍ تسجيل الدخول…",
+    auth_check_email: "تحقق من بريدك الإلكتروني لتأكيد حسابك، ثم سجّل الدخول.",
+    auth_invalid: "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+    auth_email_exists: "يوجد حساب بهذا البريد بالفعل — سجّل الدخول بدلاً من ذلك.",
+    auth_need_sign_in: "سجّل الدخول لاستخدام مكتبة مستنداتك.",
+    auth_session_expired: "انتهت جلستك — سجّل الدخول مجدداً.",
+    auth_welcome: "تم تسجيل الدخول باسم {email}",
+    auth_sign_out_done: "تم تسجيل الخروج."
   }
 };
 let uiLang = "en";
@@ -799,7 +897,31 @@ $("lang-en").addEventListener("click", () => applyLang("en"));
 $("lang-ar").addEventListener("click", () => applyLang("ar"));
 
 async function api(path, options) {
-  const res = await fetch(path, options);
+  const isQa = path.indexOf("/qa/") === 0;
+  if (isQa) {
+    /* Pre-emptive refresh: a token expiring within 60 s is
+       refreshed before the call, so users are not signed out
+       mid-chat. */
+    const s = authSession();
+    if (s && s.access_token && s.expires_at && s.expires_at - Date.now() < 60000) {
+      await refreshAuth();
+    }
+  }
+  let res = await fetchWithAuth(path, options);
+  if (res.status === 401 && isQa) {
+    /* One refresh + one retry; a second 401 means the session
+       is dead — clear it and fall through as signed-out. */
+    if (await refreshAuth()) {
+      res = await fetchWithAuth(path, options);
+    }
+    if (res.status === 401) {
+      clearAuthSession();
+      syncTopbar();
+      const err = new Error(t("auth_need_sign_in"));
+      err.signedOut = true;
+      throw err;
+    }
+  }
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok) {
@@ -808,6 +930,110 @@ async function api(path, options) {
   }
   return data;
 }
+
+/* ================= Auth (decision 70) =================
+   Raw GoTrue REST, no supabase-js. Session in localStorage
+   `documind-auth`: {access_token, refresh_token,
+   user: {id, email}, expires_at}. The server verifies every
+   /qa/* token against GoTrue; the browser attaches the token
+   to /qa/* calls only — never to /agent/*, /audio/* or
+   /learn/*. A 401 refreshes once and retries; a second 401
+   clears the session and the call falls through as signed-out,
+   never as an error bubble. */
+let supabaseCfg = null; /* {supabase_configured, supabase_url, supabase_anon_key} */
+function authSession() {
+  try { return JSON.parse(localStorage.getItem("documind-auth") || "null"); } catch (e) { return null; }
+}
+function saveAuthSession(s) {
+  try { localStorage.setItem("documind-auth", JSON.stringify(s)); } catch (e) { /* private mode */ }
+}
+function clearAuthSession() {
+  try { localStorage.removeItem("documind-auth"); } catch (e) { /* private mode */ }
+}
+function isSignedIn() {
+  const s = authSession();
+  return !!(supabaseCfg && supabaseCfg.supabase_configured && s && s.access_token);
+}
+/* The access token is a JWT; its payload carries sub (user id)
+   and email. Decoded here for DISPLAY only (the topbar
+   initial) — access is decided by the server, never by this
+   decode. */
+function jwtPayload(token) {
+  try {
+    const part = (token || "").split(".")[1];
+    if (!part) return null;
+    return JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")));
+  } catch (e) { return null; }
+}
+async function refreshAuth() {
+  /* The refresh needs the Supabase URL + anon key from /config.
+     A /qa/* call can 401 before /config resolves (the module-
+     level loadDocs fires first), so fetch the config inline
+     when it is not loaded yet — a fresh GET, never the shared
+     loadConfig promise, so this cannot deadlock with it. */
+  if (!supabaseCfg) {
+    try {
+      const r = await fetch("/config");
+      if (r.ok) supabaseCfg = await r.json();
+    } catch (e) { /* fall through to the checks below */ }
+  }
+  const s = authSession();
+  if (!s || !s.refresh_token || !supabaseCfg || !supabaseCfg.supabase_configured) return false;
+  try {
+    const res = await fetch(supabaseCfg.supabase_url + "/auth/v1/token?grant_type=refresh_token", {
+      method: "POST",
+      headers: { "apikey": supabaseCfg.supabase_anon_key, "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: s.refresh_token })
+    });
+    if (!res.ok) { clearAuthSession(); syncTopbar(); return false; }
+    const d = await res.json();
+    const payload = jwtPayload(d.access_token);
+    saveAuthSession({
+      access_token: d.access_token,
+      refresh_token: d.refresh_token || s.refresh_token,
+      user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email } : (payload ? { id: payload.sub, email: payload.email } : (s.user || null)),
+      expires_at: Date.now() + (d.expires_in || 3600) * 1000
+    });
+    return true;
+  } catch (e) { return false; }
+}
+function fetchWithAuth(path, options) {
+  const opts = Object.assign({}, options);
+  if (path.indexOf("/qa/") === 0) {
+    const s = authSession();
+    if (s && s.access_token) {
+      opts.headers = Object.assign({}, opts.headers, { "Authorization": "Bearer " + s.access_token });
+    }
+  }
+  return fetch(path, opts);
+}
+async function loadConfig() {
+  try { supabaseCfg = await api("/config"); }
+  catch (e) { supabaseCfg = { supabase_configured: false }; }
+  syncTopbar();
+  loadDocs();
+}
+/* Google OAuth returns to /#access_token=...&refresh_token=...:
+   parse it into the session, then strip the hash — a token
+   must never sit in a shareable URL. */
+function handleOAuthCallback() {
+  if (!location.hash || location.hash.length < 2) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const access_token = params.get("access_token");
+  if (!access_token) return;
+  const refresh_token = params.get("refresh_token");
+  const expires_in = parseInt(params.get("expires_in") || "3600", 10) || 3600;
+  const payload = jwtPayload(access_token);
+  saveAuthSession({
+    access_token,
+    refresh_token,
+    user: payload ? { id: payload.sub, email: payload.email } : null,
+    expires_at: Date.now() + expires_in * 1000
+  });
+  history.replaceState(null, "", location.pathname + location.search);
+}
+handleOAuthCallback();
+loadConfig();
 
 function showError(container, err) {
   container.innerHTML = '<div class="error">' + esc(err.message || String(err)) + '</div>';
@@ -818,7 +1044,150 @@ function badge(text, kind) { return '<span class="badge ' + kind + '">' + esc(te
 function syncTopbar() {
   const active = document.querySelector("#tabs button.active");
   if (active) $("topbar-title").textContent = active.textContent.trim();
+  renderAuthArea();
+  renderAuthModal();
+  syncRagGate();
 }
+
+/* Decision 70: the topbar account area. Hidden while the
+   library is unconfigured; otherwise Sign in, or the user's
+   initial (email in the tooltip) + Sign out. */
+function renderAuthArea() {
+  const area = $("auth-area");
+  if (!area) return;
+  if (!supabaseCfg || !supabaseCfg.supabase_configured) { area.hidden = true; return; }
+  area.hidden = false;
+  const signedIn = isSignedIn();
+  $("auth-signin-btn").hidden = signedIn;
+  $("auth-user").hidden = !signedIn;
+  if (signedIn) {
+    const s = authSession();
+    const email = (s && s.user && s.user.email) || "";
+    $("auth-initial").textContent = email ? email[0].toUpperCase() : "?";
+    $("auth-initial").title = email ? t("auth_welcome", { email }) : "";
+  }
+}
+
+/* Decision 70: the RAG tab needs a session when the library
+   is configured — upload + ask are disabled with a note while
+   signed out, enabled otherwise (or always, unconfigured). */
+function syncRagGate() {
+  const needSignIn = !!(supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn());
+  const up = $("rag-upload-btn"), ask = $("rag-ask-btn");
+  if (up) up.disabled = needSignIn;
+  if (ask) ask.disabled = needSignIn;
+  const note = $("rag-signin-note");
+  if (note) note.hidden = !needSignIn;
+}
+
+/* Decision 70: one auth modal, two tabs (Sign in / Create
+   account). Google on top, email + password below. */
+let authMode = "signin";
+function renderAuthModal() {
+  const modal = $("auth-modal");
+  if (!modal) return;
+  $("auth-tab-signin").classList.toggle("active", authMode === "signin");
+  $("auth-tab-signup").classList.toggle("active", authMode === "signup");
+  $("auth-submit-btn").textContent = t(authMode === "signin" ? "auth_sign_in" : "auth_create_account");
+  $("auth-switch").textContent = t(authMode === "signin" ? "auth_no_account" : "auth_have_account");
+}
+function openAuthModal(mode) {
+  if (mode) authMode = mode;
+  const err = $("auth-error");
+  err.hidden = true;
+  err.textContent = "";
+  renderAuthModal();
+  $("auth-modal").hidden = false;
+  $("auth-email").focus();
+}
+function closeAuthModal() { $("auth-modal").hidden = true; }
+function showAuthError(msg) {
+  const err = $("auth-error");
+  err.textContent = msg;
+  err.hidden = false;
+}
+function finishSignIn(d) {
+  const payload = jwtPayload(d.access_token);
+  saveAuthSession({
+    access_token: d.access_token,
+    refresh_token: d.refresh_token,
+    user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email } : (payload ? { id: payload.sub, email: payload.email } : null),
+    expires_at: Date.now() + (d.expires_in || 3600) * 1000
+  });
+  closeAuthModal();
+  syncTopbar();
+  loadDocs();
+}
+async function authEmail() {
+  const email = $("auth-email").value.trim();
+  const password = $("auth-password").value;
+  if (!email || password.length < 6) { showAuthError(t("auth_password_min")); return; }
+  if (!supabaseCfg || !supabaseCfg.supabase_configured) return;
+  $("auth-submit-btn").disabled = true;
+  try {
+    if (authMode === "signup") {
+      const res = await fetch(supabaseCfg.supabase_url + "/auth/v1/signup", {
+        method: "POST",
+        headers: { "apikey": supabaseCfg.supabase_anon_key, "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password })
+      });
+      let d = null;
+      try { d = await res.json(); } catch (e) { d = null; }
+      if (!res.ok) {
+        const msg = (d && d.message) || "";
+        showAuthError(/already registered/i.test(msg) ? t("auth_email_exists") : (msg || t("auth_invalid")));
+        return;
+      }
+      if (d && d.access_token) { finishSignIn(d); return; }
+      /* Email confirmation is ON: no session yet — the user
+         confirms by email, then signs in. */
+      showAuthError(t("auth_check_email"));
+      return;
+    }
+    const res = await fetch(supabaseCfg.supabase_url + "/auth/v1/token?grant_type=password", {
+      method: "POST",
+      headers: { "apikey": supabaseCfg.supabase_anon_key, "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password })
+    });
+    let d = null;
+    try { d = await res.json(); } catch (e) { d = null; }
+    if (!res.ok) { showAuthError(t("auth_invalid")); return; }
+    finishSignIn(d);
+  } catch (e) {
+    showAuthError(t("auth_invalid"));
+  } finally {
+    $("auth-submit-btn").disabled = false;
+  }
+}
+async function signOut() {
+  const s = authSession();
+  if (s && s.access_token && supabaseCfg && supabaseCfg.supabase_configured) {
+    try {
+      await fetch(supabaseCfg.supabase_url + "/auth/v1/logout", {
+        method: "POST",
+        headers: { "apikey": supabaseCfg.supabase_anon_key, "Authorization": "Bearer " + s.access_token }
+      });
+    } catch (e) { /* best effort */ }
+  }
+  clearAuthSession();
+  syncTopbar();
+  loadDocs();
+}
+$("auth-signin-btn").addEventListener("click", () => openAuthModal("signin"));
+$("auth-signout-btn").addEventListener("click", signOut);
+$("rag-signin-btn").addEventListener("click", () => openAuthModal("signin"));
+$("auth-close-btn").addEventListener("click", closeAuthModal);
+$("auth-modal").addEventListener("click", (e) => { if (e.target === $("auth-modal")) closeAuthModal(); });
+$("auth-tab-signin").addEventListener("click", () => { authMode = "signin"; renderAuthModal(); });
+$("auth-tab-signup").addEventListener("click", () => { authMode = "signup"; renderAuthModal(); });
+$("auth-switch").addEventListener("click", () => { authMode = authMode === "signin" ? "signup" : "signin"; renderAuthModal(); });
+$("auth-submit-btn").addEventListener("click", authEmail);
+$("auth-email").addEventListener("keydown", (e) => { if (e.key === "Enter") authEmail(); });
+$("auth-password").addEventListener("keydown", (e) => { if (e.key === "Enter") authEmail(); });
+$("auth-google-btn").addEventListener("click", () => {
+  if (!supabaseCfg || !supabaseCfg.supabase_configured) return;
+  location.href = supabaseCfg.supabase_url + "/auth/v1/authorize?provider=google&redirect_to=" + encodeURIComponent(location.origin + "/");
+});
 document.querySelectorAll("#tabs button").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.remove("active"));
@@ -899,7 +1268,12 @@ $("rag-upload-btn").addEventListener("click", async () => {
     box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>'
       + (skipped.length ? '<p class="muted">' + skipped.map(esc).join("<br>") + '</p>' : "");
     loadDocs();
-  } catch (e) { showError(box, e); }
+  } catch (e) {
+    /* Decision 70: a dead session surfaces the sign-in prompt,
+       never a red error bubble. */
+    if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
+    showError(box, e);
+  }
 });
 
 /* Decision 64: the armed delete button, if any. A tap anywhere
@@ -946,7 +1320,16 @@ async function loadDocs() {
       try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
       catch (e) { showError(box, e); }
     }));
-  } catch (e) { showError(box, e); }
+  } catch (e) {
+    /* Decision 70: signed out, the tab shows the sign-in prompt
+       in place of the document list. */
+    if (e && e.signedOut) {
+      box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="rag-docs-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
+      $("rag-docs-signin-btn").addEventListener("click", () => openAuthModal("signin"));
+      return;
+    }
+    showError(box, e);
+  }
 }
 $("rag-docs-btn").addEventListener("click", loadDocs);
 loadDocs();
@@ -974,7 +1357,15 @@ $("rag-ask-btn").addEventListener("click", async () => {
     const d = await api("/qa/ask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ question: q }) });
     lastRag = d;
     renderRagAnswer(d);
-  } catch (e) { showError(box, e); }
+  } catch (e) {
+    /* Decision 70: a dead session surfaces the sign-in prompt. */
+    if (e && e.signedOut) {
+      box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="rag-ask-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
+      $("rag-ask-signin-btn").addEventListener("click", () => openAuthModal("signin"));
+      return;
+    }
+    showError(box, e);
+  }
 });
 $("rag-question").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag-ask-btn").click(); });
 
@@ -1704,6 +2095,14 @@ async function routeText(text) {
     addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null });
     return;
   }
+  if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
+    /* Decision 70: signed out, the library is private — skip
+       the /qa/* doc step entirely and answer from
+       search/knowledge, with the same "Not verified" honesty.
+       No 401 ever surfaces in the chat flow. */
+    await askTutorChat(text);
+    return;
+  }
   let docs = null;
   try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
   if (docs && docs.total_documents) {
@@ -1766,10 +2165,17 @@ async function sendChat() {
       return;
     }
     if (file && isDocFile(file)) {
+      /* Decision 70: a document goes to the private library —
+         signed out, say so instead of attempting the upload. */
+      if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
+        typing.remove();
+        addChatMsg("bot", t("auth_need_sign_in"));
+        return;
+      }
       const fd = new FormData(); fd.append("files", file);
       let up;
       try { up = await api("/qa/upload", { method: "POST", body: fd }); }
-      catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); return; }
+      catch (e) { typing.remove(); addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e))); return; }
       typing.remove();
       if (!text) {
         addChatMsg("bot", t("chat_uploaded_noq", { name: file.name, c: up.chunks_indexed }));

@@ -20,10 +20,11 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from . import llm
+from .auth import Principal, auth_enabled, require_library_user
 from .chunking import chunk_text
 from .embeddings import ARABIC_STOPWORDS, STOPWORDS, VectorStore, tokenize
 from .logging_config import Timer, logger, new_trace_id
@@ -35,6 +36,45 @@ from .supabase_store import SupabaseError, supabase as _sb
 router = APIRouter(prefix="/qa", tags=["problem1-rag"])
 store = VectorStore()
 _history: list[dict] = []  # last Q/A pair, for follow-up questions
+
+# Decision 70: per-user partitions. The module-level store /
+# _history / _loaded_files above are the ANONYMOUS partition
+# (used when Supabase is unconfigured, and imported by the
+# existing tests). A signed-in user gets their own VectorStore,
+# history list and loaded-files set, created on first use, so
+# one user's documents — and their follow-up history, which
+# used to be a global leak (design §0.2) — can never reach
+# another user.
+stores: dict[str, VectorStore] = {}
+_histories: dict[str, list] = {}
+_loaded_files_by_user: dict[str, set[str]] = {}
+
+
+def _context_for(p: Principal):
+    """(store, history, loaded_files) for this principal."""
+    if p is None or not isinstance(p, Principal) or p.anonymous:
+        return store, _history, _loaded_files
+    user_id = p.user_id
+    if user_id not in stores:
+        stores[user_id] = VectorStore()
+        _histories[user_id] = []
+        _loaded_files_by_user[user_id] = set()
+    return stores[user_id], _histories[user_id], _loaded_files_by_user[user_id]
+
+
+def _store_for(p: Principal) -> VectorStore:
+    """The VectorStore for this principal (anonymous or per-user)."""
+    return _context_for(p)[0]
+
+
+def _history_for(p: Principal) -> list:
+    """The follow-up history list for this principal."""
+    return _context_for(p)[1]
+
+
+def _loaded_files_for(p: Principal) -> set[str]:
+    """The loaded-files set for this principal."""
+    return _context_for(p)[2]
 
 # --- Upload persistence (shared folder, auto-load) -------------------
 # Every accepted upload is saved to disk in the ONE shared uploads/
@@ -158,12 +198,14 @@ def _new_saved_name(filename: str) -> str:
     return f"{random_number}_{filename}"
 
 
-def _sync_supabase() -> None:
+def _sync_supabase(user: Principal) -> None:
     """Best-effort watermark sync (decision 69). Never raises: a
     sync failure must never turn an answerable question into a 500
-    — the in-memory cache answers instead, possibly stale."""
+    — the in-memory cache answers instead, possibly stale. The
+    sync runs on the caller's own store (decision 70)."""
+    user_store, _h, user_loaded = _context_for(user)
     try:
-        _sb.sync(store, _loaded_files)
+        _sb.sync(user_store, user_loaded, user.user_id, user.token)
     except Exception as exc:  # sync() itself never raises; belt and braces
         logger.info("supabase sync failed (fail-open): %s", exc)
 
@@ -203,7 +245,17 @@ def load_saved_uploads() -> dict:
     store.clear()
     _history.clear()
     _loaded_files.clear()
+    stores.clear()
+    _histories.clear()
+    _loaded_files_by_user.clear()
     if _sb.enabled():
+        if auth_enabled():
+            # Decision 70: per-user libraries load on demand
+            # through the per-request sync — loading every user's
+            # documents into the shared anonymous store at startup
+            # would leak them to everyone. Nothing to load here.
+            return {"files_loaded": 0, "files_skipped": [],
+                    "chunks_indexed": 0, "total_chunks": 0}
         # Decision 69: the durable library lives in Supabase; the
         # disk scan below is only for the unconfigured case. If
         # Supabase is unreachable at startup, return an EMPTY index
@@ -287,7 +339,7 @@ _REFERENCE_WORDS = {
 }
 
 
-def _is_follow_up(question: str) -> bool:
+def _is_follow_up(question: str, history=None) -> bool:
     """True when the question only makes sense against the previous turn.
 
     Requires history, a short question (< 12 words), and no topic
@@ -305,8 +357,12 @@ def _is_follow_up(question: str) -> bool:
     ("وماذا عن الجزء الثاني؟"), so a token starting with و is also
     checked with the و stripped — "وماذا" counts as the question
     word "ماذا", not as a topic token.
+
+    `history` defaults to the module-level (anonymous) history;
+    the ask endpoint passes the caller's own list (decision 70).
     """
-    if not _history:
+    history = _history if history is None else history
+    if not history:
         return False
     if len(question.split()) >= 12:
         return False
@@ -321,7 +377,7 @@ def _is_follow_up(question: str) -> bool:
     return not topic_tokens
 
 
-def _rewrite_follow_up(question: str) -> str:
+def _rewrite_follow_up(question: str, history=None, user_store=None):
     """Rewrite a follow-up into a standalone question for retrieval.
 
     LLM path (temperature 0): resolve the reference against the previous
@@ -329,6 +385,9 @@ def _rewrite_follow_up(question: str) -> str:
     previous question, which carries the topic terms retrieval needs.
     Returns the rewritten question; the caller keeps the original for
     the response, history and generation prompt.
+
+    `history` / `user_store` default to the module-level anonymous
+    ones; the ask endpoint passes the caller's own (decision 70).
 
     Ambiguous follow-ups (decision 35): when the previous answer
     covers the referenced part for more than one policy or document,
@@ -344,7 +403,7 @@ def _rewrite_follow_up(question: str) -> str:
     rewrite that narrows to one policy/document the previous
     question never named, falling back to the deterministic rewrite.
     """
-    prev = _history[-1]
+    prev = (history if history is not None else _history)[-1]
     if llm.available():
         try:
             rewritten = llm.chat([
@@ -371,7 +430,8 @@ def _rewrite_follow_up(question: str) -> str:
             # A sane rewrite is one short question; anything else is a
             # model slip — fall through to the deterministic expansion.
             if rewritten and len(rewritten.split()) <= 25 and "?" in rewritten:
-                if _rewrite_names_single_policy(rewritten, prev["question"]):
+                if _rewrite_names_single_policy(rewritten, prev["question"],
+                                                user_store):
                     logger.info(
                         "follow-up rewrite narrowed to one policy/doc, "
                         "using deterministic: %r", rewritten)
@@ -388,7 +448,8 @@ def _rewrite_follow_up(question: str) -> str:
 _POLICY_QUALIFIER = re.compile(r"\b(arabic|english)\b.{0,20}\bpolicy\b", re.IGNORECASE)
 
 
-def _rewrite_names_single_policy(rewrite: str, prev_question: str) -> bool:
+def _rewrite_names_single_policy(rewrite: str, prev_question: str,
+                                 user_store=None) -> bool:
     """True when the rewrite narrows to ONE policy/document that the
     previous question never named.
 
@@ -407,13 +468,18 @@ def _rewrite_names_single_policy(rewrite: str, prev_question: str) -> bool:
     that names both policies ("in both the English leave policy
     and the Arabic leave policy") is the desired outcome and
     passes through.
+
+    `user_store` defaults to the module-level (anonymous) store;
+    the ask endpoint passes the caller's own (decision 70).
     """
     prev = prev_question.lower()
     rw = rewrite.lower()
     # Indexed document filenames named in the rewrite but not in the
     # previous question — exactly one is a narrowing, two is the
     # both-policies rewrite.
-    named_docs = {doc["doc_id"].lower() for doc in store.documents()
+    named_docs = {doc["doc_id"].lower()
+                  for doc in (user_store if user_store is not None
+                              else store).documents()
                   if doc["doc_id"].lower() in rw
                   and doc["doc_id"].lower() not in prev}
     if len(named_docs) == 1:
@@ -433,7 +499,14 @@ class AskRequest(BaseModel):
 
 
 @router.post("/upload")
-async def upload(files: list[UploadFile] = File(...)):
+async def upload(files: list[UploadFile] = File(...),
+                 user: Principal = Depends(require_library_user)):
+    # Direct calls (tests) pass no principal: the Depends object
+    # is not a Principal — treat it as anonymous. FastAPI calls
+    # always resolve the dependency to a real Principal first.
+    if not isinstance(user, Principal):
+        user = Principal()
+    user_store, user_history, _user_loaded = _context_for(user)
     trace_id = new_trace_id()
     # Phase 1 — validate every file (type, then size) before touching
     # disk or the index, so one rejected file rejects the whole request.
@@ -452,7 +525,7 @@ async def upload(files: list[UploadFile] = File(...)):
             raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
     # Phase 3 — save every file, then index. History is cleared only
     # now, so a rejected upload does not wipe the previous conversation.
-    _history.clear()
+    user_history.clear()
     indexed = 0
     docs = []
     saved_files: list[str] = []
@@ -462,12 +535,17 @@ async def upload(files: list[UploadFile] = File(...)):
             # Decision 69: write through to Supabase (Storage PUT,
             # then the atomic ingest RPC, then memory). A Supabase
             # failure rejects the file with 502 — nothing indexed,
-            # nothing saved locally.
+            # nothing saved locally. Decision 70: the write carries
+            # the caller's identity (namespaced object key +
+            # p_user_id); an anonymous caller here means the store
+            # is a test fake — the request path always has a user
+            # when Supabase is configured.
             saved_name = _new_saved_name(name)
             mime = ("application/pdf" if name.lower().endswith(".pdf")
                     else "text/plain")
             try:
-                _sb.put_object(saved_name, data, mime)
+                _sb.put_object(saved_name, data, mime,
+                               user.user_id, user.token)
             except SupabaseError as exc:
                 raise HTTPException(
                     status_code=502,
@@ -476,10 +554,11 @@ async def upload(files: list[UploadFile] = File(...)):
             try:
                 _sb.ingest(name, saved_name, name, mime, len(data),
                            [{"i": i, "t": c.text}
-                            for i, c in enumerate(chunks)])
+                            for i, c in enumerate(chunks)],
+                           user.user_id, user.token)
             except SupabaseError as exc:
                 try:
-                    _sb.delete_object(saved_name)
+                    _sb.delete_object(saved_name, user.user_id, user.token)
                 except SupabaseError:
                     pass
                 raise HTTPException(
@@ -491,27 +570,32 @@ async def upload(files: list[UploadFile] = File(...)):
         saved_files.append(saved_name)
         with Timer("chunk+index", trace_id):
             for chunk in chunks:
-                store.add(chunk.id, chunk.doc_id, chunk.text)
+                user_store.add(chunk.id, chunk.doc_id, chunk.text)
                 indexed += 1
         docs.append({"filename": name, "saved_as": saved_name, "chars": len(text)})
     logger.info("trace=%s uploaded=%s chunks=%d", trace_id, docs, indexed)
     return {"trace_id": trace_id, "documents": docs, "chunks_indexed": indexed,
-            "total_chunks": len(store), "saved_files": saved_files}
+            "total_chunks": len(user_store), "saved_files": saved_files}
 
 
 @router.get("/documents")
-def list_documents():
+def list_documents(user: Principal = Depends(require_library_user)):
     """What is currently indexed (doc_id + chunk count per document),
     including files auto-loaded from uploads/ on startup — so the
-    reviewer can see what is searchable without asking a question."""
-    _sync_supabase()
-    docs = store.documents()
+    reviewer can see what is searchable without asking a question.
+    A signed-in user lists only their own documents (decision 70)."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    user_store, _h, _loaded = _context_for(user)
+    _sync_supabase(user)
+    docs = user_store.documents()
     return {"documents": docs, "total_documents": len(docs),
-            "total_chunks": len(store)}
+            "total_chunks": len(user_store)}
 
 
 @router.delete("/documents/{doc_id}")
-def delete_document(doc_id: str):
+def delete_document(doc_id: str,
+                    user: Principal = Depends(require_library_user)):
     """Delete one indexed document (decision 62): remove its chunks
     from the store AND its file from disk, so a restart does not
     re-index it. The doc_id is the one GET /documents reports: the
@@ -526,14 +610,21 @@ def delete_document(doc_id: str):
     the sync) and its Storage object is deleted first; a missing
     row falls through to today's 404 path, and a Supabase failure
     is a 502 with memory untouched.
+
+    Decision 70: the lookup is scoped to the caller — a doc_id
+    that exists only for another user is treated exactly as
+    absent (404), and their row and Storage object are untouched.
     """
     if "/" in doc_id or "\\" in doc_id or ".." in doc_id:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid document id '{doc_id}'.")
+    if not isinstance(user, Principal):
+        user = Principal()
+    user_store, _h, user_loaded = _context_for(user)
     if _sb.enabled():
         try:
-            row = _sb.get_document(doc_id)
+            row = _sb.get_document(doc_id, user.user_id, user.token)
         except SupabaseError as exc:
             raise HTTPException(
                 status_code=502,
@@ -541,36 +632,41 @@ def delete_document(doc_id: str):
             ) from exc
         if row is not None:
             try:
-                _sb.soft_delete(doc_id)
-                _sb.delete_object(row["saved_name"])
+                _sb.soft_delete(doc_id, user.user_id, user.token)
+                _sb.delete_object(row["saved_name"], user.user_id, user.token)
             except SupabaseError as exc:
                 raise HTTPException(
                     status_code=502,
                     detail=f"Supabase unavailable, '{doc_id}' was not deleted: {exc}",
                 ) from exc
-            removed = store.remove_document(doc_id)
+            removed = user_store.remove_document(doc_id)
             deleted_files = _delete_disk_files(doc_id)
             for name in deleted_files:
-                _loaded_files.discard(name)
-            _loaded_files.discard(row["saved_name"])
-            _loaded_files.discard(doc_id)
+                user_loaded.discard(name)
+            user_loaded.discard(row["saved_name"])
+            user_loaded.discard(doc_id)
             return {"doc_id": doc_id, "chunks_removed": removed,
-                    "files_deleted": deleted_files, "total_chunks": len(store)}
-    removed = store.remove_document(doc_id)
+                    "files_deleted": deleted_files,
+                    "total_chunks": len(user_store)}
+    removed = user_store.remove_document(doc_id)
     deleted_files = _delete_disk_files(doc_id)
     for name in deleted_files:
-        _loaded_files.discard(name)
-    _loaded_files.discard(doc_id)
+        user_loaded.discard(name)
+    user_loaded.discard(doc_id)
     if removed == 0 and not deleted_files:
         raise HTTPException(
             status_code=404,
             detail=f"Unknown document '{doc_id}'.")
     return {"doc_id": doc_id, "chunks_removed": removed,
-            "files_deleted": deleted_files, "total_chunks": len(store)}
+            "files_deleted": deleted_files, "total_chunks": len(user_store)}
 
 
 @router.post("/ask")
-async def ask(req: AskRequest):
+async def ask(req: AskRequest,
+              user: Principal = Depends(require_library_user)):
+    if not isinstance(user, Principal):
+        user = Principal()
+    user_store, user_history, _loaded = _context_for(user)
     trace_id = new_trace_id()
     question = req.question.strip()
     if not question:
@@ -578,20 +674,21 @@ async def ask(req: AskRequest):
     # Decision 69: pull any documents other instances uploaded or
     # deleted before answering — the sync is fail-open, so a
     # Supabase outage never turns an answer into a 500.
-    _sync_supabase()
-    if len(store) == 0:
+    _sync_supabase(user)
+    if len(user_store) == 0:
         raise HTTPException(status_code=400, detail="No documents uploaded yet.")
     # Rewrite follow-ups BEFORE retrieval, so the relevance gate sees a
     # standalone question. The original question is kept everywhere else.
     rewritten_question: str | None = None
     retrieval_question = question
-    if _is_follow_up(question):
-        rewritten_question = _rewrite_follow_up(question)
+    if _is_follow_up(question, user_history):
+        rewritten_question = _rewrite_follow_up(question, user_history,
+                                                user_store)
         retrieval_question = rewritten_question
         logger.info("trace=%s follow-up rewrite: %r -> %r",
                     trace_id, question, rewritten_question)
     with Timer("retrieve", trace_id):
-        results = retrieve(store, retrieval_question, top_k=5)
+        results = retrieve(user_store, retrieval_question, top_k=5)
     best = results[0]["combined_score"] if results else 0.0
     if not is_answerable(results):
         logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
@@ -621,9 +718,9 @@ async def ask(req: AskRequest):
             # question (what happens to the rest). The original
             # question is still stored in history and the response.
             prompt = build_user_prompt(retrieval_question, results)
-            if _history:
-                prompt = (f"Previous question: {_history[-1]['question']}\n"
-                          f"Previous answer: {_history[-1]['answer']}\n\n" + prompt)
+            if user_history:
+                prompt = (f"Previous question: {user_history[-1]['question']}\n"
+                          f"Previous answer: {user_history[-1]['answer']}\n\n" + prompt)
             answer = llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
                                {"role": "user", "content": prompt}])
         mode = "llm-grounded"
@@ -631,7 +728,7 @@ async def ask(req: AskRequest):
         # No API key: extractive fallback, clearly labelled — never invented.
         answer = results[0]["text"][:800]
         mode = "extractive-fallback (no LLM_API_KEY)"
-    _history.append({"question": question, "answer": answer})
+    user_history.append({"question": question, "answer": answer})
     return {"trace_id": trace_id, "answer": answer, "abstained": False,
             "best_score": round(best, 3), "citations": citations, "mode": mode,
             "question": question,

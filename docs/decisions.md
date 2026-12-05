@@ -2903,6 +2903,55 @@
     identically — persistence across instances PROVEN; the test
     doc was then deleted via the two-step confirm and the
     library starts empty.
+### 70. User accounts on Supabase Auth (2026-12-05).
+
+    Problem: the decision-69 library is one shared anonymous
+    index — every visitor sees every document. Fix: Google
+    OAuth (primary) + email+password (fallback) via Supabase
+    Auth, raw GoTrue REST (no supabase-js, no new dependency).
+    Trust is two layers: the server verifies each request's
+    token against GoTrue userinfo (cached 5 min by token hash,
+    fail-closed with 502 on outage) AND every Supabase call
+    carries the user's JWT so RLS enforces ownership
+    (`auth.uid() = user_id` policies on documents/chunks,
+    Storage objects under `<user_id>/<saved_name>`; the
+    `ingest_document` RPC takes `p_user_id` and raises on
+    mismatch). Tables gain `user_id` with composite PKs
+    `(user_id, doc_id)` / `(user_id, chunk_id)`; the in-memory
+    store and the Q4 history are partitioned per user (the
+    global history was a cross-user leak). `/qa/*` requires a
+    token when Supabase is configured (401 anonymous);
+    unconfigured behaviour is byte-identical. Chat/tutor/audio/
+    simplifier stay open; signed-out chat skips the doc step.
+    New `GET /config` serves the public Supabase URL + anon
+    key to the UI. Migration: none — the library is empty, so
+    the backfill rule is a DELETE of ownerless rows. Two
+    corrections to the design's §2 SQL (found while writing
+    `problem1_rag/supabase_schema_70.sql`, NOT run by the
+    build): the chunks FK must be dropped BEFORE the
+    documents PK (Postgres refuses to drop a PK a foreign key
+    still references), and the execute grant must name the new
+    7-arg `ingest_document` signature — the design's grant
+    named the old 6-arg function, which is dropped, so
+    authenticated ingest would 403; the new function is also
+    declared SECURITY DEFINER (CREATE OR REPLACE does not
+    preserve that attribute). One fix found by the jsdom
+    harness: a `/qa/*` call can 401 before `/config` resolves
+    (the module-level loadDocs fires first), so refreshAuth
+    fetches `/config` inline when it is not loaded yet instead
+    of clearing the session. Verification: P1 suite **77
+    passed** (65 pre-existing unchanged + 12 new auth tests:
+    401s, two-user isolation with the same filename,
+    cross-user delete 404, userinfo caching + 502 on outage,
+    RLS simulation, per-user stores, history partition,
+    namespaced Storage keys, token never in logs); jsdom UI
+    harness **6/6** (modal EN + AR, token on `/qa/*` only,
+    401 clears the session and the chat falls through,
+    signed-out RAG prompt + gate, refresh-on-401 retry, OAuth
+    hash parsed and stripped); GET /config smoke OK
+    (unconfigured shape). Live verification pending (parent):
+    run `supabase_schema_70.sql`, enable Google in Supabase,
+    two real users, anonymous 401.
 
 ## Limitations
 

@@ -78,6 +78,21 @@ def health():
             "llm_model": llm.model_name()}
 
 
+@app.get("/config")
+def config():
+    """Public client config (decision 70): whether the Supabase
+    library is configured, and the public Supabase URL + anon
+    key the browser needs for GoTrue sign-in. The anon key is
+    public by design (every Supabase JS app ships it); the
+    service key is never here."""
+    from problem1_rag.supabase_store import supabase as _sb
+    if not _sb.enabled():
+        return {"supabase_configured": False,
+                "supabase_url": None, "supabase_anon_key": None}
+    return {"supabase_configured": True,
+            "supabase_url": _sb.url, "supabase_anon_key": _sb.anon_key}
+
+
 # Web UI (web/index.html) — mounted last so every API route above
 # keeps precedence; GET / serves the UI. Static only; no problem
 # code is involved.
