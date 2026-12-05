@@ -3648,6 +3648,145 @@
     the right message. The Add bug is fixed at the DB layer.
     (B's Test notebook still holds that one doc — cleanup
     with B's user at the end of the verification.)
+    **Core live verification ALL PASS (2026-12-05 ~17:55–17:59
+    EET, fe11ceb, v=75e):** version gate PASS (Physics + LLM
+    listed, signed in); Add PASS — physics-doc-1 then
+    physics-doc-2, one click each, buttons flipped to
+    "إزالة", count 0→1→2, history-doc.txt NOT added; Einstein
+    question PASS — "شرح أينشتاين التأثير الكهروضوئي في عام
+    1905..." with [physics-doc-1.txt#c0] and the RAG badge;
+    French Revolution PASS — abstention, no 1789, no
+    citations; Summary/Plan/Quiz PASS — all in Arabic (quiz
+    even asks the sodium threshold, answer A 5.5×10^14 Hz);
+    persistence PASS — after a hard refresh Physics still
+    "2 مستند", LLM "0 مستند", the full thread intact (this
+    also settles the t1/t2 list question: the list IS
+    consistent across tabs). Two cosmetic notes (pre-existing
+    RAG behaviour, not notebook bugs, NOT blockers): (a) the
+    "الاستشهادات:" line under the Einstein answer lists BOTH
+    docs' chunks (physics-doc-1.txt#c0 + physics-doc-2.txt#c0)
+    while the answer text itself cites doc-1 only — the
+    citations line is the retrieved top-5, not the chunks the
+    answer used; (b) the abstention reply is in English
+    ("I couldn't find this in the uploaded documents.") despite
+    the Arabic question/UI — the P1 abstention string is
+    hardcoded English. Still owed: device-2 sync check,
+    cross-user B checks (404s), cleanup (delete Physics +
+    thread + B's Test notebook/doc/user; keep LLM).
+    **Thread sync (server-side) VERIFIED + cross-user PASS
+    (2026-12-05 ~18:00–18:08 EET):** the Physics thread row
+    holds 8 messages — both questions + answers, summary
+    (kind=summary), plan (kind=plan, text starts "إليك خطة
+    دراسية…" — no literal "خطة مذاكرة", which is why the
+    word check missed it), quiz (kind=quiz) — so the plan
+    and quiz ARE stored; the earlier word probe was too
+    strict. Messages 6 and 7 are FULL duplicates (857 chars,
+    identical=true): the quiz action ran twice and the
+    actions run at temperature=0.0, so two runs produce
+    byte-identical text and each run appends its result —
+    consistent behaviour, not corruption (the nbBusy guard
+    only blocks concurrent clicks). No fix; the duplicate
+    dies with the Physics notebook at cleanup. Cross-user
+    as B via curl: B's list shows only "Test" (Physics/LLM
+    invisible); B GET A's Physics docs → 404; B POST /qa/ask
+    with A's notebook id → 404; B GET /chat/sessions → [].
+    Device-2 UI rendering NOT verified — the Device 2 cloud
+    profile is signed out (its session expired); the user's
+    own phone screenshot (18:02 EET) shows the LLM notebook
+    synced to his phone, which covers the notebook-LIST sync.
+    **Cleanup (partial, 2026-12-05 ~18:08 EET):** B's Test
+    notebook + B's physics-doc-1.txt deleted via API (B's
+    lists now empty); B's Auth user deletion requested.
+    Physics notebook + A's 3 library test docs KEPT as the
+    test bed for the 75-add live verification (per its design
+    doc) — delete them after that. LLM notebook untouched.
+    **75-add — notebook quick-add: file / audio / link (BUILT
+    2026-12-05 ~18:0x–18:2x EET, NOT pushed, NOT live-verified
+    yet; design doc docs/decision-75-add-design.md):** user
+    request (WhatsApp screenshot of the LLM notebook on his
+    phone, 18:03 EET) — add a file, audio, or link inside the
+    notebook view itself instead of only adding library docs.
+    Quick-add row above the picker: Upload file button
+    (accept .pdf/.txt/.wav/.mp3, multiple; docs → /qa/upload
+    then auto-add; audio ≤4.5 MB → transcribeAudioFile +
+    ragSegmentText → transcript .txt → upload → auto-add) and
+    a link input + Add link button → POST
+    /notebooks/{id}/links {url}. Server: new route in
+    notebooks.py; `_fetch_link_text` is a small LOCAL Jina
+    Reader helper (https://r.jina.ai/<url>, timeout 20 s, cap
+    4,000 chars — same shape as problem3's fetch_page_text,
+    no import of problem3_agent); filename
+    `link_<host>_<sha256(url)[:8]>.txt` (deterministic, so a
+    second add of the same link 409s on the membership check
+    instead of ingesting a duplicate); stored text starts
+    with `Source: <url>`; the 50-doc cap is checked before
+    the fetch. Ingest is the SHARED helper
+    `ingest_text_document(user, filename, text, mime)` in
+    app.py, factored out of upload() Phase 3 and used by both
+    paths (no duplicated chunk/index/store code). Refactor
+    trap caught by the P1 suite: the old upload() indexed the
+    in-memory store in BOTH the Supabase and local paths —
+    the first version of the helper only indexed locally, and
+    3 tests failed (separate stores, delete propagation,
+    Supabase-down) until the memory index was restored in
+    both paths. Errors: 400 bad URL, 404 unknown notebook,
+    502 fetch/ingest failure, 409 already in notebook. No new
+    SQL. Tests: 9 new server tests in test_notebooks.py
+    (success + Source line + library doc, deterministic
+    doc_id, fetch cap/empty, bad URLs incl. no-fetch proof,
+    unknown notebook, fetch failure, cross-user, duplicate +
+    remove-and-re-add, anonymous 503); jsdom harness 33→39
+    (quick-add row, file upload, audio transcribe+upload,
+    link add, link failure, invalid link). P1 suite 142
+    passed. Full suite re-run pending at build time.
+    Notes the design didn't cover: (1) anonymous writes are
+    503 ("Notebooks are not configured."), like every other
+    notebook write — the design doc's "anonymous → 401"
+    describes the enabled-auth no-token case only; (2) the
+    stored Source line's newline is collapsed to a space by
+    chunking, so the first chunk reads "Source: <url> <text>"
+    — the line is intact in the stored text, only the chunk
+    view normalises it; (3) a picked .docx/.png is rejected
+    by /qa/upload with a 400 shown in the status area, same
+    as the RAG tab (the picker accept list limits choices
+    but does not enforce them).
+    **75-redesign — NotebookLM-style 3-tab notebook view
+    (BUILT 2026-12-05 ~18:1x–18:2x EET, same build, NOT
+    pushed, NOT live-verified yet):** user request with 3
+    NotebookLM screenshots ("عايزه كدا") — the quick-add row
+    above the picker is GONE; the notebook view is now
+    header (back arrow + title + count) + segmented tab bar
+    (RTL order المصادر | المحادثة | الاستوديو) + 3 panels.
+    Sources: the picker (unchanged) + the quick-add controls
+    (prominent blue "+ إضافة مصدر" button + link input +
+    "أضف لينك") + the NotebookLM-style empty state ("إضافة
+    مصدر للبدء" + line) when 0 docs. Chat: the log +
+    composer (unchanged) + a welcome block ("👋 لنبدأ إنشاء
+    دفتر الملاحظات…" + text) with 3 suggestion chips when
+    the thread is empty — clicking a chip fills the composer
+    and focuses it; chips disabled while 0 docs (hint says
+    to add a source first). Studio: 2-column card grid —
+    ملخص / خطة مذاكرة / اختبار work (click runs the action,
+    result goes to the thread, view switches to Chat) and 7
+    coming-soon cards (ملف صوتي، البطاقات التعليمية، خريطة
+    ذهنية، مجموعة الشرائح، التقارير، الفيديو، المخطط
+    البياني) disabled with a "قريباً" badge — NOT built.
+    Below the grid: "سيتم حفظ نواتج الاستوديو هنا." The old
+    action buttons above the composer are removed;
+    `runNotebookAction`/`nbBusy` unchanged (the card's label
+    span is updated while generating, so the card keeps its
+    description). Default tab: Sources at 0 docs, Chat
+    otherwise; the choice is kept while the notebook is
+    open. No share menu, no mic/camera buttons (mic is a
+    later follow-up; camera/OCR was excluded earlier).
+    i18n EN+AR for every new string; dead keys removed
+    (nb_empty_hint, nb_quick_upload). jsdom harness
+    rewritten 39→48 checks (default tab by doc count, tab
+    switching, Sources empty state, chips fill + disabled at
+    0 docs, Studio card runs + switches to Chat, coming-soon
+    cards disabled/badged/run nothing, back-button reopen
+    defaults to Chat) — 48/48. P1 suite 142 passed; full
+    suite re-run pending at build time.
 
 ## Limitations
 

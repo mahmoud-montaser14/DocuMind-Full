@@ -541,3 +541,159 @@ def test_add_notebook_document_sql_has_no_bare_column_refs():
         bare = _re.findall(r"(?<![\w.])" + col + r"\s*=\s*p_",
                            body)
         assert bare == [], (col, bare)
+
+
+# --- 9. Quick-add links (decision 75-add) ---------------------------
+
+PAGE_TEXT = "Example page text. " * 50
+PAGE_URL = "https://example.com/article"
+
+
+def _link_env(nb_env, monkeypatch):
+    fake, _sb = nb_env
+    monkeypatch.setattr(
+        nb, "_fetch_link_text",
+        lambda url, http_get=None: PAGE_TEXT)
+    return fake
+
+
+def test_add_link_success(nb_env, monkeypatch):
+    fake = _link_env(nb_env, monkeypatch)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["doc_id"]
+    assert doc_id == nb._link_doc_id(PAGE_URL)
+    assert doc_id.startswith("link_example-com_")
+    assert doc_id.endswith(".txt")
+    # In the notebook...
+    r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
+    assert r.json()["documents"] == [doc_id]
+    # ...and a normal library document (first chunk carries
+    # the Source line, so the origin is visible and citable).
+    assert ("user-a", doc_id) in fake.documents
+    first = [c for c in fake.chunks.values()
+             if c["doc_id"] == doc_id and c["chunk_index"] == 0]
+    assert len(first) == 1
+    # The stored text starts with the Source line; chunking
+    # collapses the newline to a space, so assert on the line
+    # without it.
+    assert first[0]["text"].startswith(f"Source: {PAGE_URL}")
+    assert "Example page text." in first[0]["text"]
+    r = client.get("/qa/documents", headers=A)
+    assert doc_id in [d["doc_id"] for d in r.json()["documents"]]
+
+
+def test_link_doc_id_is_deterministic():
+    u = "https://docs.example.co.uk/a/b?x=1"
+    assert nb._link_doc_id(u) == nb._link_doc_id(u)
+    assert nb._link_doc_id(u) != nb._link_doc_id(u + "c")
+    assert nb._link_doc_id(u).startswith("link_docs-example-co-uk_")
+
+
+def test_fetch_link_text_caps_and_rejects_empty():
+    long_page = "x" * 10000
+
+    class Resp:
+        text = long_page
+
+        def raise_for_status(self):
+            pass
+
+    assert len(nb._fetch_link_text(
+        "https://example.com", http_get=lambda *a, **k: Resp())) == 4000
+
+    class EmptyResp:
+        text = "   \n"
+
+        def raise_for_status(self):
+            pass
+
+    with pytest.raises(ValueError):
+        nb._fetch_link_text(
+            "https://example.com", http_get=lambda *a, **k: EmptyResp())
+
+
+def test_add_link_bad_urls(nb_env, monkeypatch):
+    fake, _sb = nb_env
+
+    def _no_fetch(url, http_get=None):
+        raise AssertionError("fetch must not run for a bad URL")
+
+    monkeypatch.setattr(nb, "_fetch_link_text", _no_fetch)
+    row = _mk_notebook(A, "Physics")
+    for bad in ("ftp://example.com/a", "example.com", "",
+                "https://", "x" * 2049):
+        r = client.post(f"/notebooks/{row['id']}/links",
+                        headers=A, json={"url": bad})
+        assert r.status_code == 400, (bad, r.text)
+    # Nothing was ingested or added.
+    assert fake.documents == {}
+    r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
+    assert r.json()["documents"] == []
+
+
+def test_add_link_unknown_notebook(nb_env, monkeypatch):
+    _link_env(nb_env, monkeypatch)
+    r = client.post("/notebooks/nb-9999/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 404, r.text
+
+
+def test_add_link_fetch_failure(nb_env, monkeypatch):
+    fake, _sb = nb_env
+
+    def _boom(url, http_get=None):
+        raise httpx.ConnectError(
+            "fake down",
+            request=httpx.Request("GET", "https://r.jina.ai/x"))
+
+    monkeypatch.setattr(nb, "_fetch_link_text", _boom)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 502, r.text
+    assert "Could not fetch" in r.json()["detail"]
+    assert fake.documents == {}
+    r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
+    assert r.json()["documents"] == []
+
+
+def test_add_link_cross_user(nb_env, monkeypatch):
+    _link_env(nb_env, monkeypatch)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=B, json={"url": PAGE_URL})
+    assert r.status_code == 404, r.text
+
+
+def test_add_link_duplicate(nb_env, monkeypatch):
+    fake = _link_env(nb_env, monkeypatch)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 409, r.text
+    assert "already in this notebook" in r.json()["detail"]
+    r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
+    assert len(r.json()["documents"]) == 1
+    # Removing it from the notebook and re-adding the same link
+    # works (the document is already in the library; the ingest
+    # upserts, it does not duplicate).
+    doc_id = r.json()["documents"][0]
+    r = client.delete(f"/notebooks/{row['id']}/documents/{doc_id}",
+                      headers=A)
+    assert r.status_code == 200, r.text
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["doc_id"] == doc_id
+
+
+def test_add_link_anonymous(anon_env):
+    r = client.post("/notebooks/nb-0001/links",
+                    json={"url": PAGE_URL})
+    assert r.status_code == 503, r.text

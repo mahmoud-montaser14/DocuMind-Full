@@ -220,6 +220,75 @@ def _new_saved_name(filename: str) -> str:
     return f"{random_number}_{filename}"
 
 
+def ingest_text_document(user: Principal, filename: str, text: str,
+                         mime: str = "text/plain") -> dict:
+    """Ingest already-extracted text as a normal library document.
+
+    The shared ingest path (decision 75-add): the upload handler
+    extracts the text first (PDF/TXT parsing), the notebook link
+    route fetches it first — both end here, so the chunk/index/
+    store code lives in exactly one place. Chunks the text, then
+    writes through to Supabase (Storage PUT + ingest RPC) when
+    configured, else saves to the shared uploads/ folder and
+    indexes in memory. The doc_id IS the filename, like an
+    upload. Returns the same per-file dict the upload response
+    carries (the client renders the document list optimistically
+    from it, so it needs the per-file chunk count). A Supabase
+    failure is a 502 and nothing is indexed.
+    """
+    if not (text or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{filename}' has no text to index.")
+    data = text.encode("utf-8")
+    chunks = chunk_text(text, doc_id=filename)
+    user_store, _h, _loaded = _context_for(user)
+    if _sb.enabled():
+        # Decision 69: write through to Supabase (Storage PUT,
+        # then the atomic ingest RPC). A Supabase failure rejects
+        # the file with 502 — nothing indexed, nothing saved
+        # locally. Decision 70: the write carries the caller's
+        # identity (namespaced object key + p_user_id); an
+        # anonymous caller here means the store is a test fake —
+        # the request path always has a user when Supabase is
+        # configured.
+        saved_name = _new_saved_name(filename)
+        try:
+            _sb.put_object(saved_name, data, mime,
+                           user.user_id, user.token)
+        except SupabaseError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable, '{filename}' was not indexed: {exc}",
+            ) from exc
+        try:
+            _sb.ingest(filename, saved_name, filename, mime,
+                       len(data),
+                       [{"i": i, "t": c.text}
+                        for i, c in enumerate(chunks)],
+                       user.user_id, user.token)
+        except SupabaseError as exc:
+            try:
+                _sb.delete_object(saved_name, user.user_id, user.token)
+            except SupabaseError:
+                pass
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable, '{filename}' was not indexed: {exc}",
+            ) from exc
+    else:
+        saved_name = _save_upload_unique(filename, data)
+    # The in-memory store is indexed in BOTH paths: it is the
+    # read path for /qa/ask (the Supabase sync is best-effort
+    # refresh, not the read path — a Supabase write that did
+    # not also land in memory would leave the question
+    # unanswerable until the next sync).
+    for chunk in chunks:
+        user_store.add(chunk.id, chunk.doc_id, chunk.text)
+    return {"filename": filename, "saved_as": saved_name,
+            "chars": len(text), "chunks": len(chunks)}
+
+
 def _sync_supabase(user: Principal) -> None:
     """Best-effort watermark sync (decision 69). Never raises: a
     sync failure must never turn an answerable question into a 500
@@ -551,58 +620,19 @@ async def upload(files: list[UploadFile] = File(...),
             raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
     # Phase 3 — save every file, then index. History is cleared only
     # now, so a rejected upload does not wipe the previous conversation.
+    # The per-file work is the shared ingest_text_document helper
+    # (decision 75-add) — the link route ingests through it too.
     user_history.clear()
     indexed = 0
     docs = []
     saved_files: list[str] = []
     for (name, data), text in zip(validated, texts):
-        chunks = chunk_text(text, doc_id=name)
-        if _sb.enabled():
-            # Decision 69: write through to Supabase (Storage PUT,
-            # then the atomic ingest RPC, then memory). A Supabase
-            # failure rejects the file with 502 — nothing indexed,
-            # nothing saved locally. Decision 70: the write carries
-            # the caller's identity (namespaced object key +
-            # p_user_id); an anonymous caller here means the store
-            # is a test fake — the request path always has a user
-            # when Supabase is configured.
-            saved_name = _new_saved_name(name)
-            mime = ("application/pdf" if name.lower().endswith(".pdf")
-                    else "text/plain")
-            try:
-                _sb.put_object(saved_name, data, mime,
-                               user.user_id, user.token)
-            except SupabaseError as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Supabase unavailable, '{name}' was not indexed: {exc}",
-                ) from exc
-            try:
-                _sb.ingest(name, saved_name, name, mime, len(data),
-                           [{"i": i, "t": c.text}
-                            for i, c in enumerate(chunks)],
-                           user.user_id, user.token)
-            except SupabaseError as exc:
-                try:
-                    _sb.delete_object(saved_name, user.user_id, user.token)
-                except SupabaseError:
-                    pass
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Supabase unavailable, '{name}' was not indexed: {exc}",
-                ) from exc
-        else:
-            saved_name = _save_upload_unique(name, data)
-        saved_files.append(saved_name)
-        with Timer("chunk+index", trace_id):
-            for chunk in chunks:
-                user_store.add(chunk.id, chunk.doc_id, chunk.text)
-                indexed += 1
-        docs.append({"filename": name, "saved_as": saved_name, "chars": len(text),
-                     # The client renders the document list
-                     # optimistically from the upload response, so
-                     # it needs the per-file chunk count here.
-                     "chunks": len(chunks)})
+        mime = ("application/pdf" if name.lower().endswith(".pdf")
+                else "text/plain")
+        doc = ingest_text_document(user, name, text, mime)
+        indexed += doc["chunks"]
+        saved_files.append(doc["saved_as"])
+        docs.append(doc)
     logger.info("trace=%s uploaded=%s chunks=%d", trace_id, docs, indexed)
     return {"trace_id": trace_id, "documents": docs, "chunks_indexed": indexed,
             "total_chunks": len(user_store), "saved_files": saved_files}

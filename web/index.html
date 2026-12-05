@@ -76,10 +76,32 @@
      chat tab, so its composer sits at the bottom too. */
   #tool-notebook.active { display: flex; flex-direction: column; flex: 1; }
   #tool-notebook .chat { flex: 1; }
-  .nb-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
-  .nb-actions button:disabled { opacity: .55; cursor: wait; }
   .nb-doc-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
   .nb-doc-row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Decision 75-redesign: NotebookLM-style 3-tab notebook view
+     (RTL order: Sources | Chat | Studio). */
+  .nb-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .nb-header h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nb-count { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+  .nb-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+  .nb-tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; padding: 10px 4px; cursor: pointer; font-size: .95rem; font-weight: 600; color: var(--muted); }
+  .nb-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  .nb-panel { display: flex; flex-direction: column; flex: 1; }
+  .nb-panel[hidden] { display: none; }
+  .nb-empty, .nb-welcome { text-align: center; padding: 24px 12px; }
+  .nb-empty-title, .nb-welcome-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 6px; }
+  .nb-add-source { width: 100%; margin-bottom: 10px; }
+  .nb-link-row { display: flex; gap: 8px; margin-bottom: 8px; }
+  .nb-link-row input[type="url"] { flex: 1; min-width: 0; }
+  .nb-chips { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+  .nb-chip { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 9px 14px; cursor: pointer; font-size: .95rem; color: var(--text); }
+  .nb-chip:disabled { opacity: .55; cursor: default; }
+  .nb-studio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nb-studio-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; cursor: pointer; text-align: start; color: var(--text); }
+  .nb-studio-card:disabled { opacity: .6; cursor: default; }
+  .nb-studio-label { font-weight: 700; }
+  .nb-studio-desc { font-size: .85rem; color: var(--muted); }
+  .nb-soon-badge { font-size: .75rem; font-weight: 700; color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 2px 8px; }
   .nb-kind { font-size: .8rem; font-weight: 600; color: var(--sidebar-muted); margin-bottom: 4px; }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #health .ok { color: #137333; } #health .bad { color: #C5221F; }
@@ -332,20 +354,102 @@
   </section>
 
   <!-- ============ 0b · Notebook (decision 75) ============ -->
+  <!-- Decision 75-redesign: NotebookLM-style 3-tab view (RTL
+       order: Sources | Chat | Studio). No share menu, no mic /
+       camera buttons — those are later follow-ups, not built. -->
   <section class="tool" id="tool-notebook">
-    <h2 id="nb-view-title"></h2>
-    <p class="desc" id="nb-view-count"></p>
-    <div id="nb-docs"></div>
-    <div class="chat" id="notebook-log"></div>
-    <div class="nb-actions">
-      <button type="button" class="secondary" id="nb-summary-btn" data-i18n="nb_summary">Summary</button>
-      <button type="button" class="secondary" id="nb-plan-btn" data-i18n="nb_plan">Study plan</button>
-      <button type="button" class="secondary" id="nb-quiz-btn" data-i18n="nb_quiz">Quiz</button>
+    <div class="nb-header">
+      <button type="button" class="icon-btn" id="nb-back-btn" aria-label="Back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></button>
+      <h2 id="nb-view-title"></h2>
+      <span class="nb-count" id="nb-view-count"></span>
     </div>
-    <p class="muted" id="nb-empty-hint" data-i18n="nb_empty_hint" hidden>Add documents to ask questions, or generate a summary, study plan, or quiz.</p>
-    <div class="composer">
-      <input type="text" id="notebook-input" data-i18n-ph="nb_ph" placeholder="Ask about this notebook…">
-      <button type="button" class="icon-btn send" id="notebook-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
+    <div class="nb-tabs" role="tablist">
+      <button type="button" class="nb-tab active" id="nb-tab-sources" data-i18n="nb_tab_sources">المصادر</button>
+      <button type="button" class="nb-tab" id="nb-tab-chat" data-i18n="nb_tab_chat">المحادثة</button>
+      <button type="button" class="nb-tab" id="nb-tab-studio" data-i18n="nb_tab_studio">الاستوديو</button>
+    </div>
+
+    <div class="nb-panel" id="nb-panel-sources">
+      <div id="nb-sources-empty" class="nb-empty" hidden>
+        <p class="nb-empty-title" data-i18n="nb_sources_empty_title">إضافة مصدر للبدء</p>
+        <p class="muted" data-i18n="nb_sources_empty_text">أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.</p>
+      </div>
+      <!-- Decision 75-add: quick-add lives here — a file (or
+           audio, transcribed first) or a link, straight into
+           this notebook. Picked items become normal library
+           documents and are added through the existing add path. -->
+      <button type="button" class="primary nb-add-source" id="nb-add-source-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
+      <input type="file" id="nb-quick-files" accept=".pdf,.txt,.wav,.mp3" multiple hidden>
+      <div class="nb-link-row">
+        <input type="url" id="nb-quick-link" data-i18n-ph="nb_link_ph" placeholder="Paste a link…">
+        <button type="button" class="secondary" id="nb-quick-link-btn" data-i18n="nb_add_link">Add link</button>
+      </div>
+      <div id="nb-quick-status"></div>
+      <div id="nb-docs"></div>
+    </div>
+
+    <div class="nb-panel" id="nb-panel-chat" hidden>
+      <div id="nb-welcome" class="nb-welcome" hidden>
+        <p class="nb-welcome-title">👋 <span data-i18n="nb_welcome_title">لنبدأ إنشاء دفتر الملاحظات…</span></p>
+        <p class="muted" data-i18n="nb_welcome_text">هذه مساحتك الخاصة لفهم أشياء جديدة أو ابتكارها أو إحراز تقدّم فيها. أضف مصادرك، ثم اسأل عنها أو أنشئ منها محتوى جديداً.</p>
+        <div class="nb-chips">
+          <button type="button" class="nb-chip" data-i18n="nb_chip_1">مزيد من المعلومات حول موضوع جديد</button>
+          <button type="button" class="nb-chip" data-i18n="nb_chip_2">إنشاء محتوى جديد</button>
+          <button type="button" class="nb-chip" data-i18n="nb_chip_3">إحراز تقدّم في مشروع</button>
+        </div>
+        <p class="muted" id="nb-chips-hint" data-i18n="nb_chips_hint" hidden>أضف مصدرًا أولاً لتفعيل الاقتراحات.</p>
+      </div>
+      <div class="chat" id="notebook-log"></div>
+      <div class="composer">
+        <input type="text" id="notebook-input" data-i18n-ph="nb_ph" placeholder="Ask about this notebook…">
+        <button type="button" class="icon-btn send" id="notebook-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
+      </div>
+    </div>
+
+    <div class="nb-panel" id="nb-panel-studio" hidden>
+      <div class="nb-studio-grid">
+        <button type="button" class="nb-studio-card" id="nb-summary-btn" data-action="summary">
+          <span class="nb-studio-label" data-i18n="nb_summary">Summary</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_summary_desc">The key points from your sources on one page.</span>
+        </button>
+        <button type="button" class="nb-studio-card" id="nb-plan-btn" data-action="plan">
+          <span class="nb-studio-label" data-i18n="nb_plan">Study plan</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_plan_desc">An ordered plan for what to learn from your sources.</span>
+        </button>
+        <button type="button" class="nb-studio-card" id="nb-quiz-btn" data-action="quiz">
+          <span class="nb-studio-label" data-i18n="nb_quiz">Quiz</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_quiz_desc">5 multiple-choice questions from your sources.</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_audio">Audio overview</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_flashcards">Flashcards</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_mindmap">Mind map</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_slides">Slide deck</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_reports">Reports</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_video">Video overview</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+        <button type="button" class="nb-studio-card nb-soon" disabled>
+          <span class="nb-studio-label" data-i18n="nb_studio_chart">Infographic</span>
+          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+        </button>
+      </div>
+      <p class="muted" data-i18n="nb_studio_note">سيتم حفظ نواتج الاستوديو هنا.</p>
     </div>
   </section>
 
@@ -622,7 +726,6 @@ const I18N = {
     nb_add: "Add",
     nb_remove: "Remove",
     nb_no_docs: "No documents in this notebook yet — add some from your library below.",
-    nb_empty_hint: "Add documents to ask questions, or generate a summary, study plan, or quiz.",
     nb_summary: "Summary",
     nb_plan: "Study plan",
     nb_quiz: "Quiz",
@@ -632,6 +735,39 @@ const I18N = {
     nb_kind_plan: "Study plan",
     nb_kind_quiz: "Quiz",
     nb_need_sign_in: "Sign in to use notebooks.",
+    nb_link_ph: "Paste a link…",
+    nb_add_link: "Add link",
+    nb_quick_uploading: "Uploading…",
+    nb_quick_transcribing: "Transcribing {name} ({i}/{n})…",
+    nb_quick_added: "Added {n} document(s) to this notebook.",
+    nb_quick_add_failed: "“{name}” is in your library but could not be added to this notebook: {err}",
+    nb_link_added: "Link added as “{name}”.",
+    nb_link_invalid: "Enter a valid link starting with http:// or https://.",
+    nb_link_failed: "Could not add the link: {err}",
+    nb_tab_sources: "Sources",
+    nb_tab_chat: "Chat",
+    nb_tab_studio: "Studio",
+    nb_sources_empty_title: "Add a source to get started",
+    nb_sources_empty_text: "Add your documents, links, or audio files, then ask about them or turn them into a summary or quiz.",
+    nb_add_source: "+ Add source",
+    nb_welcome_title: "Let’s start building your notebook…",
+    nb_welcome_text: "This is your own space to understand, create, or make progress on new things. Add your sources, then ask about them or create new content from them.",
+    nb_chip_1: "Learn more about a new topic",
+    nb_chip_2: "Create new content",
+    nb_chip_3: "Make progress on a project",
+    nb_chips_hint: "Add a source first to enable the suggestions.",
+    nb_studio_summary_desc: "The key points from your sources on one page.",
+    nb_studio_plan_desc: "An ordered plan for what to learn from your sources.",
+    nb_studio_quiz_desc: "5 multiple-choice questions from your sources.",
+    nb_studio_audio: "Audio overview",
+    nb_studio_flashcards: "Flashcards",
+    nb_studio_mindmap: "Mind map",
+    nb_studio_slides: "Slide deck",
+    nb_studio_reports: "Reports",
+    nb_studio_video: "Video overview",
+    nb_studio_chart: "Infographic",
+    nb_soon: "Soon",
+    nb_studio_note: "Studio outputs will be saved here.",
     chat_chip_explain: "Explain a topic",
     chat_chip_explain_text: "Explain photosynthesis",
     chat_err_empty: "Type a message or attach a file first.",
@@ -894,7 +1030,6 @@ const I18N = {
     nb_add: "أضف",
     nb_remove: "إزالة",
     nb_no_docs: "لا توجد مستندات في هذا الدفتر بعد — أضف من مكتبتك بالأسفل.",
-    nb_empty_hint: "أضف مستندات لطرح الأسئلة أو إنشاء ملخص أو خطة مذاكرة أو اختبار.",
     nb_summary: "ملخص",
     nb_plan: "خطة مذاكرة",
     nb_quiz: "اختبار",
@@ -904,6 +1039,39 @@ const I18N = {
     nb_kind_plan: "خطة مذاكرة",
     nb_kind_quiz: "اختبار",
     nb_need_sign_in: "سجّل الدخول لاستخدام الدفاتر.",
+    nb_link_ph: "الصق رابطًا…",
+    nb_add_link: "أضف الرابط",
+    nb_quick_uploading: "جارٍ الرفع…",
+    nb_quick_transcribing: "جارٍ تحويل {name} إلى نص ({i}/{n})…",
+    nb_quick_added: "تمت إضافة {n} مستند إلى هذا الدفتر.",
+    nb_quick_add_failed: "«{name}» في مكتبتك لكن تعذّرت إضافته إلى هذا الدفتر: {err}",
+    nb_link_added: "تمت إضافة الرابط كمستند «{name}».",
+    nb_link_invalid: "أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://.",
+    nb_link_failed: "تعذّرت إضافة الرابط: {err}",
+    nb_tab_sources: "المصادر",
+    nb_tab_chat: "المحادثة",
+    nb_tab_studio: "الاستوديو",
+    nb_sources_empty_title: "إضافة مصدر للبدء",
+    nb_sources_empty_text: "أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.",
+    nb_add_source: "+ إضافة مصدر",
+    nb_welcome_title: "لنبدأ إنشاء دفتر الملاحظات…",
+    nb_welcome_text: "هذه مساحتك الخاصة لفهم أشياء جديدة أو ابتكارها أو إحراز تقدّم فيها. أضف مصادرك، ثم اسأل عنها أو أنشئ منها محتوى جديداً.",
+    nb_chip_1: "مزيد من المعلومات حول موضوع جديد",
+    nb_chip_2: "إنشاء محتوى جديد",
+    nb_chip_3: "إحراز تقدّم في مشروع",
+    nb_chips_hint: "أضف مصدرًا أولاً لتفعيل الاقتراحات.",
+    nb_studio_summary_desc: "أهم النقاط من مصادرك في صفحة واحدة.",
+    nb_studio_plan_desc: "خطة مرتبة لما تتعلمه من مصادرك.",
+    nb_studio_quiz_desc: "5 أسئلة اختيار من متعدد من مصادرك.",
+    nb_studio_audio: "ملف صوتي",
+    nb_studio_flashcards: "البطاقات التعليمية",
+    nb_studio_mindmap: "خريطة ذهنية",
+    nb_studio_slides: "مجموعة الشرائح",
+    nb_studio_reports: "التقارير",
+    nb_studio_video: "الفيديو",
+    nb_studio_chart: "المخطط البياني",
+    nb_soon: "قريباً",
+    nb_studio_note: "سيتم حفظ نواتج الاستوديو هنا.",
     chat_chip_explain: "اشرح لي موضوعاً",
     chat_chip_explain_text: "اشرح لي التمثيل الضوئي",
     chat_err_empty: "اكتب رسالة أو أرفق ملفاً أولاً.",
@@ -2582,14 +2750,55 @@ async function openNotebook(id) {
   notebookDocs = [];
   $("nb-view-title").textContent = (nb && nb.title) || (rec && rec.title) || "";
   renderNotebookLog();
-  renderNotebookDocs();
+  /* Default tab is by doc count (NotebookLM behaviour):
+     Sources when the notebook is empty, Chat otherwise. The
+     choice is kept while the notebook is open — only opening
+     one resets it. */
+  await renderNotebookDocs();
+  showNotebookTab(notebookDocs.length === 0 ? "sources" : "chat");
   setNotebookActionsEnabled();
   showNotebookView();
   renderNotebooks();
   renderRecentChats();
   document.body.classList.remove("nav-open");
   syncTopbar();
-  $("notebook-input").focus();
+}
+/* Decision 75-redesign: the three notebook tabs (RTL order:
+   Sources | Chat | Studio). */
+let nbTab = "chat";
+function showNotebookTab(tab) {
+  nbTab = tab;
+  for (const t of ["sources", "chat", "studio"]) {
+    $("nb-tab-" + t).classList.toggle("active", t === tab);
+    $("nb-panel-" + t).hidden = t !== tab;
+  }
+  if (tab === "chat") $("notebook-input").focus();
+}
+["sources", "chat", "studio"].forEach((t) => {
+  $("nb-tab-" + t).addEventListener("click", () => showNotebookTab(t));
+});
+$("nb-back-btn").addEventListener("click", () => closeNotebookView());
+/* Suggestion chips: fill the composer with the chip text and
+   focus it — the user sends. */
+document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    if (chip.disabled) return;
+    $("notebook-input").value = chip.textContent.trim();
+    $("notebook-input").focus();
+  });
+});
+/* Studio cards: a working card runs its action, the result is
+   appended to the thread, and the view switches to Chat to
+   show it. Coming-soon cards are disabled and run nothing. */
+document.querySelectorAll(".nb-studio-card[data-action]").forEach((card) => {
+  card.addEventListener("click", async () => {
+    await runNotebookAction(card.dataset.action);
+    showNotebookTab("chat");
+  });
+});
+function renderNotebookWelcome() {
+  /* The welcome block shows only while the thread is empty. */
+  $("nb-welcome").hidden = chatMsgs.length > 0;
 }
 function renderNotebookLog() {
   const log = $("notebook-log");
@@ -2617,6 +2826,7 @@ function renderNotebookLog() {
     log.appendChild(div);
   });
   log.scrollTop = log.scrollHeight;
+  renderNotebookWelcome();
 }
 function addNotebookMsg(who, text, opts) {
   chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false, kind: null }, opts || {}));
@@ -2634,10 +2844,14 @@ function addNotebookTyping() {
 }
 function setNotebookActionsEnabled() {
   const empty = notebookDocs.length === 0;
+  /* Studio cards and the composer need at least one source;
+     the chips too (with a hint saying to add a source first). */
   ["nb-summary-btn", "nb-plan-btn", "nb-quiz-btn"].forEach((id) => { $(id).disabled = empty || nbBusy; });
-  $("nb-empty-hint").hidden = !empty;
+  document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((c) => { c.disabled = empty; });
+  $("nb-chips-hint").hidden = !empty;
   $("notebook-input").disabled = empty;
   $("notebook-send-btn").disabled = empty;
+  renderNotebookWelcome();
 }
 async function renderNotebookDocs() {
   const box = $("nb-docs");
@@ -2647,6 +2861,9 @@ async function renderNotebookDocs() {
   notebookDocs = (docs && Array.isArray(docs.documents)) ? docs.documents : [];
   const lib = (_lastDocs && Array.isArray(_lastDocs.documents)) ? _lastDocs.documents : [];
   $("nb-view-count").textContent = t("nb_docs_count", { n: notebookDocs.length });
+  /* NotebookLM-style empty state: shown while the notebook
+     holds no documents. */
+  $("nb-sources-empty").hidden = notebookDocs.length > 0;
   if (!lib.length) {
     box.innerHTML = '<p class="muted">' + esc(t("nb_no_docs")) + '</p>';
     setNotebookActionsEnabled();
@@ -2692,6 +2909,86 @@ async function renderNotebookDocs() {
   });
   setNotebookActionsEnabled();
 }
+/* Decision 75-add: quick-add inside a notebook — upload a file
+   (.pdf/.txt, or audio .wav/.mp3 transcribed first) or paste a
+   link. Same flow as the RAG tab's upload loop: documents go
+   straight to /qa/upload, audio is transcribed with
+   transcribeAudioFile + ragSegmentText and its transcript is
+   uploaded as a .txt, then each uploaded document is added to
+   this notebook through the existing add path. Per-file status
+   in #nb-quick-status; any failure shows a visible .error line,
+   never silent. If the upload succeeds but the add fails, the
+   document stays in the library and the error names that. */
+$("nb-add-source-btn").addEventListener("click", () => { $("nb-quick-files").click(); });
+$("nb-quick-files").addEventListener("change", async () => {
+  const files = [...$("nb-quick-files").files];
+  $("nb-quick-files").value = "";
+  if (!files.length || !currentNotebook) return;
+  const box = $("nb-quick-status");
+  const docs = [], audios = [];
+  for (const f of files) ([".wav", ".mp3"].includes(ragAudioExt(f.name)) ? audios : docs).push(f);
+  const fd = new FormData();
+  for (const f of docs) fd.append("files", f);
+  const skipped = [];
+  for (let i = 0; i < audios.length; i++) {
+    const f = audios[i];
+    if (f.size > CHAT_MAX_UPLOAD_BYTES) { skipped.push(t("rag_audio_too_big", { name: f.name })); continue; }
+    box.innerHTML = '<p class="muted">' + esc(t("nb_quick_transcribing", { name: f.name, i: i + 1, n: audios.length })) + '</p>';
+    let text = "";
+    try { text = ragSegmentText(await transcribeAudioFile(f)); }
+    catch (e) { skipped.push(t("rag_audio_failed", { name: f.name })); continue; }
+    if (!text) { skipped.push(t("rag_audio_empty", { name: f.name })); continue; }
+    fd.append("files", new File([text], f.name + ".txt", { type: "text/plain" }));
+  }
+  if (![...fd.keys()].length) {
+    box.innerHTML = skipped.map((s) => '<div class="error">' + esc(s) + '</div>').join("");
+    return;
+  }
+  box.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+  let uploaded;
+  try {
+    uploaded = await api("/qa/upload", { method: "POST", body: fd });
+  } catch (e) {
+    if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
+    showError(box, e);
+    return;
+  }
+  let added = 0;
+  const failed = [];
+  for (const f of uploaded.documents || []) {
+    try {
+      await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ doc_id: f.filename }) });
+      added++;
+    } catch (e) { failed.push(t("nb_quick_add_failed", { name: f.filename, err: (e && e.message) || "" })); }
+  }
+  const lines = [];
+  if (added) lines.push('<p class="muted">' + esc(t("nb_quick_added", { n: added })) + '</p>');
+  lines.push(...failed.map((s) => '<div class="error">' + esc(s) + '</div>'));
+  lines.push(...skipped.map((s) => '<div class="error">' + esc(s) + '</div>'));
+  box.innerHTML = lines.join("");
+  await renderNotebookDocs();
+  await loadNotebooks();
+  loadDocs();
+});
+$("nb-quick-link-btn").addEventListener("click", async () => {
+  const box = $("nb-quick-status");
+  const input = $("nb-quick-link");
+  const url = input.value.trim();
+  if (!currentNotebook) return;
+  if (!/^https?:\/\//i.test(url)) { box.innerHTML = '<div class="error">' + esc(t("nb_link_invalid")) + '</div>'; return; }
+  box.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+    input.value = "";
+    box.innerHTML = '<p class="muted">' + esc(t("nb_link_added", { name: d.doc_id })) + '</p>';
+    await renderNotebookDocs();
+    await loadNotebooks();
+    loadDocs();
+  } catch (e) {
+    if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
+    box.innerHTML = '<div class="error">' + esc(t("nb_link_failed", { err: (e && e.message) || "" })) + '</div>';
+  }
+});
 async function sendNotebookMessage() {
   if (nbBusy || !currentNotebook) return;
   const input = $("notebook-input");
@@ -2718,7 +3015,10 @@ async function runNotebookAction(kind) {
   nbBusy = true;
   setNotebookActionsEnabled();
   const btn = $("nb-" + kind + "-btn");
-  btn.textContent = t("nb_generating");
+  /* The Studio card carries a label span + description — update
+     the label only, so the card keeps its shape while it runs. */
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
     const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/" + kind, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: uiLang }) });
@@ -2731,13 +3031,12 @@ async function runNotebookAction(kind) {
     addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
   } finally {
     nbBusy = false;
-    btn.textContent = t("nb_" + kind);
+    label.textContent = t("nb_" + kind);
     setNotebookActionsEnabled();
   }
 }
-$("nb-summary-btn").addEventListener("click", () => runNotebookAction("summary"));
-$("nb-plan-btn").addEventListener("click", () => runNotebookAction("plan"));
-$("nb-quiz-btn").addEventListener("click", () => runNotebookAction("quiz"));
+/* Studio cards are wired above (they run the action and switch
+   to the Chat tab); coming-soon cards are disabled. */
 function startNewChat() {
   saveCurrentChat();
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
