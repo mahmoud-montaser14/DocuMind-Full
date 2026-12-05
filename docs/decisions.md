@@ -3055,6 +3055,86 @@
     API failure (~60 s) plus the yt-dlp attempt now
     precede the page fallback — a slow add, but it
     returns content either way.
+    **PUSHED 3c66cb5 + LIVE-VERIFIED 2026-12-05 ~22:29–22:31
+    EET (full suite 725 passed, 10 skipped; one flaky P2
+    diarization test failed in the full run, passes alone
+    and in-module — 98 passed, 1 skipped): yt-dlp FIRED
+    but FAILED too, with a NEW error — "DownloadError:
+    ERROR: [youtube] iG9CE55wbtY: Sign in to confirm
+    you're not a bot. Use --cookies-from-browser or
+    --cookies for the authentication." So YouTube's bot
+    wall now demands a signed-in session from Vercel's
+    IP; both free routes are blocked there. The whole add
+    took <60 s (both attempts). Page fallback still works
+    and says the reason. REMAINING OPTIONS (user's call):
+    (a) his own YouTube cookies in Vercel (export from
+    his browser, yt-dlp uses them — they expire and need
+    re-export, and they are session credentials, so this
+    needs his explicit go-ahead); (b) a keyed transcript
+    API with a free tier (Supadata etc. — signup + key);
+    (c) keep the page fallback as-is; (d) run the fetch
+    from his own server later (residential IP, not
+    blocked).
+
+### 79-fix-3. Supadata as the keyed YouTube transcript source (2026-12-05 ~22:50 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    The user chose option (b): a keyed transcript service
+    with a free tier. The pick is Supadata — Free plan 100
+    credits/month, no credit card; a native transcript is 1
+    credit, and the AI fallback for captionless videos is 2
+    credits/min on the same endpoint and format. Endpoint:
+    GET https://api.supadata.ai/v1/transcript?url=<video-url>
+    &lang=<code> with header x-api-key; the response is
+    {"lang": "en", "content": [{"text": "...", "offset":
+    18800, "duration": 1000, "lang": "en"}]} with
+    offset/duration in milliseconds (omit lang for the
+    service default). The key does not exist yet — the user
+    signs up and puts it in Vercel himself as
+    SUPADATA_API_KEY (like Groq/NVIDIA) — so the
+    integration is built against the env var and tested
+    stubbed; live verification awaits the key.
+    problem1_rag/links.py: new
+    _fetch_youtube_transcript_supadata(video_id, url,
+    api_key, http_client=None) — httpx GET with params
+    url=<full video URL> and lang in rounds "ar" -> "en" ->
+    omitted, header x-api-key, timeout 30 s per request
+    (bounded for the 60 s Vercel function cap). It parses
+    content[] into the same [mm:ss]-marked lines the other
+    paths produce (offset ms -> mm:ss, empty-text segments
+    skipped) and raises TranscriptUnavailable on any failure
+    — a 404 or an empty content list means "no transcript
+    in this language" and moves to the next round, while
+    other HTTP errors (401/402/429/5xx), a malformed body,
+    or empty content in every round raise at once. The key
+    travels only in the header and never appears in any
+    raised message or log. Chain order in
+    _fetch_link_content: when SUPADATA_API_KEY is set (read
+    from the environment at call time, never at import time,
+    never logged), Supadata FIRST — it is the only source
+    that works from Vercel, so trying the blocked API first
+    would waste ~60 s. Then youtube-transcript-api, then
+    yt-dlp, then the Jina page. When the key is unset,
+    Supadata is skipped silently and the order stays API ->
+    yt-dlp -> page. transcript_error keeps the existing
+    shape (the LAST failure's reason). .env.example gains a
+    commented SUPADATA_API_KEY placeholder (one-line
+    comment). Tests (stubbed, never network — a fake httpx
+    client records url/params/headers/timeout): §12, 14
+    checks — ar/en/default rounds and offset->mm:ss parsing
+    (incl. 18800 ms -> [00:18], hour offsets, skipped empty
+    segments), 401/402/429/500 raise at once, empty content
+    and malformed JSON/body raise, Supadata-first order when
+    the key is set (API/yt-dlp never called), Supadata
+    failure -> API success, no-key skip, and the key never
+    in any raised message or log (caplog). P1 suite 202
+    passed; jsdom harness 54/54 (no client change — the
+    client already shows transcript_error). Live proof
+    pending: once the key is in Vercel, re-add the TED link
+    in a TEST notebook — the status must say a transcript
+    was added. Note: the Supadata endpoint could not be
+    probed live from this VM (empty response, no key) — the
+    endpoint shape above is from their docs, verified by
+    the parent 2026-12-05.
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 

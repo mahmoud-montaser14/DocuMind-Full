@@ -6,12 +6,14 @@ One place decides what a URL becomes as a library document:
   /embed/) fetch the video TRANSCRIPT — Arabic first, then
   English, then any available transcript (manual before
   auto-generated). The transcript is stored as plain text with
-  a [mm:ss] marker at the start of each segment line. The
-  first source is youtube-transcript-api (fast when it
-  works); when it fails, yt-dlp is tried (decision 79-fix-2:
-  the API is IP-blocked from Vercel's shared egress IPs, and
-  yt-dlp's android player client often works where the API
-  is blocked).
+  a [mm:ss] marker at the start of each segment line. When a
+  Supadata key is set (SUPADATA_API_KEY, decision 79-fix-3),
+  Supadata is tried FIRST — it is the only transcript source
+  that works from Vercel's IPs. Otherwise the first source is
+  youtube-transcript-api (fast when it works); when it fails,
+  yt-dlp is tried (decision 79-fix-2: the API is IP-blocked
+  from Vercel's shared egress IPs, and yt-dlp's android
+  player client often works where the API is blocked).
 - Every other http(s) URL fetches the page's readable text via
   Jina Reader (keyless, same shape as problem3_agent's
   fetch_page_text — kept local: each problem stays
@@ -62,6 +64,19 @@ MAX_LINK_TEXT_CHARS = 50000
 # user (and logged) is truncated — the raw provider message
 # can be long, and the status line must stay short.
 TRANSCRIPT_ERROR_MAX_CHARS = 300
+
+# Decision 79-fix-3: Supadata (keyed transcript service, free
+# 100 credits/month, no card) — GET
+# https://api.supadata.ai/v1/transcript?url=<video-url>&lang=<code>
+# with header x-api-key. The key is read from the environment
+# at call time (never at import time, never logged); when it
+# is unset, Supadata is skipped silently.
+SUPADATA_TRANSCRIPT_URL = "https://api.supadata.ai/v1/transcript"
+SUPADATA_API_KEY_ENV = "SUPADATA_API_KEY"
+# Supadata language rounds — Arabic, then English, then no
+# lang param (the service default), mirroring the other
+# transcript paths' preference.
+_SUPADATA_LANG_ROUNDS = ("ar", "en", None)
 
 _YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_PATH_RE = re.compile(
@@ -300,6 +315,84 @@ def _fetch_youtube_transcript_ytdlp(
         "via yt-dlp.")
 
 
+def _fetch_youtube_transcript_supadata(
+        video_id: str, url: str, api_key: str,
+        http_client=None) -> tuple[str, str]:
+    """The video transcript via Supadata, as ([mm:ss]-marked
+    lines, language).
+
+    Decision 79-fix-3: youtube-transcript-api is IP-blocked
+    from Vercel and yt-dlp is bot-walled there; Supadata is
+    the keyed service that works from a cloud IP. Language
+    rounds: Arabic, then English, then no lang param (the
+    service default). A 404 or an empty content list means
+    "no transcript in this language" and moves to the next
+    round; any other HTTP error, a malformed body, or empty
+    content in every round raises TranscriptUnavailable. The
+    key travels only in the x-api-key header — it is never
+    included in any raised message or log. The http_client
+    is injectable for tests (an object with .get); otherwise
+    the httpx module is used. Raises TranscriptUnavailable
+    on any failure — the caller falls back to the next
+    source."""
+    client = http_client or httpx
+    for lang in _SUPADATA_LANG_ROUNDS:
+        params = {"url": url}
+        if lang is not None:
+            params["lang"] = lang
+        try:
+            resp = client.get(
+                SUPADATA_TRANSCRIPT_URL, params=params,
+                headers={"x-api-key": api_key}, timeout=30.0)
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response is not None \
+                    and exc.response.status_code == 404:
+                # No transcript in this language — try the
+                # next round.
+                continue
+            raise TranscriptUnavailable(str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise TranscriptUnavailable(str(exc)) from exc
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise TranscriptUnavailable(
+                "Supadata returned a malformed response") from exc
+        if not isinstance(data, dict):
+            raise TranscriptUnavailable(
+                "Supadata returned a malformed response")
+        content = data.get("content")
+        if content is None or not isinstance(content, list):
+            raise TranscriptUnavailable(
+                "Supadata returned a malformed response")
+        if not content:
+            # No transcript in this language — try the next
+            # round.
+            continue
+        lines = []
+        for seg in content:
+            if not isinstance(seg, dict):
+                continue
+            text = (seg.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                start = int(seg.get("offset", 0)) // 1000
+            except (TypeError, ValueError):
+                start = 0
+            lines.append(
+                f"[{start // 60:02d}:{start % 60:02d}] {text}")
+        body = "\n".join(lines).strip()
+        if not body:
+            continue
+        language = data.get("lang") or lang or "unknown"
+        return body[:MAX_LINK_TEXT_CHARS], language
+    raise TranscriptUnavailable(
+        f"No transcript available for video '{video_id}' "
+        "via Supadata.")
+
+
 def _fetch_youtube_transcript(video_id: str, api=None) -> tuple[str, str]:
     """The video transcript as ([mm:ss]-marked lines, language).
 
@@ -384,16 +477,20 @@ def _fetch_link_text(url: str, http_get=None) -> str:
 
 def _fetch_link_content(url: str, http_get=None,
                         yt_api=None,
-                        ytdlp_factory=None) -> tuple[str, str, str | None,
+                        ytdlp_factory=None,
+                        supadata_http_client=None) -> tuple[str, str, str | None,
                                               str | None]:
     """The link's extractable text as (body, source, language,
     transcript_error).
 
     YouTube URLs try the transcript first ("transcript", with
-    its language code) — youtube-transcript-api, then yt-dlp
-    (decision 79-fix-2) — and fall back to the Jina video page
-    ("page", None) when no transcript exists or every fetch
-    fails. Every other URL goes straight to the Jina page.
+    its language code) — Supadata when SUPADATA_API_KEY is set
+    (decision 79-fix-3: the only source that works from
+    Vercel's IPs, so it runs before the blocked API),
+    otherwise youtube-transcript-api, then yt-dlp (decision
+    79-fix-2) — and fall back to the Jina video page ("page",
+    None) when no transcript exists or every fetch fails.
+    Every other URL goes straight to the Jina page.
     transcript_error is None except when a YouTube URL fell
     back to the page: then it is the truncated "Class:
     message" of the LAST transcript failure (the yt-dlp one
@@ -405,6 +502,29 @@ def _fetch_link_content(url: str, http_get=None,
     """
     video_id = _youtube_video_id(url)
     if video_id is not None:
+        transcript_error = None
+        # Decision 79-fix-3: when a Supadata key is set, it
+        # is tried FIRST — it is the only transcript source
+        # that works from Vercel's IPs, so trying the blocked
+        # API first would waste ~60 s. The key is read from
+        # the environment at call time, never at import time,
+        # and never logged; when unset, Supadata is skipped
+        # silently and the order stays API -> yt-dlp -> page.
+        supadata_key = os.environ.get(SUPADATA_API_KEY_ENV) or ""
+        if supadata_key:
+            try:
+                body, language = _fetch_youtube_transcript_supadata(
+                    video_id, url, supadata_key,
+                    http_client=supadata_http_client)
+                return body, "transcript", language, None
+            except Exception as exc:
+                cause = (exc.__cause__
+                         if exc.__cause__ is not None else exc)
+                transcript_error = _truncate_at_word(
+                    f"{type(cause).__name__}: {cause}")
+                logger.warning(
+                    "Supadata transcript fetch failed for video %s: %s",
+                    video_id, transcript_error)
         try:
             body, language = _fetch_youtube_transcript(
                 video_id, api=yt_api)

@@ -1545,3 +1545,243 @@ def test_fetch_link_content_error_truncated_at_word(monkeypatch):
     assert len(err) <= 300
     assert err.endswith("…")
     assert err[:-1].endswith("blocked")
+
+
+# --- 12. Supadata transcript source (decision 79-fix-3) ----------
+# youtube-transcript-api is IP-blocked from Vercel and yt-dlp
+# is bot-walled there, so a keyed Supadata call is tried FIRST
+# when SUPADATA_API_KEY is set. All fakes: no network, a fake
+# key only ("test-key" — never a real one).
+
+_SUPADATA_URL = "https://api.supadata.ai/v1/transcript"
+
+_SUPADATA_CONTENT = {
+    "lang": "ar",
+    "content": [
+        {"text": "Hello world.", "offset": 0, "duration": 1000,
+         "lang": "ar"},
+        {"text": "Second line.", "offset": 18800, "duration": 1000,
+         "lang": "ar"},
+        {"text": "   ", "offset": 25000, "duration": 500, "lang": "ar"},
+        {"text": "Third line.", "offset": 3723000, "duration": 1000,
+         "lang": "ar"},
+    ],
+}
+
+
+class _FakeSupadataClient:
+    """Fake httpx client for Supadata: canned responses per
+    requested language, recording every call (url, params,
+    headers, timeout) so the tests can prove the request
+    shape — including that the key travels only in the
+    x-api-key header."""
+
+    def __init__(self, by_lang, status_by_lang=None):
+        # by_lang: {"ar": payload, "en": payload, None:
+        # payload} — or an Exception, raised by .json().
+        self._by_lang = by_lang
+        self._status_by_lang = status_by_lang or {}
+        self.calls = []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append({"url": url, "params": dict(params or {}),
+                           "headers": dict(headers or {}),
+                           "timeout": timeout})
+        lang = (params or {}).get("lang", None)
+        status = self._status_by_lang.get(lang, 200)
+        if status != 200:
+            request = httpx.Request("GET", url)
+            response = httpx.Response(status, request=request)
+            raise httpx.HTTPStatusError(
+                f"Client error '{status}' for url '{url}'",
+                request=request, response=response)
+        payload = self._by_lang.get(lang)
+
+        class Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                if isinstance(payload, Exception):
+                    raise payload
+                return payload
+
+        return Resp()
+
+
+def test_fetch_supadata_transcript_arabic():
+    fake = _FakeSupadataClient({"ar": _SUPADATA_CONTENT})
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert lang == "ar"
+    # Offsets are milliseconds: 18800 -> [00:18], 3723000 ->
+    # [62:03]; the whitespace-only segment is skipped.
+    assert body == ("[00:00] Hello world.\n[00:18] Second line.\n"
+                    "[62:03] Third line.")
+    assert len(fake.calls) == 1
+    call = fake.calls[0]
+    assert call["url"] == _SUPADATA_URL
+    assert call["params"] == {"url": YT_URL, "lang": "ar"}
+    assert call["headers"] == {"x-api-key": "test-key"}
+    assert call["timeout"] == 30.0
+    # The key travels only in the header — never in the URL
+    # or the query params.
+    assert "test-key" not in str(call["params"])
+
+
+def test_fetch_supadata_transcript_english_fallback():
+    # No Arabic transcript (404): English is tried next.
+    fake = _FakeSupadataClient(
+        {"en": {"lang": "en", "content": [
+            {"text": "Hello world.", "offset": 0, "duration": 1000,
+             "lang": "en"}]}},
+        status_by_lang={"ar": 404})
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert (lang, body) == ("en", "[00:00] Hello world.")
+    assert [c["params"].get("lang") for c in fake.calls] == ["ar", "en"]
+
+
+def test_fetch_supadata_transcript_default_language():
+    # Neither Arabic nor English: the lang param is omitted
+    # and the service default is used (here French).
+    fake = _FakeSupadataClient(
+        {None: {"lang": "fr", "content": [
+            {"text": "Bonjour.", "offset": 5000, "duration": 1000,
+             "lang": "fr"}]}},
+        status_by_lang={"ar": 404, "en": 404})
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert (lang, body) == ("fr", "[00:05] Bonjour.")
+    assert "lang" not in fake.calls[-1]["params"]
+    assert [c["params"].get("lang") for c in fake.calls] == [
+        "ar", "en", None]
+
+
+@pytest.mark.parametrize("status", [401, 402, 429, 500])
+def test_fetch_supadata_transcript_http_error_raises(status):
+    # Auth / credits / rate-limit / server errors are not
+    # language problems: no next round, raise at once — and
+    # the key never appears in the raised message.
+    fake = _FakeSupadataClient({}, status_by_lang={"ar": status})
+    with pytest.raises(lk.TranscriptUnavailable) as excinfo:
+        lk._fetch_youtube_transcript_supadata(
+            YT_ID, YT_URL, "test-key", http_client=fake)
+    assert "test-key" not in str(excinfo.value)
+    assert len(fake.calls) == 1
+
+
+def test_fetch_supadata_transcript_empty_content_raises():
+    # Empty content in every round: no transcript at all.
+    fake = _FakeSupadataClient(
+        {"ar": {"lang": "ar", "content": []},
+         "en": {"lang": "en", "content": []},
+         None: {"lang": "en", "content": []}})
+    with pytest.raises(lk.TranscriptUnavailable):
+        lk._fetch_youtube_transcript_supadata(
+            YT_ID, YT_URL, "test-key", http_client=fake)
+    assert len(fake.calls) == 3
+
+
+def test_fetch_supadata_transcript_malformed_json_raises():
+    fake = _FakeSupadataClient(
+        {"ar": ValueError("No JSON object could be decoded")})
+    with pytest.raises(lk.TranscriptUnavailable):
+        lk._fetch_youtube_transcript_supadata(
+            YT_ID, YT_URL, "test-key", http_client=fake)
+
+
+def test_fetch_supadata_transcript_malformed_body_raises():
+    fake = _FakeSupadataClient(
+        {"ar": {"lang": "ar", "content": "not-a-list"}})
+    with pytest.raises(lk.TranscriptUnavailable):
+        lk._fetch_youtube_transcript_supadata(
+            YT_ID, YT_URL, "test-key", http_client=fake)
+
+
+def test_fetch_link_content_supadata_first_when_key_set(monkeypatch):
+    # Key set: Supadata runs FIRST and the blocked API and
+    # yt-dlp are never called.
+    monkeypatch.setenv("SUPADATA_API_KEY", "test-key")
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            AssertionError("API must not run when Supadata works")))
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (_ for _ in ()).throw(
+            AssertionError(
+                "yt-dlp must not run when Supadata works")))
+    body, source, lang, err = lk._fetch_link_content(
+        YT_URL,
+        supadata_http_client=_FakeSupadataClient(
+            {"ar": _SUPADATA_CONTENT}))
+    assert (source, lang, err) == ("transcript", "ar", None)
+    assert body.startswith("[00:00] Hello world.")
+
+
+def test_fetch_link_content_supadata_fails_then_api_succeeds(monkeypatch):
+    # Supadata 401 (bad key): the chain continues to the API,
+    # which succeeds — the add is a transcript, no error.
+    monkeypatch.setenv("SUPADATA_API_KEY", "test-key")
+    fake = _FakeSupadataClient({}, status_by_lang={"ar": 401})
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: ("[00:00] API line.", "en"))
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (_ for _ in ()).throw(
+            AssertionError("yt-dlp must not run when the API works")))
+    body, source, lang, err = lk._fetch_link_content(
+        YT_URL, supadata_http_client=fake)
+    assert (body, source, lang, err) == (
+        "[00:00] API line.", "transcript", "en", None)
+
+
+def test_fetch_link_content_no_key_skips_supadata(monkeypatch):
+    # No key: Supadata is never called — the API path runs
+    # exactly as before.
+    monkeypatch.delenv("SUPADATA_API_KEY", raising=False)
+
+    def _boom(video_id, url, api_key, http_client=None):
+        raise AssertionError("Supadata must not run without a key")
+
+    monkeypatch.setattr(lk, "_fetch_youtube_transcript_supadata", _boom)
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: ("[00:00] API line.", "en"))
+    body, source, lang, err = lk._fetch_link_content(YT_URL)
+    assert (body, source, lang, err) == (
+        "[00:00] API line.", "transcript", "en", None)
+
+
+def test_fetch_link_content_supadata_key_never_leaks(monkeypatch, caplog):
+    # Every transcript source fails: the fallback reason and
+    # the logs must never contain the key. The reported
+    # reason is the LAST failure (yt-dlp), per the existing
+    # shape.
+    monkeypatch.setenv("SUPADATA_API_KEY", "test-key")
+    fake = _FakeSupadataClient({}, status_by_lang={"ar": 401})
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("api blocked")))
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("ytdlp blocked")))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    with caplog.at_level("WARNING", logger="aspirant"):
+        body, source, lang, err = lk._fetch_link_content(
+            YT_URL, http_get=lambda *a, **k: Resp(),
+            supadata_http_client=fake)
+    assert (body, source, lang) == ("Video page text.", "page", None)
+    assert err == "TranscriptUnavailable: ytdlp blocked"
+    assert "test-key" not in err
+    assert "test-key" not in caplog.text
