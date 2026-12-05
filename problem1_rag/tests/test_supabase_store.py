@@ -240,6 +240,24 @@ class FakeSupabase:
         self.chunks = {k: r for k, r in self.chunks.items()
                        if not (r["doc_id"] == doc_id
                                and r.get("user_id") == p_user_id)}
+        # Uniqueness, like the real DB after the decision-70 fix:
+        # UNIQUE (user_id, doc_id, chunk_index). The decision-69
+        # unique (doc_id, chunk_index) had no owner in its key,
+        # so two users with the same filename collided on it —
+        # live failure 2026-12-05 (HTTP 409). The fake must
+        # enforce the same constraint the real DB enforces, or
+        # that bug class ships untested again. A violation is a
+        # 409, exactly as PostgREST reports it.
+        seen = {(r.get("user_id"), r["doc_id"], r["chunk_index"])
+                for r in self.chunks.values()}
+        for c in body["p_chunks"]:
+            key = (p_user_id, doc_id, c["i"])
+            if key in seen:
+                return httpx.Response(
+                    409, json={"message": "duplicate key value violates "
+                              "unique constraint "
+                              "\"chunks_user_doc_chunk_idx\""})
+            seen.add(key)
         old = self.documents.get((p_user_id, doc_id), {})
         self.documents[(p_user_id, doc_id)] = {
             "user_id": p_user_id,
@@ -584,3 +602,25 @@ def test_no_key_leaks(sb_env):
     with pytest.raises(SupabaseError) as exc:
         sb.put_object("x.txt", b"x", "text/plain")
     assert "test-service-key" not in str(exc.value)
+
+
+# --- 11. Fake enforces the user-scoped chunk uniqueness ----------
+
+
+def test_fake_rejects_duplicate_chunk_index_with_409(sb_env):
+    """The fake enforces UNIQUE (user_id, doc_id, chunk_index)
+    like the real DB after the decision-70 fix. A batch with a
+    repeated chunk index is a 409, exactly as PostgREST reports
+    it — and nothing is written. Without this enforcement the
+    fake lets through the exact ingest the live DB rejected on
+    2026-12-05, so the bug class would ship untested again."""
+    fake, sb = sb_env
+    with pytest.raises(SupabaseError) as exc:
+        sb.ingest("dup.txt", "12345678_dup.txt", "dup.txt",
+                  "text/plain", 10,
+                  [{"i": 0, "t": "first"}, {"i": 0, "t": "second"}])
+    assert exc.value.status_code == 409
+    assert "chunks_user_doc_chunk_idx" in str(exc.value)
+    assert "dup.txt" not in fake.documents
+    assert not [c for c in fake.chunks.values()
+                if c["doc_id"] == "dup.txt"]

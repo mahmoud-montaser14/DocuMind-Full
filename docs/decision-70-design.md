@@ -1,6 +1,10 @@
 # Decision 70 — design: user accounts on Supabase Auth
 
-Status: BUILT 2026-12-05 (not pushed; live verification pending). Read
+Status: BUILT 2026-12-05, PUSHED 146ab31; live verification
+2026-12-05 found one real bug (HTTP 409 on same-filename
+uploads across users — the decision-69 unique constraint was
+never dropped) — fixed in the working tree (SQL + fake +
+regression test + two UI nits), re-verification pending. Read
 decision 69 (`docs/decision-69-design.md`, `docs/decisions.md`
 entry 69, `problem1_rag/supabase_schema.sql`) first — this design
 extends exactly that code and changes none of its guarantees.

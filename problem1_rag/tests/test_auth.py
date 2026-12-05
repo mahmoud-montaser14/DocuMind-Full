@@ -32,6 +32,13 @@ LEAVE_TEXT = ("Annual leave is 21 days per year. The maximum annual "
               "leave that can be carried over is 7 days; the rest is "
               "forfeited.")
 MANUAL_TEXT = "The thermostat needs 24 volts. Install it on a dry wall."
+# The exact live scenario (2026-12-05): same filename, different
+# content — different launch dates, so each user's answer proves
+# which document was read.
+ATLAS_A = ("The Atlas project launches on 12 March 2027. Its budget "
+           "is 80,000 dollars. The project lead is Sara Ahmed.")
+ATLAS_B = ("The Atlas project launches on 25 November 2027. Its budget "
+           "is 15,000 dollars. The project lead is Omar Khalid.")
 SIGN_IN_DETAIL = "Sign in to use your document library."
 
 A = {"Authorization": "Bearer user-a"}
@@ -175,6 +182,49 @@ def test_two_users_same_filename_are_isolated(auth_env):
             client.get("/qa/documents", headers=B).json()["documents"]] == ["notes.txt"]
 
 
+def test_two_users_same_filename_different_content_both_answer(auth_env):
+    """Regression for the live 2026-12-05 failure: user B uploading
+    notes.txt while user A already had it failed with HTTP 409
+    (duplicate key ... chunks_doc_id_chunk_index_key), because
+    the decision-69 unique (doc_id, chunk_index) constraint was
+    never dropped by the decision-70 SQL. Both uploads must
+    succeed, each user must get their OWN answer, and B deleting
+    must leave A answering."""
+    fake, _sb = auth_env
+    assert _upload(A, "notes.txt", ATLAS_A).status_code == 200
+    r = _upload(B, "notes.txt", ATLAS_B)
+    assert r.status_code == 200, r.text
+    # Each lists only their own document.
+    assert [d["doc_id"] for d in
+            client.get("/qa/documents", headers=A).json()["documents"]] == ["notes.txt"]
+    assert [d["doc_id"] for d in
+            client.get("/qa/documents", headers=B).json()["documents"]] == ["notes.txt"]
+    # Each ask returns their own launch date — never the other's.
+    r = client.post("/qa/ask", headers=A, json={
+        "question": "When does the Atlas project launch?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "12 March 2027" in r.json()["answer"], r.json()
+    assert "25 November 2027" not in r.json()["answer"]
+    r = client.post("/qa/ask", headers=B, json={
+        "question": "When does the Atlas project launch?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "25 November 2027" in r.json()["answer"], r.json()
+    assert "12 March 2027" not in r.json()["answer"]
+    # B deletes notes.txt: A's doc is untouched and still answers.
+    r = client.delete("/qa/documents/notes.txt", headers=B)
+    assert r.status_code == 200, r.text
+    assert client.get("/qa/documents", headers=B).json()["documents"] == []
+    assert [d["doc_id"] for d in
+            client.get("/qa/documents", headers=A).json()["documents"]] == ["notes.txt"]
+    r = client.post("/qa/ask", headers=A, json={
+        "question": "When does the Atlas project launch?"})
+    assert r.status_code == 200, r.text
+    assert not r.json()["abstained"]
+    assert "12 March 2027" in r.json()["answer"], r.json()
+
+
 # --- 4. No cross-user delete ------------------------------------------
 
 
@@ -284,6 +334,12 @@ def test_schema_70_sql_has_the_ownership_enforcement():
     # The execute grant names the NEW 7-arg signature (the design's
     # §4 grant named the old 6-arg function, which is dropped).
     assert "ingest_document(uuid, text, text, text, text, integer, jsonb)" in sql
+    # Decision-70 fix: the decision-69 unique (doc_id,
+    # chunk_index) is dropped and replaced by a user-scoped one
+    # (live HTTP 409, 2026-12-05 — two users, same filename).
+    assert "drop constraint if exists chunks_doc_id_chunk_index_key" in sql
+    assert "chunks_user_doc_chunk_idx" in sql
+    assert "unique (user_id, doc_id, chunk_index)" in sql
 
 
 # --- 7. Per-user stores -------------------------------------------------

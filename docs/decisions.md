@@ -2939,19 +2939,44 @@
     harness: a `/qa/*` call can 401 before `/config` resolves
     (the module-level loadDocs fires first), so refreshAuth
     fetches `/config` inline when it is not loaded yet instead
-    of clearing the session. Verification: P1 suite **77
-    passed** (65 pre-existing unchanged + 12 new auth tests:
-    401s, two-user isolation with the same filename,
-    cross-user delete 404, userinfo caching + 502 on outage,
-    RLS simulation, per-user stores, history partition,
-    namespaced Storage keys, token never in logs); jsdom UI
-    harness **6/6** (modal EN + AR, token on `/qa/*` only,
-    401 clears the session and the chat falls through,
-    signed-out RAG prompt + gate, refresh-on-401 retry, OAuth
-    hash parsed and stripped); GET /config smoke OK
-    (unconfigured shape). Live verification pending (parent):
-    run `supabase_schema_70.sql`, enable Google in Supabase,
-    two real users, anonymous 401.
+    of clearing the session. Verification: P1 suite **79
+    passed** (77 + 2 new: the Atlas same-filename regression
+    test and the fake 409-enforcement test); jsdom UI harness
+    **9/9** (6 previous + 3 new: sign-in/out/switch clears the
+    RAG tab and the initial follows the current user, initial
+    from the live token not the stale stored user, refresh
+    re-renders the topbar — the 3 new checks fail on the
+    pre-fix code, verified by a control run). **LIVE
+    VERIFICATION 2026-12-05 ~05:55 EET (browser task,
+    deployment 146ab31) — MOSTLY PASS, one real bug:** A signs
+    in, uploads and answers correctly (12 March 2027); B's
+    list is empty; B's ask leaks nothing; anonymous gets 401;
+    cleanup done. **The bug:** B uploading notes.txt while A
+    already had it failed twice with HTTP 409: `duplicate key
+    value violates unique constraint
+    "chunks_doc_id_chunk_index_key"`. **Root cause:** the
+    decision-69 schema has `unique (doc_id, chunk_index)` on
+    public.chunks; the decision-70 SQL dropped the old PK and
+    added PRIMARY KEY (user_id, chunk_id) but never dropped
+    that unique constraint, so two users with the same filename
+    collided on (doc_id, chunk_index). The unit tests did not
+    catch it because FakeSupabase did not enforce that SQL
+    constraint. **Fix (this decision, not yet pushed):**
+    supabase_schema_70.sql drops
+    `chunks_doc_id_chunk_index_key` and adds
+    `chunks_user_doc_chunk_idx unique (user_id, doc_id,
+    chunk_index)`; FakeSupabase enforces the same uniqueness
+    (409 on violation); the regression test pins the exact live
+    scenario (Atlas dates 12 March vs 25 November). Two UI nits
+    from the same live report fixed too: sign-out/user-switch
+    now clears the RAG answer + error banner (clearRagTab),
+    and the topbar initial is derived from the current
+    session's live access token at render time (plus a
+    re-render after refresh) instead of the stored user.
+    **Re-verification pending (parent):** run the SQL fix
+    live, re-run the two-user same-filename check; Google
+    sign-in still untested (Google Cloud Console needs 2SV on
+    the owner's account — owner-only step).
 
 ## Limitations
 

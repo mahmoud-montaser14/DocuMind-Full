@@ -994,6 +994,10 @@ async function refreshAuth() {
       user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email } : (payload ? { id: payload.sub, email: payload.email } : (s.user || null)),
       expires_at: Date.now() + (d.expires_in || 3600) * 1000
     });
+    /* A refreshed session is a changed session: re-render the
+       topbar so the account area always follows the current
+       token (decision-70 fix). */
+    syncTopbar();
     return true;
   } catch (e) { return false; }
 }
@@ -1061,10 +1065,20 @@ function renderAuthArea() {
   $("auth-signin-btn").hidden = signedIn;
   $("auth-user").hidden = !signedIn;
   if (signedIn) {
+    /* Decision-70 fix: the initial is derived from the CURRENT
+       session's live access token at render time (payload email,
+       falling back to the stored user email) — never from the
+       stored user alone, so switching users can never leave the
+       previous user's letter on screen. */
     const s = authSession();
-    const email = (s && s.user && s.user.email) || "";
+    const payload = s && s.access_token ? jwtPayload(s.access_token) : null;
+    const email = (payload && payload.email) || (s && s.user && s.user.email) || "";
     $("auth-initial").textContent = email ? email[0].toUpperCase() : "?";
     $("auth-initial").title = email ? t("auth_welcome", { email }) : "";
+  } else {
+    /* Signed out: no letter may linger while the area is hidden. */
+    $("auth-initial").textContent = "";
+    $("auth-initial").title = "";
   }
 }
 
@@ -1115,6 +1129,7 @@ function finishSignIn(d) {
     expires_at: Date.now() + (d.expires_in || 3600) * 1000
   });
   closeAuthModal();
+  clearRagTab();
   syncTopbar();
   loadDocs();
 }
@@ -1159,6 +1174,17 @@ async function authEmail() {
     $("auth-submit-btn").disabled = false;
   }
 }
+/* Decision-70 fix: signing out (or switching users) must not
+   leave the previous user's RAG answer or error banner on
+   screen — the tab is per-user, so its rendered state is
+   cleared with the session. loadDocs() repopulates the list
+   itself right after. */
+function clearRagTab() {
+  lastRag = null;
+  const ans = $("rag-answer"), up = $("rag-upload-result");
+  if (ans) ans.innerHTML = "";
+  if (up) up.innerHTML = "";
+}
 async function signOut() {
   const s = authSession();
   if (s && s.access_token && supabaseCfg && supabaseCfg.supabase_configured) {
@@ -1170,6 +1196,7 @@ async function signOut() {
     } catch (e) { /* best effort */ }
   }
   clearAuthSession();
+  clearRagTab();
   syncTopbar();
   loadDocs();
 }

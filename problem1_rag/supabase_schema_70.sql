@@ -19,6 +19,16 @@
 -- this fix authenticated ingest would 403. The new function
 -- is also declared SECURITY DEFINER (CREATE OR REPLACE does
 -- not preserve that attribute from the old function).
+--
+-- Third correction (live failure 2026-12-05, decision-70 fix):
+-- (3) the decision-69 unique (doc_id, chunk_index) constraint
+-- was never dropped, so two users uploading the same filename
+-- collided on it — user B's upload failed with HTTP 409
+-- "duplicate key value violates unique constraint
+-- chunks_doc_id_chunk_index_key" even though the PK is now
+-- (user_id, chunk_id). The old constraint is dropped below
+-- and replaced by a user-scoped one; without this, same-name
+-- uploads across users can never succeed.
 
 -- 1. Owner column on documents.
 alter table public.documents add column if not exists user_id uuid;
@@ -49,6 +59,15 @@ create index if not exists chunks_owner_idx
   on public.chunks (user_id, doc_id, chunk_index);
 create index if not exists documents_owner_updated_idx
   on public.documents (user_id, updated_at) where deleted_at is null;
+
+-- 3b. Drop the decision-69 unique constraint and replace it
+-- with a user-scoped one (see the header note (3)): the old
+-- unique (doc_id, chunk_index) has no owner in its key, so it
+-- collides across users; the new one matches the PK's
+-- ownership. The old constraint's Postgres name is
+-- chunks_doc_id_chunk_index_key.
+alter table public.chunks drop constraint if exists chunks_doc_id_chunk_index_key;
+alter table public.chunks add constraint chunks_user_doc_chunk_idx unique (user_id, doc_id, chunk_index);
 
 -- 4. RLS policies: the caller sees only their own rows.
 -- (RLS is already ON from decision 69; there are still no
