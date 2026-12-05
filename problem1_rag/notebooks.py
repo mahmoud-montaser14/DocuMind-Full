@@ -29,10 +29,6 @@ the notebook's chunks).
 """
 from __future__ import annotations
 
-import hashlib
-import re
-from urllib.parse import urlparse
-
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -40,6 +36,8 @@ from pydantic import BaseModel
 from . import llm
 from .app import ingest_text_document
 from .auth import Principal, require_account_user
+from .links import (
+    _clean_link_url, _fetch_link_content, _fetch_link_text, _link_doc_id)
 from .supabase_store import SupabaseError, supabase as _sb
 
 router = APIRouter(prefix="/notebooks", tags=["notebooks"])
@@ -49,13 +47,6 @@ MAX_NOTEBOOK_DOCS = 50
 MAX_CONTEXT_CHARS = 12000
 EMPTY_NOTEBOOK_DETAIL = "This notebook has no documents yet."
 NO_LLM_DETAIL = "No language model is configured."
-# Decision 75-add: links are fetched through Jina Reader
-# (keyless, same shape as problem3_agent/search.py's
-# fetch_page_text — kept local: each problem stays
-# self-contained, decision 33).
-JINA_READER_URL = "https://r.jina.ai/"
-MAX_LINK_URL_CHARS = 2048
-MAX_LINK_TEXT_CHARS = 4000
 
 _LANG_NAMES = {"ar": "Arabic", "en": "English"}
 
@@ -91,49 +82,6 @@ class LinkRequest(BaseModel):
     url: str = ""
 
 
-def _clean_link_url(url) -> str:
-    """An http(s) URL of at most 2048 chars, or 400."""
-    url = (url or "").strip()
-    if not url or len(url) > MAX_LINK_URL_CHARS:
-        raise HTTPException(
-            status_code=400,
-            detail="url must be an http(s) URL of at most "
-                   "2048 characters.")
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise HTTPException(
-            status_code=400,
-            detail="url must start with http:// or https://")
-    return url
-
-
-def _link_doc_id(url: str) -> str:
-    """Deterministic doc_id for a link: link_<host>_<8-hex>.txt.
-
-    The hex is the first 8 of sha256(url), so adding the same
-    link twice maps to the same document — the notebook
-    membership check then 409s instead of ingesting a duplicate.
-    A different URL collides only on the same 8 hex digits
-    (1 in 4 billion), like the upload path's first random draw.
-    """
-    host = (urlparse(url).hostname or "link").lower()
-    host = re.sub(r"[^a-z0-9]+", "-", host).strip("-") or "link"
-    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
-    return f"link_{host}_{digest}.txt"
-
-
-def _fetch_link_text(url: str, http_get=None) -> str:
-    """Fetch a page's readable text via Jina Reader — keyless:
-    GET https://r.jina.ai/<url> returns the page as Markdown.
-    Returns the text capped at MAX_LINK_TEXT_CHARS. Raises on
-    any failure or an empty page."""
-    get = http_get or httpx.get
-    resp = get(f"{JINA_READER_URL}{url}", timeout=20.0)
-    resp.raise_for_status()
-    text = (resp.text or "").strip()
-    if not text:
-        raise ValueError("Jina Reader returned an empty page")
-    return text[:MAX_LINK_TEXT_CHARS]
 
 
 class ActionRequest(BaseModel):
@@ -391,13 +339,19 @@ def add_notebook_document(
 @router.post("/{notebook_id}/links")
 def add_notebook_link(notebook_id: str, req: LinkRequest,
                       user: Principal = Depends(require_account_user)):
-    """Add a web link to a notebook (decision 75-add): fetch the
-    page's readable text (Jina Reader), save it as a normal .txt
-    library document (first line "Source: <url>"), and add it to
-    the notebook. 400 bad URL, 404 unknown notebook, 502 fetch or
-    ingest failure, 409 when the link is already in the notebook.
-    The document stays in the library even if the add step
-    fails — the error says so."""
+    """Add a web link to a notebook (decisions 75-add, 79-part):
+    extract the link (a YouTube URL fetches the video
+    transcript first, falling back to the video page; any other
+    URL fetches the page via Jina Reader), save it as a normal
+    .txt library document (first line "Source: <url>", plus a
+    "Video transcript" line for transcripts), and add it to the
+    notebook. The response carries source ("transcript" or
+    "page"), the transcript language, and refreshed — re-adding
+    a link that is already in the notebook re-fetches and
+    replaces the document instead of 409ing (the ingest
+    upserts). 400 bad URL, 404 unknown notebook, 502 fetch or
+    ingest failure. The document stays in the library even if
+    the add step fails — the error says so."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -413,25 +367,38 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
         raise HTTPException(
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
-    if doc_id in doc_ids:
-        raise HTTPException(
-            status_code=409,
-            detail=f"'{doc_id}' is already in this notebook.")
-    if len(doc_ids) >= MAX_NOTEBOOK_DOCS:
+    # Decision 79-part: a re-add refreshes instead of 409ing —
+    # the membership check comes first, so a refresh is never
+    # blocked by the 50-doc cap (the document is already
+    # counted). The fetch runs before the ingest, so a failed
+    # refresh leaves the old content untouched.
+    already_member = doc_id in doc_ids
+    if not already_member and len(doc_ids) >= MAX_NOTEBOOK_DOCS:
         raise HTTPException(
             status_code=400,
             detail=f"This notebook already holds "
                    f"{MAX_NOTEBOOK_DOCS} documents.")
     try:
-        text = _fetch_link_text(url)
+        body, source, language = _fetch_link_content(url)
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Could not fetch '{url}': {exc}") from exc
     # The shared ingest path (decision 75-add): the stored text
     # starts with its source line, so the origin is visible and
-    # citable. An ingest failure is a 502 from the helper.
-    ingest_text_document(user, doc_id, f"Source: {url}\n{text}")
+    # citable. An ingest failure is a 502 from the helper. The
+    # ingest upserts (decision 69 RPC): re-ingesting the same
+    # doc_id deletes the old chunks and stores the new ones.
+    if source == "transcript":
+        stored = (f"Source: {url}\n"
+                  f"Video transcript (YouTube, language: {language})\n"
+                  f"{body}")
+    else:
+        stored = f"Source: {url}\n{body}"
+    ingest_text_document(user, doc_id, stored)
+    if already_member:
+        return {"doc_id": doc_id, "source": source,
+                "language": language, "refreshed": True}
     try:
         row = _sb.add_notebook_document(notebook_id, doc_id,
                                         user.user_id, user.token)
@@ -454,7 +421,8 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
             status_code=404,
             detail=f"Unknown notebook '{notebook_id}' or document "
                    f"'{doc_id}'.")
-    return {"doc_id": doc_id}
+    return {"doc_id": doc_id, "source": source,
+            "language": language, "refreshed": False}
 
 
 @router.delete("/{notebook_id}/documents/{doc_id}")

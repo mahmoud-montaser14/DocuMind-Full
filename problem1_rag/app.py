@@ -20,6 +20,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
@@ -27,6 +28,7 @@ from . import llm
 from .auth import Principal, auth_enabled, require_library_user
 from .chunking import chunk_text
 from .embeddings import ARABIC_STOPWORDS, STOPWORDS, VectorStore, tokenize
+from .links import _clean_link_url, _fetch_link_content, _link_doc_id
 from .logging_config import Timer, logger, new_trace_id
 from .pdf_loader import DocumentLoadError, extract_text
 from .prompts import SYSTEM_PROMPT, build_user_prompt
@@ -636,6 +638,52 @@ async def upload(files: list[UploadFile] = File(...),
     logger.info("trace=%s uploaded=%s chunks=%d", trace_id, docs, indexed)
     return {"trace_id": trace_id, "documents": docs, "chunks_indexed": indexed,
             "total_chunks": len(user_store), "saved_files": saved_files}
+
+
+class LinkRequest(BaseModel):
+    """{"url": ...} — same shape as the notebook link route."""
+    url: str = ""
+
+
+@router.post("/links")
+def add_library_link(req: LinkRequest,
+                     user: Principal = Depends(require_library_user)):
+    """Add a web link to the library (decision 79-part): the
+    same extraction as the notebook link route — a YouTube URL
+    fetches the video transcript first (falling back to the
+    video page), any other URL fetches the page via Jina
+    Reader — saved as a normal .txt library document with the
+    same deterministic doc_id. No notebook, and no doc cap
+    (the upload path has none either). Re-adding the same URL
+    re-fetches and replaces the document (refreshed: true).
+    The library history is cleared like an upload (the
+    searchable library changed). 400 bad URL, 502 fetch
+    failure. Anonymous callers use the local library, like
+    uploads."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    url = _clean_link_url(req.url)
+    doc_id = _link_doc_id(url)
+    user_store, user_history, _user_loaded = _context_for(user)
+    _sync_supabase(user)
+    refreshed = any(d["doc_id"] == doc_id
+                    for d in user_store.documents())
+    try:
+        body, source, language = _fetch_link_content(url)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not fetch '{url}': {exc}") from exc
+    if source == "transcript":
+        stored = (f"Source: {url}\n"
+                  f"Video transcript (YouTube, language: {language})\n"
+                  f"{body}")
+    else:
+        stored = f"Source: {url}\n{body}"
+    user_history.clear()
+    ingest_text_document(user, doc_id, stored)
+    return {"doc_id": doc_id, "source": source,
+            "language": language, "refreshed": refreshed}
 
 
 @router.get("/documents")

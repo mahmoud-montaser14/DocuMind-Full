@@ -2814,6 +2814,92 @@
     pass. Full 5-problem suite re-run pending at build time; live
     verification (re-ask "عايز رود ماب" in the notebook) is the
     parent's step after the push.
+    **PUSHED f33ecad + LIVE-VERIFIED 2026-12-05 ~20:44–20:49 EET
+    (full suite 687 passed, 10 skipped):** round 1 (test notebook
+    ChainTest, English doc, Arabic question "عايز رود ماب") — NO
+    500, NO chain error, but the answer was the abstention
+    ("I couldn't find this in the uploaded documents.") twice:
+    the Arabic question has zero token overlap with the English
+    document, so the relevance gate abstained. Round 1 also
+    exposed a real routing bug: free chat "What is 2+2?" went to
+    /qa/ask first (main chat routes to RAG whenever documents
+    exist) and the gate passed spuriously (digit "2" matched
+    roadmap chunks), so the LLM answered with the abstention
+    sentence in llm-grounded mode and the question never reached
+    free chat. Round 2 (ChainTest2, same doc, ENGLISH question
+    "What is the roadmap to become an AI engineer?") — PASS: a
+    full grounded roadmap answer (Python, math, ML, deep
+    learning, LLMOps, portfolio) with RAG badge + citation
+    [doc#c0], no error. Cleanup both rounds: test notebooks +
+    test doc deleted; library back to his 2 docs (41 chunks).
+    QUEUED follow-ups (after the 79-part link build): (a)
+    cross-lingual retrieval — Arabic questions about English
+    docs abstain; (b) main-chat fallback — when the /qa/ask
+    answer IS the abstention string, fall back to /agent/chat
+    instead of showing it.
+
+### 79-part. Link extraction: YouTube transcripts + refresh (2026-12-05 ~20:45 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    User request (WhatsApp, 20:26 EET): "عايز لما ابعتله لينك
+    يعمله تفريغ سواء موقع او فيديو" — a link should be
+    extracted whether it is a website or a video. He chose
+    the scope (20:28 EET): in "إضافة مصدر" (notebook
+    quick-add) + the same field in the Documents/library tab.
+    The gap: a youtu.be link he sent was ingested as the
+    video's DESCRIPTION page only (3 chunks, via Jina Reader)
+    — not the transcript.
+    New module problem1_rag/links.py (the notebook route and
+    the new library route both use it; the old helpers moved
+    out of notebooks.py so app.py can import them without a
+    cycle — notebooks.py imports app.py for ingest): YouTube
+    detection (youtu.be, youtube.com/watch?v=, /shorts/,
+    /live/, /embed/, /v/, incl. www./m./music. subdomains)
+    fetches the TRANSCRIPT via youtube-transcript-api 1.2.6
+    (new root requirements.txt entry, ~2.4 MB installed —
+    negligible against the 419 MB Vercel bundle, under the
+    500 MB limit), language preference Arabic, then English,
+    then any available transcript (manual before
+    auto-generated). Stored as plain text with a [mm:ss]
+    marker per segment line, prefixed by "Source: <url>" and
+    "Video transcript (YouTube, language: <code>)". No
+    transcript (or a failed fetch) falls back to the Jina
+    Reader video page, and the response carries source
+    ("transcript" | "page") so the client says "transcript
+    added" vs "no transcript available — video page added
+    instead". Website links: the fetch cap rose 4,000 →
+    50,000 chars (a real extraction, not a snippet; ingest
+    chunking already splits it). Refresh on re-add: POSTing a
+    URL whose deterministic doc_id (link_<host>_<sha8>.txt,
+    unchanged) is already in the notebook — or the library —
+    re-fetches and REPLACES the content (the ingest RPC
+    upserts: deletes old chunks, stores new ones) and returns
+    refreshed: true, instead of the old 409; a failed refresh
+    leaves the old content untouched (fetch runs before
+    ingest). The refresh is never blocked by the notebook
+    50-doc cap (the doc is already counted). New endpoint
+    POST /qa/links {url} (no notebook, no doc cap — the
+    upload path has none either; history cleared like an
+    upload; anonymous callers use the local library like
+    uploads). Client: the notebook link handler and the new
+    RAG-tab link row (input + "Add link", gated by
+    syncRagGate like upload/ask) share linkStatusMessage()
+    for the four statuses (transcript added / refreshed,
+    page added / refreshed, page-fallback for YouTube);
+    i18n EN+AR for the new strings. Tests: P1 suite 170
+    passed; jsdom harness 48 → 53 (YouTube transcript
+    status, refresh status, RAG link input + add +
+    transcript). New server tests in test_notebooks.py §10
+    (21 checks): video-id forms, transcript preference
+    (ar > en > any, generated-only used, none → error),
+    timestamp markers, Jina fallback, website path, notebook
+    transcript + fallback + refresh + page-to-transcript
+    upgrade + refresh-failure-keeps-old + cross-user,
+    library endpoint (success/transcript/refresh/bad URL/
+    failure/cross-user/anonymous). Full suite re-run, push
+    and live verification pending: re-add the same youtu.be
+    link in a TEST notebook (proves the transcript path and
+    the refresh), then the user's own LLM notebook link can
+    be refreshed the same way.
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 

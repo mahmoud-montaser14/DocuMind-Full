@@ -462,6 +462,13 @@
       <button class="primary" id="rag-upload-btn" data-i18n="rag_upload">Upload</button>
       <button class="secondary" id="rag-docs-btn" data-i18n="rag_refresh_docs">Refresh document list</button>
     </div>
+    <!-- Decision 79-part: add a link to the library — same
+         extraction as the notebook quick-add (YouTube
+         transcript first, page otherwise). -->
+    <div class="row">
+      <input type="url" id="rag-link" data-i18n-ph="rag_link_ph" placeholder="Paste a link…">
+      <button type="button" class="secondary" id="rag-link-btn" data-i18n="rag_add_link">Add link</button>
+    </div>
     <!-- Decision 70: shown only when the library needs a
          session and the visitor is signed out; the upload and
          ask buttons are disabled with it. -->
@@ -742,8 +749,14 @@ const I18N = {
     nb_quick_added: "Added {n} document(s) to this notebook.",
     nb_quick_add_failed: "“{name}” is in your library but could not be added to this notebook: {err}",
     nb_link_added: "Link added as “{name}”.",
+    nb_link_added_transcript: "Video transcript added as “{name}”.",
+    nb_link_refreshed_transcript: "Video transcript refreshed for “{name}”.",
+    nb_link_refreshed: "Link refreshed: “{name}”.",
+    nb_link_added_page_fallback: "No transcript available — video page added as “{name}” instead.",
     nb_link_invalid: "Enter a valid link starting with http:// or https://.",
     nb_link_failed: "Could not add the link: {err}",
+    rag_link_ph: "Paste a link…",
+    rag_add_link: "Add link",
     nb_tab_sources: "Sources",
     nb_tab_chat: "Chat",
     nb_tab_studio: "Studio",
@@ -1046,8 +1059,14 @@ const I18N = {
     nb_quick_added: "تمت إضافة {n} مستند إلى هذا الدفتر.",
     nb_quick_add_failed: "«{name}» في مكتبتك لكن تعذّرت إضافته إلى هذا الدفتر: {err}",
     nb_link_added: "تمت إضافة الرابط كمستند «{name}».",
+    nb_link_added_transcript: "تمت إضافة تفريغ الفيديو كمستند «{name}».",
+    nb_link_refreshed_transcript: "تم تحديث تفريغ الفيديو في «{name}».",
+    nb_link_refreshed: "تم تحديث الرابط في «{name}».",
+    nb_link_added_page_fallback: "لا يوجد تفريغ متاح — تمت إضافة صفحة الفيديو كمستند «{name}» بدلاً منه.",
     nb_link_invalid: "أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://.",
     nb_link_failed: "تعذّرت إضافة الرابط: {err}",
+    rag_link_ph: "الصق رابطًا…",
+    rag_add_link: "أضف الرابط",
     nb_tab_sources: "المصادر",
     nb_tab_chat: "المحادثة",
     nb_tab_studio: "الاستوديو",
@@ -1612,6 +1631,8 @@ function syncRagGate() {
   const up = $("rag-upload-btn"), ask = $("rag-ask-btn");
   if (up) up.disabled = needSignIn;
   if (ask) ask.disabled = needSignIn;
+  const link = $("rag-link-btn");
+  if (link) link.disabled = needSignIn;
   const note = $("rag-signin-note");
   if (note) note.hidden = !needSignIn;
 }
@@ -1813,6 +1834,34 @@ function ragSegmentText(job) {
   if (lines.length) return lines.join("\n");
   return (res.transcript || "").trim();
 }
+/* Decision 79-part: one status line for a link add, in both
+   places links are added (notebook quick-add, RAG tab). The
+   server reports source ("transcript" | "page") and whether
+   the document was refreshed; a YouTube URL that fell back
+   to the video page says so explicitly. */
+function linkStatusMessage(d, url) {
+  const isYT = /(?:youtu\.be|youtube\.com)/i.test(url || "");
+  if (d.source === "transcript") return t(d.refreshed ? "nb_link_refreshed_transcript" : "nb_link_added_transcript", { name: d.doc_id });
+  if (d.refreshed) return t("nb_link_refreshed", { name: d.doc_id });
+  if (isYT) return t("nb_link_added_page_fallback", { name: d.doc_id });
+  return t("nb_link_added", { name: d.doc_id });
+}
+$("rag-link-btn").addEventListener("click", async () => {
+  const box = $("rag-upload-result");
+  const input = $("rag-link");
+  const url = input.value.trim();
+  if (!/^https?:\/\//i.test(url)) { box.innerHTML = '<div class="error">' + esc(t("nb_link_invalid")) + '</div>'; return; }
+  box.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+  try {
+    const d = await api("/qa/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+    input.value = "";
+    box.innerHTML = '<div class="card">' + esc(linkStatusMessage(d, url)) + '</div>';
+    await loadDocs();
+  } catch (e) {
+    if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
+    box.innerHTML = '<div class="error">' + esc(t("nb_link_failed", { err: (e && e.message) || "" })) + '</div>';
+  }
+});
 $("rag-upload-btn").addEventListener("click", async () => {
   const files = [...$("rag-files").files];
   const box = $("rag-upload-result");
@@ -2985,7 +3034,7 @@ $("nb-quick-link-btn").addEventListener("click", async () => {
   try {
     const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
     input.value = "";
-    box.innerHTML = '<p class="muted">' + esc(t("nb_link_added", { name: d.doc_id })) + '</p>';
+    box.innerHTML = '<p class="muted">' + esc(linkStatusMessage(d, url)) + '</p>';
     /* 75-add-fix: same stale-_lastDocs lag as the file
        quick-add — re-fetch the library before re-rendering
        the picker, so the new row appears immediately. */

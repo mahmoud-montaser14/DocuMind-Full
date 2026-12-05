@@ -24,6 +24,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from problem1_rag import app as qa_app
+from problem1_rag import links as lk
 from problem1_rag import notebooks as nb
 from problem1_rag.embeddings import VectorStore
 from problem1_rag.retrieval import retrieve
@@ -552,8 +553,8 @@ PAGE_URL = "https://example.com/article"
 def _link_env(nb_env, monkeypatch):
     fake, _sb = nb_env
     monkeypatch.setattr(
-        nb, "_fetch_link_text",
-        lambda url, http_get=None: PAGE_TEXT)
+        nb, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: (PAGE_TEXT, "page", None))
     return fake
 
 
@@ -593,7 +594,7 @@ def test_link_doc_id_is_deterministic():
 
 
 def test_fetch_link_text_caps_and_rejects_empty():
-    long_page = "x" * 10000
+    long_page = "x" * 100000
 
     class Resp:
         text = long_page
@@ -602,7 +603,7 @@ def test_fetch_link_text_caps_and_rejects_empty():
             pass
 
     assert len(nb._fetch_link_text(
-        "https://example.com", http_get=lambda *a, **k: Resp())) == 4000
+        "https://example.com", http_get=lambda *a, **k: Resp())) == 50000
 
     class EmptyResp:
         text = "   \n"
@@ -618,10 +619,10 @@ def test_fetch_link_text_caps_and_rejects_empty():
 def test_add_link_bad_urls(nb_env, monkeypatch):
     fake, _sb = nb_env
 
-    def _no_fetch(url, http_get=None):
+    def _no_fetch(url, http_get=None, yt_api=None):
         raise AssertionError("fetch must not run for a bad URL")
 
-    monkeypatch.setattr(nb, "_fetch_link_text", _no_fetch)
+    monkeypatch.setattr(nb, "_fetch_link_content", _no_fetch)
     row = _mk_notebook(A, "Physics")
     for bad in ("ftp://example.com/a", "example.com", "",
                 "https://", "x" * 2049):
@@ -644,12 +645,12 @@ def test_add_link_unknown_notebook(nb_env, monkeypatch):
 def test_add_link_fetch_failure(nb_env, monkeypatch):
     fake, _sb = nb_env
 
-    def _boom(url, http_get=None):
+    def _boom(url, http_get=None, yt_api=None):
         raise httpx.ConnectError(
             "fake down",
             request=httpx.Request("GET", "https://r.jina.ai/x"))
 
-    monkeypatch.setattr(nb, "_fetch_link_text", _boom)
+    monkeypatch.setattr(nb, "_fetch_link_content", _boom)
     row = _mk_notebook(A, "Physics")
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": PAGE_URL})
@@ -669,21 +670,35 @@ def test_add_link_cross_user(nb_env, monkeypatch):
 
 
 def test_add_link_duplicate(nb_env, monkeypatch):
+    # Decision 79-part: a re-add REFRESHES instead of 409ing —
+    # the same URL re-fetches and replaces the document.
     fake = _link_env(nb_env, monkeypatch)
     row = _mk_notebook(A, "Physics")
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
+    assert r.json()["refreshed"] is False
+    assert r.json()["source"] == "page"
+    doc_id = r.json()["doc_id"]
+    monkeypatch.setattr(
+        nb, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: (
+            "Updated page text.", "page", None))
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": PAGE_URL})
-    assert r.status_code == 409, r.text
-    assert "already in this notebook" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert r.json()["doc_id"] == doc_id
+    assert r.json()["refreshed"] is True
     r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
-    assert len(r.json()["documents"]) == 1
+    assert r.json()["documents"] == [doc_id]
+    # The old content is gone, the new content is stored.
+    texts = [c["text"] for c in fake.chunks.values()
+             if c["doc_id"] == doc_id]
+    assert texts and all("Updated page text." in t for t in texts)
+    assert not any("Example page text." in t for t in texts)
     # Removing it from the notebook and re-adding the same link
-    # works (the document is already in the library; the ingest
-    # upserts, it does not duplicate).
-    doc_id = r.json()["documents"][0]
+    # still works (the document is already in the library; the
+    # ingest upserts, it does not duplicate).
     r = client.delete(f"/notebooks/{row['id']}/documents/{doc_id}",
                       headers=A)
     assert r.status_code == 200, r.text
@@ -691,9 +706,424 @@ def test_add_link_duplicate(nb_env, monkeypatch):
                     headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
     assert r.json()["doc_id"] == doc_id
+    assert r.json()["refreshed"] is False
 
 
 def test_add_link_anonymous(anon_env):
     r = client.post("/notebooks/nb-0001/links",
                     json={"url": PAGE_URL})
     assert r.status_code == 503, r.text
+
+
+# --- 10. Link extraction (decision 79-part) -------------------------
+# YouTube transcript first (Arabic, then English, then any),
+# Jina page fallback, refresh on re-add, library /qa/links.
+
+YT_ID = "dQw4w9WgXcQ"
+YT_URL = f"https://youtu.be/{YT_ID}"
+YT_WATCH = f"https://www.youtube.com/watch?v={YT_ID}&t=30s"
+TRANSCRIPT_BODY = "[00:00] Hello world.\n[00:05] Second line."
+
+
+class _FakeSegment:
+    def __init__(self, text, start):
+        self.text = text
+        self.start = start
+        self.duration = 1.0
+
+
+class _FakeTranscript:
+    def __init__(self, language_code, is_generated, segments):
+        self.language_code = language_code
+        self.is_generated = is_generated
+        self._segments = segments
+
+    def fetch(self):
+        return self._segments
+
+
+class _FakeListing:
+    """TranscriptList double: find_* raise NoTranscriptFound
+    exactly like the real one when nothing matches."""
+
+    def __init__(self, transcripts):
+        self._t = transcripts
+
+    def _raise(self, langs):
+        from youtube_transcript_api import NoTranscriptFound
+        raise NoTranscriptFound(YT_ID, langs, self)
+
+    def find_transcript(self, langs):
+        for t in self._t:
+            if not t.is_generated and t.language_code in langs:
+                return t
+        self._raise(langs)
+
+    def find_generated_transcript(self, langs):
+        for t in self._t:
+            if t.is_generated and t.language_code in langs:
+                return t
+        self._raise(langs)
+
+    def __iter__(self):
+        return iter(self._t)
+
+
+class _FakeYTApi:
+    def __init__(self, listing):
+        self._listing = listing
+
+    def list(self, video_id):
+        return self._listing
+
+
+def _segs(*texts):
+    return [_FakeSegment(t, i * 5.0) for i, t in enumerate(texts)]
+
+
+def test_youtube_video_id_forms():
+    good = {
+        YT_URL: YT_ID,
+        YT_WATCH: YT_ID,
+        f"https://www.youtube.com/shorts/{YT_ID}": YT_ID,
+        f"https://youtube.com/live/{YT_ID}": YT_ID,
+        f"https://www.youtube.com/embed/{YT_ID}": YT_ID,
+        f"https://m.youtube.com/watch?v={YT_ID}": YT_ID,
+        f"https://music.youtube.com/watch?v={YT_ID}": YT_ID,
+    }
+    for url, want in good.items():
+        assert lk._youtube_video_id(url) == want, url
+    for bad in ("https://example.com/watch?v=" + YT_ID,
+                "https://www.youtube.com/watch",
+                "https://www.youtube.com/watch?v=short",
+                "https://youtu.be/short",
+                "https://vimeo.com/12345678901",
+                "not a url"):
+        assert lk._youtube_video_id(bad) is None, bad
+
+
+def test_fetch_youtube_transcript_prefers_arabic():
+    listing = _FakeListing([
+        _FakeTranscript("en", False, _segs("English line.")),
+        _FakeTranscript("ar", False, _segs("Arabic line.")),
+        _FakeTranscript("ar", True, _segs("Auto Arabic.")),
+    ])
+    body, lang = lk._fetch_youtube_transcript(
+        YT_ID, api=_FakeYTApi(listing))
+    assert lang == "ar"
+    assert body.startswith("[00:00] Arabic line.")
+
+
+def test_fetch_youtube_transcript_english_fallback():
+    listing = _FakeListing([
+        _FakeTranscript("en", False, _segs("English line.")),
+        _FakeTranscript("en", True, _segs("Auto English.")),
+    ])
+    body, lang = lk._fetch_youtube_transcript(
+        YT_ID, api=_FakeYTApi(listing))
+    assert lang == "en"
+    assert "English line." in body
+
+
+def test_fetch_youtube_transcript_any_language():
+    listing = _FakeListing([
+        _FakeTranscript("fr", False, _segs("Ligne francaise.")),
+    ])
+    body, lang = lk._fetch_youtube_transcript(
+        YT_ID, api=_FakeYTApi(listing))
+    assert lang == "fr"
+    assert "Ligne francaise." in body
+    # Generated-only listing is used too, not an error.
+    listing = _FakeListing([
+        _FakeTranscript("es", True, _segs("Linea espanola.")),
+    ])
+    body, lang = lk._fetch_youtube_transcript(
+        YT_ID, api=_FakeYTApi(listing))
+    assert lang == "es"
+
+
+def test_fetch_youtube_transcript_none_available():
+    with pytest.raises(lk.TranscriptUnavailable):
+        lk._fetch_youtube_transcript(YT_ID, api=_FakeYTApi(_FakeListing([])))
+
+
+def test_fetch_youtube_transcript_timestamp_markers():
+    listing = _FakeListing([
+        _FakeTranscript("en", False, _segs("First.", "Second.", "Third.")),
+    ])
+    body, _lang = lk._fetch_youtube_transcript(
+        YT_ID, api=_FakeYTApi(listing))
+    assert body.split("\n") == [
+        "[00:00] First.", "[00:05] Second.", "[00:10] Third."]
+
+
+def test_fetch_link_content_youtube_falls_back_to_page(monkeypatch):
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("no captions")))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    body, source, lang = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert source == "page"
+    assert lang is None
+    assert body == "Video page text."
+
+
+def test_fetch_link_content_youtube_error_falls_back_to_page(monkeypatch):
+    # Even a non-transcript error inside the transcript fetch
+    # must fall back to the page, never fail the whole add.
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            RuntimeError("boom")))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    body, source, lang = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert (body, source, lang) == ("Video page text.", "page", None)
+
+
+def test_fetch_link_content_website_goes_to_jina():
+    class Resp:
+        text = "Article text."
+
+        def raise_for_status(self):
+            pass
+
+    body, source, lang = lk._fetch_link_content(
+        PAGE_URL, http_get=lambda *a, **k: Resp())
+    assert (body, source, lang) == ("Article text.", "page", None)
+
+
+def _yt_env(nb_env, monkeypatch, content):
+    fake, _sb = nb_env
+    monkeypatch.setattr(
+        nb, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: content)
+    return fake
+
+
+def test_add_youtube_link_transcript(nb_env, monkeypatch):
+    fake = _yt_env(nb_env, monkeypatch,
+                   (TRANSCRIPT_BODY, "transcript", "ar"))
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "transcript"
+    assert r.json()["language"] == "ar"
+    assert r.json()["refreshed"] is False
+    doc_id = r.json()["doc_id"]
+    assert doc_id == nb._link_doc_id(YT_URL)
+    first = [c for c in fake.chunks.values()
+             if c["doc_id"] == doc_id and c["chunk_index"] == 0]
+    assert len(first) == 1
+    assert first[0]["text"].startswith(f"Source: {YT_URL}")
+    assert "Video transcript (YouTube, language: ar)" in first[0]["text"]
+    assert "[00:00] Hello world." in first[0]["text"]
+
+
+def test_add_youtube_link_page_fallback(nb_env, monkeypatch):
+    _yt_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "page"
+    assert r.json()["language"] is None
+    assert r.json()["refreshed"] is False
+
+
+def test_add_link_refresh_replaces_content(nb_env, monkeypatch):
+    fake = _link_env(nb_env, monkeypatch)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["doc_id"]
+    # The fetch now returns different text: the re-add must
+    # replace the document, not duplicate it.
+    monkeypatch.setattr(
+        nb, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: (
+            "New version of the page.", "page", None))
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["refreshed"] is True
+    r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
+    assert r.json()["documents"] == [doc_id]
+    texts = [c["text"] for c in fake.chunks.values()
+             if c["doc_id"] == doc_id]
+    assert texts and all("New version of the page." in t for t in texts)
+
+
+def test_add_link_refresh_upgrades_page_to_transcript(nb_env, monkeypatch):
+    # The user's exact case: a YouTube link first ingested as
+    # the description page, then re-added once transcripts
+    # exist — the document upgrades in place.
+    fake = _yt_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "page"
+    doc_id = r.json()["doc_id"]
+    monkeypatch.setattr(
+        nb, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: (
+            TRANSCRIPT_BODY, "transcript", "en"))
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "transcript"
+    assert r.json()["refreshed"] is True
+    texts = [c["text"] for c in fake.chunks.values()
+             if c["doc_id"] == doc_id]
+    assert any("Video transcript (YouTube, language: en)" in t
+               for t in texts)
+    assert any("[00:00] Hello world." in t for t in texts)
+
+
+def test_add_link_refresh_fetch_failure_keeps_old(nb_env, monkeypatch):
+    fake = _link_env(nb_env, monkeypatch)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["doc_id"]
+
+    def _boom(url, http_get=None, yt_api=None):
+        raise httpx.ConnectError(
+            "fake down",
+            request=httpx.Request("GET", "https://r.jina.ai/x"))
+
+    monkeypatch.setattr(nb, "_fetch_link_content", _boom)
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 502, r.text
+    texts = [c["text"] for c in fake.chunks.values()
+             if c["doc_id"] == doc_id]
+    assert texts and any("Example page text." in t for t in texts)
+
+
+def test_add_link_refresh_cross_user(nb_env, monkeypatch):
+    _link_env(nb_env, monkeypatch)
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    # B cannot refresh (or even see) A's notebook.
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=B, json={"url": PAGE_URL})
+    assert r.status_code == 404, r.text
+    # B adding the same URL to B's own notebook is independent.
+    brow = _mk_notebook(B, "B Physics")
+    r = client.post(f"/notebooks/{brow['id']}/links",
+                    headers=B, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["refreshed"] is False
+
+
+def _qa_link_env(nb_env, monkeypatch, content):
+    fake, _sb = nb_env
+    monkeypatch.setattr(
+        qa_app, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: content)
+    return fake
+
+
+def test_library_link_success(nb_env, monkeypatch):
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "page"
+    assert r.json()["refreshed"] is False
+    doc_id = r.json()["doc_id"]
+    assert doc_id == nb._link_doc_id(PAGE_URL)
+    r = client.get("/qa/documents", headers=A)
+    assert doc_id in [d["doc_id"] for d in r.json()["documents"]]
+    assert ("user-a", doc_id) in fake.documents
+
+
+def test_library_link_youtube_transcript(nb_env, monkeypatch):
+    _qa_link_env(nb_env, monkeypatch,
+                 (TRANSCRIPT_BODY, "transcript", "ar"))
+    r = client.post("/qa/links", headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "transcript"
+    assert r.json()["language"] == "ar"
+
+
+def test_library_link_refresh(nb_env, monkeypatch):
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["doc_id"]
+    monkeypatch.setattr(
+        qa_app, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: (
+            "New version of the page.", "page", None))
+    r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["refreshed"] is True
+    r = client.get("/qa/documents", headers=A)
+    ids = [d["doc_id"] for d in r.json()["documents"]]
+    assert ids.count(doc_id) == 1
+    texts = [c["text"] for c in fake.chunks.values()
+             if c["doc_id"] == doc_id]
+    assert texts and all("New version of the page." in t for t in texts)
+
+
+def test_library_link_bad_url(nb_env, monkeypatch):
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    for bad in ("ftp://example.com/a", "example.com", ""):
+        r = client.post("/qa/links", headers=A, json={"url": bad})
+        assert r.status_code == 400, (bad, r.text)
+    assert fake.documents == {}
+
+
+def test_library_link_fetch_failure(nb_env, monkeypatch):
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+
+    def _boom(url, http_get=None, yt_api=None):
+        raise httpx.ConnectError(
+            "fake down",
+            request=httpx.Request("GET", "https://r.jina.ai/x"))
+
+    monkeypatch.setattr(qa_app, "_fetch_link_content", _boom)
+    r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 502, r.text
+    assert fake.documents == {}
+
+
+def test_library_link_cross_user(nb_env, monkeypatch):
+    _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["doc_id"]
+    r = client.get("/qa/documents", headers=B)
+    assert doc_id not in [d["doc_id"] for d in r.json()["documents"]]
+
+
+def test_library_link_anonymous(anon_env, monkeypatch):
+    monkeypatch.setattr(
+        qa_app, "_fetch_link_content",
+        lambda url, http_get=None, yt_api=None: (PAGE_TEXT, "page", None))
+    r = client.post("/qa/links", json={"url": PAGE_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "page"
+    r = client.get("/qa/documents")
+    assert r.json()["documents"], r.text
