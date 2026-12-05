@@ -3135,6 +3135,93 @@
     probed live from this VM (empty response, no key) — the
     endpoint shape above is from their docs, verified by
     the parent 2026-12-05.
+    **PUSHED ad62760 + LIVE-VERIFIED PARTIAL 2026-12-05
+    ~23:10–23:14 EET (full suite 740 passed, 10 skipped):
+    the Supadata fetch WORKS live — "تمت إضافة تفريغ
+    الفيديو", 10 chunks indexed, no IP block, no bot wall.
+    BUT asking about it in English abstains twice, in the
+    notebook AND library-wide ("Do schools kill
+    creativity?" → best score 0.063; the content question
+    → 0.117). A 20-minute talk full of "creativity" and
+    "schools" cannot score 0.06 against its own English
+    transcript — the stored transcript is Arabic-only
+    (first-match-wins ar round + TED's Arabic subtitles),
+    and token retrieval cannot match English questions to
+    Arabic text. FIX (79-fix-4, building): store BOTH ar
+    and en transcripts in one document when both exist.**
+    Side note from the same check: the user himself has
+    since added 2 link docs (geeksforgeeks, ted-com) and a
+    notebook "00" (TEDxUNYP summary) — all his, untouched
+    by the verification.
+
+### 79-fix-4. Store BOTH Arabic and English transcripts (2026-12-05 ~23:16 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    Live evidence (commit ad62760, TED talk iG9CE55wbtY,
+    2026-12-05 ~23:10–23:14 EET): the Supadata fetch WORKS
+    live — "تمت إضافة تفريغ الفيديو", 10 chunks indexed —
+    but an English question about it abstains TWICE, in the
+    notebook AND library-wide ("Do schools kill
+    creativity?" → best score 0.063; "What does the speaker
+    say about creativity and schools?" → 0.117). A
+    20-minute talk full of "creativity" and "schools"
+    cannot score 0.06 against its own English transcript —
+    so the stored transcript is NOT English: every
+    transcript source preferred Arabic first and returned
+    on the FIRST match (Supadata rounds ar → en → default;
+    same shape in the API and yt-dlp paths), and this TED
+    talk carries Arabic subtitles, so the stored document
+    is Arabic-only — and P1 retrieval is token matching
+    with no cross-lingual understanding, so English
+    questions find nothing. Same cross-lingual gap as the
+    66-fix Arabic-question-vs-English-doc abstention, now
+    inside the transcript feature.
+    Design: collect-ar-and-en instead of first-match-wins,
+    in all three sources (Supadata, youtube-transcript-api,
+    yt-dlp). When both exist, the stored body is two
+    headed sections — "Transcript (Arabic):" then the ar
+    [mm:ss] lines, "Transcript (English):" then the en
+    lines — and the language value is "ar+en". When only
+    one exists, the single section is stored unchanged
+    (same body, same language value); when neither exists,
+    the existing any-language/default round runs unchanged.
+    Character budget: MAX_LINK_TEXT_CHARS (50,000) still
+    bounds the document, split fairly — each section is
+    capped at half (25,000) so a long Arabic transcript
+    cannot starve the English section (or vice versa); the
+    two ~21-char headers sit on top of the half-caps. The
+    stored header line names both languages when both are
+    stored ("Video transcript (YouTube, languages: ar,
+    en)") via a shared _transcript_header helper used by
+    both the notebook route (notebooks.py) and the library
+    route (app.py). Chain order unchanged (Supadata → API
+    → yt-dlp → page); the page fallback unchanged.
+    Supadata cost: two language rounds = 2 credits per
+    video when both languages exist (1 per call) — Free
+    plan is 100/month, still fine. A hard error in a
+    second round after one language is already stored is
+    tolerated (partial transcript beats no transcript); a
+    hard error with nothing collected yet still aborts, as
+    before (a 401 must surface).
+    problem1_rag/links.py: new _combine_transcript_sections
+    + _transcript_header helpers; per-round helpers
+    (_supadata_round, _ytdlp_round, _find_transcript /
+    _transcript_lines) so each source collects ar then en.
+    Tests (stubbed, never network): §13, 11 checks —
+    combine helper (single passthrough, both sections,
+    header names, cap split), Supadata ar+en / only-en /
+    second-round-error-tolerated / cap split, yt-dlp ar+en,
+    chain-level Supadata ar+en, notebook + library header
+    lines, all-sources-fail still falls back to the page.
+    Three pre-existing tests updated for the intended
+    change (API / yt-dlp / Supadata "prefers Arabic" now
+    expect both sections; Supadata arabic now also attempts
+    the English round). P1 suite 213 passed; jsdom harness
+    54/54 (no client change). Live proof pending: re-add
+    the TED link in a TEST notebook — the status must say a
+    transcript was added, and an English question about it
+    must now answer (not abstain). NOTE: the user's existing
+    Arabic-only TED doc needs a re-add (refresh) to pick up
+    the English section.
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 

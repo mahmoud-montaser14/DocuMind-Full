@@ -3,17 +3,24 @@
 One place decides what a URL becomes as a library document:
 
 - YouTube URLs (youtu.be, youtube.com/watch?v=, /shorts/, /live/,
-  /embed/) fetch the video TRANSCRIPT — Arabic first, then
-  English, then any available transcript (manual before
-  auto-generated). The transcript is stored as plain text with
-  a [mm:ss] marker at the start of each segment line. When a
-  Supadata key is set (SUPADATA_API_KEY, decision 79-fix-3),
-  Supadata is tried FIRST — it is the only transcript source
-  that works from Vercel's IPs. Otherwise the first source is
-  youtube-transcript-api (fast when it works); when it fails,
-  yt-dlp is tried (decision 79-fix-2: the API is IP-blocked
-  from Vercel's shared egress IPs, and yt-dlp's android
-  player client often works where the API is blocked).
+  /embed/) fetch the video TRANSCRIPT — Arabic AND English
+  when both exist (decision 79-fix-4: token retrieval has no
+  cross-lingual understanding, so an Arabic-only transcript
+  makes English questions abstain — live, an English question
+  about a captioned TED talk scored 0.063), either one alone
+  when only one exists, then any available transcript
+  (manual before auto-generated). The transcript is stored
+  as plain text with a [mm:ss] marker at the start of each
+  segment line, headed "Transcript (Arabic):" /
+  "Transcript (English):" when both languages are stored.
+  When a Supadata key is set (SUPADATA_API_KEY, decision
+  79-fix-3), Supadata is tried FIRST — it is the only
+  transcript source that works from Vercel's IPs. Otherwise
+  the first source is youtube-transcript-api (fast when it
+  works); when it fails, yt-dlp is tried (decision 79-fix-2:
+  the API is IP-blocked from Vercel's shared egress IPs, and
+  yt-dlp's android player client often works where the API
+  is blocked).
 - Every other http(s) URL fetches the page's readable text via
   Jina Reader (keyless, same shape as problem3_agent's
   fetch_page_text — kept local: each problem stays
@@ -24,12 +31,13 @@ One place decides what a URL becomes as a library document:
 
 The fetch returns (body_text, source, language,
 transcript_error): source is "transcript" or "page",
-language is the transcript's language code or None, and
-transcript_error is the truncated "Class: message" of a
-failed YouTube transcript fetch (None otherwise — decision
-79-fix). The stored document's first lines are built by
-the caller: "Source: <url>" plus, for transcripts, a line
-stating it is the video transcript.
+language is the transcript's language code ("ar+en" when
+both Arabic and English are stored — decision 79-fix-4)
+or None, and transcript_error is the truncated "Class:
+message" of a failed YouTube transcript fetch (None
+otherwise — decision 79-fix). The stored document's first
+lines are built by the caller: "Source: <url>" plus, for
+transcripts, a line stating it is the video transcript.
 
 The fetch is capped at MAX_LINK_TEXT_CHARS (50,000): a page
 extraction is real, not a snippet, but a single document must
@@ -73,10 +81,10 @@ TRANSCRIPT_ERROR_MAX_CHARS = 300
 # is unset, Supadata is skipped silently.
 SUPADATA_TRANSCRIPT_URL = "https://api.supadata.ai/v1/transcript"
 SUPADATA_API_KEY_ENV = "SUPADATA_API_KEY"
-# Supadata language rounds — Arabic, then English, then no
+# Supadata language rounds — Arabic and English are both
+# collected when both exist (decision 79-fix-4), then no
 # lang param (the service default), mirroring the other
 # transcript paths' preference.
-_SUPADATA_LANG_ROUNDS = ("ar", "en", None)
 
 _YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_PATH_RE = re.compile(
@@ -161,12 +169,59 @@ def _truncate_at_word(text: str,
     return cut + "…"
 
 
-# Decision 79-fix-2: yt-dlp subtitle language rounds — Arabic,
-# then English, then any available language. yt-dlp's own
-# process_subtitles prefers a manual track over an
-# auto-generated one for the same language, so each round
+# Decision 79-fix-4: both languages in one document. A video's
+# Arabic and English transcripts are both stored, so questions
+# in either language retrieve — P1 retrieval is token
+# matching with no cross-lingual understanding, and
+# first-match-wins stored Arabic-only (live: an English
+# question about a captioned TED talk scored 0.063 and
+# abstained). The section headers are the retrieval-visible
+# labels; the language value "ar+en" is what the callers
+# return and what the stored header line names.
+_TRANSCRIPT_SECTION_NAMES = {"ar": "Arabic", "en": "English"}
+
+
+def _combine_transcript_sections(sections) -> tuple[str, str]:
+    """[(body, lang_code)] -> (combined body, language).
+
+    One section: unchanged (its body, its code) — the
+    existing single-language behavior, including the cap.
+    Two sections: each capped at half of MAX_LINK_TEXT_CHARS
+    so a long first section cannot starve the second, headed
+    "Transcript (Arabic):" / "Transcript (English):", and
+    the language is "ar+en". The headers add ~43 chars on
+    top of the two half-caps; the cap is per-section, not
+    per-byte-exact on the combined body."""
+    if len(sections) == 1:
+        body, lang = sections[0]
+        return body, lang
+    parts = []
+    for body, lang in sections:
+        name = _TRANSCRIPT_SECTION_NAMES.get(lang, lang)
+        parts.append(
+            f"Transcript ({name}):\n"
+            f"{body[:MAX_LINK_TEXT_CHARS // 2]}")
+    return "\n".join(parts), "+".join(
+        lang for _, lang in sections)
+
+
+def _transcript_header(language: str) -> str:
+    """The "Video transcript" line for a stored document.
+    Both languages stored (decision 79-fix-4) name both:
+    "languages: ar, en" instead of "language: ar+en"."""
+    langs = (language or "").split("+")
+    if len(langs) > 1:
+        return ("Video transcript (YouTube, languages: "
+                + ", ".join(langs) + ")\n")
+    return f"Video transcript (YouTube, language: {language})\n"
+
+
+# Decision 79-fix-2: yt-dlp subtitle language rounds — Arabic
+# and English are both collected when both exist (decision
+# 79-fix-4), then any available language as a last resort.
+# yt-dlp's own process_subtitles prefers a manual track over
+# an auto-generated one for the same language, so each round
 # already carries the manual-before-auto preference.
-_YTDLP_SUBTITLE_LANGS_ROUNDS = (["ar"], ["en"], [".*"])
 _YTDLP_NOT_INSTALLED = "yt-dlp is not installed"
 
 _VTT_TIMESTAMP_RE = re.compile(
@@ -247,6 +302,56 @@ def _vtt_lang(path: str) -> str:
     return stem.split(".", 1)[1] if "." in stem else "unknown"
 
 
+def _ytdlp_round(video_id: str, langs: list[str],
+                 factory) -> tuple[str, str] | None:
+    """One yt-dlp subtitle round: (body, language), or None
+    when the round wrote no usable VTT. Each round writes
+    into its own temp dir under /tmp, removed afterwards.
+    Raises TranscriptUnavailable on a download error — the
+    caller decides whether that aborts the fetch."""
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    tmpdir = tempfile.mkdtemp(prefix="ytdlp-subs-")
+    try:
+        opts = {
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": langs,
+            "subtitlesformat": "vtt/best",
+            "outtmpl": os.path.join(tmpdir, "%(id)s.%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            # Bound the fallback: the API path already spent
+            # ~60 s failing, and a Vercel function must not
+            # hang indefinitely on a second source.
+            "socket_timeout": 20,
+            "retries": 2,
+            "extractor_args": {
+                "youtube": {"player_client": ["android", "web"]}},
+        }
+        try:
+            with factory(opts) as ydl:
+                ydl.extract_info(url, download=True)
+        except Exception as exc:
+            raise TranscriptUnavailable(str(exc)) from exc
+        vtt_files = sorted(glob.glob(
+            os.path.join(tmpdir, "*.vtt")))
+        if not vtt_files:
+            return None
+        path = _pick_ytdlp_vtt(vtt_files)
+        with open(path, encoding="utf-8") as handle:
+            lines = _parse_vtt(handle.read())
+        if not lines:
+            return None
+        body = "\n".join(lines).strip()
+        if not body:
+            return None
+        return body[:MAX_LINK_TEXT_CHARS], _vtt_lang(path)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def _fetch_youtube_transcript_ytdlp(
         video_id: str, ytdlp_factory=None) -> tuple[str, str]:
     """The video transcript via yt-dlp subtitle download, as
@@ -257,9 +362,10 @@ def _fetch_youtube_transcript_ytdlp(
     a captioned TED talk). yt-dlp fetches subtitles through
     different YouTube player clients — android first, then
     web — and often works where the API is blocked. Only
-    subtitles are downloaded (skip_download); each language
-    round writes into its own temp dir under /tmp, which is
-    removed afterwards. The factory is injectable for tests;
+    subtitles are downloaded (skip_download). Decision
+    79-fix-4: Arabic and English are BOTH collected when
+    both exist (one round each), then any language as a
+    last resort. The factory is injectable for tests;
     otherwise a real yt_dlp.YoutubeDL is built. Raises
     TranscriptUnavailable on any failure — the caller falls
     back to the video page."""
@@ -268,51 +374,80 @@ def _fetch_youtube_transcript_ytdlp(
     except ImportError as exc:
         raise TranscriptUnavailable(_YTDLP_NOT_INSTALLED) from exc
     factory = ytdlp_factory or yt_dlp.YoutubeDL
-    url = f"https://www.youtube.com/watch?v={video_id}"
-    for langs in _YTDLP_SUBTITLE_LANGS_ROUNDS:
-        tmpdir = tempfile.mkdtemp(prefix="ytdlp-subs-")
-        try:
-            opts = {
-                "skip_download": True,
-                "writesubtitles": True,
-                "writeautomaticsub": True,
-                "subtitleslangs": langs,
-                "subtitlesformat": "vtt/best",
-                "outtmpl": os.path.join(tmpdir, "%(id)s.%(ext)s"),
-                "quiet": True,
-                "no_warnings": True,
-                "noplaylist": True,
-                # Bound the fallback: the API path already spent
-                # ~60 s failing, and a Vercel function must not
-                # hang indefinitely on a second source.
-                "socket_timeout": 20,
-                "retries": 2,
-                "extractor_args": {
-                    "youtube": {"player_client": ["android", "web"]}},
-            }
-            try:
-                with factory(opts) as ydl:
-                    ydl.extract_info(url, download=True)
-            except Exception as exc:
-                raise TranscriptUnavailable(str(exc)) from exc
-            vtt_files = sorted(glob.glob(
-                os.path.join(tmpdir, "*.vtt")))
-            if not vtt_files:
-                continue
-            path = _pick_ytdlp_vtt(vtt_files)
-            with open(path, encoding="utf-8") as handle:
-                lines = _parse_vtt(handle.read())
-            if not lines:
-                continue
-            body = "\n".join(lines).strip()
-            if not body:
-                continue
-            return body[:MAX_LINK_TEXT_CHARS], _vtt_lang(path)
-        finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
+    collected = []
+    for langs in (["ar"], ["en"]):
+        found = _ytdlp_round(video_id, langs, factory)
+        if found is not None:
+            collected.append(found)
+    if collected:
+        return _combine_transcript_sections(collected)
+    found = _ytdlp_round(video_id, [".*"], factory)
+    if found is not None:
+        return found
     raise TranscriptUnavailable(
         f"No subtitle track found for video '{video_id}' "
         "via yt-dlp.")
+
+
+def _supadata_round(client, url: str, lang: str | None,
+                    api_key: str) -> tuple[str, str] | None:
+    """One Supadata language round: (body, language), or None
+    when the service has no transcript in this language (a
+    404, an empty content list, or only empty segments).
+    Hard errors (401/402/429/5xx, a malformed body) raise
+    TranscriptUnavailable — the caller decides whether that
+    aborts the fetch. The key travels only in the x-api-key
+    header — it is never included in any raised message or
+    log."""
+    params = {"url": url}
+    if lang is not None:
+        params["lang"] = lang
+    try:
+        resp = client.get(
+            SUPADATA_TRANSCRIPT_URL, params=params,
+            headers={"x-api-key": api_key}, timeout=30.0)
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if exc.response is not None \
+                and exc.response.status_code == 404:
+            # No transcript in this language — a miss, not
+            # a failure.
+            return None
+        raise TranscriptUnavailable(str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise TranscriptUnavailable(str(exc)) from exc
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise TranscriptUnavailable(
+            "Supadata returned a malformed response") from exc
+    if not isinstance(data, dict):
+        raise TranscriptUnavailable(
+            "Supadata returned a malformed response")
+    content = data.get("content")
+    if content is None or not isinstance(content, list):
+        raise TranscriptUnavailable(
+            "Supadata returned a malformed response")
+    if not content:
+        return None
+    lines = []
+    for seg in content:
+        if not isinstance(seg, dict):
+            continue
+        text = (seg.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = int(seg.get("offset", 0)) // 1000
+        except (TypeError, ValueError):
+            start = 0
+        lines.append(
+            f"[{start // 60:02d}:{start % 60:02d}] {text}")
+    body = "\n".join(lines).strip()
+    if not body:
+        return None
+    language = data.get("lang") or lang or "unknown"
+    return body[:MAX_LINK_TEXT_CHARS], language
 
 
 def _fetch_youtube_transcript_supadata(
@@ -323,86 +458,93 @@ def _fetch_youtube_transcript_supadata(
 
     Decision 79-fix-3: youtube-transcript-api is IP-blocked
     from Vercel and yt-dlp is bot-walled there; Supadata is
-    the keyed service that works from a cloud IP. Language
-    rounds: Arabic, then English, then no lang param (the
-    service default). A 404 or an empty content list means
-    "no transcript in this language" and moves to the next
-    round; any other HTTP error, a malformed body, or empty
-    content in every round raises TranscriptUnavailable. The
-    key travels only in the x-api-key header — it is never
-    included in any raised message or log. The http_client
-    is injectable for tests (an object with .get); otherwise
-    the httpx module is used. Raises TranscriptUnavailable
-    on any failure — the caller falls back to the next
-    source."""
+    the keyed service that works from a cloud IP. Decision
+    79-fix-4: Arabic and English are BOTH collected when
+    both exist (one request each — 2 credits on the Free
+    plan when both exist, 1 per call), then the service
+    default when neither exists. A hard error aborts only
+    when nothing is collected yet (a 401 must surface, not
+    silently fall through); once one language is stored, a
+    second round failing is tolerated and what was collected
+    is returned — a partial transcript beats no transcript.
+    The key travels only in the x-api-key header — it is
+    never included in any raised message or log. The
+    http_client is injectable for tests (an object with
+    .get); otherwise the httpx module is used. Raises
+    TranscriptUnavailable on any failure — the caller falls
+    back to the next source."""
     client = http_client or httpx
-    for lang in _SUPADATA_LANG_ROUNDS:
-        params = {"url": url}
-        if lang is not None:
-            params["lang"] = lang
+    collected = []
+    for lang in ("ar", "en"):
         try:
-            resp = client.get(
-                SUPADATA_TRANSCRIPT_URL, params=params,
-                headers={"x-api-key": api_key}, timeout=30.0)
-            resp.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            if exc.response is not None \
-                    and exc.response.status_code == 404:
-                # No transcript in this language — try the
-                # next round.
-                continue
-            raise TranscriptUnavailable(str(exc)) from exc
-        except httpx.HTTPError as exc:
-            raise TranscriptUnavailable(str(exc)) from exc
+            found = _supadata_round(client, url, lang, api_key)
+        except TranscriptUnavailable:
+            if not collected:
+                raise
+            break
+        if found is not None:
+            collected.append(found)
+    if collected:
+        return _combine_transcript_sections(collected)
+    found = _supadata_round(client, url, None, api_key)
+    if found is None:
+        raise TranscriptUnavailable(
+            f"No transcript available for video '{video_id}' "
+            "via Supadata.")
+    return found
+
+
+def _find_transcript(listing, langs):
+    """The best transcript in the listing for langs (manual,
+    then auto-generated), or None when the listing has none
+    in those languages."""
+    from youtube_transcript_api import NoTranscriptFound
+    for generated in (False, True):
         try:
-            data = resp.json()
-        except ValueError as exc:
-            raise TranscriptUnavailable(
-                "Supadata returned a malformed response") from exc
-        if not isinstance(data, dict):
-            raise TranscriptUnavailable(
-                "Supadata returned a malformed response")
-        content = data.get("content")
-        if content is None or not isinstance(content, list):
-            raise TranscriptUnavailable(
-                "Supadata returned a malformed response")
-        if not content:
-            # No transcript in this language — try the next
-            # round.
+            return (listing.find_generated_transcript(langs)
+                    if generated
+                    else listing.find_transcript(langs))
+        except NoTranscriptFound:
             continue
-        lines = []
-        for seg in content:
-            if not isinstance(seg, dict):
-                continue
-            text = (seg.get("text") or "").strip()
-            if not text:
-                continue
-            try:
-                start = int(seg.get("offset", 0)) // 1000
-            except (TypeError, ValueError):
-                start = 0
-            lines.append(
-                f"[{start // 60:02d}:{start % 60:02d}] {text}")
-        body = "\n".join(lines).strip()
-        if not body:
+    return None
+
+
+def _transcript_lines(transcript, video_id: str) -> str:
+    """A fetched transcript as [mm:ss]-marked lines (no cap
+    — the caller caps). Raises TranscriptUnavailable on a
+    fetch failure; an empty transcript returns "" so the
+    caller treats it as a miss and tries the next language
+    instead of failing the whole fetch."""
+    from youtube_transcript_api import (
+        NoTranscriptFound, TranscriptsDisabled, VideoUnavailable,
+        YouTubeRequestFailed)
+    try:
+        fetched = transcript.fetch()
+    except (TranscriptsDisabled, VideoUnavailable,
+            YouTubeRequestFailed, NoTranscriptFound) as exc:
+        raise TranscriptUnavailable(str(exc)) from exc
+    lines = []
+    for seg in fetched:
+        text = (seg.text or "").strip()
+        if not text:
             continue
-        language = data.get("lang") or lang or "unknown"
-        return body[:MAX_LINK_TEXT_CHARS], language
-    raise TranscriptUnavailable(
-        f"No transcript available for video '{video_id}' "
-        "via Supadata.")
+        start = int(seg.start)
+        lines.append(f"[{start // 60:02d}:{start % 60:02d}] {text}")
+    return "\n".join(lines).strip()
 
 
 def _fetch_youtube_transcript(video_id: str, api=None) -> tuple[str, str]:
     """The video transcript as ([mm:ss]-marked lines, language).
 
-    Preference: Arabic, then English, then any available
-    transcript (manual before auto-generated). The API object
-    is injectable for tests; otherwise a real
-    YouTubeTranscriptApi is built. Raises
-    TranscriptUnavailable on any failure (no captions, video
-    unavailable, request failed, package missing) — the
-    caller falls back to the video page.
+    Preference: Arabic AND English when both exist (decision
+    79-fix-4 — first-match-wins stored Arabic-only and
+    English questions abstained live), either one alone when
+    only one exists, then any available transcript (manual
+    before auto-generated). The API object is injectable for
+    tests; otherwise a real YouTubeTranscriptApi is built.
+    Raises TranscriptUnavailable on any failure (no captions,
+    video unavailable, request failed, package missing) —
+    the caller falls back to the video page.
     """
     try:
         from youtube_transcript_api import (
@@ -416,49 +558,32 @@ def _fetch_youtube_transcript(video_id: str, api=None) -> tuple[str, str]:
     except (TranscriptsDisabled, VideoUnavailable,
             YouTubeRequestFailed, NoTranscriptFound) as exc:
         raise TranscriptUnavailable(str(exc)) from exc
-    transcript = None
+    collected = []
     for langs in (["ar"], ["en"]):
-        for generated in (False, True):
-            try:
-                transcript = (
-                    listing.find_generated_transcript(langs)
-                    if generated
-                    else listing.find_transcript(langs))
-                break
-            except NoTranscriptFound:
-                continue
-        if transcript is not None:
-            break
-    if transcript is None:
-        for candidate in listing:
-            if not candidate.is_generated:
-                transcript = candidate
-                break
+        transcript = _find_transcript(listing, langs)
         if transcript is None:
-            for candidate in listing:
-                transcript = candidate
-                break
-    if transcript is None:
-        raise TranscriptUnavailable(
-            f"No transcript available for video '{video_id}'.")
-    try:
-        fetched = transcript.fetch()
-    except (TranscriptsDisabled, VideoUnavailable,
-            YouTubeRequestFailed, NoTranscriptFound) as exc:
-        raise TranscriptUnavailable(str(exc)) from exc
-    lines = []
-    for seg in fetched:
-        text = (seg.text or "").strip()
-        if not text:
             continue
-        start = int(seg.start)
-        lines.append(f"[{start // 60:02d}:{start % 60:02d}] {text}")
-    body = "\n".join(lines).strip()
-    if not body:
-        raise TranscriptUnavailable(
-            f"Transcript for video '{video_id}' is empty.")
-    language = getattr(transcript, "language_code", None) or "unknown"
-    return body[:MAX_LINK_TEXT_CHARS], language
+        body = _transcript_lines(transcript, video_id)
+        if body:
+            collected.append((body, langs[0]))
+    if collected:
+        return _combine_transcript_sections(collected)
+    for candidate in listing:
+        if candidate.is_generated:
+            continue
+        body = _transcript_lines(candidate, video_id)
+        if body:
+            language = (getattr(candidate, "language_code", None)
+                        or "unknown")
+            return body[:MAX_LINK_TEXT_CHARS], language
+    for candidate in listing:
+        body = _transcript_lines(candidate, video_id)
+        if body:
+            language = (getattr(candidate, "language_code", None)
+                        or "unknown")
+            return body[:MAX_LINK_TEXT_CHARS], language
+    raise TranscriptUnavailable(
+        f"No transcript available for video '{video_id}'.")
 
 
 def _fetch_link_text(url: str, http_get=None) -> str:
@@ -484,12 +609,14 @@ def _fetch_link_content(url: str, http_get=None,
     transcript_error).
 
     YouTube URLs try the transcript first ("transcript", with
-    its language code) — Supadata when SUPADATA_API_KEY is set
-    (decision 79-fix-3: the only source that works from
-    Vercel's IPs, so it runs before the blocked API),
-    otherwise youtube-transcript-api, then yt-dlp (decision
-    79-fix-2) — and fall back to the Jina video page ("page",
-    None) when no transcript exists or every fetch fails.
+    its language code — "ar+en" when both Arabic and English
+    are stored, decision 79-fix-4) — Supadata when
+    SUPADATA_API_KEY is set (decision 79-fix-3: the only
+    source that works from Vercel's IPs, so it runs before
+    the blocked API), otherwise youtube-transcript-api, then
+    yt-dlp (decision 79-fix-2) — and fall back to the Jina
+    video page ("page", None) when no transcript exists or
+    every fetch fails.
     Every other URL goes straight to the Jina page.
     transcript_error is None except when a YouTube URL fell
     back to the page: then it is the truncated "Class:

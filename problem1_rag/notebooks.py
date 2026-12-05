@@ -37,7 +37,8 @@ from . import llm
 from .app import ingest_text_document
 from .auth import Principal, require_account_user
 from .links import (
-    _clean_link_url, _fetch_link_content, _fetch_link_text, _link_doc_id)
+    _clean_link_url, _fetch_link_content, _fetch_link_text,
+    _link_doc_id, _transcript_header)
 from .supabase_store import SupabaseError, supabase as _sb
 
 router = APIRouter(prefix="/notebooks", tags=["notebooks"])
@@ -395,7 +396,7 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
     # doc_id deletes the old chunks and stores the new ones.
     if source == "transcript":
         stored = (f"Source: {url}\n"
-                  f"Video transcript (YouTube, language: {language})\n"
+                  f"{_transcript_header(language)}"
                   f"{body}")
     else:
         stored = f"Source: {url}\n{body}"

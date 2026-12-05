@@ -28,7 +28,8 @@ from . import llm
 from .auth import Principal, auth_enabled, require_library_user
 from .chunking import chunk_text
 from .embeddings import ARABIC_STOPWORDS, STOPWORDS, VectorStore, tokenize
-from .links import _clean_link_url, _fetch_link_content, _link_doc_id
+from .links import (_clean_link_url, _fetch_link_content, _link_doc_id,
+                    _transcript_header)
 from .logging_config import Timer, logger, new_trace_id
 from .pdf_loader import DocumentLoadError, extract_text
 from .prompts import SYSTEM_PROMPT, build_user_prompt
@@ -677,7 +678,7 @@ def add_library_link(req: LinkRequest,
             detail=f"Could not fetch '{url}': {exc}") from exc
     if source == "transcript":
         stored = (f"Source: {url}\n"
-                  f"Video transcript (YouTube, language: {language})\n"
+                  f"{_transcript_header(language)}"
                   f"{body}")
     else:
         stored = f"Source: {url}\n{body}"

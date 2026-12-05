@@ -806,6 +806,9 @@ def test_youtube_video_id_forms():
 
 
 def test_fetch_youtube_transcript_prefers_arabic():
+    # Decision 79-fix-4: both languages are stored when
+    # both exist — Arabic first, then English, in one
+    # document headed per language, language "ar+en".
     listing = _FakeListing([
         _FakeTranscript("en", False, _segs("English line.")),
         _FakeTranscript("ar", False, _segs("Arabic line.")),
@@ -813,8 +816,9 @@ def test_fetch_youtube_transcript_prefers_arabic():
     ])
     body, lang = lk._fetch_youtube_transcript(
         YT_ID, api=_FakeYTApi(listing))
-    assert lang == "ar"
-    assert body.startswith("[00:00] Arabic line.")
+    assert lang == "ar+en"
+    assert body == ("Transcript (Arabic):\n[00:00] Arabic line.\n"
+                    "Transcript (English):\n[00:00] English line.")
 
 
 def test_fetch_youtube_transcript_english_fallback():
@@ -1364,12 +1368,20 @@ def test_parse_vtt_cue_ids_and_hours():
 
 
 def test_fetch_ytdlp_transcript_prefers_arabic():
+    # Decision 79-fix-4: both languages are stored when
+    # both exist — the Arabic round and the English round
+    # each write their VTT, and both sections are kept.
     factory = lambda opts: _FakeYoutubeDL(
         opts, subs={"en": _VTT_EN, "ar": _VTT_AR})
     body, lang = lk._fetch_youtube_transcript_ytdlp(
         YT_ID, ytdlp_factory=factory)
-    assert lang == "ar"
-    assert body == "[00:00] مرحبا بالجميع."
+    assert lang == "ar+en"
+    assert body == ("Transcript (Arabic):\n[00:00] مرحبا بالجميع.\n"
+                    "Transcript (English):\n"
+                    "[00:00] Hello, and welcome.\n"
+                    "[00:03] This is the second line with a "
+                    "continuation.\n"
+                    "[01:05] Third line & more.")
 
 
 def test_fetch_ytdlp_transcript_rounds_and_options():
@@ -1618,7 +1630,13 @@ def test_fetch_supadata_transcript_arabic():
     # [62:03]; the whitespace-only segment is skipped.
     assert body == ("[00:00] Hello world.\n[00:18] Second line.\n"
                     "[62:03] Third line.")
-    assert len(fake.calls) == 1
+    # Decision 79-fix-4: Arabic succeeding no longer ends
+    # the fetch — English is still attempted (the fake has
+    # no English payload, so its round is malformed and is
+    # tolerated because Arabic is already stored).
+    assert len(fake.calls) == 2
+    assert [c["params"].get("lang") for c in fake.calls] == [
+        "ar", "en"]
     call = fake.calls[0]
     assert call["url"] == _SUPADATA_URL
     assert call["params"] == {"url": YT_URL, "lang": "ar"}
@@ -1785,3 +1803,223 @@ def test_fetch_link_content_supadata_key_never_leaks(monkeypatch, caplog):
     assert err == "TranscriptUnavailable: ytdlp blocked"
     assert "test-key" not in err
     assert "test-key" not in caplog.text
+
+# --- 13. Both languages stored (decision 79-fix-4) -------------
+# Live 2026-12-05 ~23:10–23:14 EET the Supadata fetch worked
+# ("تمت إضافة تفريغ الفيديو", 10 chunks) but an English
+# question about the captioned TED talk abstained twice —
+# notebook and library-wide (best scores 0.063 / 0.117). A
+# 20-minute talk full of "creativity" and "schools" cannot
+# score 0.06 against its own English transcript: the stored
+# transcript was Arabic-only (first-match-wins ar round +
+# TED's Arabic subtitles), and token retrieval cannot match
+# English questions to Arabic text. So every transcript
+# source now collects Arabic AND English when both exist,
+# in one document headed per language. All fakes: no
+# network, a fake key only ("test-key" — never a real one).
+
+
+def _supadata_payload(lang, *texts):
+    return {"lang": lang, "content": [
+        {"text": t, "offset": i * 5000, "duration": 1000,
+         "lang": lang}
+        for i, t in enumerate(texts)]}
+
+
+def test_combine_transcript_sections_single_and_both():
+    # One section: unchanged body and code, cap included.
+    body, lang = lk._combine_transcript_sections(
+        [("short body", "fr")])
+    assert (body, lang) == ("short body", "fr")
+    # Two sections: headed per language, language "ar+en".
+    body, lang = lk._combine_transcript_sections(
+        [("[00:00] Arabic line.", "ar"),
+         ("[00:00] English line.", "en")])
+    assert lang == "ar+en"
+    assert body == ("Transcript (Arabic):\n[00:00] Arabic line.\n"
+                    "Transcript (English):\n[00:00] English line.")
+    # Header helper names both languages in the stored doc.
+    assert lk._transcript_header("ar") == (
+        "Video transcript (YouTube, language: ar)\n")
+    assert lk._transcript_header("en") == (
+        "Video transcript (YouTube, language: en)\n")
+    assert lk._transcript_header("ar+en") == (
+        "Video transcript (YouTube, languages: ar, en)\n")
+
+
+def test_combine_transcript_sections_cap_split():
+    # A long Arabic section is capped at half the budget and
+    # cannot erase the English section.
+    long_ar = "[00:00] " + "x" * 60000
+    body, lang = lk._combine_transcript_sections(
+        [(long_ar, "ar"), ("[00:00] English line.", "en")])
+    assert lang == "ar+en"
+    ar_part, en_part = body.split("Transcript (English):")
+    # The Arabic section itself is capped at half the budget
+    # (the extra char is the "\n" joining the two sections).
+    assert len(ar_part) - len("Transcript (Arabic):\n") - 1 == \
+        lk.MAX_LINK_TEXT_CHARS // 2
+    assert en_part.strip() == "[00:00] English line."
+    assert len(body) <= lk.MAX_LINK_TEXT_CHARS + len(
+        "Transcript (Arabic):\nTranscript (English):\n")
+
+
+def test_fetch_supadata_transcript_both_languages():
+    # Both rounds succeed: one document, two headed
+    # sections, language "ar+en" — and no default round.
+    # (Supadata cost: 2 credits for this video, 1 per call.)
+    fake = _FakeSupadataClient({
+        "ar": _supadata_payload("ar", "Arabic line."),
+        "en": _supadata_payload("en", "English line."),
+    })
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert lang == "ar+en"
+    assert body == ("Transcript (Arabic):\n[00:00] Arabic line.\n"
+                    "Transcript (English):\n[00:00] English line.")
+    assert [c["params"].get("lang") for c in fake.calls] == [
+        "ar", "en"]
+
+
+def test_fetch_supadata_transcript_only_english():
+    # No Arabic (404): English alone, single section —
+    # the old behavior, unchanged.
+    fake = _FakeSupadataClient(
+        {"en": _supadata_payload("en", "English line.")},
+        status_by_lang={"ar": 404})
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert (lang, body) == ("en", "[00:00] English line.")
+    assert [c["params"].get("lang") for c in fake.calls] == [
+        "ar", "en"]
+
+
+def test_fetch_supadata_transcript_second_round_error_tolerated():
+    # Arabic stored, then the English round fails hard
+    # (429): the Arabic transcript is still returned —
+    # a partial transcript beats no transcript.
+    fake = _FakeSupadataClient(
+        {"ar": _supadata_payload("ar", "Arabic line.")},
+        status_by_lang={"en": 429})
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert (lang, body) == ("ar", "[00:00] Arabic line.")
+
+
+def test_fetch_supadata_transcript_cap_split(monkeypatch):
+    # A very long Arabic transcript does not starve the
+    # English section: each is capped at half the budget.
+    fake = _FakeSupadataClient({
+        "ar": {"lang": "ar", "content": [
+            {"text": "x" * 60000, "offset": 0, "duration": 1000,
+             "lang": "ar"}]},
+        "en": _supadata_payload("en", "English line."),
+    })
+    body, lang = lk._fetch_youtube_transcript_supadata(
+        YT_ID, YT_URL, "test-key", http_client=fake)
+    assert lang == "ar+en"
+    ar_part, en_part = body.split("Transcript (English):")
+    # The Arabic section itself is capped at half the budget
+    # (the extra char is the "\n" joining the two sections).
+    assert len(ar_part) - len("Transcript (Arabic):\n") - 1 == \
+        lk.MAX_LINK_TEXT_CHARS // 2
+    assert en_part.strip() == "[00:00] English line."
+
+
+def test_fetch_ytdlp_transcript_both_languages():
+    # The yt-dlp path collects both rounds too: the Arabic
+    # round and the English round each write their VTT.
+    factory = lambda opts: _FakeYoutubeDL(
+        opts, subs={"en": _VTT_EN, "ar": _VTT_AR})
+    body, lang = lk._fetch_youtube_transcript_ytdlp(
+        YT_ID, ytdlp_factory=factory)
+    assert lang == "ar+en"
+    assert body.startswith(
+        "Transcript (Arabic):\n[00:00] مرحبا بالجميع.\n"
+        "Transcript (English):\n[00:00] Hello, and welcome.")
+
+
+def test_fetch_link_content_supadata_both_languages(monkeypatch):
+    # End to end through the chain: key set, Supadata
+    # returns both languages — the add is one transcript
+    # document in both languages, no error.
+    monkeypatch.setenv("SUPADATA_API_KEY", "test-key")
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            AssertionError("API must not run when Supadata works")))
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript_ytdlp",
+        lambda video_id, ytdlp_factory=None: (_ for _ in ()).throw(
+            AssertionError(
+                "yt-dlp must not run when Supadata works")))
+    fake = _FakeSupadataClient({
+        "ar": _supadata_payload("ar", "Arabic line."),
+        "en": _supadata_payload("en", "English line."),
+    })
+    body, source, lang, err = lk._fetch_link_content(
+        YT_URL, supadata_http_client=fake)
+    assert (source, lang, err) == ("transcript", "ar+en", None)
+    assert body == ("Transcript (Arabic):\n[00:00] Arabic line.\n"
+                    "Transcript (English):\n[00:00] English line.")
+
+
+def test_add_youtube_link_both_languages_header(nb_env, monkeypatch):
+    # The stored document names both languages in its
+    # header line (notebook route).
+    body = ("Transcript (Arabic):\n[00:00] Arabic line.\n"
+            "Transcript (English):\n[00:00] English line.")
+    fake = _yt_env(nb_env, monkeypatch,
+                   (body, "transcript", "ar+en", None))
+    row = _mk_notebook(A, "Physics")
+    r = client.post(f"/notebooks/{row['id']}/links",
+                    headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar+en"
+    doc_id = r.json()["doc_id"]
+    first = [c for c in fake.chunks.values()
+             if c["doc_id"] == doc_id and c["chunk_index"] == 0]
+    assert len(first) == 1
+    assert ("Video transcript (YouTube, languages: ar, en)"
+            in first[0]["text"])
+    assert "Transcript (Arabic):" in first[0]["text"]
+    assert "Transcript (English):" in first[0]["text"]
+
+
+def test_library_link_both_languages_header(nb_env, monkeypatch):
+    # Same header on the library route (/qa/links).
+    body = ("Transcript (Arabic):\n[00:00] Arabic line.\n"
+            "Transcript (English):\n[00:00] English line.")
+    fake = _qa_link_env(nb_env, monkeypatch,
+                        (body, "transcript", "ar+en", None))
+    r = client.post("/qa/links", headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar+en"
+    doc_id = r.json()["doc_id"]
+    texts = [c["text"] for c in fake.chunks.values()
+             if c["doc_id"] == doc_id]
+    assert texts and any(
+        "Video transcript (YouTube, languages: ar, en)" in t
+        for t in texts)
+
+
+def test_fetch_link_content_both_fail_still_falls_back(monkeypatch):
+    # Chain order unchanged: every transcript source fails
+    # -> the page fallback, with the last failure's reason.
+    monkeypatch.delenv("SUPADATA_API_KEY", raising=False)
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            lk.TranscriptUnavailable("api blocked")))
+    _stub_ytdlp_missing(monkeypatch)
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    body, source, lang, err = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert (body, source, lang) == ("Video page text.", "page", None)
+    assert err == "TranscriptUnavailable: api blocked"
