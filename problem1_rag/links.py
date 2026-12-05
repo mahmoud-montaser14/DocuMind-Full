@@ -16,9 +16,12 @@ One place decides what a URL becomes as a library document:
   fetch) falls back to the Jina page — the video page instead
   of nothing — and the caller is told which source was used.
 
-The fetch returns (body_text, source, language): source is
-"transcript" or "page", language is the transcript's language
-code or None. The stored document's first lines are built by
+The fetch returns (body_text, source, language,
+transcript_error): source is "transcript" or "page",
+language is the transcript's language code or None, and
+transcript_error is the truncated "Class: message" of a
+failed YouTube transcript fetch (None otherwise — decision
+79-fix). The stored document's first lines are built by
 the caller: "Source: <url>" plus, for transcripts, a line
 stating it is the video transcript.
 
@@ -35,6 +38,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from fastapi import HTTPException
 
+from .logging_config import logger
+
 # Decision 75-add: links are fetched through Jina Reader
 # (keyless, same shape as problem3_agent/search.py's
 # fetch_page_text — kept local: each problem stays
@@ -44,6 +49,10 @@ MAX_LINK_URL_CHARS = 2048
 # Decision 79-part: raised from 4,000 (a snippet) to 50,000 so
 # a page extraction is the page, not its first screen.
 MAX_LINK_TEXT_CHARS = 50000
+# Decision 79-fix: the transcript failure reason shown to the
+# user (and logged) is truncated — the raw provider message
+# can be long, and the status line must stay short.
+TRANSCRIPT_ERROR_MAX_CHARS = 300
 
 _YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_PATH_RE = re.compile(
@@ -193,26 +202,49 @@ def _fetch_link_text(url: str, http_get=None) -> str:
 
 
 def _fetch_link_content(url: str, http_get=None,
-                        yt_api=None) -> tuple[str, str, str | None]:
-    """The link's extractable text as (body, source, language).
+                        yt_api=None) -> tuple[str, str, str | None,
+                                              str | None]:
+    """The link's extractable text as (body, source, language,
+    transcript_error).
 
     YouTube URLs try the transcript first ("transcript", with
     its language code) and fall back to the Jina video page
     ("page", None) when no transcript exists or the fetch
     fails. Every other URL goes straight to the Jina page.
-    Raises (httpx error / ValueError) only when every source
-    failed — the caller turns that into a 502.
+    transcript_error is None except when a YouTube URL fell
+    back to the page: then it is the truncated "Class:
+    message" of the transcript failure, so the caller can
+    show WHY (decision 79-fix — the live failure surfaced
+    no reason at all). Raises (httpx error / ValueError)
+    only when every source failed — the caller turns that
+    into a 502.
     """
     video_id = _youtube_video_id(url)
     if video_id is not None:
         try:
             body, language = _fetch_youtube_transcript(
                 video_id, api=yt_api)
-            return body, "transcript", language
-        except Exception:
+            return body, "transcript", language, None
+        except Exception as exc:
             # Any transcript failure (no captions, video
             # unavailable, request failed, library error)
             # falls back to the video page — the transcript
             # is best-effort, never a reason to fail the add.
-            pass
-    return _fetch_link_text(url, http_get=http_get), "page", None
+            # But the reason is no longer swallowed: live,
+            # both a captioned TED talk and the user's video
+            # fell back after ~60 s with no visible cause.
+            # TranscriptUnavailable wraps the real failure
+            # as its __cause__, so unwrap one level for the
+            # real class; log the video id only, never the
+            # URL (it can carry tracking params).
+            cause = exc.__cause__ if exc.__cause__ is not None else exc
+            transcript_error = (
+                f"{type(cause).__name__}: {cause}"
+                )[:TRANSCRIPT_ERROR_MAX_CHARS]
+            logger.warning(
+                "YouTube transcript fetch failed for video %s: %s",
+                video_id, transcript_error)
+    else:
+        transcript_error = None
+    return (_fetch_link_text(url, http_get=http_get), "page", None,
+            transcript_error)

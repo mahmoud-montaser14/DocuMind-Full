@@ -346,7 +346,10 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
     .txt library document (first line "Source: <url>", plus a
     "Video transcript" line for transcripts), and add it to the
     notebook. The response carries source ("transcript" or
-    "page"), the transcript language, and refreshed — re-adding
+    "page"), the transcript language, transcript_error (the
+    truncated transcript-failure reason, only when a YouTube
+    URL fell back to the page — decision 79-fix), and
+    refreshed — re-adding
     a link that is already in the notebook re-fetches and
     replaces the document instead of 409ing (the ingest
     upserts). 400 bad URL, 404 unknown notebook, 502 fetch or
@@ -379,7 +382,8 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
             detail=f"This notebook already holds "
                    f"{MAX_NOTEBOOK_DOCS} documents.")
     try:
-        body, source, language = _fetch_link_content(url)
+        body, source, language, transcript_error = \
+            _fetch_link_content(url)
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
@@ -398,7 +402,8 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
     ingest_text_document(user, doc_id, stored)
     if already_member:
         return {"doc_id": doc_id, "source": source,
-                "language": language, "refreshed": True}
+                "language": language, "refreshed": True,
+                "transcript_error": transcript_error}
     try:
         row = _sb.add_notebook_document(notebook_id, doc_id,
                                         user.user_id, user.token)
@@ -422,7 +427,8 @@ def add_notebook_link(notebook_id: str, req: LinkRequest,
             detail=f"Unknown notebook '{notebook_id}' or document "
                    f"'{doc_id}'.")
     return {"doc_id": doc_id, "source": source,
-            "language": language, "refreshed": False}
+            "language": language, "refreshed": False,
+            "transcript_error": transcript_error}
 
 
 @router.delete("/{notebook_id}/documents/{doc_id}")

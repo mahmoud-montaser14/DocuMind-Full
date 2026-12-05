@@ -669,7 +669,8 @@ def add_library_link(req: LinkRequest,
     refreshed = any(d["doc_id"] == doc_id
                     for d in user_store.documents())
     try:
-        body, source, language = _fetch_link_content(url)
+        body, source, language, transcript_error = \
+            _fetch_link_content(url)
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
@@ -683,7 +684,8 @@ def add_library_link(req: LinkRequest,
     user_history.clear()
     ingest_text_document(user, doc_id, stored)
     return {"doc_id": doc_id, "source": source,
-            "language": language, "refreshed": refreshed}
+            "language": language, "refreshed": refreshed,
+            "transcript_error": transcript_error}
 
 
 @router.get("/documents")

@@ -753,6 +753,8 @@ const I18N = {
     nb_link_refreshed_transcript: "Video transcript refreshed for “{name}”.",
     nb_link_refreshed: "Link refreshed: “{name}”.",
     nb_link_added_page_fallback: "No transcript available — video page added as “{name}” instead.",
+    nb_link_added_page_fallback_reason: "No transcript available (reason: {reason}) — video page added as “{name}” instead.",
+    nb_link_refreshed_page_fallback_reason: "No transcript available (reason: {reason}) — video page refreshed for “{name}”.",
     nb_link_invalid: "Enter a valid link starting with http:// or https://.",
     nb_link_failed: "Could not add the link: {err}",
     rag_link_ph: "Paste a link…",
@@ -1063,6 +1065,8 @@ const I18N = {
     nb_link_refreshed_transcript: "تم تحديث تفريغ الفيديو في «{name}».",
     nb_link_refreshed: "تم تحديث الرابط في «{name}».",
     nb_link_added_page_fallback: "لا يوجد تفريغ متاح — تمت إضافة صفحة الفيديو كمستند «{name}» بدلاً منه.",
+    nb_link_added_page_fallback_reason: "لا يوجد تفريغ متاح (السبب: {reason}) — تمت إضافة صفحة الفيديو كمستند «{name}» بدلاً منه.",
+    nb_link_refreshed_page_fallback_reason: "لا يوجد تفريغ متاح (السبب: {reason}) — تم تحديث صفحة الفيديو في «{name}».",
     nb_link_invalid: "أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://.",
     nb_link_failed: "تعذّرت إضافة الرابط: {err}",
     rag_link_ph: "الصق رابطًا…",
@@ -1838,12 +1842,15 @@ function ragSegmentText(job) {
    places links are added (notebook quick-add, RAG tab). The
    server reports source ("transcript" | "page") and whether
    the document was refreshed; a YouTube URL that fell back
-   to the video page says so explicitly. */
+   to the video page says so explicitly. Decision 79-fix: a
+   fallback that carries a transcript_error also shows the
+   reason (already truncated server-side), so the user sees
+   WHY there is no transcript. */
 function linkStatusMessage(d, url) {
   const isYT = /(?:youtu\.be|youtube\.com)/i.test(url || "");
   if (d.source === "transcript") return t(d.refreshed ? "nb_link_refreshed_transcript" : "nb_link_added_transcript", { name: d.doc_id });
-  if (d.refreshed) return t("nb_link_refreshed", { name: d.doc_id });
-  if (isYT) return t("nb_link_added_page_fallback", { name: d.doc_id });
+  if (d.refreshed) return t(isYT && d.transcript_error ? "nb_link_refreshed_page_fallback_reason" : "nb_link_refreshed", { name: d.doc_id, reason: d.transcript_error || "" });
+  if (isYT) return t(d.transcript_error ? "nb_link_added_page_fallback_reason" : "nb_link_added_page_fallback", { name: d.doc_id, reason: d.transcript_error || "" });
   return t("nb_link_added", { name: d.doc_id });
 }
 $("rag-link-btn").addEventListener("click", async () => {

@@ -2900,6 +2900,80 @@
     link in a TEST notebook (proves the transcript path and
     the refresh), then the user's own LLM notebook link can
     be refreshed the same way.
+    **PUSHED 9d94f51 + LIVE-VERIFIED 2026-12-05 ~21:07–21:14
+    EET (full suite 709 passed, 10 skipped):** refresh PASS
+    (re-add of his youtu.be link → "تم تحديث الرابط", count
+    stayed 1; his youtu.be doc went 3 → 8 chunks — the
+    refresh re-fetched the page with the new 50k cap); RAG-tab
+    link PASS (example.com added as link_example-com_*.txt);
+    his youtu.be URL recovered from the stored doc via a RAG
+    ask (https://youtu.be/ipiI7ZKkcbo?si=... — a Maspero TV
+    clip about AI agents). **TRANSCRIPT PATH FAILS LIVE:**
+    both his video AND a captioned TED talk (Ken Robinson
+    iG9CE55wbtY, manual captions exist) fell back to the
+    video page after ~60 s — "لا يوجد تفريغ متاح". The
+    transcript code path is only proven against fakes; the
+    real youtube-transcript-api call fails in production
+    (likely YouTube blocking the cloud IP — the usual cause
+    for this library — but the server swallows the reason
+    into the fallback, so it is NOT established yet). A local
+    probe from the VM was blocked by a proxy error and its
+    approval timed out, so the diagnosis is paused pending
+    his go-ahead. Next: diagnose the real failure reason,
+    then fix (alternate transcript source / proxy / timedtext
+    direct) and re-verify live on a captioned video.
+
+### 79-fix. Surface the YouTube transcript failure reason (2026-12-05 ~21:30 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    Instrumentation only — no fix to the fetch. The live
+    failure (see 79-part) gave the user nothing but "لا يوجد
+    تفريغ متاح" after ~60 s for BOTH a captioned TED talk
+    and his own video, and the server swallowed the
+    exception into the page fallback, so the real error
+    class/message was invisible. The ~60 s delay smells
+    like timeouts, not a fast 403 — but that is a guess,
+    not a diagnosis. Local reproduction is impossible: the
+    VM sandbox egress proxy blocks youtube.com outright
+    (a probe with proxy env vars stripped still failed
+    with ProxyError "Remote end closed connection without
+    response") — the ONLY diagnostic route is making the
+    Vercel server surface the error. So:
+    problem1_rag/links.py: _fetch_link_content now returns
+    (body, source, language, transcript_error); on a
+    YouTube transcript failure it captures the truncated
+    (300 chars, TRANSCRIPT_ERROR_MAX_CHARS) "Class:
+    message" — unwrapping TranscriptUnavailable's
+    __cause__ one level so the ORIGINAL class shows
+    (YouTubeRequestFailed / TranscriptsDisabled /
+    NoTranscriptFound / RuntimeError) — and logs it
+    server-side (logger.warning, video id only, never
+    the URL, which can carry tracking params).
+    transcript_error is None for a successful transcript
+    and for non-YouTube links. Both callers thread it
+    through: the notebook route (notebooks.py) and POST
+    /qa/links (app.py) return "transcript_error" in the
+    JSON response (None otherwise). Client
+    (linkStatusMessage, web/index.html): a YouTube
+    page-fallback WITH a transcript_error shows the
+    reason — new i18n keys nb_link_added_page_fallback_
+    reason / nb_link_refreshed_page_fallback_reason
+    (EN+AR), e.g. "No transcript available (reason:
+    YouTubeRequestFailed: …) — video page added as
+    "name" instead." Tests (stubbed, never network):
+    test_notebooks.py 56 passed (was 52): the fetch
+    raising each of TranscriptsDisabled,
+    NoTranscriptFound, YouTubeRequestFailed and a
+    generic RuntimeError carries the error text; the
+    wrapped-cause unwrap; 300-char truncation;
+    non-YouTube and successful-transcript responses
+    carry transcript_error None; both routes return the
+    field. jsdom harness 54/54 (was 53): new check 53 —
+    a page-fallback status shows the reason when
+    present. Full suite re-run, push and live check
+    pending: re-add a captioned YouTube link in a TEST
+    notebook and read the reason off the status — the
+    fix (alternate source / proxy / timedtext) follows
+    from what it says.
 
 ### 67. Grounded free-chat answers in the question's language (2026-12-04 ~23:16 EET).
 

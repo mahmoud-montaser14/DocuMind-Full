@@ -554,7 +554,7 @@ def _link_env(nb_env, monkeypatch):
     fake, _sb = nb_env
     monkeypatch.setattr(
         nb, "_fetch_link_content",
-        lambda url, http_get=None, yt_api=None: (PAGE_TEXT, "page", None))
+        lambda url, http_get=None, yt_api=None: (PAGE_TEXT, "page", None, None))
     return fake
 
 
@@ -568,6 +568,7 @@ def test_add_link_success(nb_env, monkeypatch):
     assert doc_id == nb._link_doc_id(PAGE_URL)
     assert doc_id.startswith("link_example-com_")
     assert doc_id.endswith(".txt")
+    assert r.json()["transcript_error"] is None
     # In the notebook...
     r = client.get(f"/notebooks/{row['id']}/documents", headers=A)
     assert r.json()["documents"] == [doc_id]
@@ -683,7 +684,7 @@ def test_add_link_duplicate(nb_env, monkeypatch):
     monkeypatch.setattr(
         nb, "_fetch_link_content",
         lambda url, http_get=None, yt_api=None: (
-            "Updated page text.", "page", None))
+            "Updated page text.", "page", None, None))
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
@@ -869,11 +870,14 @@ def test_fetch_link_content_youtube_falls_back_to_page(monkeypatch):
         def raise_for_status(self):
             pass
 
-    body, source, lang = lk._fetch_link_content(
+    body, source, lang, err = lk._fetch_link_content(
         YT_URL, http_get=lambda *a, **k: Resp())
     assert source == "page"
     assert lang is None
     assert body == "Video page text."
+    # 79-fix: the fallback now carries WHY the transcript
+    # failed (class + message), not just the page.
+    assert err == "TranscriptUnavailable: no captions"
 
 
 def test_fetch_link_content_youtube_error_falls_back_to_page(monkeypatch):
@@ -890,9 +894,97 @@ def test_fetch_link_content_youtube_error_falls_back_to_page(monkeypatch):
         def raise_for_status(self):
             pass
 
-    body, source, lang = lk._fetch_link_content(
+    body, source, lang, err = lk._fetch_link_content(
         YT_URL, http_get=lambda *a, **k: Resp())
     assert (body, source, lang) == ("Video page text.", "page", None)
+    assert err == "RuntimeError: boom"
+
+
+def test_fetch_link_content_youtube_error_carries_real_class(monkeypatch):
+    # Decision 79-fix: each transcript failure class surfaces
+    # by name, so the live check can tell an IP block
+    # (YouTubeRequestFailed) from disabled captions
+    # (TranscriptsDisabled) from no matching language
+    # (NoTranscriptFound) from a plain bug (RuntimeError).
+    from youtube_transcript_api import (
+        NoTranscriptFound, TranscriptsDisabled, YouTubeRequestFailed)
+
+    def _boom(kind):
+        if kind == "disabled":
+            return TranscriptsDisabled(YT_ID)
+        if kind == "notfound":
+            return NoTranscriptFound(YT_ID, ["ar", "en"],
+                                     _FakeListing([]))
+        if kind == "request":
+            from requests.exceptions import HTTPError
+            return YouTubeRequestFailed(
+                YT_ID, HTTPError("403 Client Error: Forbidden"))
+        return RuntimeError("boom")
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    for kind, cls in (("disabled", "TranscriptsDisabled"),
+                      ("notfound", "NoTranscriptFound"),
+                      ("request", "YouTubeRequestFailed"),
+                      ("generic", "RuntimeError")):
+        monkeypatch.setattr(
+            lk, "_fetch_youtube_transcript",
+            lambda video_id, api=None, k=kind: (
+                _ for _ in ()).throw(_boom(k)))
+        _body, source, _lang, err = lk._fetch_link_content(
+            YT_URL, http_get=lambda *a, **k: Resp())
+        assert source == "page"
+        assert err.startswith(cls + ":"), (kind, err)
+
+
+def test_fetch_link_content_youtube_error_unwraps_cause(monkeypatch):
+    # The real _fetch_youtube_transcript wraps the library
+    # failure in TranscriptUnavailable (from exc): the
+    # reported class must be the ORIGINAL one, not the
+    # wrapper.
+    from requests.exceptions import HTTPError
+    from youtube_transcript_api import YouTubeRequestFailed
+    inner = YouTubeRequestFailed(YT_ID, HTTPError("403"))
+    wrapped = lk.TranscriptUnavailable("request failed")
+    wrapped.__cause__ = inner
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(wrapped))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    _body, source, _lang, err = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert source == "page"
+    assert err.startswith("YouTubeRequestFailed:"), err
+
+
+def test_fetch_link_content_youtube_error_truncated(monkeypatch):
+    # A long provider message must not blow up the status
+    # line: the reason is capped at 300 chars.
+    monkeypatch.setattr(
+        lk, "_fetch_youtube_transcript",
+        lambda video_id, api=None: (_ for _ in ()).throw(
+            RuntimeError("x" * 500)))
+
+    class Resp:
+        text = "Video page text."
+
+        def raise_for_status(self):
+            pass
+
+    _body, _source, _lang, err = lk._fetch_link_content(
+        YT_URL, http_get=lambda *a, **k: Resp())
+    assert len(err) == lk.TRANSCRIPT_ERROR_MAX_CHARS == 300
+    assert err.startswith("RuntimeError: ")
 
 
 def test_fetch_link_content_website_goes_to_jina():
@@ -902,9 +994,11 @@ def test_fetch_link_content_website_goes_to_jina():
         def raise_for_status(self):
             pass
 
-    body, source, lang = lk._fetch_link_content(
+    body, source, lang, err = lk._fetch_link_content(
         PAGE_URL, http_get=lambda *a, **k: Resp())
     assert (body, source, lang) == ("Article text.", "page", None)
+    # A non-YouTube link never had a transcript attempt.
+    assert err is None
 
 
 def _yt_env(nb_env, monkeypatch, content):
@@ -917,7 +1011,7 @@ def _yt_env(nb_env, monkeypatch, content):
 
 def test_add_youtube_link_transcript(nb_env, monkeypatch):
     fake = _yt_env(nb_env, monkeypatch,
-                   (TRANSCRIPT_BODY, "transcript", "ar"))
+                   (TRANSCRIPT_BODY, "transcript", "ar", None))
     row = _mk_notebook(A, "Physics")
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": YT_URL})
@@ -925,6 +1019,7 @@ def test_add_youtube_link_transcript(nb_env, monkeypatch):
     assert r.json()["source"] == "transcript"
     assert r.json()["language"] == "ar"
     assert r.json()["refreshed"] is False
+    assert r.json()["transcript_error"] is None
     doc_id = r.json()["doc_id"]
     assert doc_id == nb._link_doc_id(YT_URL)
     first = [c for c in fake.chunks.values()
@@ -936,7 +1031,8 @@ def test_add_youtube_link_transcript(nb_env, monkeypatch):
 
 
 def test_add_youtube_link_page_fallback(nb_env, monkeypatch):
-    _yt_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    _yt_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None,
+                                  "YouTubeRequestFailed: 403 Client Error"))
     row = _mk_notebook(A, "Physics")
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": YT_URL})
@@ -944,6 +1040,10 @@ def test_add_youtube_link_page_fallback(nb_env, monkeypatch):
     assert r.json()["source"] == "page"
     assert r.json()["language"] is None
     assert r.json()["refreshed"] is False
+    # 79-fix: the fallback response carries WHY there is no
+    # transcript, so the client status can show it.
+    assert r.json()["transcript_error"] == \
+        "YouTubeRequestFailed: 403 Client Error"
 
 
 def test_add_link_refresh_replaces_content(nb_env, monkeypatch):
@@ -958,7 +1058,7 @@ def test_add_link_refresh_replaces_content(nb_env, monkeypatch):
     monkeypatch.setattr(
         nb, "_fetch_link_content",
         lambda url, http_get=None, yt_api=None: (
-            "New version of the page.", "page", None))
+            "New version of the page.", "page", None, None))
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
@@ -974,7 +1074,7 @@ def test_add_link_refresh_upgrades_page_to_transcript(nb_env, monkeypatch):
     # The user's exact case: a YouTube link first ingested as
     # the description page, then re-added once transcripts
     # exist — the document upgrades in place.
-    fake = _yt_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    fake = _yt_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None, None))
     row = _mk_notebook(A, "Physics")
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": YT_URL})
@@ -984,7 +1084,7 @@ def test_add_link_refresh_upgrades_page_to_transcript(nb_env, monkeypatch):
     monkeypatch.setattr(
         nb, "_fetch_link_content",
         lambda url, http_get=None, yt_api=None: (
-            TRANSCRIPT_BODY, "transcript", "en"))
+            TRANSCRIPT_BODY, "transcript", "en", None))
     r = client.post(f"/notebooks/{row['id']}/links",
                     headers=A, json={"url": YT_URL})
     assert r.status_code == 200, r.text
@@ -1046,7 +1146,7 @@ def _qa_link_env(nb_env, monkeypatch, content):
 
 
 def test_library_link_success(nb_env, monkeypatch):
-    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None, None))
     r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
     assert r.json()["source"] == "page"
@@ -1060,22 +1160,36 @@ def test_library_link_success(nb_env, monkeypatch):
 
 def test_library_link_youtube_transcript(nb_env, monkeypatch):
     _qa_link_env(nb_env, monkeypatch,
-                 (TRANSCRIPT_BODY, "transcript", "ar"))
+                 (TRANSCRIPT_BODY, "transcript", "ar", None))
     r = client.post("/qa/links", headers=A, json={"url": YT_URL})
     assert r.status_code == 200, r.text
     assert r.json()["source"] == "transcript"
     assert r.json()["language"] == "ar"
+    assert r.json()["transcript_error"] is None
+
+
+def test_library_link_youtube_page_fallback(nb_env, monkeypatch):
+    # 79-fix: the library route carries the transcript
+    # failure reason too, not just the notebook route.
+    _qa_link_env(nb_env, monkeypatch,
+                 (PAGE_TEXT, "page", None,
+                  "TranscriptsDisabled: captions are disabled"))
+    r = client.post("/qa/links", headers=A, json={"url": YT_URL})
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "page"
+    assert r.json()["transcript_error"] == \
+        "TranscriptsDisabled: captions are disabled"
 
 
 def test_library_link_refresh(nb_env, monkeypatch):
-    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None, None))
     r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
     doc_id = r.json()["doc_id"]
     monkeypatch.setattr(
         qa_app, "_fetch_link_content",
         lambda url, http_get=None, yt_api=None: (
-            "New version of the page.", "page", None))
+            "New version of the page.", "page", None, None))
     r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
     assert r.json()["refreshed"] is True
@@ -1088,7 +1202,7 @@ def test_library_link_refresh(nb_env, monkeypatch):
 
 
 def test_library_link_bad_url(nb_env, monkeypatch):
-    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None, None))
     for bad in ("ftp://example.com/a", "example.com", ""):
         r = client.post("/qa/links", headers=A, json={"url": bad})
         assert r.status_code == 400, (bad, r.text)
@@ -1096,7 +1210,7 @@ def test_library_link_bad_url(nb_env, monkeypatch):
 
 
 def test_library_link_fetch_failure(nb_env, monkeypatch):
-    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    fake = _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None, None))
 
     def _boom(url, http_get=None, yt_api=None):
         raise httpx.ConnectError(
@@ -1110,7 +1224,7 @@ def test_library_link_fetch_failure(nb_env, monkeypatch):
 
 
 def test_library_link_cross_user(nb_env, monkeypatch):
-    _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None))
+    _qa_link_env(nb_env, monkeypatch, (PAGE_TEXT, "page", None, None))
     r = client.post("/qa/links", headers=A, json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
     doc_id = r.json()["doc_id"]
@@ -1121,7 +1235,7 @@ def test_library_link_cross_user(nb_env, monkeypatch):
 def test_library_link_anonymous(anon_env, monkeypatch):
     monkeypatch.setattr(
         qa_app, "_fetch_link_content",
-        lambda url, http_get=None, yt_api=None: (PAGE_TEXT, "page", None))
+        lambda url, http_get=None, yt_api=None: (PAGE_TEXT, "page", None, None))
     r = client.post("/qa/links", json={"url": PAGE_URL})
     assert r.status_code == 200, r.text
     assert r.json()["source"] == "page"
