@@ -222,8 +222,8 @@ def last_provider_name() -> str | None:
 # the exact trigger is not established. Rather than guess, this
 # makes an oversized prompt impossible: anything over the budget
 # is cut down deterministically before any provider is called.
-# 90,000 chars stays far under the 131k context even after the
-# max_tokens=2048 completion budget is added.
+# 90,000 chars stays far under the 131k context, leaving room
+# for an uncapped completion (free reply length).
 PROMPT_CHAR_BUDGET = 90_000
 _TRUNCATION_MARKER = "[...truncated...]\n"
 
@@ -281,14 +281,31 @@ def _guard_prompt_size(messages: list[dict]) -> list[dict]:
     return guarded
 
 
+def _payload(provider: dict, messages: list[dict],
+             temperature: float, max_tokens: int | None) -> dict:
+    """Chat-completions payload. max_tokens is included only when
+    the caller passed one — None leaves the reply length to the
+    provider (free reply length)."""
+    payload = {
+        "model": provider["model"],
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    return payload
+
+
 def _call_provider(provider: dict, messages: list[dict],
-                   temperature: float, max_tokens: int,
+                   temperature: float, max_tokens: int | None,
                    min_interval: float | None) -> str:
     """One provider, with the existing bounded retries. Returns the
     reply content; raises on failure. A 429 (rate limit) gets a much
     longer backoff than other errors. A None/blank reply counts as
     failure (the chain moves on) instead of returning None to a
-    caller that expects a string."""
+    caller that expects a string. max_tokens=None sends no cap,
+    so the reply length is the provider's default (free reply
+    length); callers whose output must stay short pass a value."""
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES + 1):
         try:
@@ -296,12 +313,7 @@ def _call_provider(provider: dict, messages: list[dict],
             resp = httpx.post(
                 f"{provider['base_url']}/chat/completions",
                 headers={"Authorization": f"Bearer {provider['api_key']}"},
-                json={
-                    "model": provider["model"],
-                    "messages": messages,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                },
+                json=_payload(provider, messages, temperature, max_tokens),
                 timeout=TIMEOUT_S,
             )
             resp.raise_for_status()
@@ -337,7 +349,7 @@ def _call_provider(provider: dict, messages: list[dict],
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
-         max_tokens: int = 2048, min_interval: float | None = None) -> str:
+         max_tokens: int | None = None, min_interval: float | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -351,6 +363,10 @@ def chat(messages: list[dict], temperature: float = 0.0,
     the router passes 2 s (its calls are small and rare), and so do
     the two verification calls (same shape: one small JSON answer);
     content generation keeps 7 s.
+
+    max_tokens=None (the default) sends no cap, so the model is free
+    in reply length; pass a value only for calls whose output must
+    stay short (JSON, single-question rewrites, translations).
     """
     global _last_provider
     chain = resolve_llm_chain()

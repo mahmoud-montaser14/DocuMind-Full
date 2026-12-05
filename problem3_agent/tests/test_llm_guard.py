@@ -1,4 +1,4 @@
-"""Prompt-size guard, provider error bodies and max_tokens default
+"""Prompt-size guard, provider error bodies and free reply length
 (Problem 3 — decision 66-fix). No real API calls: httpx.post is
 faked and time.sleep is a no-op, so the throttle/retries cost
 nothing.
@@ -136,7 +136,14 @@ def test_chat_surfaces_provider_error_body(monkeypatch):
     assert seen["json"]["model"] == "fake-model"
 
 
-def test_chat_default_max_tokens_is_2048(monkeypatch):
+def test_chat_default_omits_max_tokens(monkeypatch):
+    # Free reply length: no cap unless the caller passed one.
     seen = _capture(monkeypatch)
     llm.chat([{"role": "user", "content": "hi"}])
-    assert seen["json"]["max_tokens"] == 2048
+    assert "max_tokens" not in seen["json"]
+
+
+def test_chat_explicit_max_tokens_is_sent(monkeypatch):
+    seen = _capture(monkeypatch)
+    llm.chat([{"role": "user", "content": "hi"}], max_tokens=128)
+    assert seen["json"]["max_tokens"] == 128

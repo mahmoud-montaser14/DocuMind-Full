@@ -3081,6 +3081,129 @@
     same Arabic roadmap question in a fresh test notebook must
     answer grounded.
 
+### 66-fix-2c. The model abstains at GENERATION, not retrieval — retry generation with the translated question (2026-12-06 ~01:00 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    LIVE RESULT (deployed 0c568c4, the 66-fix-2b fix already in,
+    2026-12-06 ~00:57–00:59 EET): the Arabic question
+    "عايز رود ماب" in fresh test notebook "66test3"
+    (roadmap-en.txt, 1 chunk) answered literally "I couldn't
+    find this in the uploaded documents.", TWICE (second try
+    after a page reload) — BUT this time the citation
+    "roadmap-en.txt#c0 (roadmap-en.txt)" APPEARED with the
+    answer both times, with an RAG badge (second try also
+    "llm-grounded"). The previous two live failures showed NO
+    citations at all. Retrieval now works; the failure moved
+    to generation (or the abstention decision after
+    retrieval). Cleanup confirmed: "66test3" + roadmap-en.txt
+    deleted, library back to 4 docs / 61 chunks, his notebooks
+    "LLM"/"00" untouched.
+    ROOT CAUSE (established by code + client reading and a
+    real-model probe, not by guessing): the notebook client
+    renders citations ONLY from d.citations, and the
+    abstention branch returns citations=[] — so a citation +
+    "llm-grounded" mode means generation RAN and the model
+    itself output the abstention sentence. The retrieved chunks
+    ARE passed into the generation context (the same `results`
+    list feeds both the prompt and the citations), and the
+    retry scores 0.205, so neither a missing context nor a
+    threshold explains it. The identical prompt (Arabic
+    question + English chunk, SYSTEM_PROMPT, temperature 0)
+    through a real model (Gemini gemini-3.5-flash-lite,
+    surrogate key, in-process only) answers grounded in Arabic
+    with citations — so the prompt is answerable, and the live
+    primary (Groq Qwen) is the one that cannot bridge the
+    Arabic question to the English chunk. Deterministic at
+    temperature 0: two identical abstentions. The other
+    candidates were ruled out by the citation evidence: a
+    second relevance gate or a different live score would have
+    produced the abstention branch (no citations), not a
+    generation answer.
+    FIX (minimal, retry-path only — normal generation is
+    untouched): in ask() (problem1_rag/app.py), when generation
+    returns the abstention sentence DESPITE answerable
+    retrieval on a translated retry, retry generation ONCE
+    with the question in the documents' language — the
+    translated question that made retrieval answerable — plus
+    the original question and an instruction to answer in the
+    original question's language
+    (_generation_retry_question(), shape verified against a
+    real model: it answers grounded in the user's language
+    with per-step citations, where a bare translated question
+    answers in the documents' language and a bare original
+    question can make a weaker model abstain). The retry fires
+    only on a model abstention after translation; a second
+    abstention (or a failed call) keeps the honest abstention,
+    and at temperature 0 a same-prompt retry would abstain
+    again, so the prompt must differ. The abstention sentence
+    is now one constant (ABSTENTION_TEXT) shared by the return
+    and the check, so the check cannot drift. The response
+    carries "generation_retried" (true only when the retry
+    replaced the answer), alongside the existing
+    "translated_question". No static word lists, no hardcoded
+    question patterns — the language name comes from script
+    detection. Tests (problem1_rag/tests/test_problem1.py,
+    §66-fix-2c, 4 new): unit pin for the retry-question shape
+    (both directions); test_notebook_generation_retry_after_
+    model_abstention (end to end through the notebook route,
+    crowded library, translation stubbed as the split
+    rendering, first generation call returns the abstention
+    sentence — asserts the grounded Arabic answer, citations
+    only roadmap-en.txt, translated_question, generation_
+    retried True, exactly 2 generation calls, and the retry
+    prompt contents); test_notebook_generation_retry_second_
+    abstention_stays_honest (retry also abstains -> the honest
+    abstention sentence, no loop); test_notebook_generation_
+    no_retry_when_first_answers (first generation answers ->
+    exactly 1 generation call). The two key tests FAIL without
+    the retry block (verified by temporarily removing it,
+    md5-verified restore). P1 suite 231 passed (was 227).
+    Live re-verification is the parent's step after the push:
+    the same Arabic roadmap question in a fresh test notebook
+    must answer grounded. NOTE: the user's horror theme is
+    also in the working tree (his design, unpushed) — the
+    parent owns that merge/push; this fix touches only
+    problem1_rag/app.py, tests, and decisions.md.
+
+### Free reply length. The model is free in reply length — no max_tokens cap on free-text generation (2026-12-06 ~01:17 EET, BUILT, NOT pushed, NOT live-verified yet).
+
+    User request (WhatsApp, 01:06 EET): "عايز يبقا المودل حر في
+    طول الرد", then "انت عامل max_token =1024?" — he was right
+    to ask: the chat() default was 2048 (raised from 1024 in
+    66-fix), and explicit 1024 caps still sat at
+    notebooks.py:183, agent.py:561, simplify.py:2077/2120.
+    Mechanism: chat() in all five llm.py files now takes
+    max_tokens: int | None = None, and a new _payload() helper
+    includes the key only when a value was passed — None omits
+    it, letting the provider/model default apply (the truest
+    "free"; no provider path in the chain requires a value, so
+    no high bound was needed anywhere). The prompt-size guard
+    comment was updated (the 90,000-char budget now leaves room
+    for an uncapped completion). Free-text sites that passed an
+    explicit cap no longer do: notebook generation
+    (problem1_rag/notebooks.py:183, was 1024), free-chat
+    generation and its language retry
+    (problem3_agent/agent.py:1641/1671, was 2048), whole-passage
+    and sentence-level simplification
+    (problem4_inclusive/simplify.py:2077/2120, was 1024); every
+    other free-text call already relied on the default and is
+    free through it (RAG generation, meeting notes, tutor text).
+    STAYED BOUNDED, deliberately: the 128-token utility calls
+    (follow-up rewrite and translation in
+    problem1_rag/app.py:524/636, memory extraction in
+    problem1_rag/memory.py:91 — short outputs by design) and
+    every JSON-structured call (tutor _llm_json in
+    problem3_agent/agent.py:561 at 1024, free-router _llm_json
+    in problem3_agent/free_router.py:373 at 2048 — a runaway
+    there breaks parsing, not just length). Invoice extraction
+    (problem5_extraction/extraction.py:139/147) parses its
+    output as JSON, so it now passes an explicit max_tokens=2048
+    (its old effective value) instead of relying on the default.
+    Tests: each module's test_llm_guard.py now pins that the
+    default omits max_tokens from the payload and that an
+    explicit value is still sent (was: default is 2048);
+    test_notebooks.py asserts notebook generation sends no cap.
+    Trade-off: longer replies burn Groq's 6,000 TPM faster.
+
 ### 79-part. Link extraction: YouTube transcripts + refresh (2026-12-05 ~20:45 EET, BUILT, NOT pushed, NOT live-verified yet).
 
     User request (WhatsApp, 20:26 EET): "عايز لما ابعتله لينك
@@ -4735,6 +4858,36 @@
     parent's step after the push: "What is 2+2?" in the
     main chat (must answer 4 via free chat) plus a dark
     / light toggle check in a real browser.
+    Horror theme (user's design, completed 2026-12-06):
+    he added a third Horror theme on top of the merged
+    file — a button in the account sheet, horror i18n
+    strings (EN + AR) swapped in by applyLang when the
+    theme is active, a Sound On/Off toggle persisted as
+    `documind-sound` (default off), and Web Audio tones
+    (whisper on bot replies via a MutationObserver, a
+    heartbeat defined but never called). Three gaps were
+    fixed on top of his file: (1) there was no horror
+    CSS — the theme changed words and sounds but the
+    page stayed light; added an
+    `html[data-theme="horror"]` palette through the same
+    variables (near-black #0B0505 background, blood-red
+    #DC2626 accent, pale eerie text), visually distinct
+    from the slate-blue dark theme, plus horror hover /
+    health / error rules mirroring the dark ones. (2)
+    The health render showed the OK text while still
+    checking (`lastHealth === null` used the OK key) —
+    restored `t("health_checking")` for the null state.
+    (3) `playHeartbeat()` was wired once in
+    `applyTheme()`: it plays when switching INTO horror
+    (guarded by the previous theme, so a repeat click or
+    a switch to light plays nothing), and it respects the
+    sound toggle. Verification: `node --check` passes;
+    the jsdom harness gives 64 passed, 0 failed (58
+    original + 6 new horror checks 59–63); a behavioural
+    check with a stubbed AudioContext and a delayed
+    /health confirms the checking text while pending and
+    exactly one heartbeat (65 + 55 Hz) on entering
+    horror. Line endings normalised CRLF → LF.
 
 ## Limitations
 

@@ -662,6 +662,29 @@ def _glued_query(question: str) -> str | None:
     return " ".join(a + b for a, b in zip(tokens, tokens[1:]))
 
 
+# The exact sentence the model is told to output when the documents
+# contain no answer (prompts.py SYSTEM_PROMPT). One constant, so the
+# generation-abstention check below cannot drift from it.
+ABSTENTION_TEXT = "I couldn't find this in the uploaded documents."
+
+
+def _generation_retry_question(translated: str, original: str,
+                               original_lang: str) -> str:
+    """Question for a generation retry after the model abstained on
+    a cross-lingual prompt: the translated question (the documents'
+    language, so the model can connect it to the chunks) plus the
+    original question and an instruction to answer in the original
+    question's language. General mechanism, no word lists — the
+    language name comes from script detection, and the shape was
+    verified against a real model: it answers grounded in the
+    user's language with per-step citations, where a bare
+    translated question answers in the documents' language and a
+    bare original question can make a weaker model abstain."""
+    lang_name = "Arabic" if original_lang == "ar" else "English"
+    return (f"{translated} (the user originally asked in {lang_name}: "
+            f"{original}; answer in {lang_name})")
+
+
 class AskRequest(BaseModel):
     question: str
     # Decision 75: optional notebook scope — the question is
@@ -969,7 +992,7 @@ async def ask(req: AskRequest,
         # free chat can see the document instead of hitting the
         # same dead end. The RAG section itself still shows only
         # the honest abstention.
-        return {"trace_id": trace_id, "answer": "I couldn't find this in the uploaded documents.",
+        return {"trace_id": trace_id, "answer": ABSTENTION_TEXT,
                 "abstained": True, "best_score": round(best, 3),
                 "citations": [], "mode": "abstention",
                 "notebook_id": notebook_id,
@@ -982,20 +1005,55 @@ async def ask(req: AskRequest,
 
     citations = [{"chunk_id": r["chunk_id"], "doc_id": r["doc_id"],
                   "score": round(r["combined_score"], 3)} for r in results]
+    generation_retried = False
     if llm.available():
-        with Timer("generate", trace_id):
-            # Generate from the rewritten question, not the ambiguous
-            # original: "the second one" on its own led the LLM to
-            # answer about sick leave (the document's second leave
-            # type) instead of the second part of the previous
-            # question (what happens to the rest). The original
-            # question is still stored in history and the response.
-            prompt = build_user_prompt(retrieval_question, results)
+        # Generate from the rewritten question, not the ambiguous
+        # original: "the second one" on its own led the LLM to
+        # answer about sick leave (the document's second leave
+        # type) instead of the second part of the previous
+        # question (what happens to the rest). The original
+        # question is still stored in history and the response.
+        def _gen_prompt(gen_question: str) -> str:
+            p = build_user_prompt(gen_question, results)
             if user_history:
-                prompt = (f"Previous question: {user_history[-1]['question']}\n"
-                          f"Previous answer: {user_history[-1]['answer']}\n\n" + prompt)
+                p = (f"Previous question: {user_history[-1]['question']}\n"
+                     f"Previous answer: {user_history[-1]['answer']}\n\n" + p)
+            return p
+        with Timer("generate", trace_id):
             answer = llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
-                               {"role": "user", "content": prompt}])
+                               {"role": "user", "content": _gen_prompt(retrieval_question)}])
+            # Decision 66-fix-2c: the model can abstain on the
+            # cross-lingual generation prompt even though retrieval
+            # found the answer — live, it output the abstention
+            # sentence with the chunk cited, twice, while a
+            # capable model answers the identical prompt grounded.
+            # Retry generation ONCE with the question in the
+            # documents' language (the translated question that
+            # made retrieval answerable), keeping the original
+            # question and an answer-language instruction. The
+            # retry fires only on a model abstention after a
+            # translated retry — normal generation is untouched,
+            # and a second abstention (or a failed call) keeps the
+            # honest abstention. At temperature 0 a same-prompt
+            # retry would abstain again, so the prompt must differ.
+            if (answer.strip() == ABSTENTION_TEXT
+                    and translated_question is not None):
+                try:
+                    retry_answer = llm.chat(
+                        [{"role": "system", "content": SYSTEM_PROMPT},
+                         {"role": "user", "content": _gen_prompt(
+                             _generation_retry_question(
+                                 translated_question, question,
+                                 _question_language(question)))}])
+                except Exception as exc:
+                    logger.info("trace=%s generation retry failed: %s",
+                                trace_id, exc)
+                    retry_answer = None
+                if retry_answer and retry_answer.strip() != ABSTENTION_TEXT:
+                    answer = retry_answer
+                    generation_retried = True
+                    logger.info("trace=%s generation retry answered "
+                                "after model abstention", trace_id)
         mode = "llm-grounded"
     else:
         # No API key: extractive fallback, clearly labelled — never invented.
@@ -1007,4 +1065,5 @@ async def ask(req: AskRequest,
             "notebook_id": notebook_id,
             "question": question,
             "rewritten_question": rewritten_question,
-            "translated_question": translated_question}
+            "translated_question": translated_question,
+            "generation_retried": generation_retried}

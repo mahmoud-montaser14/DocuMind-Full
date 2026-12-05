@@ -1309,3 +1309,226 @@ def test_notebook_ask_heals_store_from_supabase_across_instances(
     assert not body["abstained"], body
     assert "Python" in body["answer"], body["answer"]
     assert {c["doc_id"] for c in body["citations"]} == {"roadmap-en.txt"}
+
+
+# --- Decision 66-fix-2c: the model abstains at GENERATION, not retrieval ---
+# Third live failure 2026-12-06 ~00:57 EET (deployed 0c568c4, the
+# 66-fix-2b fix already in): the Arabic question "عايز رود ماب" in
+# fresh test notebook "66test3" (roadmap-en.txt, 1 chunk) answered
+# literally "I couldn't find this in the uploaded documents.",
+# twice — BUT this time the citation roadmap-en.txt#c0 APPEARED
+# with the answer, with an RAG badge (second try also
+# "llm-grounded"). The previous two live failures showed NO
+# citations at all. Retrieval now works; the failure moved to
+# generation. Root cause, established by code + client reading
+# and a real-model probe (not by guessing):
+#  - the notebook client renders citations ONLY from
+#    d.citations, and the abstention branch returns
+#    citations=[] — so a citation + "llm-grounded" mode means
+#    generation RAN and the model itself output the abstention
+#    sentence. The retrieved chunks ARE passed into the
+#    generation context (same `results` list feeds both), and
+#    the retry scores 0.205 live, so neither a missing context
+#    nor a threshold explains it.
+#  - the identical prompt (Arabic question + English chunk,
+#    SYSTEM_PROMPT, temperature 0) through a real model
+#    (Gemini gemini-3.5-flash-lite, surrogate key) answers
+#    grounded in Arabic with citations — so the prompt is
+#    answerable, and the live primary (Groq Qwen) is the one
+#    that cannot bridge the Arabic question to the English
+#    chunk. Deterministic at temperature 0: two identical
+#    abstentions.
+# Fix: when generation returns the abstention sentence DESPITE
+# answerable retrieval on a translated retry, retry generation
+# ONCE with the question in the documents' language (the
+# translated question) plus the original question and an
+# instruction to answer in the original language. The retry
+# fires only on a model abstention after translation — normal
+# generation is untouched, and a second abstention (or a failed
+# call) keeps the honest abstention. The retry-question shape
+# was verified against a real model: it answers grounded in the
+# user's language with per-step citations, where a bare
+# translated question answers in the documents' language.
+def _fake_abstaining_then_answering_chat(translations, answers, calls):
+    """Fake llm.chat: translation calls return the mapped
+    translation; generation calls return answers[0], then
+    answers[1], ... (the last one repeats). Every call is
+    recorded in `calls` as ('translate'|'generate', system,
+    user)."""
+    state = {"generate": 0}
+
+    def fake_chat(messages, **kwargs):
+        system = messages[0]["content"]
+        user = messages[1]["content"] if len(messages) > 1 else ""
+        if "Translate the following question into" in system:
+            calls.append(("translate", system, user))
+            return translations.get(user, user)
+        calls.append(("generate", system, user))
+        idx = min(state["generate"], len(answers) - 1)
+        state["generate"] += 1
+        return answers[idx]
+
+    return fake_chat
+
+
+def _setup_66test3_notebook(nb_client, auth, title="66test3"):
+    """Crowded library + roadmap-en.txt in a fresh test notebook,
+    as live: 12 same-topic distractors, the notebook holds only
+    roadmap-en.txt. Returns the notebook id."""
+    for i in range(12):
+        r = nb_client.post("/qa/upload", headers=auth, files=[
+            ("files", (f"distractor-{i:02d}.txt",
+                       b"This roadmap is for beginners who want to learn "
+                       b"artificial intelligence and become AI engineers.",
+                       "text/plain"))])
+        assert r.status_code == 200, r.text
+    r = nb_client.post("/qa/upload", headers=auth, files=[
+        ("files", ("roadmap-en.txt",
+                   b"AI Engineer Roadmap\n\nStep 1: Learn Python programming "
+                   b"and data structures.\nStep 2: Study machine learning "
+                   b"fundamentals including linear regression and "
+                   b"classification.\nStep 3: Learn deep learning with "
+                   b"TensorFlow and PyTorch.\nStep 4: Study "
+                   b"retrieval-augmented generation (RAG) and large "
+                   b"language models.\nStep 5: Build portfolio projects "
+                   b"and apply for AI engineer jobs.",
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    r = nb_client.post("/notebooks", headers=auth, json={"title": title})
+    assert r.status_code == 201, r.text
+    nb_id = r.json()["id"]
+    r = nb_client.post(f"/notebooks/{nb_id}/documents", headers=auth,
+                       json={"doc_id": "roadmap-en.txt"})
+    assert r.status_code in (200, 201), r.text
+    return nb_id
+
+
+def test_generation_retry_question_shape():
+    """Unit pin: the retry question carries the translated question
+    (documents' language) plus the original and the answer-language
+    instruction — the shape verified against a real model."""
+    from problem1_rag.app import _generation_retry_question
+    assert _generation_retry_question(
+        "I want a road map", "عايز رود ماب", "ar") == (
+        "I want a road map (the user originally asked in Arabic: "
+        "عايز رود ماب; answer in Arabic)")
+    assert _generation_retry_question(
+        "What is the sick leave?", "ما هي الإجازة المرضية؟", "ar").endswith(
+        "; answer in Arabic)")
+    assert _generation_retry_question(
+        "ما هي الإجازة المرضية؟", "What is the sick leave?", "en").endswith(
+        "; answer in English)")
+
+
+def test_notebook_generation_retry_after_model_abstention(nb_env_66,
+                                                          monkeypatch):
+    """The live 66test3 failure end to end: retrieval finds the
+    chunk (citation present) but the model abstains on the
+    cross-lingual prompt — generation must retry once with the
+    translated question and return the grounded answer. Before
+    the 66-fix-2c fix this returned the abstention sentence with
+    mode llm-grounded and the citation attached."""
+    from problem1_rag import notebooks as nb
+    from problem1_rag.app import ABSTENTION_TEXT
+
+    nb_app = FastAPI()
+    nb_app.include_router(qa_router)
+    nb_app.include_router(nb.router)
+    nb_client = TestClient(nb_app)
+    auth = {"Authorization": "Bearer <redacted>"}
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr(
+        "problem1_rag.app.llm.chat",
+        _fake_abstaining_then_answering_chat(
+            {"عايز رود ماب": "I want a road map"},
+            [ABSTENTION_TEXT,
+             "الخطوة 1: تعلم برمجة بايثون [roadmap-en.txt#c0]."],
+            calls))
+    nb_id = _setup_66test3_notebook(nb_client, auth)
+    r = nb_client.post("/qa/ask", headers=auth,
+                       json={"question": "عايز رود ماب",
+                             "notebook_id": nb_id})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "بايثون" in body["answer"], body["answer"]
+    assert body["answer"].strip() != ABSTENTION_TEXT
+    assert body.get("translated_question") == "I want a road map"
+    assert body.get("generation_retried") is True
+    assert {c["doc_id"] for c in body["citations"]} == {"roadmap-en.txt"}
+    assert sum(1 for c in calls if c[0] == "translate") == 1
+    # Exactly two generation calls: the abstaining one, then the retry.
+    assert sum(1 for c in calls if c[0] == "generate") == 2
+    # The retry prompt asks in the documents' language and says to
+    # answer in the user's language.
+    retry_user = [c[2] for c in calls if c[0] == "generate"][1]
+    assert "I want a road map" in retry_user
+    assert "عايز رود ماب" in retry_user
+    assert "answer in Arabic" in retry_user
+
+
+def test_notebook_generation_retry_second_abstention_stays_honest(
+        nb_env_66, monkeypatch):
+    """If the retry generation ALSO abstains, the answer stays the
+    honest abstention sentence — the retry must never invent an
+    answer, and it must not loop."""
+    from problem1_rag import notebooks as nb
+    from problem1_rag.app import ABSTENTION_TEXT
+
+    nb_app = FastAPI()
+    nb_app.include_router(qa_router)
+    nb_app.include_router(nb.router)
+    nb_client = TestClient(nb_app)
+    auth = {"Authorization": "Bearer <redacted>"}
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr(
+        "problem1_rag.app.llm.chat",
+        _fake_abstaining_then_answering_chat(
+            {"عايز رود ماب": "I want a road map"},
+            [ABSTENTION_TEXT, ABSTENTION_TEXT],
+            calls))
+    nb_id = _setup_66test3_notebook(nb_client, auth)
+    r = nb_client.post("/qa/ask", headers=auth,
+                       json={"question": "عايز رود ماب",
+                             "notebook_id": nb_id})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["answer"].strip() == ABSTENTION_TEXT
+    assert body.get("generation_retried") is False
+    assert body.get("translated_question") == "I want a road map"
+    assert sum(1 for c in calls if c[0] == "generate") == 2
+
+
+def test_notebook_generation_no_retry_when_first_answers(nb_env_66,
+                                                         monkeypatch):
+    """Guard: when the first generation answers (the capable-model
+    case), no second generation call happens — the retry fires
+    ONLY on a model abstention after translation."""
+    from problem1_rag import notebooks as nb
+
+    nb_app = FastAPI()
+    nb_app.include_router(qa_router)
+    nb_app.include_router(nb.router)
+    nb_client = TestClient(nb_app)
+    auth = {"Authorization": "Bearer <redacted>"}
+    calls = []
+    monkeypatch.setattr("problem1_rag.app.llm.available", lambda: True)
+    monkeypatch.setattr(
+        "problem1_rag.app.llm.chat",
+        _fake_translating_chat(
+            {"عايز رود ماب": "I want a road map"},
+            "Step 1: Learn Python programming and data "
+            "structures. [roadmap-en.txt#c0].",
+            calls))
+    nb_id = _setup_66test3_notebook(nb_client, auth)
+    r = nb_client.post("/qa/ask", headers=auth,
+                       json={"question": "عايز رود ماب",
+                             "notebook_id": nb_id})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body["abstained"], body
+    assert "Python" in body["answer"], body["answer"]
+    assert body.get("generation_retried") is False
+    assert sum(1 for c in calls if c[0] == "generate") == 1

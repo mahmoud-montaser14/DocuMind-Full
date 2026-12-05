@@ -437,7 +437,8 @@ def test_summary_plan_quiz_generate(llm_env):
         assert "Only use facts from the documents." in messages[0]["content"]
         assert LEAVE_TEXT in messages[1]["content"]
         assert kwargs["temperature"] == 0.0
-        assert kwargs["max_tokens"] == 1024
+        # Free reply length: notebook generation sends no cap.
+        assert "max_tokens" not in kwargs
 
 
 def test_actions_use_request_language(llm_env):

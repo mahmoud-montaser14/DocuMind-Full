@@ -137,7 +137,8 @@ def extract(text: str) -> tuple[Invoice, str]:
         return (_rule_based(text).check_consistency(text),
                 _fallback_mode("no LLM_API_KEY", text))
     raw = llm.chat([{"role": "user",
-                     "content": _EXTRACTION_PROMPT.format(text=text[:6000])}])
+                     "content": _EXTRACTION_PROMPT.format(text=text[:6000])}],
+                   max_tokens=2048)
     try:
         data = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
         inv = Invoice(**data).with_missing().check_consistency(text)
@@ -147,7 +148,8 @@ def extract(text: str) -> tuple[Invoice, str]:
         repair = llm.chat([{"role": "user", "content": (
             f"The previous output failed validation: {exc}\n"
             "Return valid JSON only, matching the invoice schema, "
-            "with null for missing fields.\n\nInvoice text:\n" + text[:6000])}])
+            "with null for missing fields.\n\nInvoice text:\n" + text[:6000])}],
+                          max_tokens=2048)
         try:
             data = json.loads(repair[repair.index("{"):repair.rindex("}") + 1])
             inv = Invoice(**data).with_missing().check_consistency(text)

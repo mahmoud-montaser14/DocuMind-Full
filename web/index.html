@@ -29,6 +29,24 @@
     --user-bubble: #334155; --nav-active: #334155;
     --green-bg: #064E3B; --green-text: #34D399; --amber-bg: #78350F; --amber-text: #FBBF24;
   }
+  /* Horror theme: near-black with a blood-red accent — visually
+     distinct from the slate-blue dark theme, readable in both
+     languages. Same variables, so every component follows. */
+  html[data-theme="horror"] {
+    --bg: #0B0505; --sidebar-bg: #160A0A; --surface: #1C0D0D;
+    --sidebar-text: #EAD9D9; --sidebar-muted: #A08080;
+    --text: #F0E2E2; --muted: #B08D8D; --border: #3D1818;
+    --accent: #DC2626; --accent-hover: #B91C1C; --accent-soft: #2E1010;
+    --accent-text: #FFFFFF;
+    --user-bubble: #2E1010; --nav-active: #2E1010;
+    --green-bg: #052E16; --green-text: #4ADE80; --amber-bg: #451A03; --amber-text: #FBBF24;
+  }
+  html[data-theme="horror"] .new-chat-btn:hover { background: rgba(255,255,255,.06); }
+  html[data-theme="horror"] nav#tabs button:hover { background: rgba(255,255,255,.04); }
+  html[data-theme="horror"] .recent-item:hover { background: rgba(255,255,255,.04); }
+  html[data-theme="horror"] .icon-btn:hover { background: rgba(255,255,255,.08); }
+  html[data-theme="horror"] #health .ok { color: #4ADE80; }
+  html[data-theme="horror"] .error { background: #450A0A; border-color: #7F1D1D; color: #FECACA; }
   body { margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; display: flex; min-height: 100vh; min-height: 100dvh; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--border); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; }
@@ -577,6 +595,13 @@
         <span class="account-theme" role="group" aria-label="Theme">
           <button type="button" id="account-theme-light">Light</button>
           <button type="button" id="account-theme-dark">Dark</button>
+          <button type="button" id="account-theme-horror" data-i18n="theme_horror">Horror</button>
+        </span>
+      </div>
+      <div class="account-row"><span class="account-row-label" data-i18n="account_sound">Sound</span>
+        <span class="account-theme" role="group" aria-label="Sound">
+          <button type="button" id="account-sound-on" data-sound-btn="on" data-i18n="sound_on">On</button>
+          <button type="button" id="account-sound-off" data-sound-btn="off" data-i18n="sound_off">Off</button>
         </span>
       </div>
     </div>
@@ -627,6 +652,30 @@ function md(text) {
 
 const I18N = {
   en: {
+        theme_horror: "Horror",
+    account_sound: "Sound",
+    sound_on: "On",
+    sound_off: "Off",
+    horror_chat_greeting: "The abyss stirs… Speak, or remain in the dark.",
+    horror_chat_ph: "Whisper into the void…",
+    horror_chat_send: "Transmit",
+    horror_rag_q_ph: "Interrogate the archive…",
+    horror_rag_ask: "Summon",
+    horror_rag_thinking: "Consulting the ancient texts…",
+    horror_tut_greeting: "Welcome to the ritual. What forbidden knowledge do you seek?",
+    horror_tut_ph: "Inquire into the unknown…",
+    horror_tut_send: "Cast",
+    horror_nb_welcome_title: "Enter the crypt of notes…",
+    horror_nb_welcome_text: "Bind your souls (documents) here, and extract their dark secrets.",
+    horror_health_ok: "● Cursed & Online",
+    horror_health_down: "● The Crypt is Sealed",
+    horror_soon: "Forbidden",
+    horror_auth_subtitle_signin: "Descend into your account",
+    horror_auth_subtitle_signup: "Seal your fate in the ledger",
+    horror_auth_google: "Surrender with Google",
+    horror_chat_mic: "Haunt",
+    horror_chat_attach: "Sacrifice File",
+    horror_new_chat: "Dark Rite",
     title: "DocuMind — Document Q&A, Audio Notes, Study Tutor, Simplifier",
     header_sub: "Ask your documents, turn meetings into notes, study with a tutor, simplify text for young readers.",
     health_checking: "Checking server…",
@@ -914,6 +963,30 @@ const I18N = {
     memory_need_sign_in: "Memory needs an account — sign in first, then ask me to remember it."
   },
   ar: {
+        theme_horror: "رعب",
+    account_sound: "الصوت",
+    sound_on: "تشغيل",
+    sound_off: "إيقاف",
+    horror_chat_greeting: "الهاوية تتحرك… تكلم، أو ابق في الظلمات.",
+    horror_chat_ph: "همس في الفراغ…",
+    horror_chat_send: "إرسال روحي",
+    horror_rag_q_ph: "استجواب الأرشيف المظلم…",
+    horror_rag_ask: "استدعاء",
+    horror_rag_thinking: "جاري استشارة النصوص القديمة…",
+    horror_tut_greeting: "مرحباً بك في الطقس. أي معرفة محرمة تبتغي؟",
+    horror_tut_ph: "اسأل عن المجهول…",
+    horror_tut_send: "إلقاء",
+    horror_nb_welcome_title: "أهلاً بك في سرداب الملاحظات…",
+    horror_nb_welcome_text: "اربط وثائقك هنا واستخرج أسرارها المظلمة.",
+    horror_health_ok: "● مسحور ومتصل",
+    horror_health_down: "● السرداب مغلق",
+    horror_soon: "ممنوع",
+    horror_auth_subtitle_signin: "الهبوط إلى حسابك المظلم",
+    horror_auth_subtitle_signup: "اكتب مصيرك في السجل",
+    horror_auth_google: "الاستسلام عبر Google",
+    horror_chat_mic: "إزعاج",
+    horror_chat_attach: "تقديم قربان ملف",
+    horror_new_chat: "طقس جديد",
     title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
     header_sub: "اسأل مستنداتك، وحوّل الاجتماعات إلى ملاحظات، وذاكر مع مدرّس، وبسّط النصوص للقرّاء الصغار.",
     health_checking: "جارٍ فحص الخادم…",
@@ -1235,12 +1308,20 @@ function t(key, vars) {
 let lastHealth = null, lastRag = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
 let greetingEl = null;
 
-function applyTheme(theme) {
-  uiTheme = theme === "dark" ? "dark" : "light";
+function applyTheme(mode) {
+  uiTheme = mode === "horror" ? "horror" : (mode === "dark" ? "dark" : "light");
   try { localStorage.setItem("documind-theme", uiTheme); } catch (e) {}
-  document.documentElement.classList.toggle("dark", uiTheme === "dark");
-  $("account-theme-light").classList.toggle("active", uiTheme === "light");
-  $("account-theme-dark").classList.toggle("active", uiTheme === "dark");
+  const wasHorror = document.documentElement.dataset.theme === "horror";
+  const isHorror = uiTheme === "horror";
+  const dark = uiTheme === "dark";
+  document.documentElement.dataset.theme = isHorror ? "horror" : (dark ? "dark" : "light");
+  document.documentElement.classList.toggle("dark", dark);
+  if (isHorror && !wasHorror) playHeartbeat();
+  const btnL = $("account-theme-light"), btnD = $("account-theme-dark"), btnH = $("account-theme-horror");
+  if (btnL) btnL.classList.toggle("active", uiTheme === "light");
+  if (btnD) btnD.classList.toggle("active", uiTheme === "dark");
+  if (btnH) btnH.classList.toggle("active", uiTheme === "horror");
+  applyLang(uiLang);
 }
 
 function applyLang(lang) {
@@ -1249,8 +1330,25 @@ function applyLang(lang) {
   document.documentElement.lang = uiLang;
   document.documentElement.dir = uiLang === "ar" ? "rtl" : "ltr";
   document.title = t("title");
-  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
-  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  const isHor = document.documentElement.dataset.theme === "horror";
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.dataset.i18n;
+    const horrorKey = "horror_" + key;
+    if (isHor && I18N[uiLang] && I18N[uiLang][horrorKey]) {
+      el.textContent = t(horrorKey);
+    } else {
+      el.textContent = t(key);
+    }
+  });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+    const key = el.dataset.i18nPh;
+    const horrorKey = "horror_" + key;
+    if (isHor && I18N[uiLang] && I18N[uiLang][horrorKey]) {
+      el.placeholder = t(horrorKey);
+    } else {
+      el.placeholder = t(key);
+    }
+  });
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
   renderHealth();
@@ -1277,6 +1375,82 @@ $("account-lang-en").addEventListener("click", () => applyLang("en"));
 $("account-lang-ar").addEventListener("click", () => applyLang("ar"));
 $("account-theme-light").addEventListener("click", () => applyTheme("light"));
 $("account-theme-dark").addEventListener("click", () => applyTheme("dark"));
+const btnH = $("account-theme-horror");
+if (btnH) btnH.addEventListener("click", () => applyTheme("horror"));
+const btnOn = $("account-sound-on");
+const btnOff = $("account-sound-off");
+if (btnOn) btnOn.addEventListener("click", () => applySound("on"));
+if (btnOff) btnOff.addEventListener("click", () => applySound("off"));
+
+
+let uiSound = localStorage.getItem("documind-sound") || "off";
+
+function applySound(sound) {
+  uiSound = sound === "on" ? "on" : "off";
+  try { localStorage.setItem("documind-sound", uiSound); } catch (e) {}
+  const btnOn = $("account-sound-on");
+  const btnOff = $("account-sound-off");
+  if (btnOn) btnOn.classList.toggle("active", uiSound === "on");
+  if (btnOff) btnOff.classList.toggle("active", uiSound === "off");
+}
+
+function horrorTone(freq, dur, vol) {
+  if (uiSound !== "on" || document.documentElement.dataset.theme !== "horror") return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    if (ctx.resume) ctx.resume();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq || 120, ctx.currentTime);
+    gain.gain.setValueAtTime(vol || 0.05, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + (dur || 0.8));
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (dur || 0.8));
+    setTimeout(() => { try { ctx.close(); } catch(e){} }, (dur || 0.8) * 1000 + 100);
+  } catch (e) {}
+}
+
+function playWhisper() {
+  horrorTone(180, 0.6, 0.04);
+}
+
+function playHeartbeat() {
+  horrorTone(65, 0.25, 0.08);
+  setTimeout(() => horrorTone(55, 0.35, 0.06), 250);
+}
+
+// MutationObserver for bot messages and typing
+const observer = new MutationObserver((mutations) => {
+  if (document.documentElement.dataset.theme !== "horror" || uiSound !== "on") return;
+  for (const m of mutations) {
+    for (const node of m.addedNodes) {
+      if (node && node.nodeType === 1) {
+        if (node.classList && node.classList.contains("msg") && node.classList.contains("bot")) {
+          if (!node.classList.contains("typing")) {
+            playWhisper();
+          }
+        }
+        // check children
+        const bots = node.querySelectorAll ? node.querySelectorAll(".msg.bot:not(.typing)") : [];
+        if (bots.length > 0) {
+          playWhisper();
+        }
+      }
+    }
+  }
+});
+
+["chat-log", "rag-answer", "tutor-log", "notebook-log"].forEach((id) => {
+  const el = $(id);
+  if (el) observer.observe(el, { childList: true, subtree: true });
+});
+
 
 async function api(path, options) {
   const isAuthed = /^\/(qa|chat|memory|notebooks)(\/|$)/.test(path);
@@ -1632,10 +1806,13 @@ $("nav-backdrop").addEventListener("click", () => document.body.classList.remove
 
 function renderHealth() {
   const el = $("health");
+  const isHor = document.documentElement.dataset.theme === "horror";
+  const okKey = isHor ? "horror_health_ok" : "health_ok";
+  const downKey = isHor ? "horror_health_down" : "health_down";
   if (lastHealth === null) { el.innerHTML = esc(t("health_checking")); return; }
-  if (lastHealth === false) { el.innerHTML = '<span class="bad">' + esc(t("health_down")) + '</span>'; return; }
+  if (lastHealth === false) { el.innerHTML = '<span class="bad">' + esc(t(downKey)) + '</span>'; return; }
   const h = lastHealth;
-  el.innerHTML = '<span class="ok">' + esc(t("health_ok")) + '</span> · ' +
+  el.innerHTML = '<span class="ok">' + esc(t(okKey)) + '</span> · ' +
     esc(h.llm_available ? h.llm_model : t("health_llm_off"));
 }
 api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { lastHealth = false; renderHealth(); });
@@ -3175,13 +3352,15 @@ $("simple-btn").addEventListener("click", async () => {
 });
 
 (function initApp() {
-  let storedLang = null, storedTheme = null;
+  let storedLang = null, storedTheme = null, storedSound = null;
   try {
     storedLang = localStorage.getItem("documind-lang");
     storedTheme = localStorage.getItem("documind-theme");
+    storedSound = localStorage.getItem("documind-sound");
   } catch (e) {}
+  applySound(storedSound === "on" ? "on" : "off");
   applyLang(storedLang === "ar" ? "ar" : "en");
-  applyTheme(storedTheme === "dark" ? "dark" : "light");
+  applyTheme(storedTheme === "horror" ? "horror" : (storedTheme === "dark" ? "dark" : "light"));
 })();
 </script>
 </body>

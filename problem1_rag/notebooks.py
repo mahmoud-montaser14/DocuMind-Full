@@ -180,7 +180,7 @@ def _generate(user: Principal, notebook_id: str, kind: str,
         reply = llm.chat(
             [{"role": "system", "content": system},
              {"role": "user", "content": user_prompt}],
-            temperature=0.0, max_tokens=1024)
+            temperature=0.0)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"kind": kind, "text": reply}

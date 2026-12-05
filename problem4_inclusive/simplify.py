@@ -2074,7 +2074,6 @@ def _llm_simplify_once(text: str, age_group: str | None,
     return llm.chat(
         [{"role": "user", "content": prompt}],
         temperature=0.0,
-        max_tokens=1024,
     )
 
 
@@ -2117,7 +2116,6 @@ def _llm_simplify_sentence(sentence: str, original: str,
     return llm.chat(
         [{"role": "user", "content": prompt}],
         temperature=0.0,
-        max_tokens=1024,
     )
 
 
