@@ -3787,6 +3787,43 @@
     cards disabled/badged/run nothing, back-button reopen
     defaults to Chat) — 48/48. P1 suite 142 passed; full
     suite re-run pending at build time.
+    **PUSHED 725443f 2026-12-05 ~18:36 EET (full suite 606
+    passed, 10 skipped) and LIVE-VERIFIED ALL PASS
+    ~18:38–18:41 EET (v=75g):** default tab Chat at 2 docs
+    with the full thread; Sources shows "+ إضافة مصدر"
+    (black in the render, not blue) + link input "الصق
+    رابطًا…" + "أضف الرابط"; file quick-add chem-doc.txt →
+    count 3, library 4 docs; audio quick-add
+    meeting-clear.wav (4.1 MB) → transcript
+    meeting-clear.wav.txt → count 4, library 5 docs; link
+    quick-add https://example.com →
+    link_example-com_100680ad.txt → count 5, LLM still 0;
+    composer works; Studio grid as designed (3 enabled
+    cards with descriptions, 7 "قريباً" disabled, footer
+    line); Quiz card → "جارٍ الإنشاء…" → auto-switch to
+    Chat with a 2nd quiz (5 questions incl. chem-doc and the
+    Atlas meeting transcript); hard refresh → Physics 5
+    docs, thread intact. Two cosmetic notes: the "+ إضافة
+    مصدر" button renders black, and its label says "أضف
+    الرابط" (not "أضف لينك").
+    **75-add-fix — quick-add render lag (found live
+    2026-12-05, fixed same day):** after each quick-add the
+    new doc's row did NOT appear in the Sources picker until
+    navigating away and back (the count updated, the row
+    didn't). Cause: both handlers called
+    `renderNotebookDocs()` BEFORE `loadDocs()` — the picker
+    builds its rows from `_lastDocs`, the stale library
+    snapshot — and `loadDocs()` only re-renders the RAG tab,
+    never the picker. Fix: `await loadDocs()` FIRST in both
+    handlers. Harness fidelity gap found at the same time:
+    the fake's `/qa/documents` returned the LIBRARY array by
+    reference, so `_lastDocs` updated "for free" and the
+    harness could never see the staleness — it now returns a
+    copy per fetch; control run on the unfixed app failed
+    checks 16/18/19 (45/48), fixed app 48/48. Full suite
+    re-running for the push; live-verify the fix on a fresh
+    notebook, then final cleanup (delete Physics + all test
+    docs; keep LLM).
 
 ## Limitations
 

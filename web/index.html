@@ -2966,9 +2966,14 @@ $("nb-quick-files").addEventListener("change", async () => {
   lines.push(...failed.map((s) => '<div class="error">' + esc(s) + '</div>'));
   lines.push(...skipped.map((s) => '<div class="error">' + esc(s) + '</div>'));
   box.innerHTML = lines.join("");
+  /* 75-add-fix: renderNotebookDocs() builds the picker rows
+     from _lastDocs (the library snapshot), so the library
+     must be re-fetched FIRST — the old order rendered the
+     picker with the stale snapshot and the new row only
+     appeared after navigating away and back (live 2026-12-05). */
+  await loadDocs();
   await renderNotebookDocs();
   await loadNotebooks();
-  loadDocs();
 });
 $("nb-quick-link-btn").addEventListener("click", async () => {
   const box = $("nb-quick-status");
@@ -2981,9 +2986,12 @@ $("nb-quick-link-btn").addEventListener("click", async () => {
     const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
     input.value = "";
     box.innerHTML = '<p class="muted">' + esc(t("nb_link_added", { name: d.doc_id })) + '</p>';
+    /* 75-add-fix: same stale-_lastDocs lag as the file
+       quick-add — re-fetch the library before re-rendering
+       the picker, so the new row appears immediately. */
+    await loadDocs();
     await renderNotebookDocs();
     await loadNotebooks();
-    loadDocs();
   } catch (e) {
     if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
     box.innerHTML = '<div class="error">' + esc(t("nb_link_failed", { err: (e && e.message) || "" })) + '</div>';
