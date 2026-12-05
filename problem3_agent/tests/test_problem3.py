@@ -35,10 +35,11 @@ def _clean_sessions():
     clear_sessions()
 
 
-def _chat(session_id, message, free=False):
-    r = client.post("/agent/chat",
-                    json={"session_id": session_id, "message": message,
-                          "free": free})
+def _chat(session_id, message, free=False, memories=None):
+    body = {"session_id": session_id, "message": message, "free": free}
+    if memories is not None:
+        body["memories"] = memories
+    r = client.post("/agent/chat", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -1863,3 +1864,76 @@ def test_llm_quiz_arabic_ungrounded_stubbed(monkeypatch):
     assert quiz["source"] is None
     assert quiz["verified"] == 3
     assert "السؤال 1:" in body["reply"], body
+
+
+# --- Per-user memory in the free chat (decision 74) ---------------
+
+
+def _capturing_free_chat(calls):
+    def _fake(messages, temperature=0.0, max_tokens=1024,
+              min_interval=None):
+        calls.append(messages)
+        return "FREE: " + messages[-1]["content"]
+    return _fake
+
+
+def test_free_chat_uses_memories(monkeypatch):
+    """The browser passes the caller's saved memories (fetched
+    from /memory) as "- fact" lines; _node_free offers them as
+    context in the system prompt, so the answer can use the
+    user's name, tastes, and facts."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _capturing_free_chat(calls))
+    memories = ("- The user likes green tea.\n"
+                "- The user lives in Cairo.")
+    body = _chat("mem-1", "What should I drink?", free=True,
+                 memories=memories)
+    assert body["intent"] == "free_chat", body
+    assert body["reply"].startswith("FREE: "), body
+    assert calls, "the model was never called"
+    systems = [m["content"] for msg in calls for m in msg
+               if m["role"] == "system"]
+    assert any("Things to remember about this user" in s
+               for s in systems), systems
+    assert any("The user likes green tea." in s for s in systems)
+    assert any("The user lives in Cairo." in s for s in systems)
+
+
+def test_free_chat_without_memories_has_no_memory_block(monkeypatch):
+    """No memories supplied, no memory block: the prompt is
+    exactly today's free-chat prompt, so anonymous users and
+    users with no facts saved see no change at all."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _capturing_free_chat(calls))
+    body = _chat("mem-2", "What should I drink?", free=True)
+    assert body["reply"].startswith("FREE: "), body
+    assert calls, "the model was never called"
+    systems = [m["content"] for msg in calls for m in msg
+               if m["role"] == "system"]
+    assert not any("Things to remember" in s for s in systems)
+
+
+def test_tutor_never_sees_memories(monkeypatch):
+    """The tutor stays strictly document-grounded: a memories
+    string sent with a tutor turn must not reach ANY model call
+    the tutor makes (explain + verification). Only _node_free
+    reads state["memories"]."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    calls = []
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _capturing_free_chat(calls))
+    body = _chat("mem-3", "Explain photosynthesis", free=False,
+                 memories="- The user likes green tea.")
+    assert body["intent"] == "explain_topic", body
+    assert calls, "the tutor never called the model"
+    for messages in calls:
+        for m in messages:
+            assert "green tea" not in m["content"], messages
+            assert "Things to remember" not in m["content"], messages

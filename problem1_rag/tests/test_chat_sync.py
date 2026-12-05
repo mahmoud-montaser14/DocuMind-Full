@@ -1,0 +1,314 @@
+"""Decision 73 tests — cross-device chat history sync.
+
+All tests use the in-memory FakeSupabase from
+test_supabase_store.py (extended there with chat_sessions):
+no network, no real project. A Bearer token IS the fake user
+id — "user-a" / "user-b" are two different users.
+
+Honest limit (design): true RLS enforcement can only be
+proven against the live project — the fake enforces the same
+owner checks in Python as a test-double of the policies, and
+the live checklist does the two-real-users check.
+"""
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from problem1_rag import app as qa_app
+from problem1_rag import chat_sync as chat_sync_module
+from problem1_rag.tests.test_supabase_store import (
+    FakeSupabase, _store_with_fake)
+
+app = FastAPI()
+app.include_router(qa_app.router)
+app.include_router(chat_sync_module.router)
+client = TestClient(app)
+
+A = {"Authorization": "Bearer user-a"}
+B = {"Authorization": "Bearer user-b"}
+SIGN_IN_DETAIL = "Sign in to use your account."
+
+MSGS_A = [
+    {"who": "user", "text": "hello from A"},
+    {"who": "bot", "text": "Hi A!", "source": "free",
+     "grounding": None, "citations": None, "sources": None,
+     "meta": None, "greeting": False},
+]
+MSGS_B = [
+    {"who": "user", "text": "hello from B"},
+    {"who": "bot", "text": "Hi B!", "source": "free"},
+]
+
+
+def _clear_state():
+    qa_app.store.clear()
+    qa_app._history.clear()
+    qa_app._loaded_files.clear()
+    qa_app.stores.clear()
+    qa_app._histories.clear()
+    qa_app._loaded_files_by_user.clear()
+
+
+@pytest.fixture
+def sync_env(monkeypatch):
+    """Fake Supabase + auth ENABLED (env vars set), wired into
+    the app and the chat-sync router."""
+    fake = FakeSupabase()
+    sb = _store_with_fake(fake)
+    monkeypatch.setattr("problem1_rag.app._sb", sb)
+    monkeypatch.setattr("problem1_rag.chat_sync._sb", sb)
+    monkeypatch.setenv("SUPABASE_URL", "https://fake.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-key")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "test-anon-key")
+    auth_client = httpx.Client(
+        transport=httpx.MockTransport(fake.handler),
+        base_url="https://fake.supabase.co")
+    monkeypatch.setattr("problem1_rag.auth._client", auth_client)
+    monkeypatch.setattr("problem1_rag.auth._cache", {})
+    _clear_state()
+    yield fake, sb
+    _clear_state()
+
+
+@pytest.fixture
+def anon_env(monkeypatch):
+    """Fake Supabase wired in, auth DISABLED (no env vars) —
+    the decision-69 configuration. Sync must stay local-only."""
+    fake = FakeSupabase()
+    sb = _store_with_fake(fake)
+    monkeypatch.setattr("problem1_rag.app._sb", sb)
+    monkeypatch.setattr("problem1_rag.chat_sync._sb", sb)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_ANON_KEY", raising=False)
+    _clear_state()
+    yield fake, sb
+    _clear_state()
+
+
+# --- 1. Store round-trip --------------------------------------------
+
+
+def test_upsert_and_list_round_trip(sync_env):
+    fake, sb = sync_env
+    sb.upsert_chat_session("chat-1", "hello from A", MSGS_A,
+                           "user-a", "user-a")
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert len(rows) == 1, rows
+    assert rows[0]["session_id"] == "chat-1"
+    assert rows[0]["title"] == "hello from A"
+    # The whole message array round-trips, metadata included.
+    assert rows[0]["messages"] == MSGS_A
+
+
+def test_list_is_scoped_per_user(sync_env):
+    fake, sb = sync_env
+    sb.upsert_chat_session("chat-1", "A chat", MSGS_A,
+                           "user-a", "user-a")
+    sb.upsert_chat_session("chat-1", "B chat", MSGS_B,
+                           "user-b", "user-b")
+    a = sb.list_chat_sessions("user-a", "user-a")
+    b = sb.list_chat_sessions("user-b", "user-b")
+    assert [r["session_id"] for r in a] == ["chat-1"]
+    assert a[0]["title"] == "A chat"
+    assert a[0]["messages"] == MSGS_A
+    assert [r["session_id"] for r in b] == ["chat-1"]
+    assert b[0]["title"] == "B chat"
+    assert b[0]["messages"] == MSGS_B
+
+
+def test_upsert_overwrites_same_session(sync_env):
+    fake, sb = sync_env
+    sb.upsert_chat_session("chat-1", "first", MSGS_A,
+                           "user-a", "user-a")
+    sb.upsert_chat_session("chat-1", "second", MSGS_B,
+                           "user-a", "user-a")
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert len(rows) == 1
+    assert rows[0]["title"] == "second"
+    assert rows[0]["messages"] == MSGS_B
+
+
+def test_list_newest_first(sync_env):
+    fake, sb = sync_env
+    sb.upsert_chat_session("chat-old", "old", MSGS_A,
+                           "user-a", "user-a")
+    sb.upsert_chat_session("chat-new", "new", MSGS_B,
+                           "user-a", "user-a")
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert [r["session_id"] for r in rows] == ["chat-new", "chat-old"]
+
+
+# --- 2. Store delete is scoped ---------------------------------------
+
+
+def test_delete_chat_session_is_user_scoped(sync_env):
+    """B deleting their session leaves A's identical session
+    id untouched; deleting a session the caller does not own
+    returns None; a token/user mismatch is a 403."""
+    fake, sb = sync_env
+    sb.upsert_chat_session("chat-1", "A chat", MSGS_A,
+                           "user-a", "user-a")
+    sb.upsert_chat_session("chat-1", "B chat", MSGS_B,
+                           "user-b", "user-b")
+    row = sb.delete_chat_session("chat-1", "user-b", "user-b")
+    assert row is not None and row["user_id"] == "user-b"
+    assert sb.list_chat_sessions("user-b", "user-b") == []
+    assert len(sb.list_chat_sessions("user-a", "user-a")) == 1
+    # A session the caller does not own returns None.
+    assert sb.delete_chat_session("chat-1", "user-b", "user-b") is None
+    # A token for another user than p_user_id is a 403.
+    with pytest.raises(Exception) as exc:
+        sb.delete_chat_session("chat-1", "user-a", "user-b")
+    assert exc.value.status_code == 403
+    # A's own delete works.
+    row = sb.delete_chat_session("chat-1", "user-a", "user-a")
+    assert row is not None and row["user_id"] == "user-a"
+    assert sb.list_chat_sessions("user-a", "user-a") == []
+
+
+# --- 3. Endpoints: auth ----------------------------------------------
+
+
+def test_anonymous_and_bad_tokens_get_401(sync_env):
+    fake, _sb = sync_env
+    for headers, label in (({}, "no token"),
+                           ({"Authorization": "Bearer bad-token"},
+                            "garbage token")):
+        r = client.get("/chat/sessions", headers=headers)
+        assert r.status_code == 401, (label, r.text)
+        assert r.json()["detail"] == SIGN_IN_DETAIL, (label, r.text)
+        r = client.put("/chat/sessions/chat-1", headers=headers,
+                       json={"title": "t", "messages": MSGS_A})
+        assert r.status_code == 401, (label, r.text)
+        r = client.delete("/chat/sessions/chat-1", headers=headers)
+        assert r.status_code == 401, (label, r.text)
+
+
+def test_unconfigured_get_is_empty_and_writes_are_503(anon_env):
+    fake, _sb = anon_env
+    r = client.get("/chat/sessions")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"sessions": []}
+    r = client.put("/chat/sessions/chat-1",
+                   json={"title": "t", "messages": MSGS_A})
+    assert r.status_code == 503, r.text
+    r = client.delete("/chat/sessions/chat-1")
+    assert r.status_code == 503, r.text
+
+
+# --- 4. Endpoints: put / get / delete ---------------------------------
+
+
+def test_endpoint_put_get_delete_flow(sync_env):
+    fake, _sb = sync_env
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "hello from A", "messages": MSGS_A})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"session_id": "chat-1",
+                        "title": "hello from A", "messages": 2}
+    body = client.get("/chat/sessions", headers=A).json()
+    assert len(body["sessions"]) == 1
+    assert body["sessions"][0]["messages"] == MSGS_A
+    # B sees nothing.
+    assert client.get("/chat/sessions", headers=B).json() == {
+        "sessions": []}
+    r = client.delete("/chat/sessions/chat-1", headers=A)
+    assert r.status_code == 200, r.text
+    assert client.get("/chat/sessions", headers=A).json() == {
+        "sessions": []}
+    # Deleting again is a 404.
+    r = client.delete("/chat/sessions/chat-1", headers=A)
+    assert r.status_code == 404, r.text
+
+
+def test_endpoint_cross_user_delete_is_404_and_leaves_other_intact(
+        sync_env):
+    """The live scenario from the decision-70 delete bug, for
+    chat sessions: B deleting "chat-1" must not touch A's
+    "chat-1" — B gets a 404 and A's session still lists."""
+    fake, _sb = sync_env
+    assert client.put("/chat/sessions/chat-1", headers=A,
+                      json={"title": "A chat",
+                            "messages": MSGS_A}).status_code == 200
+    assert client.put("/chat/sessions/chat-1", headers=B,
+                      json={"title": "B chat",
+                            "messages": MSGS_B}).status_code == 200
+    r = client.delete("/chat/sessions/chat-1", headers=B)
+    assert r.status_code == 200, r.text
+    r = client.delete("/chat/sessions/chat-1", headers=B)
+    assert r.status_code == 404, r.text
+    body = client.get("/chat/sessions", headers=A).json()
+    assert len(body["sessions"]) == 1
+    assert body["sessions"][0]["title"] == "A chat"
+    assert body["sessions"][0]["messages"] == MSGS_A
+
+
+# --- 5. Endpoints: validation -----------------------------------------
+
+
+def test_endpoint_validation(sync_env):
+    fake, _sb = sync_env
+    # messages must be a list (pydantic rejects a wrong-typed
+    # body with 422 before the handler runs).
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t", "messages": {"who": "user"}})
+    assert r.status_code == 422, r.text
+    # A message needs who + text.
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t",
+                         "messages": [{"who": "user"}]})
+    assert r.status_code == 400, r.text
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t",
+                         "messages": [{"who": "narrator",
+                                       "text": "hi"}]})
+    assert r.status_code == 400, r.text
+    # More than 200 messages is a 400.
+    big = [{"who": "user", "text": "hi"}] * 201
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t", "messages": big})
+    assert r.status_code == 400, r.text
+    # A message over the char cap is a 400.
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t",
+                         "messages": [{"who": "user",
+                                       "text": "x" * 20001}]})
+    assert r.status_code == 400, r.text
+    # Nothing was stored by the rejected calls.
+    assert client.get("/chat/sessions", headers=A).json() == {
+        "sessions": []}
+
+
+def test_endpoint_put_keeps_only_known_message_keys(sync_env):
+    fake, sb = sync_env
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t", "messages": [
+                       {"who": "user", "text": "hi",
+                        "junk": "drop me", "source": "free"}]})
+    assert r.status_code == 200, r.text
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert rows[0]["messages"] == [
+        {"who": "user", "text": "hi", "source": "free"}]
+
+
+# --- 6. Supabase down ---------------------------------------------------
+
+
+def test_supabase_down_is_502_on_reads_and_writes(sync_env):
+    fake, _sb = sync_env
+    fake.fail = True
+    r = client.put("/chat/sessions/chat-1", headers=A,
+                   json={"title": "t", "messages": MSGS_A})
+    assert r.status_code == 502, r.text
+    r = client.get("/chat/sessions", headers=A)
+    assert r.status_code == 502, r.text
+    r = client.delete("/chat/sessions/chat-1", headers=A)
+    assert r.status_code == 502, r.text

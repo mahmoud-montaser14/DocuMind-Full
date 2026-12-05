@@ -288,6 +288,107 @@ class SupabaseStore:
                 "delete_document returned a row for another user")
         return row
 
+    # -- chat history sync (decision 73) / memories (decision 74) --
+    # Same transport and ownership rules as the library: reads go
+    # through PostgREST with the caller's JWT (RLS + user_id
+    # filter, then a Python filter as defence in depth, like
+    # chunks_for); writes go through SECURITY DEFINER RPCs that
+    # check auth.uid() = p_user_id inside (the decision-70 delete
+    # lesson: a raw PATCH must never decide ownership).
+    def list_chat_sessions(self, user_id=None,
+                           token=None) -> list[dict]:
+        """All of the caller's chat sessions, newest first
+        (whole message arrays included — the browser merges them
+        into its local cache)."""
+        params = {"select": "session_id,title,messages,updated_at,user_id",
+                  "order": "updated_at.desc"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        rows = self._paged_get("/rest/v1/chat_sessions", params,
+                               token=token)
+        if user_id is not None:
+            rows = [r for r in rows if r.get("user_id") == user_id]
+        return rows
+
+    def upsert_chat_session(self, session_id: str, title: str,
+                            messages: list, user_id=None,
+                            token=None) -> None:
+        """Save one session (whole message array) via the
+        upsert_chat_session RPC."""
+        body = {"p_session_id": session_id, "p_title": title,
+                "p_messages": messages}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        self._request("POST", "/rest/v1/rpc/upsert_chat_session",
+                      json=body, token=token)
+
+    def delete_chat_session(self, session_id: str, user_id=None,
+                            token=None) -> dict | None:
+        """Delete one session via the delete_chat_session RPC;
+        None when the caller does not own it (the handler's 404
+        path). The returned row's user_id is verified here too,
+        so a foreign row can never be acted on."""
+        body = {"p_session_id": session_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/delete_chat_session",
+                             json=body, token=token)
+        rows = resp.json()
+        if not rows:
+            return None
+        row = rows[0]
+        if user_id is not None and row.get("user_id") != user_id:
+            raise SupabaseError(
+                "delete_chat_session returned a row for another user")
+        return row
+
+    def list_memories(self, user_id=None, token=None) -> list[dict]:
+        """All of the caller's saved facts, newest first."""
+        params = {"select": "id,content,created_at,user_id",
+                  "order": "created_at.desc"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        rows = self._paged_get("/rest/v1/user_memories", params,
+                               token=token)
+        if user_id is not None:
+            rows = [r for r in rows if r.get("user_id") == user_id]
+        return rows
+
+    def add_memory(self, content: str, user_id=None,
+                   token=None) -> dict:
+        """Insert one fact via the add_memory RPC; returns the
+        inserted row (id, content, created_at). Raises
+        SupabaseError when the RPC refuses (user mismatch, or
+        the 100-fact cap)."""
+        body = {"p_content": content}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/add_memory",
+                             json=body, token=token)
+        rows = resp.json()
+        if not rows:
+            raise SupabaseError("add_memory returned no row")
+        return rows[0]
+
+    def delete_memory(self, memory_id: str, user_id=None,
+                      token=None) -> dict | None:
+        """Delete one fact via the delete_memory RPC; None when
+        the caller does not own it (the handler's 404 path).
+        The returned row's user_id is verified here too."""
+        body = {"p_id": memory_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/delete_memory",
+                             json=body, token=token)
+        rows = resp.json()
+        if not rows:
+            return None
+        row = rows[0]
+        if user_id is not None and row.get("user_id") != user_id:
+            raise SupabaseError(
+                "delete_memory returned a row for another user")
+        return row
+
     # -- reads (raise SupabaseError; callers decide fail-open/closed) -
     def max_updated_at(self, user_id=None, token=None) -> str | None:
         params = {"select": "updated_at", "order": "updated_at.desc",

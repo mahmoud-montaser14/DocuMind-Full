@@ -158,17 +158,30 @@
   .account-sheet-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
   .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; }
   .account-avatar-big { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: 1.7rem; flex-shrink: 0; }
-  .account-name { margin-top: 12px; font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+  .account-name { margin-top: 12px; font-size: 1.15rem; font-weight: 700; overflow-wrap: break-word; }
   .account-sub { font-size: .9rem; color: var(--muted); }
   .account-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; }
   .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; }
-  .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; }
+  .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; flex-wrap: wrap; }
   .account-row + .account-row { border-top: 1px solid var(--border); }
   .account-row-label { font-weight: 600; }
   .account-row-value { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; }
+  /* The email is one long token: in Arabic mode the longer label
+     squeezes the value column and `anywhere` broke it mid-word
+     ("gmail.co / m"). The row wraps instead, so the email drops
+     to its own full-width line and stays whole, left-to-right. */
+  #account-email { direction: ltr; unicode-bidi: isolate; overflow-wrap: break-word; word-break: normal; }
   .account-lang { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; }
   .account-lang button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
   .account-lang button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+  /* Decision 74: the Memory section in the account sheet —
+     one row per saved fact, with a small delete button. */
+  .account-memory-row { display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
+  .account-memory-row + .account-memory-row { border-top: 1px solid var(--border); }
+  .account-memory-text { flex: 1; min-width: 0; font-size: .95rem; overflow-wrap: anywhere; }
+  .account-memory-del { border: none; background: transparent; color: var(--muted); font-size: 1.25rem; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; flex-shrink: 0; }
+  .account-memory-del:hover { background: rgba(179,38,30,.12); color: #b3261e; }
+  .account-memory-empty { padding: 10px 14px; font-size: .9rem; color: var(--muted); }
   .account-signout { margin-top: auto; width: 100%; background: #b3261e; color: #fff; border: none; border-radius: 10px; padding: 12px; font-size: .95rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; }
   .account-signout:hover { background: #8f1d18; }
   .auth-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -443,6 +456,11 @@
     <div class="account-group-label" data-i18n="account_general">General</div>
     <div class="account-group">
       <div class="account-row"><span class="account-row-label" data-i18n="account_about">About</span><span class="account-row-value" data-i18n="account_about_text">DocuMind</span></div>
+    </div>
+    <div class="account-group-label" data-i18n="account_memory">Memory</div>
+    <div class="account-group" id="account-memory-group">
+      <div class="account-memory-empty" id="account-memory-empty" data-i18n="account_memory_empty">Nothing saved yet — ask me to remember something in the chat.</div>
+      <div id="account-memory-list"></div>
     </div>
     <button type="button" class="account-signout" id="account-signout-btn">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -728,7 +746,14 @@ const I18N = {
     account_about_text: "DocuMind",
     account_sign_out: "Sign out",
     account_sign_in: "Sign in",
-    account_close: "Close"
+    account_close: "Close",
+    account_memory: "Memory",
+    account_memory_empty: "Nothing saved yet — ask me to remember something in the chat.",
+    account_memory_delete: "Delete this memory",
+    memory_saved: "Saved to memory: “{content}”",
+    memory_nothing: "There was nothing to remember in that message.",
+    memory_secret: "I can't save passwords, keys, or other secrets — please don't share them here.",
+    memory_need_sign_in: "Memory needs an account — sign in first, then ask me to remember it."
   },
   ar: {
     title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
@@ -969,7 +994,14 @@ const I18N = {
     account_about_text: "DocuMind",
     account_sign_out: "تسجيل الخروج",
     account_sign_in: "تسجيل الدخول",
-    account_close: "إغلاق"
+    account_close: "إغلاق",
+    account_memory: "الذاكرة",
+    account_memory_empty: "لا يوجد شيء محفوظ بعد — اطلب مني أن أتذكر شيئًا في المحادثة.",
+    account_memory_delete: "احذف هذه الذكرى",
+    memory_saved: "تم الحفظ في الذاكرة: «{content}»",
+    memory_nothing: "لا يوجد شيء يمكن تذكره في هذه الرسالة.",
+    memory_secret: "لا أستطيع حفظ كلمات المرور أو المفاتيح أو الأسرار — من فضلك لا تشاركها هنا.",
+    memory_need_sign_in: "الذاكرة تحتاج حساب — سجّل الدخول أولًا ثم اطلب مني أن أتذكرها."
   }
 };
 let uiLang = "en";
@@ -1016,8 +1048,12 @@ $("account-lang-en").addEventListener("click", () => applyLang("en"));
 $("account-lang-ar").addEventListener("click", () => applyLang("ar"));
 
 async function api(path, options) {
-  const isQa = path.indexOf("/qa/") === 0;
-  if (isQa) {
+  /* Decision 73/74: /chat/* and /memory/* are authenticated
+     exactly like /qa/* — same token, same pre-emptive refresh,
+     same refresh-on-401 + one retry. /agent/*, /audio/* and
+     /learn/* stay open. */
+  const isAuthed = /^\/(qa|chat|memory)(\/|$)/.test(path);
+  if (isAuthed) {
     /* Pre-emptive refresh: a token expiring within 60 s is
        refreshed before the call, so users are not signed out
        mid-chat. */
@@ -1027,7 +1063,7 @@ async function api(path, options) {
     }
   }
   let res = await fetchWithAuth(path, options);
-  if (res.status === 401 && isQa) {
+  if (res.status === 401 && isAuthed) {
     /* One refresh + one retry; a second 401 means the session
        is dead — clear it and fall through as signed-out. */
     if (await refreshAuth()) {
@@ -1035,9 +1071,11 @@ async function api(path, options) {
     }
     if (res.status === 401) {
       /* Decision 72: a dead session is a sign-out — save the
-         outgoing user's chat first, then start fresh as anon. */
+         outgoing user's chat first, then start fresh as anon.
+         Decision 74: their in-memory memories go with it. */
       saveCurrentChat();
       clearAuthSession();
+      userMemories = [];
       resetChatForUser();
       syncTopbar();
       const err = new Error(t("auth_need_sign_in"));
@@ -1058,11 +1096,11 @@ async function api(path, options) {
    Raw GoTrue REST, no supabase-js. Session in localStorage
    `documind-auth`: {access_token, refresh_token,
    user: {id, email}, expires_at}. The server verifies every
-   /qa/* token against GoTrue; the browser attaches the token
-   to /qa/* calls only — never to /agent/*, /audio/* or
-   /learn/*. A 401 refreshes once and retries; a second 401
-   clears the session and the call falls through as signed-out,
-   never as an error bubble. */
+   /qa/*, /chat/* and /memory/* token against GoTrue; the
+   browser attaches the token to those calls only — never to
+   /agent/*, /audio/* or /learn/*. A 401 refreshes once and
+   retries; a second 401 clears the session and the call falls
+   through as signed-out, never as an error bubble. */
 let supabaseCfg = null; /* {supabase_configured, supabase_url, supabase_anon_key} */
 function authSession() {
   try { return JSON.parse(localStorage.getItem("documind-auth") || "null"); } catch (e) { return null; }
@@ -1133,7 +1171,7 @@ async function refreshAuth() {
       user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email, name: sessionName(d, payload, s.user) } : (payload ? { id: payload.sub, email: payload.email, name: sessionName(d, payload, s.user) } : (s.user || null)),
       expires_at: Date.now() + (d.expires_in || 3600) * 1000
     });
-    if (chatUserId() !== prevUserId) resetChatForUser();
+    if (chatUserId() !== prevUserId) { resetChatForUser(); pullChatsFromServer(); loadMemories(); }
     /* A refreshed session is a changed session: re-render the
        topbar so the account area always follows the current
        token (decision-70 fix). */
@@ -1143,7 +1181,7 @@ async function refreshAuth() {
 }
 function fetchWithAuth(path, options) {
   const opts = Object.assign({}, options);
-  if (path.indexOf("/qa/") === 0) {
+  if (/^\/(qa|chat|memory)(\/|$)/.test(path)) {
     const s = authSession();
     if (s && s.access_token) {
       opts.headers = Object.assign({}, opts.headers, { "Authorization": "Bearer " + s.access_token });
@@ -1156,6 +1194,10 @@ async function loadConfig() {
   catch (e) { supabaseCfg = { supabase_configured: false }; }
   syncTopbar();
   loadDocs();
+  /* Decision 73/74: a signed-in reload pulls the server's
+     chat list and memories (covers the Google OAuth callback
+     load too — handleOAuthCallback runs before this). */
+  if (isSignedIn()) { pullChatsFromServer(); loadMemories(); }
 }
 /* Google OAuth returns to /#access_token=...&refresh_token=...:
    parse it into the session, then strip the hash — a token
@@ -1247,7 +1289,12 @@ function accountInitials(name, email) {
    while signed out. */
 function renderAccountSheet() {
   const sheet = $("account-sheet");
-  if (!sheet || !isSignedIn()) return;
+  if (!sheet) return;
+  /* Decision 74: the Memory section renders on every sync —
+     signed out it shows the empty state, signed in the
+     caller's saved facts. */
+  renderMemories();
+  if (!isSignedIn()) return;
   const email = accountSessionEmail();
   const name = accountDisplayName();
   $("account-avatar-big").textContent = accountInitials(name, email);
@@ -1325,6 +1372,10 @@ function finishSignIn(d) {
   closeAuthModal();
   clearRagTab();
   resetChatForUser();
+  /* Decision 73/74: pull the incoming user's server chats
+     (merging + one-time migration) and their memories. */
+  pullChatsFromServer();
+  loadMemories();
   syncTopbar();
   loadDocs();
 }
@@ -1393,9 +1444,11 @@ async function signOut() {
   }
   /* Decision 72: save the outgoing user's chat under THEIR key
      before the session is cleared — otherwise the current
-     conversation would be lost on sign-out. */
+     conversation would be lost on sign-out. Decision 74: their
+     in-memory memories go with it. */
   saveCurrentChat();
   clearAuthSession();
+  userMemories = [];
   clearRagTab();
   resetChatForUser();
   syncTopbar();
@@ -1499,6 +1552,18 @@ $("rag-upload-btn").addEventListener("click", async () => {
     const d = await api("/qa/upload", { method: "POST", body: fd });
     box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>'
       + (skipped.length ? '<p class="muted">' + skipped.map(esc).join("<br>") + '</p>' : "");
+    /* Optimistic list refresh: merge the uploaded files into the
+       last known list and render it at once, so the new documents
+       appear immediately instead of waiting on the fetch below. */
+    if (_lastDocs) {
+      const docs = [..._lastDocs.documents];
+      for (const f of d.documents) {
+        const row = { doc_id: f.filename, chunks: f.chunks };
+        const i = docs.findIndex((x) => x.doc_id === f.filename);
+        if (i >= 0) docs[i] = row; else docs.push(row);
+      }
+      renderDocsList({ documents: docs, total_documents: docs.length, total_chunks: d.total_chunks });
+    }
     loadDocs();
   } catch (e) {
     /* Decision 70: a dead session surfaces the sign-in prompt,
@@ -1523,35 +1588,48 @@ function disarmRagDelete() {
 }
 document.addEventListener("click", () => disarmRagDelete());
 
+/* The document list, rendered from a /qa/documents payload.
+   Kept separate from loadDocs() so an upload can render the
+   list optimistically from its own response instead of waiting
+   on the next fetch (the live check found the list only
+   updating after a manual Refresh). */
+let _lastDocs = null;
+function renderDocsList(d) {
+  const box = $("rag-docs");
+  _ragDeleteArmed = null;
+  _lastDocs = d;
+  if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("rag_no_docs")) + '</p>'; return; }
+  box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th><th></th></tr>' +
+    d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("rag_delete")) + '">×</button></td></tr>').join("") +
+    '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
+  /* Decision 64: the per-doc delete is a two-step in-page
+     confirm — NO native confirm() dialog, so it behaves the
+     same in a real browser and in automated checks (decision
+     62's native confirm was auto-dismissed by the automation,
+     so the delete never happened live). First tap arms the
+     button ("Confirm delete?"), second tap deletes. */
+  box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    if (b.dataset.armed !== "1") {
+      disarmRagDelete();
+      b.dataset.armed = "1";
+      b.textContent = t("rag_delete_confirm");
+      b.classList.add("armed");
+      _ragDeleteArmed = b;
+      return;
+    }
+    _ragDeleteArmed = null;
+    try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
+    catch (e) { showError(box, e); }
+  }));
+}
+
 async function loadDocs() {
   const box = $("rag-docs");
   _ragDeleteArmed = null;
   try {
     const d = await api("/qa/documents");
-    if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("rag_no_docs")) + '</p>'; return; }
-    box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th><th></th></tr>' +
-      d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("rag_delete")) + '">×</button></td></tr>').join("") +
-      '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
-    /* Decision 64: the per-doc delete is a two-step in-page
-       confirm — NO native confirm() dialog, so it behaves the
-       same in a real browser and in automated checks (decision
-       62's native confirm was auto-dismissed by the automation,
-       so the delete never happened live). First tap arms the
-       button ("Confirm delete?"), second tap deletes. */
-    box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      if (b.dataset.armed !== "1") {
-        disarmRagDelete();
-        b.dataset.armed = "1";
-        b.textContent = t("rag_delete_confirm");
-        b.classList.add("armed");
-        _ragDeleteArmed = b;
-        return;
-      }
-      _ragDeleteArmed = null;
-      try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
-      catch (e) { showError(box, e); }
-    }));
+    renderDocsList(d);
   } catch (e) {
     /* Decision 70: signed out, the tab shows the sign-in prompt
        in place of the document list. */
@@ -1889,9 +1967,10 @@ let chatId = null;       /* id of the current conversation */
 /* Decision 72: chats are per-user — one key per user id, so two
    people on the same device never see each other's history.
    Signed out = "anon". The legacy shared key `documind-chats`
-   migrates once into the anon key. Device-local only: cross-
-   device sync would need a server table and is NOT part of
-   this decision. */
+   migrates once into the anon key. Decision 73: localStorage is
+   now the OFFLINE CACHE — signed in, the server holds the same
+   chats (see syncChatToServer / pullChatsFromServer below) and
+   another device with the same account shows them. */
 const CHATS_KEY_BASE = "documind-chats";
 function chatUserId() {
   const s = authSession();
@@ -1946,6 +2025,10 @@ function saveCurrentChat() {
   data.activeId = chatId;
   storeChats(data);
   renderRecentChats();
+  /* Decision 73: the local save is also sent to the server
+     (signed in only, best-effort — a failed call never fails
+     the local save). */
+  syncChatToServer();
 }
 let recentMenuAt = 0; /* last long-press / right-click on a chat item: suppresses the tap that follows it */
 function askDeleteChat(c) {
@@ -2001,8 +2084,142 @@ function deleteChat(id) {
   data.chats = data.chats.filter((c) => c.id !== id);
   if (data.activeId === id) data.activeId = null;
   storeChats(data);
+  /* Decision 73: the delete is also sent to the server, so the
+     chat does not come back on another device. Best-effort:
+     a failed call leaves the local delete in place. */
+  if (isSignedIn()) api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => {});
   if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
+}
+/* ---- cross-device sync (decision 73) ----
+   Signed in, the server is the source of truth: every local
+   save is also PUT to /chat/sessions, sign-in pulls the server
+   list (merge: the server wins per id; a local-only session is
+   uploaded once — never overwriting server data), and a delete
+   is also DELETEed on the server. Every call is best-effort
+   and never blocks the UI or fails a local save. Anonymous
+   stays local-only. The sync covers the message log, NOT the
+   tutor's server-side session (24h expiry, per device): a
+   synced chat reopened on another device shows its history
+   with a fresh tutor session. */
+function syncChatToServer() {
+  if (!isSignedIn() || !chatId) return;
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === chatId);
+  if (!rec) return;
+  api("/chat/sessions/" + encodeURIComponent(chatId), {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [] })
+  }).catch(() => { /* offline / server down: the local copy stays */ });
+}
+async function pullChatsFromServer() {
+  if (!isSignedIn()) return;
+  let server;
+  try { server = await api("/chat/sessions"); }
+  catch (e) { return; /* keep the local list */ }
+  const serverSessions = (server && Array.isArray(server.sessions)) ? server.sessions : [];
+  const local = loadStoredChats();
+  const byId = new Map(serverSessions.map((s) => [s.session_id, s]));
+  /* Migration, once per session: a local chat the server has
+     never seen is uploaded; a server chat always wins over the
+     local copy with the same id. */
+  for (const c of local.chats) {
+    if (!byId.has(c.id)) {
+      try {
+        await api("/chat/sessions/" + encodeURIComponent(c.id), {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: c.title || "", messages: c.msgs || [] })
+        });
+      } catch (e) { /* keep it local; the next pull retries */ }
+      byId.set(c.id, { session_id: c.id, title: c.title || "", messages: c.msgs || [], updated_at: c.updated || 0 });
+    }
+  }
+  const merged = [...byId.values()].map((s) => ({
+    id: s.session_id, title: s.title || "", session: null,
+    updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
+    msgs: Array.isArray(s.messages) ? s.messages : []
+  }));
+  merged.sort((a, b) => b.updated - a.updated);
+  const activeId = merged.some((c) => c.id === chatId) ? chatId : (merged[0] ? merged[0].id : null);
+  storeChats({ activeId, chats: merged.slice(0, CHATS_MAX) });
+  renderRecentChats();
+  /* The open chat survives the pull when it is still in the
+     merged list (e.g. a reload restores the local active
+     chat); after a sign-in the fresh greeting is replaced by
+     the server's most recent chat. */
+  if (activeId && activeId !== chatId) openChat(activeId);
+}
+/* ---- per-user memory (decision 74) ----
+   Saved facts live on the server, per user; the browser keeps
+   them only in memory (never localStorage). They are injected
+   into the free chat only — the tutor never sees them. A fact
+   is saved only when the user explicitly asks ("remember ..."):
+   the server extracts it with one constrained LLM call and
+   refuses secrets. */
+let userMemories = []; /* [{id, content}] */
+async function loadMemories() {
+  if (!isSignedIn()) { userMemories = []; renderMemories(); return; }
+  try {
+    const d = await api("/memory");
+    userMemories = Array.isArray(d.memories) ? d.memories : [];
+  } catch (e) { userMemories = []; }
+  renderMemories();
+}
+function formatMemories() {
+  /* The 20 most recent facts, newest first — bounded so the
+     prompt stays small. */
+  return userMemories.slice(0, 20).map((m) => "- " + m.content).join("\n");
+}
+/* \b is ASCII-only in JS, so it never matches after an Arabic
+   word — the boundary is an explicit lookahead instead (end of
+   text, or whitespace / punctuation). "افتكرت" ("I remembered")
+   must NOT match: the next char is an Arabic letter, not a
+   boundary. */
+const REMEMBER_RE = /^\s*(please\s+)?(remember|افتكر|احفظ|تذكر|اتذكر)(?=$|[\s.,!؟،:;])/i;
+function isRememberAsk(text) { return REMEMBER_RE.test(text || ""); }
+async function handleRememberAsk(text) {
+  if (!isSignedIn()) { addChatMsg("bot", t("memory_need_sign_in")); return; }
+  const typing = addChatTyping();
+  try {
+    const d = await api("/memory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    if (d.saved) {
+      await loadMemories();
+      addChatMsg("bot", t("memory_saved", { content: d.content || "" }));
+    } else if (d.reason === "secret") {
+      addChatMsg("bot", t("memory_secret"));
+    } else {
+      addChatMsg("bot", t("memory_nothing"));
+    }
+  } catch (e) {
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)));
+  } finally { typing.remove(); }
+}
+function renderMemories() {
+  const list = $("account-memory-list"), empty = $("account-memory-empty");
+  if (!list || !empty) return;
+  empty.hidden = userMemories.length !== 0;
+  list.innerHTML = "";
+  userMemories.forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "account-memory-row";
+    const span = document.createElement("span");
+    span.className = "account-memory-text";
+    span.textContent = m.content;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "account-memory-del";
+    del.textContent = "×";
+    del.setAttribute("aria-label", t("account_memory_delete"));
+    del.addEventListener("click", async () => {
+      try { await api("/memory/" + encodeURIComponent(m.id), { method: "DELETE" }); }
+      catch (e) { return; /* keep the row */ }
+      userMemories = userMemories.filter((x) => x.id !== m.id);
+      renderMemories();
+    });
+    row.appendChild(span);
+    row.appendChild(del);
+    list.appendChild(row);
+  });
 }
 function startNewChat() {
   saveCurrentChat();
@@ -2336,6 +2553,10 @@ async function askTutorChat(text, context) {
      otherwise (decision 62) — it no longer answers ONLY from
      the document. */
   const body = { session_id: chatTutorSession, message: text, free: true };
+  /* Decision 74: the caller's saved memories ride along with
+     the free chat only (the tutor never gets them). */
+  const mems = formatMemories();
+  if (mems) body.memories = mems;
   if (context) {
     body.context = context.text;
     if (context.source) body.context_source = context.source;
@@ -2410,6 +2631,14 @@ async function sendChat() {
   $("chat-send-btn").disabled = true;
   const typing = addChatTyping();
   try {
+    /* Decision 74: an explicit "remember ..." goes to /memory,
+       not to the free chat — the request is answered by the
+       save confirmation, and nothing is saved without asking. */
+    if (!file && isRememberAsk(text)) {
+      typing.remove();
+      await handleRememberAsk(text);
+      return;
+    }
     if (file && isImageFile(file)) {
       typing.remove();
       addChatMsg("bot", t("chat_img_phase2", { name: file.name }));

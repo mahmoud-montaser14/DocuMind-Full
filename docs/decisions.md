@@ -3025,6 +3025,42 @@
     live, then re-run the two-user same-filename check
     including B deleting and A surviving it.
 
+    **Re-verification ALL PASS 2026-12-05 ~11:07 EET (browser
+    task, deployment a6e6bee — the combined push of the
+    delete fix + 71 + 71-modal + 72):** the first attempt
+    (started ~07:01 EET) expired after ~2 h waiting on A's
+    Google sign-in; the re-run (started ~10:47 EET, user
+    completed the Google step himself) ran the full two-part
+    brief. Part A: B (reused — the first run HAD created
+    auth-test-b@documind.test at 07:03:22 EET) uploaded
+    notes.txt and answered 25 November 2027 while A answered
+    12 March 2027 (isolation, no 409, no contamination);
+    per-user Recent chats showed only each user's own chat;
+    **the key check passed: B deleting notes.txt left A's
+    doc intact (still listed, still answers 12 March 2027)**
+    — the delete_document RPC fix is confirmed live. A
+    deleting then emptied A's library; signed-out state shows
+    the sign-in prompt with Upload/Ask disabled and
+    /qa/documents returns the 401 JSON. Part B: the redesigned
+    modal is a clean centered card (logo, Google first,
+    divider, segmented tabs, labelled fields, black submit);
+    the account sheet opens from the sidebar-bottom avatar
+    (big "MM", name, "My DocuMind", Account group with his
+    email / Workspace Personal / Plan Free, Appearance
+    language row, red Sign out at the bottom); switching to
+    Arabic flips the whole UI to RTL. Cleanup: test user B
+    deleted, both libraries empty, no card, nothing paid.
+    Cosmetic notes (not fixed yet): in Arabic mode the email
+    wraps mid-word in the sheet; the doc list does not
+    auto-refresh after an upload (needs "Refresh document
+    list"); the delete button lingers a few seconds after
+    confirm. Honest note: the signed-out Recent chats list
+    is not literally empty — it shows old pre-test local anon
+    chats (hello, "النهارده اي", "الزمالك امتى"); no A/B chat
+    leaked into it. Supabase's "Total: N users (estimated)"
+    counter is unreliable (showed 10, then 0 after deleting
+    exactly 1 user) — the SQL user count is authoritative.
+
 ### 71. ChatGPT-style account sheet (2026-12-05).
 
     Requested by Mahmoud with 4 screenshots of the ChatGPT
@@ -3141,6 +3177,171 @@
     slot): 73 Notebooks, 74 Audio Overview, 75 Deep Research,
     76 Flashcards + Anki, 77 imports (YouTube/Drive/web),
     78 export PDF/Word + share link.
+
+### 73. Cross-device chat history sync (2026-12-05).
+
+    Requested by Mahmoud ("عايز سجلات المحادثه تكون مربوطة
+    بالحساب يعني لو فتحت علي جهازي تاني بنفس الحساب تظهرلي"):
+    the decision-72 history was device-local, so a second
+    device with the same account showed nothing. Fix: the
+    server is now the source of truth, localStorage the offline
+    cache. One new table `chat_sessions` (user_id, session_id,
+    title, messages jsonb, created_at, updated_at; PK
+    (user_id, session_id); RLS auth.uid() = user_id) — a
+    SINGLE table, not two, by design: a session holds at most
+    200 short messages, so a whole-session rewrite per message
+    is a few KB, and one upsert RPC saves a session in a single
+    call (no join, no per-message RPCs). Writes go through
+    SECURITY DEFINER RPCs (`upsert_chat_session`,
+    `delete_chat_session`, both with the in-function
+    auth.uid() = p_user_id check — the decision-70 delete
+    lesson: a raw PATCH must never decide ownership); reads go
+    through PostgREST with the caller's JWT + a Python
+    defence-in-depth filter, like the document reads. New
+    endpoints in `problem1_rag/chat_sync.py` (mounted in
+    main.py): GET /chat/sessions (newest first, whole message
+    arrays), PUT /chat/sessions/{id} (validates: ≤200 messages,
+    who user/bot + text required, ≤20000 chars per message,
+    only the known metadata keys are kept), DELETE
+    /chat/sessions/{id} (a session the caller does not own is
+    a 404). A new `require_account_user` dependency
+    (auth.py) shares the token verification with
+    require_library_user but 401s as "Sign in to use your
+    account."; unconfigured Supabase answers an empty list /
+    503, so anonymous stays local-only. Client
+    (web/index.html): `api()` / `fetchWithAuth()` now attach
+    the token and the refresh-on-401 logic to /chat/* and
+    /memory/* as well as /qa/*; every local save is also PUT
+    (best-effort, never fails the local save); sign-in
+    (finishSignIn, refresh identity change, and a signed-in
+    reload via loadConfig) pulls the server list and merges —
+    the server wins per id, a local-only session is uploaded
+    once (never overwriting server data); a delete is also
+    DELETEed on the server. The open chat survives a pull when
+    it is still in the merged list; after a sign-in the fresh
+    greeting is replaced by the server's most recent chat.
+    Honest limits: sync covers the MESSAGE LOG, not the
+    tutor's server-side LangGraph session (24h expiry, per
+    device) — reopening a synced chat on another device shows
+    the history but the tutor context restarts (a fresh session
+    id is minted on open); a save is one PUT per message add.
+    One-time SQL lives at
+    `problem1_rag/supabase_schema_73.sql` (paste into the
+    Supabase SQL editor; NOT run by the build — no live
+    project change yet). Verification: new
+    `problem1_rag/tests/test_chat_sync.py` **12 passed**
+    (store round-trip + scoping + newest-first, scoped delete
+    with the 403, endpoint 401s, unconfigured empty/503,
+    put/get/delete flow, the cross-user delete 404 that leaves
+    the other user's same-id session intact, validation, the
+    502-on-outage); FakeSupabase gained the chat_sessions
+    table + both RPC handlers. jsdom harness
+    `/tmp/test-sync-memory-ui.js` **14 passed** (see decision
+    74; the sync checks among them: pull GETs on load, save
+    PUTs, signed-out save stays local-only, pull merges +
+    migrates local-only, server wins on conflict, delete
+    DELETEs, finishSignIn pulls — a control run on the
+    pre-73/74 tree fails 6 of the 7 sync checks (the
+    signed-out one passes on both, as it should). The
+    harness also pins (check 14) that bare /memory calls
+    carry the Bearer token: the authed-path regex first
+    written as /^\/(qa|chat|memory)\// missed the bare
+    "/memory" path, so GET/POST /memory went out with NO
+    token (a 401 in production — the mock hid it); fixed to
+    /^\/(qa|chat|memory)(\/|$)/ in both api() and
+    fetchWithAuth(), and the check fails on a copy with the
+    old regex. Local only, NOT pushed.
+    Live verification pending (parent): run the §73 SQL live,
+    then the two-device check (A chats on device 1, same
+    account on device 2 lists them; B deleting a same-id
+    session leaves A's intact).
+    Program renumber (decision 73 takes the chat-sync slot):
+    74 memory → 75 Notebooks → 76 Audio Overview → 77 Deep
+    Research → 78 Flashcards + Anki → 79 imports
+    (YouTube/Drive/web) → 80 export PDF/Word + share link.
+
+### 74. Per-user memory like ChatGPT (2026-12-05).
+
+    Requested by Mahmoud in the same message ("وعايز اعمل
+    memory زي chat gpt واحتفظ بالمعلومات المهمه لحل يوزر"):
+    important information saved per user. Fix: one new table
+    `user_memories` (id uuid PK, user_id, content, created_at,
+    updated_at; RLS auth.uid() = user_id) with SECURITY
+    DEFINER RPCs `add_memory` (returns the row; enforces the
+    100-fact cap as a race-safe backstop) and `delete_memory`
+    (same shape as the decision-70 delete_document RPC). New
+    endpoints in `problem1_rag/memory.py` (mounted in main.py):
+    GET /memory (newest first), POST /memory, DELETE
+    /memory/{id}. Saving happens ONLY when the user explicitly
+    asks: the chat detects a remember request
+    (`remember` / `افتكر` / `احفظ` / `تذكر` / `اتذكر` at the
+    start of the message) and POSTs it; the server extracts
+    the single fact with ONE constrained LLM call
+    (temperature 0, max_tokens 128, problem1_rag's own llm —
+    the failover chain) and saves it. Nothing is ever saved
+    silently. Secrets are never saved, in two layers: the
+    extraction prompt refuses them, and a deterministic guard
+    (`_looks_like_secret`: password/API-key/secret/token
+    words, known key prefixes, ≥40-char token-like strings)
+    runs on the RAW text first — so a secret never reaches the
+    LLM or the store — and again on the extracted fact, in
+    case the model rephrased a secret instead of refusing it.
+    The guard is a heuristic, not a guarantee (a false
+    positive only means one fact is not saved; the user is
+    told why). POST answers {"saved": true, id, content} or
+    {"saved": false, reason} with reason "secret" / "nothing"
+    (both 200s — "not saved, and why"); no LLM is a 503; the
+    cap is a 400. UI: a Memory section in the account sheet
+    (decision 71) listing the caller's facts with a delete
+    button per fact; memories live only in a JS variable, never
+    in localStorage. Usage: the browser fetches them on
+    sign-in (and clears them on sign-out / dead session) and
+    passes the 20 most recent as "- fact" lines in the
+    POST /agent/chat body; `_node_free` appends them to BOTH
+    its system prompts (main model + Gemini grounding), with a
+    `free_memories` trace step. The TUTOR never sees them, by
+    design — it stays strictly document-grounded — and that
+    choice is pinned by a test. One real bug found by the
+    jsdom harness while building: JS `\b` is ASCII-only, so
+    it never matches after an Arabic word and "افتكر ..." was
+    not detected at all — the remember regex now uses an
+    explicit lookahead boundary (`(?=$|[\s.,!؟،:;])`), and the
+    harness pins "افتكرت ..." (a different word) as a
+    non-match. One-time SQL lives at
+    `problem1_rag/supabase_schema_74.sql` (paste into the
+    Supabase SQL editor; NOT run by the build). Verification:
+    new `problem1_rag/tests/test_memory.py` **15 passed**
+    (secret guard, store round-trip + scoping + 100 cap,
+    endpoint 401s, unconfigured empty/503, extraction +
+    exactly-one-LLM-call, secret never reaching the LLM or
+    the store, model-rephrased-secret refused, EMPTY →
+    "nothing", no-LLM 503, cap 400, delete flow + cross-user
+    404, outage 502); 3 new agent tests in
+    `problem3_agent/tests/test_problem3.py` (free chat uses
+    memories, no memories → no memory block, tutor never
+    sees memories — all pass); jsdom harness
+    `/tmp/test-sync-memory-ui.js` **14 passed** (the memory
+    checks among them: remember POSTs + confirms, signed-out
+    remember asks to sign in, sheet lists + deletes, free
+    chat carries memories, sign-out clears them, EN + AR
+    detection, and check 14 — bare /memory GET + POST carry
+    the Bearer token, see decision 73 — a control run on the
+    pre-73/74 tree sends the remember request to the free
+    chat instead, and the memory section does not exist
+    there). Full suite on the combined 73+74 tree: **573
+    passed, 10 skipped, 0 failed** (11m06s; was 543 — the +30
+    are exactly the 12 chat-sync + 15 memory + 3 agent
+    tests). Local
+    only, NOT pushed. Live verification pending (parent): run
+    the §74 SQL live, then "remember I like green tea" →
+    saved + listed in the sheet + used by a later free-chat
+    answer, "remember my password ..." → refused, and the
+    tutor asked the same question with a memory set answers
+    without it.
+    Program renumber (decision 74 takes the memory slot):
+    75 Notebooks → 76 Audio Overview → 77 Deep Research →
+    78 Flashcards + Anki → 79 imports (YouTube/Drive/web) →
+    80 export PDF/Word + share link.
 
 ## Limitations
 

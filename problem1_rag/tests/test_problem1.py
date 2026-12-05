@@ -255,6 +255,10 @@ def test_upload_saves_file_with_random_prefix():
     saved_name = body["saved_files"][0]
     assert re.fullmatch(r"\d{8}_leave-note\.txt", saved_name), saved_name
     assert body["documents"][0]["saved_as"] == saved_name
+    # The client renders the document list optimistically from the
+    # upload response, so each entry must carry its chunk count.
+    assert body["documents"][0]["chunks"] == 1, body["documents"][0]
+    assert body["chunks_indexed"] == 1
     saved_path = UPLOADS_DIR / saved_name
     assert saved_path.is_file()
     assert saved_path.read_bytes() == content

@@ -29,6 +29,10 @@ class ChatRequest(BaseModel):
     # attached document), and its display source (a file name).
     context: str | None = None
     context_source: str | None = None
+    # Decision 74: the caller's saved memories, pre-formatted by
+    # the browser as "- fact" lines (fetched from /memory). The
+    # free chat uses them; the tutor never sees them.
+    memories: str | None = None
 
 
 @router.post("/chat")
@@ -43,7 +47,8 @@ def chat(req: ChatRequest):
     with Timer("chat", trace_id):
         return handle_message(req.session_id.strip(), req.message,
                               free=req.free, context=req.context,
-                              context_source=req.context_source)
+                              context_source=req.context_source,
+                              memories=req.memories)
 
 
 @router.post("/upload")

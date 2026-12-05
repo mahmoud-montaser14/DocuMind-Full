@@ -84,6 +84,11 @@ class FakeSupabase:
         self.documents: _Documents = _Documents()
         self.chunks: dict = {}
         self.objects: dict[str, tuple[bytes, str]] = {}
+        # Decision 73: chat sessions keyed by (user_id,
+        # session_id); decision 74: memories keyed by id.
+        self.chat_sessions: dict = {}
+        self.memories: dict = {}
+        self._memory_seq = 0
         self.calls: list[tuple[str, str]] = []
         self.fail = False  # when True, every request is a 500
         self.fail_connect = False  # when True, requests raise ConnectError
@@ -128,6 +133,18 @@ class FakeSupabase:
             return self._ingest(request)
         if path == "/rest/v1/rpc/delete_document":
             return self._delete_document(request)
+        if path == "/rest/v1/chat_sessions":
+            return self._chat_sessions(method, params, request)
+        if path == "/rest/v1/rpc/upsert_chat_session":
+            return self._upsert_chat_session(request)
+        if path == "/rest/v1/rpc/delete_chat_session":
+            return self._delete_chat_session(request)
+        if path == "/rest/v1/user_memories":
+            return self._user_memories(method, params, request)
+        if path == "/rest/v1/rpc/add_memory":
+            return self._add_memory(request)
+        if path == "/rest/v1/rpc/delete_memory":
+            return self._delete_memory(request)
         if path.startswith("/storage/v1/object/documind-uploads/"):
             name = unquote(path[len("/storage/v1/object/documind-uploads/"):])
             user, _service = self._caller(request)
@@ -280,6 +297,147 @@ class FakeSupabase:
         return httpx.Response(200, json=[{
             "user_id": row["user_id"], "doc_id": row["doc_id"],
             "saved_name": row["saved_name"]}])
+
+    # -- Decision 73: chat sessions ---------------------------------
+    def _chat_sessions(self, method, params, request):
+        if method != "GET":
+            return httpx.Response(405, json={"message": "method not allowed"})
+        user, _service = self._caller(request)
+        rows = [dict(r) for r in self.chat_sessions.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
+        if params.get("session_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r["session_id"] == params["session_id"][3:]]
+        rows.sort(key=lambda r: r["updated_at"], reverse=True)
+        rows = self._project(rows, params.get("select", "*"))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 1000))
+        return httpx.Response(200, json=rows[offset:offset + limit])
+
+    def _upsert_chat_session(self, request):
+        """The upsert_chat_session RPC (decision 73): the caller
+        must be the owner — a token whose user differs from
+        p_user_id gets 403, like _ingest. A void RPC answers
+        204, like the real one."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "upsert_chat_session: user mismatch"})
+        session_id = body["p_session_id"]
+        now = self._tick()
+        old = self.chat_sessions.get((p_user_id, session_id), {})
+        self.chat_sessions[(p_user_id, session_id)] = {
+            "user_id": p_user_id, "session_id": session_id,
+            "title": body.get("p_title", ""),
+            "messages": body.get("p_messages", []),
+            "created_at": old.get("created_at", now),
+            "updated_at": now}
+        return httpx.Response(204)
+
+    def _delete_chat_session(self, request):
+        """The delete_chat_session RPC (decision 73): mirrors
+        _delete_document — 403 on a user mismatch, a real
+        DELETE of only the (p_user_id, p_session_id) row,
+        returning it; empty list when the caller does not own
+        the session."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_session_id = body.get("p_session_id")
+        p_user_id = body.get("p_user_id")
+        if p_user_id is None:
+            if user is not None:
+                return httpx.Response(
+                    403, json={"message": "delete_chat_session: user mismatch"})
+        elif user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "delete_chat_session: user mismatch"})
+        # Mirrors the SQL: with no p_user_id (service role) the
+        # id alone matches; with one, only that user's row.
+        deleted = []
+        for key in [k for k in self.chat_sessions
+                    if k[1] == p_session_id
+                    and (p_user_id is None or k[0] == p_user_id)]:
+            row = self.chat_sessions.pop(key)
+            deleted.append({"user_id": row["user_id"],
+                            "session_id": row["session_id"]})
+        return httpx.Response(200, json=deleted)
+
+    # -- Decision 74: memories ---------------------------------------
+    def _user_memories(self, method, params, request):
+        if method != "GET":
+            return httpx.Response(405, json={"message": "method not allowed"})
+        user, _service = self._caller(request)
+        rows = [dict(r) for r in self.memories.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
+        rows.sort(key=lambda r: r["created_at"], reverse=True)
+        rows = self._project(rows, params.get("select", "*"))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 1000))
+        return httpx.Response(200, json=rows[offset:offset + limit])
+
+    def _add_memory(self, request):
+        """The add_memory RPC (decision 74): 403 on a user
+        mismatch; the 100-fact cap raises (500, like a real
+        plpgsql RAISE); returns the inserted row."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "add_memory: user mismatch"})
+        count = sum(1 for r in self.memories.values()
+                    if r.get("user_id") == p_user_id)
+        if count >= 100:
+            return httpx.Response(
+                500, json={"message": "add_memory: memory limit "
+                          "reached (100)"})
+        self._memory_seq += 1
+        mem_id = f"mem-{self._memory_seq:04d}"
+        now = self._tick()
+        self.memories[mem_id] = {
+            "id": mem_id, "user_id": p_user_id,
+            "content": body["p_content"], "created_at": now,
+            "updated_at": now}
+        return httpx.Response(200, json=[{
+            "id": mem_id, "content": body["p_content"],
+            "created_at": now}])
+
+    def _delete_memory(self, request):
+        """The delete_memory RPC (decision 74): mirrors
+        _delete_document — 403 on a user mismatch, a real
+        DELETE of only the caller's row, returning it; empty
+        list when the caller does not own the memory."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_id = body.get("p_id")
+        p_user_id = body.get("p_user_id")
+        if p_user_id is None:
+            if user is not None:
+                return httpx.Response(
+                    403, json={"message": "delete_memory: user mismatch"})
+        elif user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "delete_memory: user mismatch"})
+        # Mirrors the SQL: with no p_user_id (service role) the
+        # id alone matches; with one, only that user's row.
+        row = self.memories.get(p_id)
+        if row is None:
+            return httpx.Response(200, json=[])
+        if p_user_id is not None and row.get("user_id") != p_user_id:
+            return httpx.Response(200, json=[])
+        del self.memories[p_id]
+        return httpx.Response(200, json=[{
+            "id": row["id"], "user_id": row["user_id"]}])
 
     def _ingest(self, request):
         user, _service = self._caller(request)

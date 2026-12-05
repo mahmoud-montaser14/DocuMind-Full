@@ -113,6 +113,28 @@ def verify_token(token: str, client=None) -> Principal:
     return principal
 
 
+def _require_user(request: Request, detail: str) -> Principal:
+    """Shared verification for the authenticated dependencies
+    below: unconfigured Supabase -> anonymous (the handler
+    decides what that means); configured + missing/invalid
+    token -> 401 with `detail`; auth outage -> 502
+    (fail-closed: never fail open into someone else's data)."""
+    if not auth_enabled():
+        return Principal()
+    header = request.headers.get("Authorization", "")
+    token = (header[len("Bearer "):].strip()
+             if header.startswith("Bearer ") else "")
+    if not token:
+        raise HTTPException(status_code=401, detail=detail)
+    try:
+        principal = verify_token(token)
+    except AuthUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if principal.anonymous:
+        raise HTTPException(status_code=401, detail=detail)
+    return principal
+
+
 def require_library_user(request: Request) -> Principal:
     """FastAPI dependency for /qa/*.
 
@@ -121,21 +143,14 @@ def require_library_user(request: Request) -> Principal:
     your document library." Auth outage -> 502 (fail-closed:
     never fail open into someone else's library).
     """
-    if not auth_enabled():
-        return Principal()
-    header = request.headers.get("Authorization", "")
-    token = (header[len("Bearer "):].strip()
-             if header.startswith("Bearer ") else "")
-    if not token:
-        raise HTTPException(
-            status_code=401,
-            detail="Sign in to use your document library.")
-    try:
-        principal = verify_token(token)
-    except AuthUnavailable as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    if principal.anonymous:
-        raise HTTPException(
-            status_code=401,
-            detail="Sign in to use your document library.")
-    return principal
+    return _require_user(request, "Sign in to use your document library.")
+
+
+def require_account_user(request: Request) -> Principal:
+    """FastAPI dependency for /chat/* and /memory/* (decisions
+    73-74): the same verification as the library, but the 401
+    names the account, not the library. Unconfigured Supabase
+    -> anonymous (the handlers answer empty / not-configured
+    instead of failing — there is no server to sync to, and the
+    browser stays local-only)."""
+    return _require_user(request, "Sign in to use your account.")

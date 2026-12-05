@@ -124,6 +124,11 @@ class AgentState(TypedDict, total=False):
     # and its display source (a file name). Absent on the tutor.
     context: str | None
     context_source: str | None
+    # Decision 74: the user's saved memories, as one pre-formatted
+    # "- fact" string, supplied fresh each turn by the browser
+    # (which fetches them from /memory). Read ONLY by _node_free
+    # — the tutor never sees them, by design.
+    memories: str | None
     trace_id: str
     trace: list
     intent: str
@@ -1243,6 +1248,19 @@ def _language_retry_note(question_is_arabic: bool) -> str:
             "Do not write any Arabic.")
 
 
+def _with_memories(prompt: str, memories: str | None) -> str:
+    """Append the user's saved memories to a free-chat system
+    prompt (decision 74). The memories are facts the user
+    explicitly asked to be remembered; the model uses them when
+    they are relevant. An empty value leaves the prompt
+    untouched — most turns carry no memories."""
+    if not memories:
+        return prompt
+    return (prompt + "\nThings to remember about this user (saved "
+            "by them earlier — use them when they are relevant to "
+            f"the answer):\n{memories}")
+
+
 def _node_free(state: dict) -> dict:
     """Free chat: answer the message directly with one LLM call —
     no router, no verification, no clarification, no topic
@@ -1275,6 +1293,15 @@ def _node_free(state: dict) -> dict:
     context = (state.get("context") or "").strip() or None
     context_source = (state.get("context_source") or "").strip() or None
     note = None if context is not None else retrieve_note(clean)
+    # Decision 74: the browser passes the caller's saved
+    # memories (fetched from /memory) as one "- fact" string.
+    # They are offered as context to the free chat ONLY — the
+    # tutor nodes never read state["memories"].
+    memories = (state.get("memories") or "").strip() or None
+    if memories is not None:
+        trace.add("free_memories",
+                  "saved memories were supplied, so they are "
+                  "offered as context to the free chat")
     if context is not None:
         trace.add("free_doc_context",
                   "explicit document context was supplied, so the "
@@ -1317,6 +1344,7 @@ def _node_free(state: dict) -> dict:
             "you do not have live data instead of guessing.")
     elif note is not None:
         system += (f"\nBackground note ({note['key']}):\n{note['text']}")
+    system = _with_memories(system, memories)
     if not llm.available():
         trace.add("free_no_llm",
                   "free chat needs the LLM, which is not available")
@@ -1369,6 +1397,7 @@ def _node_free(state: dict) -> dict:
         if note is not None:
             grounded_system += (
                 f"\nBackground note ({note['key']}):\n{note['text']}")
+        grounded_system = _with_memories(grounded_system, memories)
         try:
             result = gemini_grounded_answer(
                 clean, history, grounded_system, gemini_key)
@@ -2135,7 +2164,8 @@ _GRAPH = _build_graph()
 
 def handle_message(session_id: str, message: str, free: bool = False,
                    context: str | None = None,
-                   context_source: str | None = None) -> dict:
+                   context_source: str | None = None,
+                   memories: str | None = None) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -2162,6 +2192,7 @@ def handle_message(session_id: str, message: str, free: bool = False,
              "free": free,
              "context": context,
              "context_source": context_source,
+             "memories": memories,
              "trace_id": trace_id,
              "trace": [],
              "intent": "",

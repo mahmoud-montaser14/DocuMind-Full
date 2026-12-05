@@ -1,0 +1,149 @@
+"""Cross-device chat history sync (decision 73).
+
+GET /chat/sessions lists the caller's sessions — the server is
+the source of truth; the browser keeps localStorage as an
+offline cache and merges on sign-in (server wins per id;
+local-only sessions are uploaded once, never overwriting
+server data). PUT /chat/sessions/{id} upserts one session
+(whole message array, capped at 200 messages); DELETE removes
+one. Writes go through SECURITY DEFINER RPCs
+(upsert_chat_session / delete_chat_session), mirroring the
+document library's ingest/delete RPCs — a raw PATCH must never
+decide ownership (decision-70 delete lesson).
+
+Anonymous (Supabase unconfigured): GET returns an empty list
+and writes are 503 — there is no server to sync to, and the
+browser stays local-only (decision-72 behaviour).
+
+Honest limit: sync covers the message log, NOT the tutor's
+server-side LangGraph session (24h expiry, per device) —
+reopening a synced chat on another device shows the history
+but the tutor context restarts (a fresh session id is minted
+on open).
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from .auth import Principal, require_account_user
+from .supabase_store import SupabaseError, supabase as _sb
+
+router = APIRouter(prefix="/chat", tags=["chat-sync"])
+
+MAX_SESSION_MESSAGES = 200
+MAX_MESSAGE_CHARS = 20000
+MAX_TITLE_CHARS = 200
+# Message keys the client stores (decision 72 shape); anything
+# else in a stored message is dropped on save, so junk can
+# never accumulate in the jsonb column.
+_MESSAGE_KEYS = ("source", "grounding", "citations", "sources",
+                 "meta", "greeting")
+
+
+class SessionUpsert(BaseModel):
+    title: str = ""
+    messages: list = []
+
+
+def _validate_messages(messages) -> list[dict]:
+    """The client's message shape, cleaned: who ('user'/'bot')
+    + text are required; the known metadata keys ride along.
+    Anything else is a 400 — a malformed payload must never
+    reach the RPC."""
+    if not isinstance(messages, list):
+        raise HTTPException(status_code=400,
+                            detail="messages must be a list.")
+    if len(messages) > MAX_SESSION_MESSAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"a session holds at most {MAX_SESSION_MESSAGES} "
+                   "messages.")
+    cleaned: list[dict] = []
+    for m in messages:
+        if (not isinstance(m, dict)
+                or m.get("who") not in {"user", "bot"}
+                or not isinstance(m.get("text"), str)):
+            raise HTTPException(
+                status_code=400,
+                detail="each message needs who ('user' or 'bot') "
+                       "and a text string.")
+        if len(m["text"]) > MAX_MESSAGE_CHARS:
+            raise HTTPException(status_code=400,
+                                detail="a message is too long.")
+        kept = {"who": m["who"], "text": m["text"]}
+        for key in _MESSAGE_KEYS:
+            if key in m:
+                kept[key] = m[key]
+        cleaned.append(kept)
+    return cleaned
+
+
+@router.get("/sessions")
+def list_sessions(user: Principal = Depends(require_account_user)):
+    """The caller's sessions, newest first, with their message
+    arrays (the browser merges them into its local cache)."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        return {"sessions": []}
+    try:
+        rows = _sb.list_chat_sessions(user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    return {"sessions": [
+        {"session_id": r["session_id"], "title": r.get("title", ""),
+         "messages": r.get("messages") or [],
+         "updated_at": r.get("updated_at")} for r in rows]}
+
+
+@router.put("/sessions/{session_id}")
+def save_session(session_id: str, req: SessionUpsert,
+                 user: Principal = Depends(require_account_user)):
+    """Upsert one session (whole message array)."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Chat sync is not configured.")
+    if not session_id.strip():
+        raise HTTPException(status_code=400,
+                            detail="Invalid session id.")
+    title = (req.title or "")[:MAX_TITLE_CHARS]
+    messages = _validate_messages(req.messages)
+    try:
+        _sb.upsert_chat_session(session_id, title, messages,
+                                user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    return {"session_id": session_id, "title": title,
+            "messages": len(messages)}
+
+
+@router.delete("/sessions/{session_id}")
+def delete_session(session_id: str,
+                   user: Principal = Depends(require_account_user)):
+    """Delete one session. A session the caller does not own
+    is treated exactly as absent (404) — nothing of the other
+    user's is touched."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Chat sync is not configured.")
+    try:
+        row = _sb.delete_chat_session(session_id, user.user_id,
+                                      user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown chat session '{session_id}'.")
+    return {"session_id": session_id}

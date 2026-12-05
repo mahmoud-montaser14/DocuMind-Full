@@ -572,7 +572,11 @@ async def upload(files: list[UploadFile] = File(...),
             for chunk in chunks:
                 user_store.add(chunk.id, chunk.doc_id, chunk.text)
                 indexed += 1
-        docs.append({"filename": name, "saved_as": saved_name, "chars": len(text)})
+        docs.append({"filename": name, "saved_as": saved_name, "chars": len(text),
+                     # The client renders the document list
+                     # optimistically from the upload response, so
+                     # it needs the per-file chunk count here.
+                     "chunks": len(chunks)})
     logger.info("trace=%s uploaded=%s chunks=%d", trace_id, docs, indexed)
     return {"trace_id": trace_id, "documents": docs, "chunks_indexed": indexed,
             "total_chunks": len(user_store), "saved_files": saved_files}
