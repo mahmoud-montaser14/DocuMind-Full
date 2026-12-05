@@ -126,6 +126,8 @@ class FakeSupabase:
             return self._chunks(params, request)
         if path == "/rest/v1/rpc/ingest_document":
             return self._ingest(request)
+        if path == "/rest/v1/rpc/delete_document":
+            return self._delete_document(request)
         if path.startswith("/storage/v1/object/documind-uploads/"):
             name = unquote(path[len("/storage/v1/object/documind-uploads/"):])
             user, _service = self._caller(request)
@@ -181,17 +183,37 @@ class FakeSupabase:
             limit = int(params.get("limit", 1000))
             return httpx.Response(200, json=rows[offset:offset + limit])
         if method == "PATCH":
+            # Faithful PostgREST semantics (decision-70 delete
+            # fix): a PATCH updates EVERY row matching the query
+            # filters, restricted by the caller's ownership (the
+            # RLS simulation) — NOT just the caller's own
+            # (user, doc_id) row. The old handler keyed on the
+            # token user alone and ignored the user_id filter,
+            # so it could not model a filter/RLS divergence at
+            # all. A service-key PATCH with no user_id filter
+            # updates every user's row with that doc_id — the
+            # hazard the delete_document RPC removes (the app
+            # never PATCHes anymore).
             body = json.loads(request.content or b"{}")
-            if params.get("doc_id", "").startswith("eq."):
-                doc_id = params["doc_id"][3:]
-                row = self.documents.get((user, doc_id))
-                if row is None:
-                    return httpx.Response(200, json=[])
+            if not params.get("doc_id", "").startswith("eq."):
+                return httpx.Response(
+                    400, json={"message": "doc_id filter required"})
+            doc_id = params["doc_id"][3:]
+            wanted_user = (params["user_id"][3:]
+                           if params.get("user_id", "")
+                           .startswith("eq.") else None)
+            updated = []
+            for (owner, did), row in list(self.documents.items()):
+                if did != doc_id:
+                    continue
+                if wanted_user is not None and owner != wanted_user:
+                    continue
+                if user is not None and owner != user:
+                    continue
                 row.update(body)
                 row["updated_at"] = self._tick()
-                return httpx.Response(200, json=[row])
-            return httpx.Response(400,
-                                  json={"message": "doc_id filter required"})
+                updated.append(dict(row))
+            return httpx.Response(200, json=updated)
         return httpx.Response(405, json={"message": "method not allowed"})
 
     def _chunks(self, params, request):
@@ -226,6 +248,38 @@ class FakeSupabase:
             return rows
         cols = [c.strip() for c in select.split(",")]
         return [{c: r.get(c) for c in cols} for r in rows]
+
+    def _delete_document(self, request):
+        """The delete_document RPC (decision-70 delete fix).
+
+        Mirrors the SQL in supabase_schema_70.sql §8: the
+        caller must be the owner — a token whose user differs
+        from p_user_id gets 403 "user mismatch", exactly like
+        _ingest. The update touches ONLY the (p_user_id,
+        p_doc_id) row and returns it; no row (empty list) when
+        the caller does not own the doc. With no p_user_id
+        (the service-role / anonymous path) only the ownerless
+        row is touched."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_doc_id = body.get("p_doc_id")
+        p_user_id = body.get("p_user_id")
+        if p_user_id is None:
+            if user is not None:
+                return httpx.Response(
+                    403, json={"message": "delete_document: user mismatch"})
+        elif user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "delete_document: user mismatch"})
+        row = self.documents.get((p_user_id, p_doc_id))
+        if row is None:
+            return httpx.Response(200, json=[])
+        now = self._tick()
+        row["deleted_at"] = now
+        row["updated_at"] = now
+        return httpx.Response(200, json=[{
+            "user_id": row["user_id"], "doc_id": row["doc_id"],
+            "saved_name": row["saved_name"]}])
 
     def _ingest(self, request):
         user, _service = self._caller(request)
@@ -624,3 +678,68 @@ def test_fake_rejects_duplicate_chunk_index_with_409(sb_env):
     assert "dup.txt" not in fake.documents
     assert not [c for c in fake.chunks.values()
                 if c["doc_id"] == "dup.txt"]
+
+
+# --- 12. Delete RPC is user-scoped (decision-70 delete fix) -------
+
+
+def _seed_two_users_same_filename(sb):
+    sb.ingest("notes.txt", "11111111_notes.txt", "notes.txt",
+              "text/plain", 10, [{"i": 0, "t": "A text"}],
+              "user-a", "user-a")
+    sb.ingest("notes.txt", "22222222_notes.txt", "notes.txt",
+              "text/plain", 10, [{"i": 0, "t": "B text"}],
+              "user-b", "user-b")
+    sb.put_object("11111111_notes.txt", b"A", "text/plain",
+                  "user-a", "user-a")
+    sb.put_object("22222222_notes.txt", b"B", "text/plain",
+                  "user-b", "user-b")
+
+
+def test_delete_document_rpc_is_user_scoped(sb_env):
+    """The delete_document RPC touches ONLY the caller's row:
+    B deleting notes.txt soft-deletes B's row and leaves A's
+    row (and A's Storage object) untouched. A token/user
+    mismatch is a 403, and a doc the caller does not own
+    returns None (the handler's 404 path). On the pre-fix
+    tree this fails: there is no delete_document RPC, only
+    the PATCH — the client raises SupabaseError (404)."""
+    fake, sb = sb_env
+    _seed_two_users_same_filename(sb)
+    row = sb.delete_document("notes.txt", "user-b", "user-b")
+    assert row is not None
+    assert row["doc_id"] == "notes.txt"
+    assert row["user_id"] == "user-b"
+    assert row["saved_name"] == "22222222_notes.txt"
+    assert fake.documents[("user-b", "notes.txt")]["deleted_at"] is not None
+    assert fake.documents[("user-a", "notes.txt")]["deleted_at"] is None
+    assert "user-a/11111111_notes.txt" in fake.objects
+    assert "user-b/22222222_notes.txt" in fake.objects
+    # A doc the caller does not own returns None.
+    assert sb.delete_document("other.txt", "user-a", "user-a") is None
+    # A token for another user than p_user_id is a 403.
+    with pytest.raises(SupabaseError) as exc:
+        sb.delete_document("notes.txt", "user-a", "user-b")
+    assert exc.value.status_code == 403
+    # A's own delete works and returns A's row.
+    row = sb.delete_document("notes.txt", "user-a", "user-a")
+    assert row is not None and row["user_id"] == "user-a"
+    assert fake.documents[("user-a", "notes.txt")]["deleted_at"] is not None
+
+
+def test_patch_without_user_filter_hits_every_users_row(sb_env):
+    """Documents the hazard the RPC removes: real PostgREST
+    PATCH semantics update EVERY row matching the query
+    filters, restricted only by the caller's ownership. A
+    service-key PATCH with no user_id filter therefore
+    soft-deletes every user's row with that doc_id — which is
+    what the old delete did whenever the filter/RLS scoping
+    failed to hold. The app must never delete via PATCH."""
+    fake, sb = sb_env
+    _seed_two_users_same_filename(sb)
+    sb._request("PATCH", "/rest/v1/documents",
+                params={"doc_id": "eq.notes.txt"},
+                json={"deleted_at": "2026-12-05T00:00:00+00:00"},
+                token=None)
+    assert fake.documents[("user-a", "notes.txt")]["deleted_at"] is not None
+    assert fake.documents[("user-b", "notes.txt")]["deleted_at"] is not None

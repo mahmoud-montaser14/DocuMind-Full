@@ -614,6 +614,19 @@ def delete_document(doc_id: str,
     Decision 70: the lookup is scoped to the caller — a doc_id
     that exists only for another user is treated exactly as
     absent (404), and their row and Storage object are untouched.
+
+    Decision-70 follow-up (live cross-user delete, 2026-12-05):
+    the delete goes through the delete_document RPC, not a raw
+    PATCH. The PATCH carried doc_id + user_id eq filters and the
+    request logs prove it was sent correctly scoped — yet live,
+    B deleting notes.txt also deleted A's notes.txt. The leak is
+    therefore in the PATCH-filter/RLS interaction in the live
+    project, which the app cannot observe. The RPC checks
+    auth.uid() = p_user_id inside (SECURITY DEFINER, like the
+    ingest RPC) and updates only that user's row, returning it;
+    no row back means the caller does not own the doc, and the
+    handler falls through to the 404 path without touching
+    anything of the other user's.
     """
     if "/" in doc_id or "\\" in doc_id or ".." in doc_id:
         raise HTTPException(
@@ -624,7 +637,7 @@ def delete_document(doc_id: str,
     user_store, _h, user_loaded = _context_for(user)
     if _sb.enabled():
         try:
-            row = _sb.get_document(doc_id, user.user_id, user.token)
+            row = _sb.delete_document(doc_id, user.user_id, user.token)
         except SupabaseError as exc:
             raise HTTPException(
                 status_code=502,
@@ -632,7 +645,6 @@ def delete_document(doc_id: str,
             ) from exc
         if row is not None:
             try:
-                _sb.soft_delete(doc_id, user.user_id, user.token)
                 _sb.delete_object(row["saved_name"], user.user_id, user.token)
             except SupabaseError as exc:
                 raise HTTPException(

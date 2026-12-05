@@ -42,7 +42,12 @@
   nav#tabs button:hover { background: rgba(13,13,13,.05); }
   nav#tabs button.active { background: var(--nav-active); font-weight: 600; }
   nav#tabs button.active svg { color: var(--text); }
-  .sidebar-foot { border-top: 1px solid rgba(13,13,13,.12); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); }
+  .sidebar-foot { border-top: 1px solid rgba(13,13,13,.12); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .sidebar-signin { width: 100%; }
+  .sidebar-signin[hidden] { display: none; }
+  .sidebar-avatar-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 4px; border-radius: 10px; cursor: pointer; align-self: flex-start; }
+  .sidebar-avatar-btn[hidden] { display: none; }
+  .sidebar-avatar-btn:hover { background: rgba(13,13,13,.05); }
   .recent-chats { border-top: 1px solid rgba(13,13,13,.12); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .recent-chats[hidden] { display: none; } /* display:flex would otherwise override the hidden attribute */
   .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
@@ -58,9 +63,6 @@
   .topbar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
   .topbar h2 { margin: 0; font-size: 1.05rem; font-weight: 650; }
   .topbar .spacer { flex: 1; }
-  .lang-toggle { display: flex; gap: 2px; background: var(--sidebar-bg); border: 1px solid var(--sidebar-bg); border-radius: 20px; padding: 2px; }
-  .lang-toggle button { border: none; background: transparent; color: var(--sidebar-muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
-  .lang-toggle button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .nav-toggle { display: none; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 7px 9px; cursor: pointer; color: var(--text); }
   .nav-backdrop { display: none; }
   main { width: 100%; flex: 1; display: flex; flex-direction: column; }
@@ -144,24 +146,54 @@
   .msg .sources ul { margin: 4px 0 0; padding-inline-start: 18px; }
   .msg .sources a { color: var(--accent); }
   button.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
-  /* ---- auth (decision 70): topbar area + modal ---- */
-  .auth-area { display: flex; align-items: center; gap: 8px; }
-  .auth-area[hidden] { display: none; }
-  #auth-user { display: flex; align-items: center; gap: 8px; }
-  #auth-user[hidden] { display: none; }
-  .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; }
+  /* ---- auth (decision 70): modal ---- */
+  .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; flex-shrink: 0; }
+  /* ---- account sheet (decision 71): ChatGPT-style profile
+       sheet. A full-height panel from the inline-start side
+       over a backdrop; the red Sign out button is pinned to
+       the bottom of the panel. ---- */
+  .account-sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: flex; justify-content: flex-start; }
+  .account-sheet[hidden] { display: none; }
+  .account-sheet-card { position: relative; width: min(360px, 92vw); height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; }
+  .account-sheet-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
+  .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; }
+  .account-avatar-big { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: 1.7rem; flex-shrink: 0; }
+  .account-name { margin-top: 12px; font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+  .account-sub { font-size: .9rem; color: var(--muted); }
+  .account-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; }
+  .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; }
+  .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; }
+  .account-row + .account-row { border-top: 1px solid var(--border); }
+  .account-row-label { font-weight: 600; }
+  .account-row-value { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; }
+  .account-lang { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; }
+  .account-lang button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
+  .account-lang button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+  .account-signout { margin-top: auto; width: 100%; background: #b3261e; color: #fff; border: none; border-radius: 10px; padding: 12px; font-size: .95rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .account-signout:hover { background: #8f1d18; }
   .auth-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
   .auth-modal[hidden] { display: none; }
-  .auth-modal-card { position: relative; background: var(--surface); border-radius: 14px; padding: 22px; width: 100%; max-width: 380px; box-shadow: 0 8px 30px rgba(0,0,0,.2); }
+  /* Decision 71 extension: ChatGPT-style sign-in card — logo +
+     subtitle header, Google first, lined divider, segmented
+     tabs, labelled fields, full-width submit. */
+  .auth-modal-card { position: relative; background: var(--surface); border-radius: 16px; padding: 28px 28px 24px; width: 100%; max-width: 420px; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
   .auth-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
-  .auth-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
-  .auth-tabs button { flex: 1; border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 9px 10px; border-radius: 10px; cursor: pointer; font-size: .95rem; font-weight: 600; }
-  .auth-tabs button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-  .auth-google { width: 100%; margin-bottom: 4px; }
-  .auth-divider { text-align: center; margin: 10px 0 0; }
-  .auth-modal-card label { margin-top: 12px; }
-  .auth-modal-card .row { margin-top: 16px; }
-  .auth-modal-card .row .primary { flex: 1; }
+  .auth-head { text-align: center; margin-bottom: 20px; }
+  .auth-logo { width: 44px; height: 44px; }
+  .auth-title { font-size: 1.3rem; font-weight: 700; margin-top: 8px; }
+  .auth-subtitle { color: var(--muted); font-size: .95rem; margin: 4px 0 0; }
+  .auth-google { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px; font-size: .95rem; font-weight: 600; cursor: pointer; }
+  .auth-google:hover { background: #f8f9fa; }
+  .auth-divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: .9rem; margin: 18px 0 16px; }
+  .auth-divider-line { flex: 1; height: 1px; background: var(--border); }
+  .auth-tabs { display: flex; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 999px; padding: 3px; margin-bottom: 18px; }
+  .auth-tabs button { flex: 1; border: none; background: transparent; color: var(--muted); padding: 8px 10px; border-radius: 999px; cursor: pointer; font-size: .95rem; font-weight: 600; }
+  .auth-tabs button.active { background: #0D0D0D; color: #fff; }
+  .auth-modal-card label { display: block; margin: 12px 0 6px; font-weight: 600; font-size: .95rem; }
+  .auth-modal-card input[type="email"], .auth-modal-card input[type="password"] { width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; background: var(--surface); color: var(--text); }
+  .auth-modal-card input[type="email"]:focus, .auth-modal-card input[type="password"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13,13,13,.12); }
+  .auth-submit { width: 100%; margin-top: 18px; }
+  .auth-foot { text-align: center; margin: 16px 0 0; }
   .linklike { background: none; border: none; color: var(--accent); cursor: pointer; font-size: .9rem; padding: 0; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip { background: var(--green-bg); color: var(--green-text); padding: 3px 9px; border-radius: 20px; font-size: .85rem; }
@@ -213,7 +245,17 @@
     <h3 data-i18n="recent_chats">Recent chats</h3>
     <div class="recent-list" id="recent-list"></div>
   </div>
-  <div class="sidebar-foot"><div id="health">Checking server…</div></div>
+  <!-- Decision 71: account lives at the sidebar bottom,
+       ChatGPT-style. Signed out: a Sign in button. Signed in:
+       the avatar circle — tapping it opens the profile sheet.
+       Hidden entirely while the library is unconfigured. -->
+  <div class="sidebar-foot">
+    <div id="health">Checking server…</div>
+    <button type="button" class="secondary sidebar-signin" id="sidebar-signin-btn" data-i18n="auth_sign_in" hidden>Sign in</button>
+    <button type="button" class="sidebar-avatar-btn" id="sidebar-avatar-btn" hidden>
+      <span class="auth-initial" id="sidebar-initial" title=""></span>
+    </button>
+  </div>
 </aside>
 <div class="nav-backdrop" id="nav-backdrop"></div>
 <div class="main-col">
@@ -221,20 +263,6 @@
   <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
   <h2 id="topbar-title">Chat</h2>
   <span class="spacer"></span>
-  <!-- Decision 70: account area. Hidden entirely while the
-       library is unconfigured; signed out it shows Sign in,
-       signed in it shows the user's initial + Sign out. -->
-  <div id="auth-area" class="auth-area" hidden>
-    <button type="button" class="secondary" id="auth-signin-btn" data-i18n="auth_sign_in">Sign in</button>
-    <span id="auth-user" hidden>
-      <span class="auth-initial" id="auth-initial" title=""></span>
-      <button type="button" class="secondary" id="auth-signout-btn" data-i18n="auth_sign_out">Sign out</button>
-    </span>
-  </div>
-  <div class="lang-toggle" role="group" aria-label="Language / اللغة">
-    <button type="button" id="lang-en">English</button>
-    <button type="button" id="lang-ar">عربي</button>
-  </div>
 </div>
 
 <main>
@@ -348,27 +376,78 @@
      account). Google on top, divider, email + password below.
      Reuses the existing button/error styles; no new page.
      (Placed BEFORE the script so the elements exist when its
-     listeners are registered.) -->
+     listeners are registered.)
+     Decision 71 extension: ChatGPT-style card — logo + subtitle
+     header, Google first with a G mark, lined "or" divider,
+     segmented tabs, labelled fields, full-width submit. The
+     subtitle and the password label are owned by
+     renderAuthModal() (they change with the active tab), as
+     are the submit button and the switch link. -->
 <div id="auth-modal" class="auth-modal" hidden>
   <div class="auth-modal-card">
     <button type="button" class="auth-close" id="auth-close-btn" aria-label="Close">×</button>
+    <div class="auth-head">
+      <svg class="auth-logo" width="44" height="44" viewBox="0 0 40 40" aria-hidden="true">
+        <rect x="1" y="1" width="38" height="38" rx="11" fill="#0D0D0D"/>
+        <text x="20" y="27.5" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" fill="#FFFFFF">D</text>
+      </svg>
+      <div class="auth-title">DocuMind</div>
+      <p class="auth-subtitle" id="auth-subtitle"></p>
+    </div>
+    <button type="button" class="auth-google" id="auth-google-btn">
+      <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303C33.654 32.657 29.223 36 24 36c-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238C29.211 35.091 26.715 36 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303c-.792 2.237-2.231 4.166-4.087 5.571.001-.001.002-.001.003-.002l6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg>
+      <span data-i18n="auth_google">Continue with Google</span>
+    </button>
+    <div class="auth-divider"><span class="auth-divider-line"></span><span data-i18n="auth_or">or</span><span class="auth-divider-line"></span></div>
     <div class="auth-tabs" role="group">
       <button type="button" id="auth-tab-signin" data-i18n="auth_sign_in">Sign in</button>
       <button type="button" id="auth-tab-signup" data-i18n="auth_create_account">Create account</button>
     </div>
-    <button type="button" class="primary auth-google" id="auth-google-btn" data-i18n="auth_google">Continue with Google</button>
-    <p class="muted auth-divider" data-i18n="auth_or">or</p>
     <label for="auth-email" data-i18n="auth_email">Email</label>
-    <input type="email" id="auth-email" autocomplete="email">
-    <label for="auth-password" data-i18n="auth_password_min">Password (at least 6 characters)</label>
-    <input type="password" id="auth-password" autocomplete="current-password">
+    <input type="email" id="auth-email" autocomplete="email" data-i18n-ph="auth_email_ph" placeholder="name@example.com">
+    <label for="auth-password" id="auth-password-label">Password</label>
+    <input type="password" id="auth-password" autocomplete="current-password" data-i18n-ph="auth_password_ph" placeholder="••••••••">
     <div id="auth-error" class="error" hidden></div>
-    <!-- The submit button and the switch link have NO data-i18n:
-         renderAuthModal() owns their labels (they change with the
-         active tab), and it runs from syncTopbar() so a language
-         switch re-renders them too. -->
-    <div class="row"><button type="button" class="primary" id="auth-submit-btn">Sign in</button></div>
-    <p class="muted"><button type="button" class="linklike" id="auth-switch">No account? Create one</button></p>
+    <button type="button" class="primary auth-submit" id="auth-submit-btn">Sign in</button>
+    <p class="muted auth-foot"><button type="button" class="linklike" id="auth-switch">No account? Create one</button></p>
+  </div>
+</div>
+<!-- Decision 71: ChatGPT-style profile sheet. Only rows that
+     exist in DocuMind: Email / Workspace / Plan (static),
+     Language (moves the topbar toggle here — there is exactly
+     one place to switch language), About (static text).
+     Sign out is the red button pinned to the bottom. -->
+<div id="account-sheet" class="account-sheet" hidden role="dialog" aria-label="Account">
+  <div class="account-sheet-card">
+    <button type="button" class="account-sheet-close" id="account-sheet-close-btn" aria-label="Close">×</button>
+    <div class="account-sheet-head">
+      <span class="account-avatar-big" id="account-avatar-big">?</span>
+      <div class="account-name" id="account-name"></div>
+      <div class="account-sub" data-i18n="account_my_documind">My DocuMind</div>
+    </div>
+    <div class="account-group-label" data-i18n="account_account">Account</div>
+    <div class="account-group">
+      <div class="account-row"><span class="account-row-label" data-i18n="account_email">Email</span><span class="account-row-value" id="account-email"></span></div>
+      <div class="account-row"><span class="account-row-label" data-i18n="account_workspace">Workspace</span><span class="account-row-value" data-i18n="account_workspace_personal">Personal</span></div>
+      <div class="account-row"><span class="account-row-label" data-i18n="account_plan">Plan</span><span class="account-row-value" data-i18n="account_plan_free">Free</span></div>
+    </div>
+    <div class="account-group-label" data-i18n="account_appearance">Appearance</div>
+    <div class="account-group">
+      <div class="account-row"><span class="account-row-label" data-i18n="account_language">Language</span>
+        <span class="account-lang" role="group" aria-label="Language / اللغة">
+          <button type="button" id="account-lang-en">English</button>
+          <button type="button" id="account-lang-ar">عربي</button>
+        </span>
+      </div>
+    </div>
+    <div class="account-group-label" data-i18n="account_general">General</div>
+    <div class="account-group">
+      <div class="account-row"><span class="account-row-label" data-i18n="account_about">About</span><span class="account-row-value" data-i18n="account_about_text">DocuMind</span></div>
+    </div>
+    <button type="button" class="account-signout" id="account-signout-btn">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      <span data-i18n="account_sign_out">Sign out</span>
+    </button>
   </div>
 </div>
 
@@ -622,6 +701,10 @@ const I18N = {
     auth_password: "Password",
     auth_password_min: "Password (at least 6 characters)",
     auth_google: "Continue with Google",
+    auth_subtitle_signin: "Sign in to continue",
+    auth_subtitle_signup: "Create your account",
+    auth_email_ph: "name@example.com",
+    auth_password_ph: "Enter your password",
     auth_or: "or",
     auth_signing_in: "Signing in…",
     auth_check_email: "Check your email to confirm your account, then sign in.",
@@ -630,7 +713,22 @@ const I18N = {
     auth_need_sign_in: "Sign in to use your document library.",
     auth_session_expired: "Your session expired — sign in again.",
     auth_welcome: "Signed in as {email}",
-    auth_sign_out_done: "Signed out."
+    auth_sign_out_done: "Signed out.",
+    account_my_documind: "My DocuMind",
+    account_account: "Account",
+    account_email: "Email",
+    account_workspace: "Workspace",
+    account_workspace_personal: "Personal",
+    account_plan: "Plan",
+    account_plan_free: "Free",
+    account_appearance: "Appearance",
+    account_language: "Language",
+    account_general: "General",
+    account_about: "About",
+    account_about_text: "DocuMind",
+    account_sign_out: "Sign out",
+    account_sign_in: "Sign in",
+    account_close: "Close"
   },
   ar: {
     title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
@@ -844,6 +942,10 @@ const I18N = {
     auth_password: "كلمة المرور",
     auth_password_min: "كلمة المرور (6 أحرف على الأقل)",
     auth_google: "المتابعة مع Google",
+    auth_subtitle_signin: "تسجيل الدخول للمتابعة",
+    auth_subtitle_signup: "أنشئ حسابك",
+    auth_email_ph: "name@example.com",
+    auth_password_ph: "أدخل كلمة المرور",
     auth_or: "أو",
     auth_signing_in: "جارٍ تسجيل الدخول…",
     auth_check_email: "تحقق من بريدك الإلكتروني لتأكيد حسابك، ثم سجّل الدخول.",
@@ -852,7 +954,22 @@ const I18N = {
     auth_need_sign_in: "سجّل الدخول لاستخدام مكتبة مستنداتك.",
     auth_session_expired: "انتهت جلستك — سجّل الدخول مجدداً.",
     auth_welcome: "تم تسجيل الدخول باسم {email}",
-    auth_sign_out_done: "تم تسجيل الخروج."
+    auth_sign_out_done: "تم تسجيل الخروج.",
+    account_my_documind: "DocuMind خاصتي",
+    account_account: "الحساب",
+    account_email: "البريد الإلكتروني",
+    account_workspace: "مساحة العمل",
+    account_workspace_personal: "شخصي",
+    account_plan: "الخطة",
+    account_plan_free: "مجانية",
+    account_appearance: "المظهر",
+    account_language: "اللغة",
+    account_general: "عام",
+    account_about: "حول",
+    account_about_text: "DocuMind",
+    account_sign_out: "تسجيل الخروج",
+    account_sign_in: "تسجيل الدخول",
+    account_close: "إغلاق"
   }
 };
 let uiLang = "en";
@@ -874,8 +991,10 @@ function applyLang(lang) {
   document.title = t("title");
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
-  $("lang-en").classList.toggle("active", uiLang === "en");
-  $("lang-ar").classList.toggle("active", uiLang === "ar");
+  /* Decision 71: the language toggle lives in the account
+     sheet now — one place to switch, no topbar toggle. */
+  $("account-lang-en").classList.toggle("active", uiLang === "en");
+  $("account-lang-ar").classList.toggle("active", uiLang === "ar");
   renderHealth();
   refreshTutorBadges();
   renderTutorDoc();
@@ -893,8 +1012,8 @@ function applyLang(lang) {
   loadVoices();
   syncTopbar();
 }
-$("lang-en").addEventListener("click", () => applyLang("en"));
-$("lang-ar").addEventListener("click", () => applyLang("ar"));
+$("account-lang-en").addEventListener("click", () => applyLang("en"));
+$("account-lang-ar").addEventListener("click", () => applyLang("ar"));
 
 async function api(path, options) {
   const isQa = path.indexOf("/qa/") === 0;
@@ -915,7 +1034,11 @@ async function api(path, options) {
       res = await fetchWithAuth(path, options);
     }
     if (res.status === 401) {
+      /* Decision 72: a dead session is a sign-out — save the
+         outgoing user's chat first, then start fresh as anon. */
+      saveCurrentChat();
       clearAuthSession();
+      resetChatForUser();
       syncTopbar();
       const err = new Error(t("auth_need_sign_in"));
       err.signedOut = true;
@@ -965,6 +1088,15 @@ function jwtPayload(token) {
     return JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")));
   } catch (e) { return null; }
 }
+/* Decision 71: the display name for the profile sheet — the
+   full name when GoTrue has one (Google sign-in fills
+   user_metadata.full_name), else null (callers fall back to
+   the email prefix). */
+function sessionName(d, payload, fallback) {
+  const meta = (d && d.user && d.user.user_metadata) || (payload && payload.user_metadata) || {};
+  return meta.full_name || meta.name || (payload && payload.name) ||
+    (fallback && fallback.name) || null;
+}
 async function refreshAuth() {
   /* The refresh needs the Supabase URL + anon key from /config.
      A /qa/* call can 401 before /config resolves (the module-
@@ -988,12 +1120,20 @@ async function refreshAuth() {
     if (!res.ok) { clearAuthSession(); syncTopbar(); return false; }
     const d = await res.json();
     const payload = jwtPayload(d.access_token);
+    /* Decision 72: a refresh that changes identity IS a user
+       switch — save the outgoing user's chat first (the
+       session is still theirs here), then start the incoming
+       user fresh. A same-user refresh only re-saves the
+       current chat under the same key: harmless. */
+    saveCurrentChat();
+    const prevUserId = chatUserId();
     saveAuthSession({
       access_token: d.access_token,
       refresh_token: d.refresh_token || s.refresh_token,
-      user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email } : (payload ? { id: payload.sub, email: payload.email } : (s.user || null)),
+      user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email, name: sessionName(d, payload, s.user) } : (payload ? { id: payload.sub, email: payload.email, name: sessionName(d, payload, s.user) } : (s.user || null)),
       expires_at: Date.now() + (d.expires_in || 3600) * 1000
     });
+    if (chatUserId() !== prevUserId) resetChatForUser();
     /* A refreshed session is a changed session: re-render the
        topbar so the account area always follows the current
        token (decision-70 fix). */
@@ -1031,7 +1171,7 @@ function handleOAuthCallback() {
   saveAuthSession({
     access_token,
     refresh_token,
-    user: payload ? { id: payload.sub, email: payload.email } : null,
+    user: payload ? { id: payload.sub, email: payload.email, name: sessionName(null, payload, null) } : null,
     expires_at: Date.now() + expires_in * 1000
   });
   history.replaceState(null, "", location.pathname + location.search);
@@ -1048,38 +1188,84 @@ function badge(text, kind) { return '<span class="badge ' + kind + '">' + esc(te
 function syncTopbar() {
   const active = document.querySelector("#tabs button.active");
   if (active) $("topbar-title").textContent = active.textContent.trim();
-  renderAuthArea();
+  renderSidebarAccount();
+  renderAccountSheet();
   renderAuthModal();
   syncRagGate();
 }
 
-/* Decision 70: the topbar account area. Hidden while the
-   library is unconfigured; otherwise Sign in, or the user's
-   initial (email in the tooltip) + Sign out. */
-function renderAuthArea() {
-  const area = $("auth-area");
-  if (!area) return;
-  if (!supabaseCfg || !supabaseCfg.supabase_configured) { area.hidden = true; return; }
-  area.hidden = false;
-  const signedIn = isSignedIn();
-  $("auth-signin-btn").hidden = signedIn;
-  $("auth-user").hidden = !signedIn;
-  if (signedIn) {
-    /* Decision-70 fix: the initial is derived from the CURRENT
-       session's live access token at render time (payload email,
-       falling back to the stored user email) — never from the
-       stored user alone, so switching users can never leave the
-       previous user's letter on screen. */
-    const s = authSession();
-    const payload = s && s.access_token ? jwtPayload(s.access_token) : null;
-    const email = (payload && payload.email) || (s && s.user && s.user.email) || "";
-    $("auth-initial").textContent = email ? email[0].toUpperCase() : "?";
-    $("auth-initial").title = email ? t("auth_welcome", { email }) : "";
-  } else {
-    /* Signed out: no letter may linger while the area is hidden. */
-    $("auth-initial").textContent = "";
-    $("auth-initial").title = "";
+/* Decision 71: the account area lives at the sidebar bottom
+   (ChatGPT-style). Hidden while the library is unconfigured;
+   otherwise a Sign in button, or the avatar circle (initial
+   from the CURRENT session's live access token, as the
+   decision-70 fix does). */
+function renderSidebarAccount() {
+  const signin = $("sidebar-signin-btn"), avatar = $("sidebar-avatar-btn");
+  if (!signin || !avatar) return;
+  if (!supabaseCfg || !supabaseCfg.supabase_configured) {
+    signin.hidden = true; avatar.hidden = true; return;
   }
+  const signedIn = isSignedIn();
+  signin.hidden = signedIn;
+  avatar.hidden = !signedIn;
+  if (signedIn) {
+    const email = accountSessionEmail();
+    $("sidebar-initial").textContent = email ? email[0].toUpperCase() : "?";
+    $("sidebar-initial").title = email ? t("auth_welcome", { email }) : "";
+  } else {
+    /* Signed out: no letter may linger while the button is hidden. */
+    $("sidebar-initial").textContent = "";
+    $("sidebar-initial").title = "";
+  }
+}
+
+/* Decision 71: the profile sheet. The email always comes from
+   the CURRENT session's live access token (as the decision-70
+   fix does for the initial); the name is the session's full
+   name when GoTrue has one, else the email prefix. */
+function accountSessionEmail() {
+  const s = authSession();
+  const payload = s && s.access_token ? jwtPayload(s.access_token) : null;
+  return (payload && payload.email) || (s && s.user && s.user.email) || "";
+}
+function accountDisplayName() {
+  const s = authSession();
+  const payload = s && s.access_token ? jwtPayload(s.access_token) : null;
+  const name = sessionName(null, payload, s && s.user);
+  if (name) return name;
+  const email = accountSessionEmail();
+  return email ? email.split("@")[0] : "";
+}
+function accountInitials(name, email) {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  if (parts.length === 1) return parts[0][0].toUpperCase();
+  return email ? email[0].toUpperCase() : "?";
+}
+/* Filled from the current session on every sync, so the sheet
+   can never show a previous user's name or email. A no-op
+   while signed out. */
+function renderAccountSheet() {
+  const sheet = $("account-sheet");
+  if (!sheet || !isSignedIn()) return;
+  const email = accountSessionEmail();
+  const name = accountDisplayName();
+  $("account-avatar-big").textContent = accountInitials(name, email);
+  $("account-name").textContent = name;
+  $("account-email").textContent = email;
+  $("account-lang-en").classList.toggle("active", uiLang === "en");
+  $("account-lang-ar").classList.toggle("active", uiLang === "ar");
+  $("account-sheet-close-btn").setAttribute("aria-label", t("account_close"));
+}
+function openAccountSheet() {
+  if (!isSignedIn()) return;
+  $("account-sheet").hidden = false;
+  renderAccountSheet();
+  $("account-sheet-close-btn").focus();
+}
+function closeAccountSheet() {
+  const sheet = $("account-sheet");
+  if (sheet) sheet.hidden = true;
 }
 
 /* Decision 70: the RAG tab needs a session when the library
@@ -1102,6 +1288,11 @@ function renderAuthModal() {
   if (!modal) return;
   $("auth-tab-signin").classList.toggle("active", authMode === "signin");
   $("auth-tab-signup").classList.toggle("active", authMode === "signup");
+  /* Decision 71 extension: the subtitle and the password label
+     also follow the tab — the 6-character note shows only on
+     the sign-up tab. */
+  $("auth-subtitle").textContent = t(authMode === "signin" ? "auth_subtitle_signin" : "auth_subtitle_signup");
+  $("auth-password-label").textContent = t(authMode === "signin" ? "auth_password" : "auth_password_min");
   $("auth-submit-btn").textContent = t(authMode === "signin" ? "auth_sign_in" : "auth_create_account");
   $("auth-switch").textContent = t(authMode === "signin" ? "auth_no_account" : "auth_have_account");
 }
@@ -1122,14 +1313,18 @@ function showAuthError(msg) {
 }
 function finishSignIn(d) {
   const payload = jwtPayload(d.access_token);
+  /* Decision 72: save the outgoing user's chat under THEIR key
+     before the session is overwritten. */
+  saveCurrentChat();
   saveAuthSession({
     access_token: d.access_token,
     refresh_token: d.refresh_token,
-    user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email } : (payload ? { id: payload.sub, email: payload.email } : null),
+    user: (d.user && d.user.id) ? { id: d.user.id, email: d.user.email, name: sessionName(d, payload, null) } : (payload ? { id: payload.sub, email: payload.email, name: sessionName(d, payload, null) } : null),
     expires_at: Date.now() + (d.expires_in || 3600) * 1000
   });
   closeAuthModal();
   clearRagTab();
+  resetChatForUser();
   syncTopbar();
   loadDocs();
 }
@@ -1186,6 +1381,7 @@ function clearRagTab() {
   if (up) up.innerHTML = "";
 }
 async function signOut() {
+  closeAccountSheet();
   const s = authSession();
   if (s && s.access_token && supabaseCfg && supabaseCfg.supabase_configured) {
     try {
@@ -1195,13 +1391,22 @@ async function signOut() {
       });
     } catch (e) { /* best effort */ }
   }
+  /* Decision 72: save the outgoing user's chat under THEIR key
+     before the session is cleared — otherwise the current
+     conversation would be lost on sign-out. */
+  saveCurrentChat();
   clearAuthSession();
   clearRagTab();
+  resetChatForUser();
   syncTopbar();
   loadDocs();
 }
-$("auth-signin-btn").addEventListener("click", () => openAuthModal("signin"));
-$("auth-signout-btn").addEventListener("click", signOut);
+$("sidebar-signin-btn").addEventListener("click", () => openAuthModal("signin"));
+$("sidebar-avatar-btn").addEventListener("click", openAccountSheet);
+$("account-sheet-close-btn").addEventListener("click", closeAccountSheet);
+$("account-signout-btn").addEventListener("click", signOut);
+$("account-sheet").addEventListener("click", (e) => { if (e.target === $("account-sheet")) closeAccountSheet(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountSheet(); });
 $("rag-signin-btn").addEventListener("click", () => openAuthModal("signin"));
 $("auth-close-btn").addEventListener("click", closeAuthModal);
 $("auth-modal").addEventListener("click", (e) => { if (e.target === $("auth-modal")) closeAuthModal(); });
@@ -1681,11 +1886,35 @@ let chatBusy = false;
 let chatId = null;       /* id of the current conversation */
 
 /* ---- recent chats (localStorage, this browser/device only) ---- */
-const CHATS_KEY = "documind-chats";
+/* Decision 72: chats are per-user — one key per user id, so two
+   people on the same device never see each other's history.
+   Signed out = "anon". The legacy shared key `documind-chats`
+   migrates once into the anon key. Device-local only: cross-
+   device sync would need a server table and is NOT part of
+   this decision. */
+const CHATS_KEY_BASE = "documind-chats";
+function chatUserId() {
+  const s = authSession();
+  if (!s || !s.access_token) return "anon";
+  const payload = jwtPayload(s.access_token);
+  return (payload && payload.sub) || (s.user && s.user.id) || "anon";
+}
+function chatsKey() { return CHATS_KEY_BASE + ":" + chatUserId(); }
+function migrateLegacyChats() {
+  try {
+    const legacy = localStorage.getItem(CHATS_KEY_BASE);
+    if (legacy == null) return;
+    const anonKey = CHATS_KEY_BASE + ":anon";
+    if (localStorage.getItem(anonKey) == null) {
+      localStorage.setItem(anonKey, legacy);
+    }
+    localStorage.removeItem(CHATS_KEY_BASE);
+  } catch (e) { /* private mode */ }
+}
 const CHATS_MAX = 20, CHAT_MSGS_MAX = 200;
 function loadStoredChats() {
   try {
-    const raw = localStorage.getItem(CHATS_KEY);
+    const raw = localStorage.getItem(chatsKey());
     if (!raw) return { activeId: null, chats: [] };
     const data = JSON.parse(raw);
     if (!data || !Array.isArray(data.chats)) return { activeId: null, chats: [] };
@@ -1693,7 +1922,7 @@ function loadStoredChats() {
   } catch (e) { return { activeId: null, chats: [] }; }
 }
 function storeChats(data) {
-  try { localStorage.setItem(CHATS_KEY, JSON.stringify(data)); } catch (e) { /* private mode / quota full */ }
+  try { localStorage.setItem(chatsKey(), JSON.stringify(data)); } catch (e) { /* private mode / quota full */ }
 }
 function chatTitle(msgs) {
   const first = msgs.find((m) => m.who === "user" && (m.text || "").trim());
@@ -1783,6 +2012,19 @@ function startNewChat() {
   addChatMsg("bot", "", { greeting: true });
   renderRecentChats();
   $("chat-input").focus();
+}
+/* Decision 72: a user change starts a FRESH chat — no messages
+   and no tutor session may leak across users. Call AFTER the
+   new session is saved (or the old one cleared), so
+   loadStoredChats() already reads the incoming user's key.
+   Unlike startNewChat() it does NOT save first: the caller
+   saves under the outgoing user's key before the switch. */
+function resetChatForUser() {
+  chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
+  chatMsgs = [];
+  chatTutorSession = newSessionId();
+  addChatMsg("bot", "", { greeting: true });
+  renderRecentChats();
 }
 function restoreChats() {
   const data = loadStoredChats();
@@ -1889,6 +2131,7 @@ function addChatTyping() {
 function refreshChatTypingLabels() {
   document.querySelectorAll("#chat-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
 }
+migrateLegacyChats(); /* decision 72: once, before any chat is read */
 restoreChats(); /* restores the last conversation, or starts fresh with the greeting */
 
 /* ---- attach ---- */

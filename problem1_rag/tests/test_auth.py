@@ -223,6 +223,18 @@ def test_two_users_same_filename_different_content_both_answer(auth_env):
     assert r.status_code == 200, r.text
     assert not r.json()["abstained"]
     assert "12 March 2027" in r.json()["answer"], r.json()
+    # B's own ask now finds nothing — B's library is really empty.
+    r = client.post("/qa/ask", headers=B, json={
+        "question": "When does the Atlas project launch?"})
+    assert r.status_code == 400, r.text
+    assert "No documents uploaded yet." in r.json()["detail"]
+    # The live follow-up (2026-12-05 ~06:33 EET): B deleting
+    # also deleted A's notes.txt. So A deletes now — A's list
+    # empties, and B's stays empty (it already was).
+    r = client.delete("/qa/documents/notes.txt", headers=A)
+    assert r.status_code == 200, r.text
+    assert client.get("/qa/documents", headers=A).json()["documents"] == []
+    assert client.get("/qa/documents", headers=B).json()["documents"] == []
 
 
 # --- 4. No cross-user delete ------------------------------------------
@@ -340,6 +352,25 @@ def test_schema_70_sql_has_the_ownership_enforcement():
     assert "drop constraint if exists chunks_doc_id_chunk_index_key" in sql
     assert "chunks_user_doc_chunk_idx" in sql
     assert "unique (user_id, doc_id, chunk_index)" in sql
+    # Decision-70 delete fix (live cross-user delete,
+    # 2026-12-05 ~06:33 EET): the delete is a SECURITY DEFINER
+    # RPC with an in-function ownership check, not a PATCH.
+    assert "delete_document" in sql
+    assert "delete_document: user mismatch" in sql
+    assert "delete_document(text, uuid)" in sql
+    assert "security definer" in sql.lower()
+
+
+def test_delete_goes_through_the_rpc_not_a_patch(auth_env):
+    """Static pin (decision-70 delete fix): the store's delete
+    path must call the delete_document RPC — the PATCH that
+    leaked live must not come back. On the pre-fix tree this
+    fails: soft_delete PATCHed /rest/v1/documents."""
+    source = (Path(__file__).resolve().parents[1]
+              / "supabase_store.py").read_text()
+    assert "rpc/delete_document" in source
+    assert "def soft_delete" not in source
+    assert "def delete_document" in source
 
 
 # --- 7. Per-user stores -------------------------------------------------

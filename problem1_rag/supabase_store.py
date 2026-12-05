@@ -250,15 +250,43 @@ class SupabaseStore:
         self._request("POST", "/rest/v1/rpc/ingest_document", json=body,
                       token=token)
 
-    def soft_delete(self, doc_id: str, user_id=None, token=None) -> None:
-        """Mark a document deleted (deleted_at = now); the row stays
-        so other instances learn the delete through the sync."""
-        now = datetime.now(timezone.utc).isoformat()
-        params = {"doc_id": f"eq.{doc_id}"}
+    def delete_document(self, doc_id: str, user_id=None,
+                          token=None) -> dict | None:
+        """Soft-delete one document, scoped to its owner — via the
+        delete_document RPC (see supabase_schema_70.sql §8).
+
+        Decision-70 follow-up (live cross-user delete,
+        2026-12-05): the old implementation PATCHed
+        /rest/v1/documents with doc_id + user_id eq filters.
+        The app code, the fake and the request logs all show
+        that PATCH as correctly scoped — yet live, user B
+        deleting notes.txt also deleted user A's notes.txt.
+        The leak is therefore in the PATCH-filter/RLS
+        interaction in the live project, which the app cannot
+        observe or reproduce against the fake. So the delete
+        moves to a SECURITY DEFINER RPC, exactly like the
+        ingest RPC (which has never leaked live): the function
+        checks auth.uid() = p_user_id inside and updates ONLY
+        where user_id = p_user_id and doc_id = p_doc_id, and
+        returns the affected row (user_id, doc_id, saved_name)
+        — or no row when the caller does not own the doc. The
+        returned row's user_id is verified here too, so a
+        foreign row can never be acted on. Replaces
+        soft_delete (removed): one delete path, owned by the
+        function, not by a query filter."""
+        body = {"p_doc_id": doc_id}
         if user_id is not None:
-            params["user_id"] = f"eq.{user_id}"
-        self._request("PATCH", "/rest/v1/documents", params=params,
-                      json={"deleted_at": now}, token=token)
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/delete_document",
+                             json=body, token=token)
+        rows = resp.json()
+        if not rows:
+            return None
+        row = rows[0]
+        if user_id is not None and row.get("user_id") != user_id:
+            raise SupabaseError(
+                "delete_document returned a row for another user")
+        return row
 
     # -- reads (raise SupabaseError; callers decide fail-open/closed) -
     def max_updated_at(self, user_id=None, token=None) -> str | None:
@@ -285,7 +313,7 @@ class SupabaseStore:
         Scoped by user when one is given: another user's doc is
         treated exactly as absent (the caller falls through to
         its 404 path and never learns the doc exists)."""
-        params = {"select": "doc_id,saved_name,original_name,deleted_at,updated_at",
+        params = {"select": "doc_id,saved_name,original_name,deleted_at,updated_at,user_id",
                   "doc_id": f"eq.{doc_id}", "limit": 1}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
@@ -309,12 +337,18 @@ class SupabaseStore:
         if not doc_ids:
             return []
         quoted = ",".join('"' + d.replace('"', '""') + '"' for d in doc_ids)
-        params = {"select": "chunk_id,doc_id,chunk_index,text",
+        params = {"select": "chunk_id,doc_id,chunk_index,text,user_id",
                   "doc_id": f"in.({quoted})",
                   "order": "doc_id.asc,chunk_index.asc"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
-        return self._paged_get("/rest/v1/chunks", params, token=token)
+        rows = self._paged_get("/rest/v1/chunks", params, token=token)
+        # Defense in depth (decision-70 delete fix): a chunk for
+        # another user must never reach this user's store, even
+        # if the query layer ever leaks a foreign row.
+        if user_id is not None:
+            rows = [r for r in rows if r.get("user_id") == user_id]
+        return rows
 
     # -- sync / load (sync never raises) ------------------------------
     def sync(self, store, loaded_files: set[str], user_id=None,
@@ -351,6 +385,16 @@ class SupabaseStore:
         except SupabaseError as exc:
             logger.info("supabase sync: changed-documents fetch failed: %s", exc)
             return {"checked": False, "changed": 0, "error": str(exc)}
+        # Defense in depth (decision-70 delete fix): a row for
+        # another user must never remove from, or add to, this
+        # user's store — even if the query layer ever leaks a
+        # foreign row (two users share doc_ids like notes.txt,
+        # so a foreign deleted row here would wipe the caller's
+        # own document). The watermark below is computed from
+        # the filtered rows for the same reason.
+        if user_id is not None:
+            changed = [r for r in changed
+                       if r.get("user_id") == user_id]
         live_ids = [r["doc_id"] for r in changed if not r.get("deleted_at")]
         try:
             rows = self.chunks_for(live_ids, user_id, token) if live_ids else []
@@ -394,6 +438,11 @@ class SupabaseStore:
         back to disk.
         """
         docs = self.live_documents(user_id, token)
+        # Defense in depth (decision-70 delete fix): same rule
+        # as sync() — a foreign row never enters this user's
+        # store, even if the query layer leaks one.
+        if user_id is not None:
+            docs = [d for d in docs if d.get("user_id") == user_id]
         doc_ids = [d["doc_id"] for d in docs]
         rows = self.chunks_for(doc_ids, user_id, token) if doc_ids else []
         for chunk in rows:

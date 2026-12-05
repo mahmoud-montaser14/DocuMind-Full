@@ -2977,6 +2977,170 @@
     live, re-run the two-user same-filename check; Google
     sign-in still untested (Google Cloud Console needs 2SV on
     the owner's account — owner-only step).
+    **RE-VERIFICATION 2026-12-05 ~06:33 EET (browser task,
+    deployment 5890eee) — MIXED, one new real bug:** the 409
+    fix works (B uploads notes.txt, no error), isolation works
+    (A answers 12 March 2027, B answers 25 November 2027),
+    the stale-answer + avatar bugs are fixed, anonymous 401
+    works, Google sign-in works (A signed in via Google).
+    **The bug:** B deleting their notes.txt ALSO deleted A's
+    notes.txt — A's library went empty after refresh and A's
+    ask returned "No documents uploaded yet." **Root cause
+    (traced, not reproduced):** the app code is proven
+    correctly scoped — a two-instance reproduction against
+    FakeSupabase (A/B upload, B deletes, A refreshes on a
+    fresh instance) keeps A's doc, and the request logs show
+    B's delete PATCH sent as `doc_id=eq.notes.txt&
+    user_id=eq.<B>` with B's token, the Storage DELETE under
+    `B/<saved_name>`, and every sync query filtered by the
+    caller's user_id; the existing regression test (B deletes,
+    A still answers) also passes. So the scope is NOT dropped
+    in the app: the leak is in the PATCH-filter/RLS
+    interaction in the live project, which the app cannot
+    observe — a raw PATCH updates every row matching its
+    filters, so any failure of that interaction to hold
+    deletes the other user's row. **Fix (this decision, not
+    yet pushed):** the delete moves to a SECURITY DEFINER
+    `delete_document` RPC (§8 of supabase_schema_70.sql — RUN
+    LIVE before re-verifying), mirroring the ingest RPC
+    (which has never leaked): the function checks
+    auth.uid() = p_user_id inside and updates only that
+    user's row, returning it (no row = the caller does not
+    own the doc → 404); the client verifies the returned
+    row's user_id too. `soft_delete` is removed (one delete
+    path). Defense in depth in the store: sync(), load_all()
+    and chunks_for() now drop any row whose user_id is not
+    the caller's, so a foreign row can never remove from or
+    add to this user's store even if the query layer leaks
+    one. FakeSupabase gains the RPC handler (403 on user
+    mismatch, scoped update) and a faithful multi-row PATCH
+    model. Verification: P1 suite **82 passed** (79 + 3 new:
+    the RPC scoping test, the PATCH-hazard test, the static
+    RPC pin — all three fail on the pre-fix tree, verified by
+    control runs); the regression test now also covers B's
+    ask finding nothing after deleting, and A deleting after
+    B (A empties, B stays empty); jsdom harness **20/20**
+    (unchanged — the delete endpoint is the same from the
+    UI). **Re-verification pending (parent):** run the §8 SQL
+    live, then re-run the two-user same-filename check
+    including B deleting and A surviving it.
+
+### 71. ChatGPT-style account sheet (2026-12-05).
+
+    Requested by Mahmoud with 4 screenshots of the ChatGPT
+    app: the account / sign-in / sign-out placement had to
+    match ChatGPT, not the small topbar dropdown. Fix (web
+    only, no server change): the topbar avatar dropdown and
+    the topbar language toggle are REMOVED entirely. The
+    avatar circle now sits at the BOTTOM of the sidebar
+    (`.sidebar-foot`, `margin-top: auto`); tapping it opens a
+    full-height profile sheet from the inline-start side:
+    big avatar circle + the user's name (full name from
+    GoTrue `user_metadata` when present, else the email
+    prefix) + "My DocuMind", then grouped cards — Account
+    (Email, Workspace "Personal", Plan "Free", all static),
+    Appearance (Language: English | عربي — the topbar toggle
+    MOVED here, so there is exactly one place to switch
+    language), General (About: "DocuMind", static text) —
+    and at the very bottom a RED Sign out button (#b3261e)
+    with a logout icon, using the same sign-out flow as
+    before (best-effort GoTrue logout + clear localStorage
+    session + clearRagTab). Signed out, the sidebar bottom
+    shows a Sign in button that opens the existing auth
+    modal. The sheet closes on the close button, a backdrop
+    tap, or Escape. The auth modal, the RAG sign-in prompt,
+    and the decision-70 session/refresh logic are unchanged;
+    the sheet's name/email/initials are derived from the
+    CURRENT session's live access token at every render, so
+    switching users can never leave the previous user's
+    identity on screen. All new strings are in the I18N dict,
+    EN + AR. Deliberately NOT built: ChatGPT rows with no
+    DocuMind equivalent (Personalization, Memory, Plugins,
+    Upgrade plan, Usage and limits, notifications, voice,
+    parental controls, remote control, storage, data controls,
+    report-a-bug) and the avatar edit pencil (no avatar
+    editing exists). Verification: P1 suite **79 passed**
+    (unchanged — UI only); jsdom harness
+    `/tmp/test-auth-ui.js` **15 passed** (9 previous +
+    6 new: sidebar-bottom placement, sheet open with
+    email/name, full name + "MM" initials, red bottom
+    sign-out that signs out, language row switching, rows +
+    backdrop/Escape close; control run on the pre-71 tree:
+    2 passed, 13 failed). Local only, NOT pushed. Live
+    verification pending (parent).
+    Program renumber (decision 71 takes the account-sheet
+    slot): 72 Notebooks, 73 Audio Overview, 74 Deep Research,
+    75 Flashcards + Anki, 76 imports (YouTube/Drive/web),
+    77 export PDF/Word + share link. (Renumbered again by
+    decision 72, below.)
+
+    Modal redesign (same day, same decision): Mahmoud sent a
+    phone screenshot of the sign-in modal and said it looks
+    bad. Rebuilt ChatGPT-style, UI only — same flows, same
+    GoTrue endpoints: centered card (max-width 420px, 28px
+    padding, 16px radius, soft shadow) with the DocuMind logo
+    + title + a subtitle that follows the tab ("Sign in to
+    continue" / "Create your account"); "Continue with Google"
+    FIRST and prominent, with an inline-SVG 4-colour G mark
+    (drawn, not hotlinked); a divider with a line on both
+    sides around "or"; the two tabs as one segmented pill
+    (active half filled dark #0D0D0D) instead of two separate
+    buttons; email + password fields with real labels above
+    them, placeholders, rounded inputs and a visible focus
+    ring (the global input rule never covered email/password
+    inputs — that is part of why the old modal looked bare);
+    the 6-character note shows only on the sign-up tab;
+    full-width black submit; the footer link switches tabs;
+    the error stays inline red text under the form. New i18n
+    keys EN + AR: auth_subtitle_signin, auth_subtitle_signup,
+    auth_email_ph, auth_password_ph. The topbar sign-in button
+    in his screenshot (wrapping onto two lines) is NOT
+    restyled — decision 71 already removed it; sign-in lives
+    at the sidebar bottom. Verification: jsdom harness
+    `/tmp/test-auth-ui.js` **20 passed** (15 previous + 5 new:
+    2 modal checks + 3 per-user-chat checks; the AR Google
+    check was updated to trim the button text because the G
+    SVG now sits inside it). Local only, NOT pushed. Live
+    verification pending (parent).
+
+### 72. Per-user chat history (2026-12-05).
+
+    Requested by Mahmoud ("كل يوزر يبقا له سجل المحادثات
+    الخاص به"): each user has their OWN recent-chat history.
+    Until now recent chats lived in one shared localStorage
+    key `documind-chats`, so two people on the same device
+    saw each other's conversations. Fix (web only, no server
+    change): the key is now `documind-chats:<user_id>`
+    (user id from the session's live access-token payload,
+    else the stored user id); signed out is
+    `documind-chats:anon`. The legacy shared key migrates
+    once on first load into the anon key (an existing anon
+    list is never overwritten) and is then removed. On
+    sign-in / sign-out / user switch: the current chat is
+    saved under the OUTGOING user's key first, then a FRESH
+    chat starts (new chat id + new tutor session id, greeting
+    only) and the incoming user's list is rendered — so no
+    conversation or tutor session leaks across users. The
+    same rule covers a refresh that changes identity and a
+    dead session cleared by a second 401. Everything else
+    about recent chats is unchanged: title = first user
+    message (36 chars + …), caps 20 chats / 200 msgs, delete
+    via long-press / right-click + confirm, last-open chat
+    restored per user. Device-local only: cross-device sync
+    would need a server table and is NOT part of this
+    decision. Verification: jsdom harness
+    `/tmp/test-auth-ui.js` **20 passed** (15 previous + 5
+    new: A/B separation with switching restoring each list,
+    sign-out restoring the anon list, legacy migration once
+    + no clobber; a targeted control proves the old tree
+    writes the shared key while the new tree writes the
+    per-user key); P1 suite **79 passed** (unchanged — UI
+    only). Local only, NOT pushed. Live verification pending
+    (parent).
+    Program renumber (decision 72 takes the per-user-chats
+    slot): 73 Notebooks, 74 Audio Overview, 75 Deep Research,
+    76 Flashcards + Anki, 77 imports (YouTube/Drive/web),
+    78 export PDF/Word + share link.
 
 ## Limitations
 

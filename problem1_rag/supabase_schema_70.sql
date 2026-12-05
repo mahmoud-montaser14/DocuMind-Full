@@ -138,3 +138,50 @@ create policy "users own their objects" on storage.objects
          and (storage.foldername(name))[1] = auth.uid()::text)
   with check (bucket_id = 'documind-uploads'
          and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- 8. Delete RPC (live cross-user delete, 2026-12-05,
+-- decision-70 follow-up — RUN THIS LIVE: the app now calls
+-- it instead of PATCHing /rest/v1/documents).
+-- The old delete PATCHed documents with doc_id + user_id eq
+-- filters, and the app code, the fake and the request logs
+-- all prove that PATCH was sent correctly scoped — yet live,
+-- user B deleting notes.txt also deleted user A's notes.txt.
+-- The leak is therefore in the PATCH-filter/RLS interaction
+-- in the live project, which the app cannot observe. So the
+-- delete moves to this SECURITY DEFINER function, exactly
+-- like the ingest RPC: the ownership check lives INSIDE the
+-- function (auth.uid() = p_user_id) and the UPDATE touches
+-- only that user's row; it returns the affected row (or no
+-- row when the caller does not own the doc). A caller that
+-- does not own the doc gets nothing back — the handler
+-- treats it as absent (404). p_user_id defaults to null for
+-- the ownerless (service-role) path only: a signed-in caller
+-- passing no id is rejected, so no user token can ever take
+-- the unscoped branch. NOTE the parameter order: a defaulted
+-- parameter must come last, so p_doc_id is first.
+create or replace function public.delete_document(
+  p_doc_id text, p_user_id uuid default null
+) returns table(user_id uuid, doc_id text, saved_name text)
+security definer
+as $$
+begin
+  if p_user_id is null then
+    if auth.uid() is not null then
+      raise exception 'delete_document: user mismatch';
+    end if;
+  elsif auth.uid() is distinct from p_user_id then
+    raise exception 'delete_document: user mismatch';
+  end if;
+  return query
+    update public.documents set deleted_at = now()
+    where documents.doc_id = p_doc_id
+      and (p_user_id is null or documents.user_id = p_user_id)
+    returning documents.user_id, documents.doc_id,
+              documents.saved_name;
+end; $$ language plpgsql;
+grant execute on function
+  public.delete_document(text, uuid)
+  to authenticated;
+grant execute on function
+  public.delete_document(text, uuid)
+  to service_role;
