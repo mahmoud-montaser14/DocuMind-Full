@@ -3456,8 +3456,14 @@ async function runNotebookResearch() {
     const r = d.report || {};
     let text = (r.title ? "# " + r.title + "\n\n" : "");
     (r.sections || []).forEach((s) => { text += "## " + s.title + "\n" + s.text + "\n\n"; });
-    if ((r.sources || []).length) {
-      text += t("nb_research_sources") + "\n" + r.sources.map((s) => "- " + (s.title || s.url) + " — " + (s.url || "")).join("\n");
+    // The endpoint returns `sources` at the TOP level of the
+    // response ({"report", "sources", "doc_id"}), not inside
+    // `report` — reading r.sources rendered no sources list
+    // at all (live, 2026-12-06), even though the report cited
+    // [n] numbers that pointed at it.
+    const sources = d.sources || [];
+    if (sources.length) {
+      text += t("nb_research_sources") + "\n" + sources.map((s) => "- " + (s.title || s.url) + " — " + (s.url || "")).join("\n");
     }
     addNotebookMsg("bot", text || t("tut_no_reply"), { kind: "research" });
     // The report is a new library document: refresh the

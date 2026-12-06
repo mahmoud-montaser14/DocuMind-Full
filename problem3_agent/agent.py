@@ -1218,10 +1218,29 @@ _THINK_INSTRUCTION = (
     "reasoning inside <think>...</think> tags, then give your "
     "final answer after the closing tag. The reasoning is shown "
     "separately and never appears in the answer itself.")
-_THINK_RE = re.compile(r"<think>(.*?)</think>",
-                       re.IGNORECASE | re.DOTALL)
-_THINK_OPEN_RE = re.compile(r"<think>(.*)$",
-                            re.IGNORECASE | re.DOTALL)
+# Fix round 2 (live, 2026-12-06): the first DeepThink try leaked
+# the reasoning markers into the answer. The old regexes matched
+# only the exact literal "<think>" / "</think>" at the start of
+# a block — a model that emits a variant tag (<thinking>,
+# <reasoning>), an attribute (<think lang="en">), a space
+# (<think >), or an orphan closer (</think> with no opener)
+# sailed straight through. These match any of the tag names the
+# models emit, with optional attributes / whitespace, anywhere
+# in the text, case-insensitively; the unclosed-opener pattern
+# excludes self-closing tags (<think/>) so a lone one is swept
+# as a stray marker instead of swallowing the rest as thinking.
+_THINK_TAG = r"(?:think|thinking|reasoning)"
+_THINK_BLOCK_RE = re.compile(
+    r"<\s*" + _THINK_TAG + r"\b[^>]*>(.*?)</\s*" + _THINK_TAG
+    + r"\s*>",
+    re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_UNCLOSED_RE = re.compile(
+    r"<\s*" + _THINK_TAG + r"\b[^>]*(?<!/)>(.*)$",
+    re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_RE = re.compile(
+    r"<\s*" + _THINK_TAG + r"\b[^>]*>", re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(
+    r"</\s*" + _THINK_TAG + r"\s*>", re.IGNORECASE)
 
 
 def _split_thinking(text: str) -> tuple[str, str | None]:
@@ -1230,15 +1249,24 @@ def _split_thinking(text: str) -> tuple[str, str | None]:
     rest of the text as thinking. Applied to every free reply as
     a defence — a model that emits think tags unasked still never
     leaks them into the answer; the thinking is only surfaced to
-    the UI when DeepThink is on."""
+    the UI when DeepThink is on. Any tag variant, attribute,
+    casing, or stray orphan marker is handled: after the paired
+    blocks and any unclosed opener are removed, a final sweep
+    strips whatever think-like marker is left, so no marker
+    ever reaches the displayed answer."""
     if not text:
         return text, None
-    thinking = _THINK_RE.findall(text)
-    clean = _THINK_RE.sub("", text)
-    open_match = _THINK_OPEN_RE.search(clean)
+    thinking = _THINK_BLOCK_RE.findall(text)
+    clean = _THINK_BLOCK_RE.sub("", text)
+    open_match = _THINK_OPEN_UNCLOSED_RE.search(clean)
     if open_match:
         thinking.append(open_match.group(1))
         clean = clean[:open_match.start()]
+    # Stray markers that survive (an orphan closer with no
+    # opener, a self-closing tag, a mismatched pair) are
+    # removed from the answer, never shown.
+    clean = _THINK_OPEN_RE.sub("", clean)
+    clean = _THINK_CLOSE_RE.sub("", clean)
     thinking_text = "\n\n".join(
         t.strip() for t in thinking if t.strip()) or None
     return clean.strip(), thinking_text
@@ -1682,10 +1710,14 @@ def _node_free(state: dict) -> dict:
     if grounded is not None:
         # The answer is already in hand from Gemini — no call to
         # the main model at all. Decision 65: strip any [n]
-        # citation markers the model slipped in anyway.
+        # citation markers the model slipped in anyway. Fix
+        # round 2: split think tags out too — this was the one
+        # free-reply path that bypassed _split_thinking, so a
+        # model emitting them here leaked them into the answer.
         updates = {"tool": "free_chat", "mode": "free",
                    "data": {"free_chat": free_data},
-                   "reply": _strip_citation_markers(grounded["text"]),
+                   "reply": _strip_citation_markers(
+                       _split_thinking(grounded["text"])[0]),
                    "router": free_route["by"],
                    "thinking": None,
                    "trace": trace.steps}

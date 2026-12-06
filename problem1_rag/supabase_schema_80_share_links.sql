@@ -20,12 +20,17 @@
 -- pattern: service role only); authenticated gets SELECT on
 -- the table plus EXECUTE on the RPCs.
 --
--- The 75-fix-2 lesson, applied here from the start: the RPCs
--- return OUT parameters named token / user_id /
--- notebook_id / created_at — NOT the column names — so a
--- bare column reference can never be ambiguous against them,
--- and every column reference inside a body is still qualified
--- with its table name.
+-- The 75-fix-2 lesson: the RPCs return OUT parameters named
+-- token / user_id / notebook_id / created_at — which ARE the
+-- table's column names — so a bare column reference inside a
+-- body IS ambiguous against them (a bare `on conflict
+-- (notebook_id)` failed live with 'column reference
+-- "notebook_id" is ambiguous', 2026-12-06). Every column
+-- reference in these bodies is therefore qualified with its
+-- table name, and no body uses an ON CONFLICT clause naming
+-- one of them: create_share_link checks existence first and
+-- inserts plainly, and the unique constraint guards the
+-- race (caught as unique_violation).
 
 -- 1. Table.
 create table if not exists public.share_links (
@@ -62,9 +67,25 @@ begin
                    and notebooks.user_id = p_user_id) then
     raise exception 'create_share_link: unknown notebook';
   end if;
-  insert into public.share_links (token, user_id, notebook_id)
-    values (p_token, p_user_id, p_notebook_id)
-    on conflict (notebook_id) do nothing;
+  -- One link per notebook (unique on notebook_id): create it
+  -- only when there is none yet, then return the row either
+  -- way. NO on-conflict clause here — the 75-fix-2 lesson:
+  -- the RETURNS TABLE out-parameters ARE the table's column
+  -- names (token / user_id / notebook_id / created_at), so a
+  -- bare `on conflict (notebook_id)` fails at plan time with
+  -- 'column reference "notebook_id" is ambiguous' (live,
+  -- 2026-12-06). The unique constraint still guards the
+  -- race: a concurrent create raises unique_violation, which
+  -- falls through to returning the existing row.
+  if not exists (select 1 from public.share_links
+                 where share_links.notebook_id = p_notebook_id) then
+    begin
+      insert into public.share_links (token, user_id, notebook_id)
+        values (p_token, p_user_id, p_notebook_id);
+    exception when unique_violation then
+      null;
+    end;
+  end if;
   return query
     select share_links.token, share_links.user_id,
            share_links.notebook_id, share_links.created_at
@@ -133,14 +154,26 @@ $$;
 
 -- 5. Grants: EXECUTE on the RPCs for the roles that call them.
 -- The owner RPCs run under the caller's JWT (authenticated);
--- get_share_link is called by the server with the service key,
--- so it needs no role grant beyond the definer itself — the
--- grant below is harmless and keeps the set uniform.
+-- get_share_link is called by the server with the service key
+-- (no user token — the token is the credential), so it needs
+-- the service_role grant too. The other three get it as well:
+-- the server must be able to call them on the service-key
+-- path, and a missing EXECUTE grant fails as 403, not 400
+-- (live, 2026-12-06: the user_settings read failed the same
+-- way — service_role bypasses RLS but still needs the grant).
 grant execute on function public.create_share_link(
   text, uuid, uuid) to authenticated;
+grant execute on function public.create_share_link(
+  text, uuid, uuid) to service_role;
 grant execute on function public.get_share_link_by_notebook(
   uuid, uuid) to authenticated;
+grant execute on function public.get_share_link_by_notebook(
+  uuid, uuid) to service_role;
 grant execute on function public.get_share_link(text)
   to authenticated;
+grant execute on function public.get_share_link(text)
+  to service_role;
 grant execute on function public.delete_share_link(
   uuid, uuid) to authenticated;
+grant execute on function public.delete_share_link(
+  uuid, uuid) to service_role;

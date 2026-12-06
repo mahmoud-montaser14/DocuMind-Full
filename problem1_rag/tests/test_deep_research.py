@@ -280,6 +280,35 @@ def test_report_sources_match_stubbed_results(research_env):
         assert "http" not in section["text"]
 
 
+def test_sources_are_top_level_and_rendered_report_lists_them(
+        research_env):
+    """Fix round 2 (live, 2026-12-06): the Studio render read
+    r.sources (inside `report`) and showed no sources list —
+    the endpoint returns `sources` at the TOP level, and the
+    rendered report document lists them. The contract the UI
+    depends on: `report` carries no `sources` key; the
+    top-level `sources` are real search URLs (title + URL);
+    and the rendered report text lists every one of them, so
+    the [n] citations in the sections resolve against it."""
+    _fake, _sb, _llm, search_calls = research_env
+    nb_id = _mk_notebook(A, "Empty")
+    r = _research(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "sources" not in body["report"]
+    sources = body["sources"]
+    assert len(sources) == 6
+    for source in sources:
+        assert source["title"]
+        assert source["url"].startswith("https://")
+    text = dr._render_report_text(body["report"], sources)
+    assert "Sources:" in text
+    for source in sources:
+        assert source["title"] in text
+        assert source["url"] in text
+    assert "[1]" in text and "[2]" in text
+
+
 def test_research_empty_notebook_works(research_env):
     """An empty notebook is fine — the web is the source."""
     _fake, _sb, _llm, _search = research_env

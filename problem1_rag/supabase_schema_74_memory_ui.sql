@@ -54,11 +54,18 @@ begin
     raise exception 'add_memory_typed: memory limit reached (100)';
   end if;
   if p_memory_type = 'profile' and p_memory_key is not null then
+    -- Every column reference qualified (the 75-fix-2 lesson):
+    -- memory_type / memory_key / is_active ARE the RETURNS
+    -- TABLE out-parameters, so the bare refs used to fail at
+    -- plan time with 'column reference ... is ambiguous'
+    -- (found by the fix-round-2 audit, 2026-12-06 — this
+    -- would have failed the moment the user_settings 403 was
+    -- fixed and a save finally reached this RPC).
     update public.user_memories set is_active = false
-      where user_id = p_user_id
-        and memory_type = 'profile'
-        and memory_key = p_memory_key
-        and is_active;
+      where user_memories.user_id = p_user_id
+        and user_memories.memory_type = 'profile'
+        and user_memories.memory_key = p_memory_key
+        and user_memories.is_active;
   end if;
   return query
     insert into public.user_memories
@@ -104,13 +111,39 @@ begin
   if auth.uid() is distinct from p_user_id then
     raise exception 'set_memory_enabled: user mismatch';
   end if;
-  return query
-    insert into public.user_settings (user_id, memory_enabled)
-    values (p_user_id, p_enabled)
-    on conflict (user_id) do update
-      set memory_enabled = excluded.memory_enabled,
-          updated_at = now()
-    returning user_settings.user_id, user_settings.memory_enabled;
+  -- No ON CONFLICT clause here (the 75-fix-2 lesson): the
+  -- RETURNS TABLE out-parameter `user_id` IS the table's
+  -- column, so a bare `on conflict (user_id)` fails at plan
+  -- time with 'column reference "user_id" is ambiguous'
+  -- (found by the fix-round-2 audit, 2026-12-06 — the toggle
+  -- would have failed the moment it was used live).
+  -- Existence-check first, then a plain INSERT or UPDATE;
+  -- the primary key still guards the race, caught below.
+  if exists (select 1 from public.user_settings
+             where user_settings.user_id = p_user_id) then
+    return query
+      update public.user_settings
+         set memory_enabled = p_enabled, updated_at = now()
+       where user_settings.user_id = p_user_id
+       returning user_settings.user_id,
+                 user_settings.memory_enabled;
+  end if;
+  begin
+    return query
+      insert into public.user_settings (user_id, memory_enabled)
+      values (p_user_id, p_enabled)
+      returning user_settings.user_id,
+                user_settings.memory_enabled;
+  exception when unique_violation then
+    -- Lost a race with a concurrent insert: fall through to
+    -- the update, which returns the row either way.
+    return query
+      update public.user_settings
+         set memory_enabled = p_enabled, updated_at = now()
+       where user_settings.user_id = p_user_id
+       returning user_settings.user_id,
+                 user_settings.memory_enabled;
+  end;
 end; $$ language plpgsql;
 grant execute on function
   public.set_memory_enabled(uuid, boolean)

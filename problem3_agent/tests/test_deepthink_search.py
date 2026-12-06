@@ -95,6 +95,75 @@ def test_split_thinking_no_tags():
     assert _split_thinking("") == ("", None)
 
 
+def test_split_thinking_mid_text_block():
+    # Fix round 2 (live, 2026-12-06): a block in the middle of
+    # the answer, not at the start, still splits out.
+    clean, thinking = _split_thinking(
+        "Before <think>hidden reasoning</think> after.")
+    assert clean == "Before  after."
+    assert thinking == "hidden reasoning"
+
+
+def test_split_thinking_tag_attributes_and_spaces():
+    # The live leak: the model emitted a variant tag, not the
+    # exact literal "<think>".
+    clean, thinking = _split_thinking(
+        '<think lang="en">step one</think>The answer.')
+    assert clean == "The answer."
+    assert thinking == "step one"
+    clean, thinking = _split_thinking(
+        "<think >spaced</think >Answer.")
+    assert clean == "Answer."
+    assert thinking == "spaced"
+
+
+def test_split_thinking_variant_tag_names():
+    # <thinking> and <reasoning> wrap the same reasoning.
+    clean, thinking = _split_thinking(
+        "<thinking>ponder</thinking>Answer.")
+    assert clean == "Answer."
+    assert thinking == "ponder"
+    clean, thinking = _split_thinking(
+        "<reasoning>why</reasoning>Answer.")
+    assert clean == "Answer."
+    assert thinking == "why"
+    # A mismatched pair (opener one name, closer another).
+    clean, thinking = _split_thinking(
+        "<think>reasoning</thinking>The answer.")
+    assert clean == "The answer."
+    assert thinking == "reasoning"
+
+
+def test_split_thinking_orphan_markers():
+    # An orphan closer with no opener: the tag goes, the
+    # answer text stays.
+    clean, thinking = _split_thinking("The answer.</think> Done.")
+    assert clean == "The answer. Done."
+    assert thinking is None
+    # An orphan opener with attributes still takes the rest
+    # as thinking.
+    clean, thinking = _split_thinking(
+        'Answer <think lang="ar">trailing thought')
+    assert clean == "Answer"
+    assert thinking == "trailing thought"
+    # A self-closing tag is a stray marker, not an opener
+    # that swallows the rest of the answer.
+    clean, thinking = _split_thinking("Answer <think/> here.")
+    assert clean == "Answer  here."
+    assert thinking is None
+
+
+def test_split_thinking_mixed_blocks_and_orphans():
+    # Paired blocks, an orphan closer, and a variant tag in
+    # one reply: every marker goes, the reasoning still lands
+    # in the thinking block.
+    clean, thinking = _split_thinking(
+        "<think>a</think> mid </think> end <thinking>b</thinking>")
+    assert clean == "mid  end"
+    assert thinking == "a\n\nb"
+    assert "<" not in clean and ">" not in clean
+
+
 # --- Search pill ------------------------------------------------------
 
 

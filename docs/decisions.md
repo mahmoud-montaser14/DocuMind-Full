@@ -5016,6 +5016,28 @@
     passed, 0 failed; app boots, all new endpoints in the
     OpenAPI table; secret scan clean on the new files.
     Still NOT pushed, NOT live-verified.
+    FIX ROUND 2 2026-12-06 ~03:49 EET (live verification of
+    bcd930a found 2 bugs, both in the SQL, not the app):
+    (1) memory save 403 — GET /rest/v1/user_settings
+    "permission denied for table user_settings": the table
+    was granted to `authenticated` only, but the server reads
+    it with the service key (service_role bypasses RLS but
+    still needs the GRANT, decision-69 lesson). Fixed by
+    supabase_schema_fix_2026-12-06.sql §1 (service_role
+    grants on user_settings + every other table the server
+    touches with the service key) — the parent runs it live.
+    (2) Two latent collisions in the same migration, found
+    by auditing every RPC: add_memory_typed's UPDATE had
+    bare memory_type / memory_key / is_active (all
+    out-parameters) and set_memory_enabled used
+    `on conflict (user_id)` — both would have failed the
+    moment the 403 was fixed. Rewritten (qualified refs /
+    existence-check + plain INSERT, unique_violation guard)
+    in the migration and in the live patch (§4/§5). New
+    static guard: problem1_rag/tests/
+    test_supabase_sql_ambiguity.py (4 tests) scans all
+    schema files and fails on any bare OUT-parameter
+    reference; it also scans the live patch file itself.
 
 ### 77. Deep Research (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5066,6 +5088,19 @@
     18 tests pass; full suite 874 passed, 10 skipped;
     harness 103 passed, 0 failed. Still NOT pushed, NOT
     live-verified.
+    FIX ROUND 2 2026-12-06 ~03:49 EET (live verification of
+    bcd930a): the report rendered with title, sections and
+    [n] citations but NO sources list — the Studio render
+    read r.sources (inside `report`) while the endpoint
+    returns `sources` at the TOP level of the response.
+    Fixed in web/index.html (read d.sources); the harness
+    stub now mirrors the real endpoint shape, so check 91b
+    genuinely exercises the path (the old stub nested
+    sources inside report, which is why it passed while
+    live failed). New endpoint test asserts the contract:
+    no `sources` key inside `report`, top-level sources
+    are real https URLs, and the rendered report text lists
+    every one with title + URL.
 
 ### 78. Flashcards + Anki (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5106,6 +5141,13 @@
     tests pass; full suite 874 passed, 10 skipped;
     harness 103 passed, 0 failed. Still NOT pushed, NOT
     live-verified.
+    FIX ROUND 2 2026-12-06 ~03:49 EET: the fix-round-2
+    audit of every RPC found the §78 RPCs clean (all column
+    references qualified — add_flashcards / delete_flashcard
+    have no bare OUT-parameter refs), and the live patch
+    adds the missing service_role table grant on flashcards
+    (same pattern as the user_settings 403: the table had
+    `authenticated` only). No code change needed here.
 
 ### 80. Export PDF/Word + share link (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5168,6 +5210,19 @@
     still needs the Word export). Tests now assert PDF
     validity with pypdf (21 tests, incl. a no-fpdf guard).
     Feature unchanged; python-docx stays.
+    FIX ROUND 2 2026-12-06 ~03:49 EET (live verification of
+    bcd930a): share-link create failed with 400 'column
+    reference "notebook_id" is ambiguous' — create_share_link's
+    RETURNS TABLE out-parameters ARE the table's column
+    names (the migration's comment claiming otherwise was
+    wrong), so the bare `on conflict (notebook_id)`
+    collided at plan time (decision-75 fix-2, again).
+    Rewritten (existence-check + plain INSERT,
+    unique_violation guard) in the migration and in the
+    live patch (§3), comment corrected, and EXECUTE granted
+    to service_role on all four share RPCs (the server calls
+    get_share_link with the service key). Same static guard
+    as §74-memory-UI (test_supabase_sql_ambiguity.py).
 
 ### 76. Audio Overview (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
