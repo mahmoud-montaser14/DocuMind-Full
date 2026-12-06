@@ -203,6 +203,100 @@ def test_split_thinking_keeps_math_and_code():
     assert clean == "In HTML, `<div>` is a container."
 
 
+def test_split_thinking_strips_literal_ellipsis_marker():
+    # Fix round 4 (live, 2026-12-06): the apples answer leaked
+    # a LITERAL "<...>" marker mid-answer, right before the
+    # final sentence — the round-3 inline rule only strips
+    # tokens starting with a letter, so dots sailed through.
+    # The marker goes; the answer sentences stay.
+    clean, thinking = _split_thinking(
+        "بإضافة التفاح المتبقي 2 إلى الـ 4 التي اشتريتها "
+        "نحصل على 6 تفاح. <...> لدي 6 تفاح.")
+    assert "<...>" not in clean
+    assert "نحصل على 6 تفاح." in clean
+    assert "لدي 6 تفاح." in clean
+    assert thinking is None
+
+
+def test_split_thinking_marker_battery():
+    # Every marker shape a model has leaked (or could leak),
+    # stripped wherever it sits; the answer text always stays.
+    # (raw, expected clean answer, expected thinking)
+    cases = [
+        # literal ellipsis marker, mid-line and line-start
+        ("First. <...> Second.", "First.  Second.", None),
+        ("First.\n<...>\nSecond.", "First.\n\nSecond.", None),
+        # provider special token mid-line (round 3 only caught
+        # it at a line start)
+        ("Answer <|im_end|> done.", "Answer  done.", None),
+        # a non-think tag with attributes, mid-line
+        ('Use <div class="box"> here.', "Use  here.", None),
+        # section tags with a space in the name
+        ("Do <step 1> this.", "Do  this.", None),
+        ("<analysis>why</analysis> The answer.",
+         "why The answer.", None),
+        # a think tag split across a newline (paired)
+        ("Answer <think\n>hidden</think> done.",
+         "Answer  done.", "hidden"),
+        # a bare unknown tag mid-line
+        ("The <foo> result is 4.", "The  result is 4.", None),
+    ]
+    for raw, expected, expected_thinking in cases:
+        clean, thinking = _split_thinking(raw)
+        assert clean == expected, raw
+        assert thinking == expected_thinking, raw
+    # And the keeps: real inline formatting the app renders,
+    # math, and code all survive the same sweep.
+    keeps = [
+        "<b>bold</b> text",
+        "See <a href=\"https://example.com\">the docs</a>.",
+        "Since 60 < 90, the second train is faster.",
+        "x < y and y > 0",
+        "a < b > c is not standard",
+        "Less than < 100 dollars.",
+        "In HTML, `<div>` is a container.",
+    ]
+    for text in keeps:
+        assert _split_thinking(text)[0] == text, text
+
+
+def test_split_thinking_keeps_fenced_code_blocks():
+    # A fenced code block is code, not a tag: the HTML inside
+    # it must survive the sweep untouched.
+    text = ("Here is an example:\n```html\n<div>hello</div>\n"
+            "```\nDone.")
+    clean, thinking = _split_thinking(text)
+    assert clean == text
+    assert thinking is None
+
+
+def test_handle_message_sanitizes_leaked_markers(monkeypatch):
+    # Fix round 4, defence in depth: the final answer is
+    # sanitized once in handle_message, so no node path — not
+    # even one that never calls _split_thinking itself — can
+    # ever leak a marker to the client. The graph is stubbed
+    # to return a reply carrying a literal marker.
+    class _FakeState:
+        values = {}
+
+    class _FakeGraph:
+        def get_state(self, config):
+            return _FakeState()
+
+        def invoke(self, state, config):
+            return dict(state, reply=(
+                "The answer is 4. <...> Really, it is 4."),
+                thinking=None, trace=[], intent="explain",
+                router="keyword", tool="explain_topic",
+                mode="llm", data={})
+
+    monkeypatch.setattr(agent_module, "_GRAPH", _FakeGraph())
+    body = _chat("deep-boundary-1", "explain 2+2", free=False)
+    assert "<...>" not in body["reply"], body
+    assert "The answer is 4." in body["reply"]
+    assert "Really, it is 4." in body["reply"]
+
+
 # --- Search pill ------------------------------------------------------
 
 

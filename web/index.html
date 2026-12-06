@@ -401,7 +401,7 @@
         <p class="nb-empty-title" data-i18n="nb_sources_empty_title">إضافة مصدر للبدء</p>
         <p class="muted" data-i18n="nb_sources_empty_text">أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.</p>
       </div>
-      <label class="primary nb-add-source" id="nb-add-source-btn" for="nb-quick-files" data-i18n="nb_add_source">+ إضافة مصدر</label>
+      <button type="button" class="primary nb-add-source" id="nb-add-source-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
       <input type="file" id="nb-quick-files" accept=".pdf,.txt,.wav,.mp3" multiple hidden>
       <div class="nb-link-row">
         <input type="url" id="nb-quick-link" data-i18n-ph="nb_link_ph" placeholder="Paste a link…">
@@ -2045,6 +2045,10 @@ if (memToggle) memToggle.addEventListener("click", async () => {
     const d = await api("/memory/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) });
     memoryEnabled = d.enabled !== false;
   } catch (e) { return; }
+  // Fix round 4: re-fetch the list after the toggle changes,
+  // so turning memory back on shows the memories saved
+  // earlier instead of a stale list.
+  await loadMemories();
   renderMemories();
   renderMemoryScreen();
   loadMemorySummary();
@@ -2899,17 +2903,22 @@ function renderMemoryList() {
     list.appendChild(row);
   });
 }
-function openMemoryScreen() {
+async function openMemoryScreen() {
   closeAccountSheet();
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "memory"));
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-memory"));
   document.body.classList.remove("nav-open");
   syncTopbar();
-  loadMemorySettings().then(() => {
-    loadMemoryProfile();
-    renderMemoryScreen();
-    loadMemorySummary();
-  });
+  // Fix round 4 (live, 2026-12-06): the screen re-fetches the
+  // caller's saved memories from the server every time it
+  // opens. It used to render whatever stale list happened to
+  // be in memory, so a fact saved in the chat never showed up
+  // here — including after a full page reload.
+  await loadMemories();
+  await loadMemorySettings();
+  loadMemoryProfile();
+  renderMemoryScreen();
+  loadMemorySummary();
 }
 function closeMemoryScreen() {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
@@ -3317,6 +3326,12 @@ async function renderNotebookDocs() {
   });
   setNotebookActionsEnabled();
 }
+// Fix round 4 (live, 2026-12-06): "+ إضافة مصدر" is a
+// button that .click()s the hidden file input — the old
+// <label for> never opened the picker in a real browser,
+// because a label for a display:none input does nothing
+// (two live rounds). Same pattern as the chat attach button.
+$("nb-add-source-btn").addEventListener("click", () => $("nb-quick-files").click());
 $("nb-quick-files").addEventListener("change", async () => {
   const files = [...$("nb-quick-files").files];
   $("nb-quick-files").value = "";

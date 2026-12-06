@@ -672,7 +672,13 @@ def memory_summary(lang: str = "en",
     updated_at = max((r.get("created_at") or "") for r in active)
     lang = "ar" if (lang or "").lower().startswith("ar") else "en"
     sections = _compose_summary_llm(active, lang)
-    if sections is not None:
+    # Fix round 4 (live, 2026-12-06): an LLM that composes zero
+    # sections for non-empty memory is a failure, not a result —
+    # the old code returned the empty list as a success and the
+    # screen rendered "nothing saved yet" over a saved memory.
+    # The template always renders the stored facts, so it is the
+    # fallback here exactly like for a bad reply.
+    if sections:
         return {"sections": sections, "updated_at": updated_at,
                 "empty": False, "generated": "llm"}
     return {"sections": _compose_summary_template(active, lang),

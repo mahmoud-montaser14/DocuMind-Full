@@ -612,3 +612,66 @@ def test_summary_llm_fallback_on_bad_reply(memory_env, monkeypatch):
     body = r.json()
     assert body["generated"] == "template"
     assert body["sections"][0]["title"] == "Overview"
+
+
+def test_summary_llm_empty_sections_fall_back_to_template(
+        memory_env, monkeypatch):
+    # Fix round 4 (live, 2026-12-06): the memory was saved (the
+    # row existed in user_memories, is_active=true) yet the
+    # Memory screen showed "nothing saved yet" — the summary LLM
+    # composed zero sections and the endpoint returned that empty
+    # list as a success ("generated": "llm"), which the screen
+    # renders as the empty state. An empty composition for
+    # non-empty memory is a failure, so it falls back to the
+    # template, which always renders the stored facts.
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    _llm_says(monkeypatch, json.dumps({"sections": []}))
+    r = client.get("/memory/summary?lang=en", headers=A)
+    body = r.json()
+    assert body["generated"] == "template"
+    assert body["empty"] is False
+    assert body["sections"][0]["title"] == "Overview"
+    assert "Mahmoud" in body["sections"][0]["text"]
+
+
+def test_summary_llm_empty_filtered_sections_fall_back(
+        memory_env, monkeypatch):
+    # Same fallback when the model returns sections that all
+    # filter out (no title or no text).
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    _llm_says(monkeypatch, json.dumps({"sections": [
+        {"title": "", "text": "The user is Mahmoud."},
+        {"title": "Overview", "text": ""}]}))
+    r = client.get("/memory/summary?lang=en", headers=A)
+    body = r.json()
+    assert body["generated"] == "template"
+    assert body["sections"][0]["title"] == "Overview"
+    assert "Mahmoud" in body["sections"][0]["text"]
+
+
+def test_live_sequence_save_then_list_and_summary(
+        memory_env, monkeypatch):
+    # The exact live sequence of fix round 4: the toggle was off,
+    # then flipped on; the chat saved "تذكر أن اسمي محمود"; the
+    # Memory screen then has to LIST the fact and SUMMARIZE it
+    # (the summary LLM returning nothing must not blank it).
+    fake, sb = memory_env
+    client.post("/memory/settings", headers=A, json={"enabled": False})
+    client.post("/memory/settings", headers=A, json={"enabled": True})
+    _llm_says(monkeypatch, "اسم المستخدم هو محمود.")
+    r = client.post("/memory", headers=A,
+                    json={"text": "تذكر أن اسمي محمود"})
+    assert r.json()["saved"] is True, r.json()
+    listed = client.get("/memory", headers=A).json()["memories"]
+    assert len(listed) == 1
+    assert listed[0]["content"] == "اسم المستخدم هو محمود."
+    assert listed[0]["is_active"] is True
+    _llm_says(monkeypatch, json.dumps({"sections": []}))
+    body = client.get("/memory/summary?lang=ar", headers=A).json()
+    assert body["empty"] is False
+    assert body["sections"], body
+    assert "محمود" in body["sections"][0]["text"]

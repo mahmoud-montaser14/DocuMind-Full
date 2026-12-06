@@ -5087,6 +5087,69 @@
     test_supabase_sql_ambiguity.py (4 tests) scans all
     schema files and fails on any bare OUT-parameter
     reference; it also scans the live patch file itself.
+    FIX ROUND 4 2026-12-06 (live re-verification of a61ff72,
+    deployment Ready, round-3 SQL applied and verified,
+    share + Deep Research PASS). Two partial failures
+    remained, plus one recurring minor UX bug — all three
+    fixed here, no new SQL:
+    (1) Memory screen showed no saved memories, although
+    the save worked (the 403 was fixed; the row "اسم
+    المستخدم هو محمود." existed in user_memories,
+    is_active=true, created 2026-12-06 03:05:17 UTC) and
+    the screen was viewed three times, once after a full
+    page reload. Two causes, both real. (a) Server: the
+    summary LLM composed zero sections and the endpoint
+    returned that empty list as a success ("generated":
+    "llm"), which the screen renders as the empty state.
+    Fix: in memory_summary (problem1_rag/memory.py) an
+    empty composition for non-empty memory is a failure
+    and falls back to the template, which always renders
+    the stored facts. (b) UI: openMemoryScreen() never
+    re-fetched the list — it rendered whatever stale list
+    happened to be in memory. Fix: it now awaits
+    loadMemories() (+ loadMemorySettings()) every time it
+    opens, and the toggle handler re-fetches after a
+    successful settings POST. Tests: 3 new in
+    test_memory.py (empty LLM sections fall back, empty
+    filtered sections fall back, the exact live sequence
+    toggle-off→on / save / list / summary) — all 3 FAILED
+    on the old code and pass with the fix; harness check
+    74b (a server-side memory never loaded locally appears
+    when the screen is opened again, list + summary).
+    (2) DeepThink leaked a LITERAL "<...>" marker again
+    (1 of 2 clean): "...نحصل على 6 تفاح. <...> لدي 6
+    تفاح." — the round-3 inline rule only stripped tokens
+    starting with a letter, so dots sailed through. Fix:
+    the mid-line sweep is now a shape function
+    (_strip_stray_inline_tags, problem3_agent/agent.py):
+    it strips ANY angle-bracket token that cannot be math
+    or real inline HTML — a token is kept when it starts
+    or ends with a space (a comparison: "a < b >", "< 100
+    dollars") or its tag name is inline formatting the app
+    itself renders (b, i, code, a href, br, ...); everything
+    else (<...>, <solution>, <step 1>, <|im_end|>,
+    <div class="x">, an unknown <foo>) goes, keeping the
+    inner text. Fenced code blocks are stashed too, so the
+    HTML inside one survives. Defence in depth: the final
+    answer is sanitized once in handle_message, the single
+    place every reply leaves the agent, so no node path
+    can ever leak a marker to the client (only the answer
+    is cleaned; the extracted thinking trace stays as it
+    was). Tests: 4 new in test_deepthink_search.py (the
+    exact live apples text, a marker battery, fenced code
+    blocks, a stubbed-graph boundary test proving a
+    marker-carrying reply is cleaned at handle_message)
+    — all 4 FAILED on the old code and pass with the fix.
+    (3) "+ إضافة مصدر" never opened the file picker (two
+    live rounds): it was a <label for> pointing at a
+    display:none input, and browsers do not open the
+    picker from such a label. Fix: it is now a <button>
+    that .click()s the hidden input — the same pattern as
+    the chat attach button. Harness check 88 rewritten
+    (it had codified the broken label pattern): it now
+    spies on the input's click and asserts the button
+    triggers it. Full suite 902 passed, 10 skipped
+    (12:24); harness 104 passed, 0 failed.
 
 ### 77. Deep Research (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 

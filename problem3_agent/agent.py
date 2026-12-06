@@ -1260,9 +1260,47 @@ _THINK_CLOSE_RE = re.compile(
 # HTML example is never touched.
 _STRAY_TAG_LINE_RE = re.compile(
     r"(?m)^[ \t]*<\s*/?\s*[^<>\s\n][^<>\n]{1,60}?/?>[ \t]*")
-_STRAY_TAG_INLINE_RE = re.compile(
-    r"<\s*/?\s*[A-Za-z][A-Za-z0-9_-]{1,}"
-    r"(?:\s+[A-Za-z0-9_-]+)?\s*/?>")
+# Fix round 4 (live, 2026-12-06): the round-3 inline rule only
+# stripped tokens starting with a letter, so a LITERAL "<...>"
+# marker mid-answer sailed straight through. The sweep below
+# is a function, not a name list: it strips ANY angle-bracket
+# token that cannot be math or real inline HTML. A token is
+# kept when it starts or ends with a space (a comparison —
+# "a < b >", "< 100 dollars") or its tag name is inline
+# formatting the app itself renders (<b>, <a href>, <code>);
+# everything else (<...>, <solution>, <step 1>, <|im_end|>,
+# <div class="x">, an unknown <foo>) goes, keeping the inner
+# text. Code (fenced blocks and `spans`) is stashed first so
+# an HTML example is never touched.
+_STRAY_INLINE_TAG_RE = re.compile(r"<[^<>\n]{1,60}>")
+_FENCE_RE = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
+_HTML_INLINE_KEEP = frozenset({
+    "b", "i", "u", "em", "strong", "code", "a", "br", "sub",
+    "sup", "small", "mark", "span", "kbd", "abbr",
+})
+
+
+def _strip_stray_inline_tags(text: str) -> str:
+    """Remove stray angle-bracket tokens from one answer, keeping
+    the text around them. Math comparisons and real inline
+    formatting tags survive; leaked structural markers do not."""
+
+    def _repl(match: "re.Match[str]") -> str:
+        inner = match.group(0)[1:-1]
+        if not inner.strip():
+            return match.group(0)
+        if inner != inner.strip():
+            # Starts or ends with a space: a comparison, never
+            # a tag ("a < b >", "< 100 dollars").
+            return match.group(0)
+        name = inner.lstrip("/").split(None, 1)[0].rstrip("/").lower()
+        if name in _HTML_INLINE_KEEP:
+            return match.group(0)
+        return ""
+
+    return _STRAY_INLINE_TAG_RE.sub(_repl, text)
+
+
 _CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
 
 
@@ -1294,16 +1332,20 @@ def _split_thinking(text: str) -> tuple[str, str | None]:
     # section tag such as <solution>, or a provider special
     # token such as <|im_end|> at a line start), keeping the
     # inner text. Code spans are stashed first so `<div>` in
-    # an example is never touched.
+    # an example is never touched. Fix round 4: fenced code
+    # blocks are stashed too (the HTML inside one is code, not
+    # a tag), and the mid-line sweep is now a shape function —
+    # the round-3 letter-only regex let a literal "<...>" leak.
     codes: list[str] = []
 
     def _stash(match: "re.Match[str]") -> str:
         codes.append(match.group(0))
         return "\x01%d\x01" % (len(codes) - 1)
 
-    guarded = _CODE_SPAN_RE.sub(_stash, clean)
+    guarded = _FENCE_RE.sub(_stash, clean)
+    guarded = _CODE_SPAN_RE.sub(_stash, guarded)
     guarded = _STRAY_TAG_LINE_RE.sub("", guarded)
-    guarded = _STRAY_TAG_INLINE_RE.sub("", guarded)
+    guarded = _strip_stray_inline_tags(guarded)
     clean = re.sub(r"\x01(\d+)\x01",
                    lambda m: codes[int(m.group(1))], guarded)
     thinking_text = "\n\n".join(
@@ -2462,6 +2504,14 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # turn produced none of them (greeting, clarification,
     # grading) — the badge is then hidden. A template plan has
     # no grounded/source keys, so it hides the badge as before.
+    # Fix round 4, defence in depth: the final answer is
+    # sanitized once here, at the single place every reply
+    # leaves the agent — so no node path, not even one that
+    # never calls _split_thinking itself, can ever leak a
+    # think/section marker to the client. Only the answer is
+    # cleaned; the thinking trace the node extracted stays as
+    # it was.
+    reply = _split_thinking(final.get("reply", "") or "")[0]
     data = final.get("data", {}) or {}
     src = data.get("explanation") or data.get("quiz") \
         or data.get("plan") or data.get("free_chat") or {}
@@ -2469,7 +2519,7 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "grounded": src.get("grounded"),
         "source": src.get("source"),
         "verified": src.get("verified"),
-        "language": "ar" if is_arabic(final.get("reply", "")) else "en",
+        "language": "ar" if is_arabic(reply) else "en",
     }
 
     return {
@@ -2479,8 +2529,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "router": final.get("router", "keyword"),
         "tool": final.get("tool"),
         "mode": final.get("mode", "rule-based-fallback"),
-        "reply": final.get("reply", ""),
-        "message": final.get("reply", ""),
+        "reply": reply,
+        "message": reply,
         "thinking": final.get("thinking"),
         "trace": final.get("trace", []),
         "steps": len(final.get("trace", [])),
