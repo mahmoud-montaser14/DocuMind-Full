@@ -2,6 +2,11 @@
 -- Paste this into the Supabase SQL editor and run it once
 -- against the live project. Do NOT run it from the build.
 -- It is IDEMPOTENT: every statement is safe to re-run.
+-- §3/§4/§5 each DROP the function first: the live
+-- set_memory_enabled predates the migration and RETURNS boolean,
+-- so CREATE OR REPLACE fails with 42P13 (first patch run,
+-- 2026-12-06 04:22 EET); the DROPs make the patch work on any
+-- prior shape.
 --
 -- What it fixes (all four found by live verification of the
 -- bcd930a deployment):
@@ -71,6 +76,9 @@ grant execute on function public.delete_share_link(
 
 -- §3. Fixed create_share_link (CREATE OR REPLACE — same body
 -- as supabase_schema_80_share_links.sql).
+-- DROP first (robustness: CREATE OR REPLACE cannot change a
+-- return type).
+drop function if exists public.create_share_link(text, uuid, uuid);
 create or replace function public.create_share_link(
     p_token text, p_notebook_id uuid, p_user_id uuid)
   returns table (token text, user_id uuid,
@@ -116,6 +124,9 @@ $$;
 -- §4. Fixed add_memory_typed (CREATE OR REPLACE — same body
 -- as supabase_schema_74_memory_ui.sql §2). Only the UPDATE
 -- changed: every column reference qualified.
+-- DROP first (robustness: CREATE OR REPLACE cannot change a
+-- return type).
+drop function if exists public.add_memory_typed(uuid, text, text, text, text, double precision);
 create or replace function public.add_memory_typed(
   p_user_id uuid, p_content text, p_memory_type text default null,
   p_memory_key text default null, p_memory_value text default null,
@@ -168,6 +179,14 @@ end; $$ language plpgsql;
 -- clause: the RETURNS TABLE out-parameter `user_id` IS the
 -- table's column, so a bare `on conflict (user_id)` fails at
 -- plan time with 'column reference "user_id" is ambiguous'.
+-- DROP first (2026-12-06 04:22 EET: the first patch run failed
+-- here with 42P13 "cannot change return type of existing
+-- function"): the live set_memory_enabled predates the
+-- migration and RETURNS boolean, so CREATE OR REPLACE cannot
+-- change it to RETURNS TABLE. The TABLE form is the correct
+-- target — the app expects a row (supabase_store.py returns
+-- rows[0]).
+drop function if exists public.set_memory_enabled(uuid, boolean);
 create or replace function public.set_memory_enabled(
   p_user_id uuid, p_enabled boolean
 ) returns table(user_id uuid, memory_enabled boolean)
