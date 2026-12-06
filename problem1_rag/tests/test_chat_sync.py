@@ -461,3 +461,125 @@ def test_thinking_audio_speak_keys_survive_sync(sync_env):
     # The GET round-trip keeps them too.
     body = client.get("/chat/sessions", headers=A).json()
     assert body["sessions"][0]["messages"] == rows[0]["messages"]
+
+
+# --- Change 2: per-message mode ---------------------------------------
+
+
+def test_per_message_chat_mode_survives_sync(sync_env):
+    """Change 2: each stored message keeps the mode it was
+    written in — both keys, `chat_mode` (the /agent/chat
+    contract) and `mode` (the key the client stamps on stored
+    messages) — through the upsert/list round-trip. The
+    session mode is the latest message's mode. (Fails on
+    pre-change code, where both keys were dropped on save.)"""
+    fake, sb = sync_env
+    msgs = [
+        {"who": "user", "text": "explain photosynthesis",
+         "mode": "tutor"},
+        {"who": "bot", "text": "Photosynthesis ...",
+         "mode": "tutor", "chat_mode": "tutor"},
+        {"who": "user", "text": "what is the capital of France?",
+         "chat_mode": "free"},
+        {"who": "bot", "text": "Paris.", "mode": "free"},
+        {"who": "user", "text": "quiz me on algebra",
+         "mode": "quiz"},
+    ]
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "mixed", "messages": msgs, "mode": "quiz"})
+    assert r.status_code == 200, r.text
+    body = client.get("/chat/sessions", headers=A).json()
+    assert body["sessions"][0]["messages"] == msgs
+    assert body["sessions"][0]["mode"] == "quiz"
+
+
+def test_session_mode_derived_from_messages_not_request(sync_env):
+    """The badge-shift fix: the stored mode comes from the
+    thread's OWN messages. A stale/wrong `mode` sent with the
+    upsert is ignored when the messages carry modes. (Fails on
+    pre-change code, which stored the request mode verbatim.)"""
+    fake, sb = sync_env
+    msgs = [
+        {"who": "user", "text": "hello", "mode": "free"},
+        {"who": "bot", "text": "Hi.", "mode": "free"},
+    ]
+    # The caller sends mode=tutor — a mode picked in ANOTHER
+    # session — with this thread's unchanged messages.
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t", "messages": msgs, "mode": "tutor"})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "free"
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert rows[0]["mode"] == "free"
+
+
+def test_badge_shift_scenario_two_threads(sync_env):
+    """The live 0f85ac9 badge shift, replayed: thread A is a
+    free thread, thread B a tutor thread. Saving A while the
+    picker sits on tutor must not re-badge A."""
+    fake, sb = sync_env
+    a_msgs = [{"who": "user", "text": "hi", "mode": "free"}]
+    b_msgs = [{"who": "user", "text": "explain", "mode": "tutor"}]
+    client.put("/chat/sessions/chat-a", headers=A, json={
+        "title": "A", "messages": a_msgs, "mode": "free"})
+    client.put("/chat/sessions/chat-b", headers=A, json={
+        "title": "B", "messages": b_msgs, "mode": "tutor"})
+    # Re-save A with the picker on tutor (the buggy client
+    # sent the picked mode for the thread being saved).
+    r = client.put("/chat/sessions/chat-a", headers=A, json={
+        "title": "A", "messages": a_msgs, "mode": "tutor"})
+    assert r.status_code == 200, r.text
+    body = client.get("/chat/sessions", headers=A).json()
+    by_id = {s["session_id"]: s for s in body["sessions"]}
+    assert by_id["chat-a"]["mode"] == "free"
+    assert by_id["chat-b"]["mode"] == "tutor"
+
+
+def test_session_mode_follows_latest_message_mode(sync_env):
+    """A message sent in a new mode moves the badge: the
+    stored mode is the LATEST message's mode, and a later
+    upsert with a newer mode updates it — still one thread."""
+    fake, sb = sync_env
+    msgs = [{"who": "user", "text": "hi", "mode": "free"}]
+    client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t", "messages": msgs, "mode": "free"})
+    msgs.append({"who": "user", "text": "quiz me",
+                 "mode": "quiz"})
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t", "messages": msgs, "mode": "free"})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "quiz"
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert len(rows) == 1
+    assert rows[0]["mode"] == "quiz"
+
+
+def test_session_mode_falls_back_to_request_without_message_modes(
+        sync_env):
+    """Legacy threads whose messages predate per-message modes
+    keep the old behaviour: the request's mode is stored."""
+    fake, sb = sync_env
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t", "messages": MSGS_A, "mode": "research"})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "research"
+
+
+def test_per_message_mode_must_be_string(sync_env):
+    for key in ("mode", "chat_mode"):
+        r = client.put("/chat/sessions/chat-1", headers=A, json={
+            "title": "t",
+            "messages": [{"who": "user", "text": "hi",
+                          key: 123}]})
+        assert r.status_code == 400, (key, r.text)
+
+
+def test_blank_per_message_mode_dropped(sync_env):
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t",
+        "messages": [{"who": "user", "text": "hi", "mode": "  ",
+                      "chat_mode": ""}]})
+    assert r.status_code == 200, r.text
+    body = client.get("/chat/sessions", headers=A).json()
+    assert body["sessions"][0]["messages"] == [
+        {"who": "user", "text": "hi"}]

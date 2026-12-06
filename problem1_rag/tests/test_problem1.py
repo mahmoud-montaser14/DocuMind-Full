@@ -1472,9 +1472,14 @@ def test_notebook_generation_retry_second_abstention_stays_honest(
         nb_env_66, monkeypatch):
     """If the retry generation ALSO abstains, the answer stays the
     honest abstention sentence — the retry must never invent an
-    answer, and it must not loop."""
+    answer, and it must not loop. The sentence is in the
+    question's language (change 5: the Arabic question gets
+    the Arabic abstention), and the flag says abstained — the
+    model-abstention path used to return the English sentinel
+    with abstained False, and only the client's text-equality
+    fallback caught it."""
     from problem1_rag import notebooks as nb
-    from problem1_rag.app import ABSTENTION_TEXT
+    from problem1_rag.app import ABSTENTION_TEXT, ABSTENTION_TEXT_AR
 
     nb_app = FastAPI()
     nb_app.include_router(qa_router)
@@ -1495,7 +1500,8 @@ def test_notebook_generation_retry_second_abstention_stays_honest(
                              "notebook_id": nb_id})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["answer"].strip() == ABSTENTION_TEXT
+    assert body["answer"].strip() == ABSTENTION_TEXT_AR
+    assert body["abstained"] is True
     assert body.get("generation_retried") is False
     assert body.get("translated_question") == "I want a road map"
     assert sum(1 for c in calls if c[0] == "generate") == 2
@@ -1532,3 +1538,33 @@ def test_notebook_generation_no_retry_when_first_answers(nb_env_66,
     assert "Python" in body["answer"], body["answer"]
     assert body.get("generation_retried") is False
     assert sum(1 for c in calls if c[0] == "generate") == 1
+
+
+# --- Change 5: the abstention speaks the question's language ----------
+
+
+def test_abstention_text_follows_question_language():
+    """Change 5: a retrieval abstention is shown in the
+    question's language — an Arabic question gets the Arabic
+    sentence, an English question the English sentinel. (Fails
+    on pre-change code, where every abstention was English.)
+    The flag stays the machine-readable signal either way."""
+    from problem1_rag.app import ABSTENTION_TEXT, ABSTENTION_TEXT_AR
+
+    r = client.post("/qa/upload", files=[
+        ("files", (ARABIC_SAMPLE.name, ARABIC_SAMPLE.read_bytes(),
+                   "text/plain"))])
+    assert r.status_code == 200, r.text
+    r = client.post("/qa/ask", json={
+        "question": "ما حالة الطقس في القاهرة غدا؟"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["abstained"] is True, body
+    assert body["answer"] == ABSTENTION_TEXT_AR, body
+    assert body["citations"] == []
+    r = client.post("/qa/ask", json={
+        "question": "What is the weather in Cairo tomorrow?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["abstained"] is True, body
+    assert body["answer"] == ABSTENTION_TEXT, body

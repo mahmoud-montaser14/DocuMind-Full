@@ -6469,6 +6469,162 @@
     NOT pushed, NOT live-verified — parent pushes and
     live-verifies every mode.
 
+### 85. User feedback fix — slider, per-message mode, code copy, KaTeX, language match, numbering, simplify (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+His design corrections, 7 changes in one batch (coordinator
+b9708c1f; backend worker 4188922d, frontend workers 48a1d44d +
+a7d0bbcb). (1) Modes in a SLIDER in the top nav: the 3 core
+chips + "كل الأوضاع" sheet are gone; a horizontal scrollable
+slider of mode pills lives in the sticky topbar (second row,
+hidden scrollbar, smooth scrolling, active pill scrolled into
+view only when out of view), rendered from GET /agent/modes
+with a client fallback list; hides on non-chat tools; correct
+in all 3 themes and on 360px mobile RTL. (2) ONE chat = ONE
+history entry: mode is now a property of the MESSAGE, not the
+conversation. Every outgoing message sends `chat_mode` (+
+`mode` alias for the 0f85ac9 server); `setMode()` only picks the
+mode of the next message and never opens/creates/resumes a
+conversation; the same `session_id` rides on every message of
+the thread, tutor included, so tutor/quiz state resumes in the
+SAME conversation from the LangGraph checkpoint. Badge rule
+(written in code comments): a record's `mode` is derived in
+`saveCurrentChat()` from the latest message in that thread
+that carries a mode — never from the mode selected when the
+thread happens to be saved. Server side (`chat_sync.py`):
+`_MESSAGE_KEYS` preserves `chat_mode` + `mode` per message
+(validated, stripped, ≤64 chars); `_latest_message_mode()`
+derives the stored session mode from the thread's OWN messages,
+the request's `mode` only a fallback for legacy threads — a
+mode pick in another session can never re-badge a thread.
+Root cause of the live badge-shift bug (0f85ac9 verification):
+the old `setMode` saved `rec.mode = currentMode` on every
+pick, rewriting the previous thread's badge (most badges ended
+up shifted by one mode; core-chip picks did not cause it).
+`ChatRequest` gains `chat_mode` (Pydantic had silently dropped
+it); `mode` kept as legacy alias; `chat_mode` wins; unknown id
+→ 400. (3) Code blocks, ChatGPT-style: fenced code is
+extracted pre-render (never listified/linkified/math-processed)
+and renders as a verbatim `<pre>` with a header (language label
++ Copy button); copy uses the exact raw string via an encoded
+`data-code` attribute, never DOM text — the citation-strip
+indentation collapse cannot affect what is copied; inline code
+is monospace too. (4) LaTeX math: KaTeX 0.16.11 via jsDelivr
+CDN; `$$...$$` display, `$...$` inline, always LTR inside RTL
+text, display scrolls on narrow screens; fallback when KaTeX
+fails to load/throws: clean plain text via `latexToText`
+("Confidence = P(Object) × IoU(True Box, Predicted Box)") —
+never raw `$$ \text{...} $$`; math never runs inside fences or
+backticks; plain `$5 and $10` stays literal (math-likeness
+heuristic). (5) Answer language matches the message language:
+ONE rule everywhere — any Arabic-script presence makes the
+request Arabic, else English; mixed input → Arabic prose +
+English tech terms in standard form, never translated (same
+rule as `problem1_rag/app.py:_question_language`, decision 66).
+Injected as a hard rule into every mode's prompt/system
+instruction, including the DeepThink rewrite prompt
+(failover/exclusion/retry logic untouched; the rewrite test
+still asserts `exclude == {"nvidia"}`). Root cause of the
+reported bug ("اريد machine learning" answered fully in
+English): `_dominant_script` read it as English (5 Arabic vs
+15 Latin chars), so the rewrite targeted English and the
+mismatch detector never fired — `_question_script` (any Arabic
+→ "arabic") now replaces dominant-script for the question side
+in `_language_mismatch`, `_rewrite_deepthink_answer`,
+`_find_foreign_slips`, `_repair_foreign_slips`. Tutor
+`_llm_explain`/`_llm_quiz` used the NOTE's language — now the
+message's (`_lang_instruction`, also added to `_llm_plan` /
+`_llm_grade`, which had none). RAG SYSTEM_PROMPT, deep-research
+`_PLAN_SYSTEM`/`_SYNTH_SYSTEM` (which had none), flashcards
+`_GENERATE_SYSTEM` gained the rule. Audio overview: the topic
+endpoint computed language from the DOCUMENTS only — now
+`_request_language(topic, docs)` (Arabic in topic → "ar");
+TTS already keys on `lang` (gTTS `ar`/`en`); response
+`language` drives the client browser-TTS fallback; the
+notebook-bound endpoint accepts optional `{"lang": "ar"|"en"}`.
+Translate mode is the exception (it translates as asked).
+(6) Numbering refinement: a genuinely NEW list after a heading
+restarts at 1 — but only when the list before the heading was a
+genuine multi-item list; a list split by blank lines/paragraphs
+WITHIN a section continues sequentially; a single numbered line
+is treated as a section label in the running outline, so it
+continues — a multi-item list never shows all "1."s, and
+single-item sections number 1, 2, 3 as the outline. (The
+continuous-numbering trade-off of §84 is now fixed without
+reintroducing all-"1."s.) (7) Two more modes — total 14, NOT
+15. `simplify` (مبسّط النصوص): Problem 4's simplify engine as a
+mode, `problem4_inclusive` NOT modified (lazy import in
+`_node_simplify`); dispatched in `_node_free` right after the
+marker check (a pasted passage is not a question; no search, no
+memory routing); level via `simplify_level` → `age_group`
+(`very_simple` → "7-9", `simple` → "10-12", `medium` → None;
+default `simple`); client level choice is a segmented control
+in the composer, persisted per user; response echoes
+`chat_mode: "simplify"`, `data.simplify` carries the engine
+result; refusals keep HTTP 200 with `data.simplify.error`
+(empty_text / too_long / blocklisted_word); 2000-char limit.
+ARABIC LIMITATION, stated honestly: the Problem 4 engine is
+English-by-design (`_WORD_RE = [A-Za-z]+`, English hard-word
+list/glossary, sentence split on `[.!?]` only, English reading
+metrics) — an Arabic passage comes back Arabic but essentially
+unsimplified (rule-based passthrough; the LLM path's validator
+rejects an Arabic simplification as ungrounded and falls back
+the same way); `key_words` is `[]`, reading levels `0.0` for
+Arabic. A real Arabic simplifier is a Problem 4 rebuild, not
+this batch (pinned by
+`test_simplify_real_engine_arabic_passthrough`). `document_questions`
+(أسئلة المستندات) is a DUPLICATE — NOT created, verified
+independently by both workers: there is no `doc_id` field
+anywhere in the API; the standalone tool (`#tool-rag`) is
+`POST /qa/ask {question}` — whole library, no scope; Documents
+mode is the SAME endpoint plus the notebook scope picker, so it
+is a strict superset. Pinned in tests
+(`test_modes_endpoint_returns_all_fourteen` asserts
+`"document_questions"` is not in the registry ids;
+`get_mode("document_questions") is None`) so a future accidental
+registration fails loudly and the server-driven slider can never
+render it. Live-verification follow-ups folded in: flashcards —
+the Studio card 400'd "topic must not be empty." because it
+called the topic endpoint with a notebook and NO topic; `topic`
+is now optional when `notebook_id` is given (cards cover the
+whole notebook, stored); generate→export verified end-to-end
+(200, `PK` header, 2 valid notes); the client renders a real
+interactive deck (tap to flip Q/A, ✓ I knew it / ✗ Still
+learning advance, progress + counts, end summary with Review
+again) and reports every export outcome as a chat message
+instead of silently doing nothing; the Studio button now sends
+the notebook title as the topic. Abstention — localized at both
+return points (`ABSTENTION_TEXT_AR` + `_abstention_text(question)`;
+the English sentence stays the model-output sentinel); a latent
+flag bug fixed (the final model-abstention return sent
+`abstained: False` with the not-found text — now `abstained:
+True`). Over-abstention cause found, no rework: `is_answerable`
+requires the best chunk's combined score ≥ 0.12; a general
+Arabic question vs English chunks has ~zero keyword overlap and
+diffuse dense similarity, so nothing clears 0.12 in either
+language — the translated-retrieval retry cannot help a
+term-less question; fixing general-question answering (answer
+from top chunks below threshold, or route to summarize) is
+retrieval rework, out of scope. No schema change, no migration
+file. Tests: full suite **1101 passed, 10 skipped** (integration
+re-run by the coordinator, matches the backend worker's final
+run; baseline 1066 → +35 new tests, 0 regressions); jsdom
+harness **192 passed, 0 failed** (baseline 158 → 192; new checks
+105/105b-e numbering proofs, 106-108 slider, 109/110/110b
+one-entry, 118/118b/118c badges, 130/130b badge-immunity,
+131-131e deck, 132/132b export, 133-135 TTS language, 136-140c
+math + fallback, 141-142 verbatim code + exact copy, 143-145
+simplify, 146/146b no-duplicate verdict). One
+test-expectation change: `test_language_mismatch_detector`'s
+two degenerate cases (`"؟"`→English reply, `"a ب"`→English
+reply) now expect mismatch `True` (the change-5 rule says any
+Arabic-script presence = Arabic; the old dominant-script rule
+said no dominant script, never a mismatch). Open items: (1)
+whether the client surfaces export errors needs live
+confirmation; (2) Arabic simplification is passthrough-only
+until a Problem 4 Arabic rebuild; (3) the notebook-bound audio
+endpoint has no user message, so docs language remains its
+default unless the client passes `{"lang": ...}`. NOT pushed,
+NOT live-verified — parent pushes and live-verifies.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

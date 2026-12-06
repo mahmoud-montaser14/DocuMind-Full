@@ -8,6 +8,7 @@ from __future__ import annotations
 SYSTEM_PROMPT = """You answer questions ONLY from the provided documents.
 Rules:
 - Every factual claim must cite the chunk id it comes from, like [doc#c0].
+- Answer in the SAME language as the question. If the question is Arabic, answer fully in Arabic; if it is English, answer fully in English. When the question mixes Arabic with English technical terms, answer in Arabic prose and keep the technical terms in English in their standard form — never translate a technical term into Arabic.
 - Answer from the documents' facts even when the question uses
   different wording than the documents: synonyms, paraphrases and
   implied terms count as the same topic (for example, "paid time off"

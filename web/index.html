@@ -7,6 +7,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<!-- KaTeX (change 4): math in answers renders as formatted math.
+     Loaded from CDN — the app is online. If the CDN fails, md()
+     falls back to a clean plain-text form, never raw $$ \text{}. -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <title>DocuMind — Document Q&amp;A, Audio Notes, Study Tutor, Simplifier</title>
 <style>
   * { box-sizing: border-box; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
@@ -213,21 +218,82 @@
   .composer-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; }
   .composer-pill svg { flex-shrink: 0; }
   .composer-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-  /* Unified modes: quick chips + all-modes sheet + scope picker.
-     The mode bar sits above the chat log; chips wrap at 360px. */
-  .mode-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
-  .mode-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 7px 13px; font-size: .88rem; font-weight: 600; cursor: pointer; }
+  /* Change 1: the mode picker is a horizontal slider in the
+     top nav (the .topbar is sticky, so it stays visible while
+     chatting). The track scrolls sideways — all 14 modes fit
+     at 360px by scrolling, never wrapping or overflowing the
+     viewport. The slider is a full-width row of the (also
+     sticky, wrapping) topbar. Pills use the theme variables,
+     so light / dark / horror all follow automatically. */
+  .topbar { flex-wrap: wrap; row-gap: 0; }
+  .topbar-main { display: flex; align-items: center; gap: 12px; flex: 1 1 100%; min-width: 0; }
+  .mode-slider { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; padding-top: 8px; }
+  .mode-slider[hidden] { display: none; }
+  .mode-slider-track { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; padding: 2px 0; }
+  .mode-slider-track::-webkit-scrollbar { display: none; }
+  .mode-slider-track .mode-chip { flex-shrink: 0; }
+  .mode-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 7px 13px; font-size: .88rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
   .mode-chip:hover { border-color: var(--text); color: var(--text); }
   .mode-chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  /* Change 3: fenced code renders as plain verbatim text —
+     monospace, indentation preserved (the <pre> keeps it
+     exactly as the model emitted it), with a ChatGPT-style
+     header: language label + copy button. Inline code is
+     monospace too. */
+  .msg code, .answer code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .code-block { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--sidebar-bg); }
+  .code-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .code-lang { font-size: .78rem; font-weight: 700; color: var(--muted); }
+  .code-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: .78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .code-copy:hover { color: var(--text); border-color: var(--text); }
+  .code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; background: transparent; }
+  .msg .code-block pre code, .answer .code-block pre code { background: transparent; border: none; padding: 0; font-size: .88rem; white-space: pre; }
+  /* Change 4: KaTeX math. Math is always LTR, even inside RTL
+     Arabic text; the display form scrolls sideways on narrow
+     screens instead of overflowing. KaTeX inherits the theme
+     text colour; the plain-text fallback uses the same. */
+  .math-inline, .math-display { direction: ltr; unicode-bidi: isolate; color: var(--text); }
+  .math-inline .katex { font-size: 1em; }
+  .math-display { display: block; overflow-x: auto; margin: 8px 0; }
+  .math-display .katex-display { margin: 0; }
+  /* Flashcards review (live fix): the deck, not static text.
+     Tap the card to flip question/answer; Know / Still
+     learning advances to the next card; the summary at the end
+     offers a re-review. Theme variables throughout, so all 3
+     themes and 360px mobile follow. */
+  .fc-deck { margin: 8px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+  .fc-progress { padding: 8px 12px; font-size: .82rem; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--sidebar-bg); }
+  .fc-card { display: block; width: 100%; border: none; background: var(--surface); color: var(--text); padding: 18px 14px; cursor: pointer; font: inherit; text-align: start; min-height: 96px; }
+  .fc-card:hover { background: var(--accent-soft); }
+  .fc-side-label { font-size: .75rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .fc-body { margin-top: 6px; font-size: 1rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; }
+  .fc-hint { margin-top: 10px; font-size: .8rem; color: var(--muted); }
+  .fc-actions { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
+  .fc-actions button { flex: 1; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 8px 10px; font-size: .88rem; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .fc-actions button:hover { border-color: var(--text); }
+  .fc-export-row { padding: 0 12px 12px; }
+  .fc-export-row .fc-export-btn { width: 100%; }
+  .fc-done { padding: 18px 14px; text-align: center; }
+  .fc-done-title { font-weight: 700; font-size: 1.02rem; }
+  .fc-done-sub { color: var(--muted); margin-top: 4px; font-size: .92rem; }
+  .fc-done button { margin-top: 12px; }
   .mode-scope-badge { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--accent-soft); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mode-scope-badge[hidden] { display: none; }
   .mode-scope-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
   .mode-scope-row[hidden] { display: none; }
   .mode-scope-row label { margin: 0; font-size: .9rem; }
   .mode-scope-row select { width: auto; flex: 1; min-width: 0; }
-  .mode-sheet-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; }
-  .mode-sheet-item.active { background: var(--accent-soft); }
-  .mode-sheet-item.active .account-row-label { font-weight: 700; }
+  /* Change 7: simplify level choice, inside the composer.
+     Segmented pill buttons; theme colours come from the
+     variables, so light / dark / horror all follow
+     automatically. Wraps on a 360px viewport, RTL-safe. */
+  .simplify-level-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 4px 0; }
+  .simplify-level-row[hidden] { display: none; }
+  .simplify-level-label { font-size: .85rem; font-weight: 600; color: var(--muted); }
+  .simplify-levels { display: flex; gap: 6px; flex-wrap: wrap; }
+  .simplify-level-btn { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 5px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; font-family: inherit; white-space: nowrap; }
+  .simplify-level-btn:hover { border-color: var(--text); color: var(--text); }
+  .simplify-level-btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   .mode-badge { font-size: .72rem; font-weight: 700; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
   .recent-filter-row { padding: 0 10px 6px; }
   .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
@@ -404,20 +470,26 @@
 <div class="nav-backdrop" id="nav-backdrop"></div>
 <div class="main-col">
 <div class="topbar">
+  <div class="topbar-main">
   <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
   <h2 id="topbar-title">Chat</h2>
   <span class="spacer"></span>
+  </div>
+  <!-- Change 1: the mode picker is a horizontal slider in the
+       top nav (above the chat), not chips + a sheet. All 14
+       modes are reachable by scrolling; the pills are rendered
+       by renderModeSlider() from GET /agent/modes (fallback
+       list when the server is down). The topbar is sticky, so
+       the slider stays visible while chatting. Hidden unless
+       the chat tool is active (applyModeUI toggles it). -->
+  <div class="mode-slider" id="mode-slider" role="group" aria-label="Modes">
+    <div class="mode-slider-track" id="mode-slider-track"></div>
+    <span class="mode-scope-badge" id="mode-scope-badge" hidden></span>
+  </div>
 </div>
 
 <main>
   <section class="tool active" id="tool-chat">
-    <div class="mode-bar" id="mode-bar" role="group" aria-label="Modes">
-      <button type="button" class="mode-chip" id="mode-chip-free" data-mode="free">شات حر</button>
-      <button type="button" class="mode-chip" id="mode-chip-documents" data-mode="documents">المستندات</button>
-      <button type="button" class="mode-chip" id="mode-chip-tutor" data-mode="tutor">المدرس</button>
-      <button type="button" class="mode-chip" id="mode-all-btn"><span data-i18n="mode_all">All modes</span> ▾</button>
-      <span class="mode-scope-badge" id="mode-scope-badge" hidden></span>
-    </div>
     <div class="mode-scope-row" id="doc-scope-row" hidden>
       <label for="doc-scope-select" data-i18n="mode_scope_label">Scope</label>
       <select id="doc-scope-select"></select>
@@ -444,6 +516,18 @@
     <div class="composer-pills" id="chat-pills">
       <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span data-i18n="pill_deepthink">DeepThink</span></button>
       <button type="button" class="composer-pill" id="pill-search" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg><span data-i18n="pill_search">Search</span></button>
+    </div>
+    <!-- Change 7: simplify level choice, inside the composer.
+         Shown only in simplify mode (applyModeUI toggles it).
+         The chosen level rides on the message as
+         simplify_level (very_simple / simple / medium). -->
+    <div class="simplify-level-row" id="simplify-level-row" hidden>
+      <span class="simplify-level-label" data-i18n="mode_simplify_level">Level</span>
+      <div class="simplify-levels" id="simplify-levels" role="group" aria-label="Simplification level">
+        <button type="button" class="simplify-level-btn" data-level="very_simple" data-i18n="mode_simplify_very_simple">Very simple</button>
+        <button type="button" class="simplify-level-btn" data-level="simple" data-i18n="mode_simplify_simple">Simple</button>
+        <button type="button" class="simplify-level-btn" data-level="medium" data-i18n="mode_simplify_medium">Medium</button>
+      </div>
     </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
@@ -755,22 +839,127 @@
   </div>
 </div>
 
-<div id="mode-sheet" class="account-sheet" hidden role="dialog" aria-label="All modes">
-  <div class="account-sheet-card">
-    <button type="button" class="account-sheet-close" id="mode-sheet-close-btn" aria-label="Close">×</button>
-    <div class="account-group-label" data-i18n="mode_all">All modes</div>
-    <div id="mode-sheet-groups"></div>
-  </div>
-</div>
-
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+// Change 3: the copy button copies the RAW code string the
+// model emitted. The exact string rides on the button itself
+// (a data-code attribute, URI-encoded) — never the DOM text
+// (so a citation strip or any renderer reflow can never change
+// what is copied), and never a shared JS store (the main log
+// and the notebook log render the same thread, and either
+// render would orphan the other's ids).
+function unesc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+}
+
+// Change 4: LaTeX -> clean readable plain text, used when the
+// KaTeX library failed to load (or a render throws). Never
+// shows raw $$ \text{...} $$: "Confidence = P(Object) ×
+// IoU(True Box, Predicted Box)".
+function latexToText(tex) {
+  let s = unesc(tex);
+  const sym = { times: "×", cdot: "·", div: "÷", pm: "±", mp: "∓", leq: "≤", geq: "≥", neq: "≠", approx: "≈", infty: "∞", pi: "π", alpha: "α", beta: "β", gamma: "γ", delta: "δ", theta: "θ", lambda: "λ", mu: "μ", sigma: "σ", phi: "φ", omega: "ω", sum: "Σ", prod: "∏", rightarrow: "→", leftarrow: "←", Rightarrow: "⇒", to: "→", in: "∈" };
+  s = s.replace(/\\(?:text|mathrm|mathbf|mathit|textbf|textit|operatorname)\s*\{([^{}]*)\}/g, "$1");
+  s = s.replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, "$1/$2");
+  s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, "√($1)");
+  s = s.replace(/\^\{([^{}]*)\}/g, "^$1").replace(/_\{([^{}]*)\}/g, "_$1");
+  s = s.replace(/\\(?:left|right)\s*([()\[\]|])/g, "$1");
+  s = s.replace(/\\(times|cdot|div|pm|mp|leq|geq|neq|approx|infty|pi|alpha|beta|gamma|delta|theta|lambda|mu|sigma|phi|omega|sum|prod|rightarrow|leftarrow|Rightarrow|to|in)\b/g, (m, c) => sym[c] || "");
+  s = s.replace(/\\[a-zA-Z]+/g, "");
+  s = s.replace(/[{}]/g, "");
+  return s.replace(/\s+/g, " ").trim();
+}
+
+// Change 4: render one math span. KaTeX when it loaded,
+// clean plain text otherwise — never raw LaTeX.
+function renderMath(tex, display) {
+  const raw = unesc(tex);
+  const cls = "math-" + (display ? "display" : "inline");
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.renderToString === "function") {
+    try {
+      return '<span class="' + cls + '" dir="ltr">' +
+        window.katex.renderToString(raw, { displayMode: !!display, throwOnError: false }) + "</span>";
+    } catch (e) { /* fall through to the plain-text form */ }
+  }
+  return '<span class="' + cls + ' math-fallback" dir="ltr">' + esc(latexToText(raw)) + "</span>";
+}
+
+function codeBlockHtml(lang, escapedCode, rawCode) {
+  const label = String(lang || "").replace(/[^a-zA-Z0-9_+#.-]/g, "") || "code";
+  return '<div class="code-block"><div class="code-block-head"><span class="code-lang">' + esc(label) + '</span>' +
+    '<button type="button" class="code-copy" data-code="' + encodeURIComponent(rawCode) + '">' + esc(t("code_copy")) + "</button></div>" +
+    "<pre><code>" + escapedCode + "</code></pre></div>";
+}
+
+// Change 3: the copy action. window.__lastCopiedCode is the
+// harness hook — the copied string itself, for assertion.
+function copyCodeText(btn, code) {
+  window.__lastCopiedCode = code;
+  const done = () => {
+    btn.textContent = t("code_copied");
+    setTimeout(() => { btn.textContent = t("code_copy"); }, 1500);
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(done, () => fallbackCopy(code, done));
+      return;
+    }
+  } catch (e) {}
+  fallbackCopy(code, done);
+}
+function fallbackCopy(code, done) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = code;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  } catch (e) {}
+  done();
+}
+document.addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest(".code-copy") : null;
+  if (!btn) return;
+  const raw = btn.getAttribute("data-code");
+  if (raw === null) return;
+  let code = "";
+  try { code = decodeURIComponent(raw); } catch (err) { code = raw; }
+  copyCodeText(btn, code);
+});
+
 function md(text) {
+  // Fenced code is extracted FIRST, from the raw text, so a
+  // fence is never listified, never linkified, and NEVER
+  // math-processed (change 4: math stays out of code; change
+  // 3: the stored code is the model's exact string).
+  const rawLines = String(text == null ? "" : text).split("\n");
+  const fences = [];
+  const bodyLines = [];
+  let fi = 0;
+  while (fi < rawLines.length) {
+    const open = rawLines[fi].match(/^\s*```[ \t]*([^\s`]*)/);
+    if (open) {
+      const buf = [];
+      fi++;
+      while (fi < rawLines.length && !/^\s*```/.test(rawLines[fi])) { buf.push(rawLines[fi]); fi++; }
+      if (fi < rawLines.length) fi++; // skip the closing fence
+      fences.push({ lang: open[1] || "", code: buf.join("\n") });
+      bodyLines.push("\u0002" + (fences.length - 1) + "\u0002");
+    } else {
+      bodyLines.push(rawLines[fi]);
+      fi++;
+    }
+  }
   const codes = [];
-  let s = esc(text == null ? "" : String(text));
+  const maths = { D: [], I: [] };
+  let s = esc(bodyLines.join("\n"));
   s = s.replace(/`([^`\n]+)`/g, function (_, c) { codes.push(c); return "\u0001" + (codes.length - 1) + "\u0001"; });
   s = s.replace(/\*\*([^\n*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(^|[\s(>])\*([^\n*]+)\*(?=$|[\s).,;:!?])/g, "$1<em>$2</em>");
@@ -796,22 +985,39 @@ function md(text) {
     const url = u.slice(0, end), tail = u.slice(end);
     return '<a href="' + url + '" target="_blank" rel="noopener">' + url + "</a>" + tail;
   });
+  // Change 4: math, on the whole string (display math may span
+  // lines). Runs AFTER the inline-code stash and AFTER the
+  // URL linkifier, so $ inside `backticks` or a URL is never
+  // treated as math — and fenced code was extracted before
+  // any of this, so $ inside a fence is never math either.
+  // Display $$...$$ first, then inline $...$. An inline
+  // $...$ only counts as math when it looks like math (a
+  // LaTeX command, ^ _ { } or =) — "$5 and $10" stays literal
+  // text, as does a lone "$".
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, function (_, tex) {
+    maths.D.push(renderMath(tex, true));
+    return "\u0003D" + (maths.D.length - 1) + "\u0003";
+  });
+  s = s.replace(/\$([^$\n]{1,200}?)\$/g, function (whole, tex) {
+    if (!/\\|[\^_{}=]/.test(tex)) return whole;
+    maths.I.push(renderMath(tex, false));
+    return "\u0003I" + (maths.I.length - 1) + "\u0003";
+  });
   const lines = s.split("\n");
-  let out = "", list = null, para = [], olNum = 0, inCode = false, codeBuf = [];
-  const closeList = function () { if (list) { out += "</" + list + ">"; list = null; } };
+  let out = "", list = null, para = [], olNum = 0, curOlLen = 0, lastOlLen = 0;
+  const closeList = function () { if (list === "ol") lastOlLen = curOlLen; if (list) { out += "</" + list + ">"; list = null; } curOlLen = 0; };
   const flushPara = function () { if (para.length) { out += "<p>" + para.join("<br>") + "</p>"; para = []; } };
-  const flushCode = function () { out += "<pre><code>" + codeBuf.join("\n") + "</code></pre>"; codeBuf = []; };
   lines.forEach(function (line) {
-    // Unified modes: fenced code blocks render as <pre> — a
-    // "1. ..." line inside a fence is code, never a list item
-    // (the deep-learning answer's Python example was mangled
-    // into list items and prose before this).
-    if (/^\s*```/.test(line)) {
+    // A fenced block, stashed above: render it verbatim with
+    // its language label + copy button (change 3). The stored
+    // code is the model's exact string — indentation intact.
+    const fenceRef = line.match(/^\u0002(\d+)\u0002$/);
+    if (fenceRef) {
       closeList(); flushPara();
-      if (inCode) { inCode = false; flushCode(); } else { inCode = true; codeBuf = []; }
+      const f = fences[+fenceRef[1]];
+      out += codeBlockHtml(f.lang, esc(f.code), f.code);
       return;
     }
-    if (inCode) { codeBuf.push(line); return; }
     const h = line.match(/^(#{1,3})\s+(.*)$/);
     const ul = line.match(/^\s*[-•]\s+(.*)$/);
     const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
@@ -819,26 +1025,34 @@ function md(text) {
     // harness checks 102-105/118): the model's literal numbers
     // are UNRELIABLE (it emits "1." for every item), so the
     // renderer ignores them and auto-numbers sequentially with
-    // its own counter. The round-11 counter was still reset by
-    // headings ("1. A\n## H\n2. B" rendered [1,1]) and by
-    // bulleted sub-lists ("1. Intro\n- point\n2. Next" rendered
-    // [1,1]) — exactly the live YOLO shape (every section "1.")
-    // and the deep-learning "1, 2, 1". The counter now NEVER
-    // resets inside one message: not at headings, not at
-    // bullets, not at paragraphs or blank lines. A new <ol>
-    // reopens with start= so the browser keeps numbering
-    // 1, 2, 3 across the whole answer. (Trade-off, accepted by
-    // the task: two genuinely separate lists in one message
-    // number continuously instead of restarting at 1.)
-    if (h) { closeList(); flushPara(); out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">"; }
+    // its own counter. Change 6 (live refinement): the counter
+    // resets at a HEADING — but only when the ordered list
+    // just before that heading was a genuine multi-item list.
+    // A new list under a new heading restarts at 1 (a day-2
+    // question list must not start at 4); a list split by
+    // blank lines or paragraphs WITHIN a section keeps
+    // numbering sequentially; and a single numbered line is a
+    // section label in the running outline, so it continues
+    // (never the all-"1." bug: a multi-item list always shows
+    // 1, 2, 3 within itself, and single-item sections number
+    // 1, 2, 3 as the outline). Two genuinely separate lists in
+    // one section still number continuously — the old
+    // trade-off, kept where no heading separates them.
+    if (h) {
+      closeList(); flushPara();
+      if (lastOlLen > 1) olNum = 0;
+      lastOlLen = 0;
+      out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">";
+    }
     else if (ul) { flushPara(); if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
-    else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; out += "<li>" + ol[1] + "</li>"; }
+    else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; curOlLen += 1; out += "<li>" + ol[1] + "</li>"; }
     else if (line.trim() === "") { flushPara(); }
     else { closeList(); para.push(line); }
   });
-  if (inCode) flushCode();
   closeList(); flushPara();
-  return out.replace(/\u0001(\d+)\u0001/g, function (_, i) { return "<code>" + codes[+i] + "</code>"; });
+  return out
+    .replace(/\u0001(\d+)\u0001/g, function (_, i) { return "<code>" + codes[+i] + "</code>"; })
+    .replace(/\u0003([DI])(\d+)\u0003/g, function (_, k, i) { return maths[k][+i]; });
 }
 
 const I18N = {
@@ -887,6 +1101,20 @@ const I18N = {
     chat_desc: "One chat for everything: ask your documents, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.",
     chat_ph: "Type a message…",
     chat_send: "Send",
+    code_copy: "Copy",
+    code_copied: "Copied!",
+    fc_question: "Question",
+    fc_answer: "Answer",
+    fc_tap_flip: "Tap to reveal the answer",
+    fc_tap_question: "Tap to see the question again",
+    fc_know: "✓ I knew it",
+    fc_dont: "✗ Still learning",
+    fc_card_of: "Card {i} of {n}",
+    fc_done: "Review complete",
+    fc_done_sub: "{known} knew · {unknown} still learning",
+    fc_again: "Review again",
+    fc_exported: "Anki file downloaded.",
+    fc_export_none: "No flashcards to export yet — generate some first.",
     chat_attach: "Attach",
     chat_mic: "Mic",
     chat_mic_stop: "Stop",
@@ -1192,9 +1420,12 @@ const I18N = {
     pill_deepthink: "DeepThink",
     pill_search: "Search",
     pill_documents: "Documents",
-    mode_all: "All modes",
     mode_scope_label: "Scope",
     mode_scope_library: "Entire library",
+    mode_simplify_level: "Level",
+    mode_simplify_very_simple: "Very simple",
+    mode_simplify_simple: "Simple",
+    mode_simplify_medium: "Medium",
     mode_filter_all: "All modes",
   },
   ar: {
@@ -1242,6 +1473,20 @@ const I18N = {
     chat_desc: "شات واحد لكل شيء: اسأل مستنداتك، أو فرّغ صوتاً، أو ذاكر مع المدرّس، أو بسّط نصاً. أرفق ملفاً أو سجّل صوتك — والشات يوجّهه للأداة الصحيحة.",
     chat_ph: "اكتب رسالة…",
     chat_send: "إرسال",
+    code_copy: "نسخ",
+    code_copied: "تم النسخ!",
+    fc_question: "السؤال",
+    fc_answer: "الإجابة",
+    fc_tap_flip: "اضغط لعرض الإجابة",
+    fc_tap_question: "اضغط لعرض السؤال مجدداً",
+    fc_know: "✓ عرفتها",
+    fc_dont: "✗ ما زلت أتعلمها",
+    fc_card_of: "البطاقة {i} من {n}",
+    fc_done: "اكتملت المراجعة",
+    fc_done_sub: "{known} عرفتها · {unknown} ما زلت أتعلمها",
+    fc_again: "راجع مجدداً",
+    fc_exported: "تم تنزيل ملف Anki.",
+    fc_export_none: "لا توجد بطاقات لتصديرها بعد — أنشئ بعضها أولاً.",
     chat_attach: "إرفاق",
     chat_mic: "مايك",
     chat_mic_stop: "إيقاف",
@@ -1568,9 +1813,12 @@ const I18N = {
     pill_deepthink: "DeepThink",
     pill_search: "Search",
     pill_documents: "المستندات",
-    mode_all: "كل الأوضاع",
     mode_scope_label: "النطاق",
     mode_scope_library: "كل المكتبة",
+    mode_simplify_level: "المستوى",
+    mode_simplify_very_simple: "بسيط جداً",
+    mode_simplify_simple: "بسيط",
+    mode_simplify_medium: "متوسط",
     mode_filter_all: "كل الأوضاع",
   }
 };
@@ -1660,7 +1908,7 @@ function applyLang(lang) {
     if (se) { se.hidden = false; se.textContent = t("memory_summary_error"); }
   }
   applyModeUI();
-  renderModeSheet();
+  renderModeSlider();
 }
 
 $("account-lang-en").addEventListener("click", () => applyLang("en"));
@@ -2659,11 +2907,23 @@ function saveCurrentChat() {
   const now = Date.now();
   const msgs = chatMsgs.slice(-CHAT_MSGS_MAX);
   const nbTitle = nbId ? (notebooks.find((n) => n.id === nbId) || {}).title || null : null;
+  // Change 2, history-badge rule (exact): ONE chat = ONE
+  // history entry, and its `mode` is the LATEST mode USED in
+  // that conversation — the mode of the most recent message in
+  // the thread that carries one (user messages are stamped on
+  // send, bot replies carry the echoed chat_mode). It is NEVER
+  // the mode that merely happens to be selected when the thread
+  // is saved: switching modes, opening a notebook, or starting
+  // a new chat saves the previous thread too, and must not
+  // re-badge it. A thread with no tagged message yet keeps its
+  // existing badge (a new one falls back to the current mode).
+  const latestModeMsg = [...msgs].reverse().find((m) => m && m.mode);
   const rec = data.chats.find((c) => c.id === chatId);
+  const latestMode = latestModeMsg ? latestModeMsg.mode : (rec ? rec.mode : currentMode);
   if (rec) {
-    rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null; rec.mode = currentMode; rec.scope = currentScope;
+    rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null; rec.mode = latestMode; rec.scope = currentScope;
   } else {
-    data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null, mode: currentMode, scope: currentScope });
+    data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null, mode: latestMode, scope: currentScope });
   }
   data.chats.sort((a, b) => b.updated - a.updated);
   data.chats = data.chats.slice(0, CHATS_MAX);
@@ -3110,22 +3370,40 @@ async function maybeExtractMemories(text) {
   } catch (e) {}
 }
 
-// --- Unified modes (13) -----------------------------------------
-// One chat screen, 13 modes. The switcher renders from
+// --- Unified modes (14) -----------------------------------------
+// One chat screen, 14 modes. The switcher renders from
 // GET /agent/modes when the server answers, with this hardcoded
-// list as the fallback (same 13 modes, same groups). Mode is a
-// property of the CONVERSATION: stored on the chat record and
-// synced to the server; the last-used mode persists per user.
-// Free <-> Documents keep the same thread (both are retrieval
-// scope); the tutor gets its own thread(s) because it carries
-// structured state (lesson plan, quiz progress) keyed by
-// session — switching away preserves it, switching back resumes
-// the same thread. Search + DeepThink are composable pills in
-// free, documents and deep_research only.
+// list as the fallback (same 14 modes, same groups). Mode is a
+// property of the MESSAGE, not of the conversation (change 2):
+// the slider picks the mode for the NEXT message only; the
+// chat record keeps the LATEST mode used in the conversation
+// (its history badge shows that mode) and the server session
+// mode is the latest mode too. Switching modes NEVER opens,
+// creates or resumes another conversation — one chat is one
+// history entry no matter how many modes are used inside it.
+// The tutor's state is keyed by the conversation's thread id
+// (chatTutorSession), which stays the same across mode
+// switches, so the tutor resumes in the SAME conversation.
+// Search + DeepThink are composable pills in free, documents
+// and deep_research only.
+// Change 7: "simplify" joins the list (Problem 4 engine as a
+// mode, with a per-message simplify_level). "Document
+// Questions" was investigated and NOT added: the standalone
+// "أسئلة المستندات" tool (tool-rag) is the same feature as
+// Documents mode — both ask a question over the whole library
+// via POST /qa/ask, with cited answers and an abstention when
+// the answer is not in the documents, and neither scopes the
+// question to ONE document (the library list has delete
+// buttons only, no per-document ask). Documents mode is
+// strictly more capable (library + notebook scope picker),
+// so a document_questions mode would duplicate it. If the
+// server ever registers such a mode, the slider renders it
+// from GET /agent/modes automatically — the client never
+// hardcodes the server list.
 const MODE_GROUPS = [
   { id: "learn", label_ar: "تعلّم", label_en: "Learn", modes: ["tutor", "socratic", "quiz", "flashcards", "study_plan"] },
   { id: "search", label_ar: "بحث", label_en: "Research", modes: ["documents", "deep_research"] },
-  { id: "create", label_ar: "إنشاء", label_en: "Create", modes: ["writing", "summarize", "translate", "audio_overview"] },
+  { id: "create", label_ar: "إنشاء", label_en: "Create", modes: ["writing", "summarize", "translate", "audio_overview", "simplify"] },
   { id: "chat", label_ar: "محادثة", label_en: "Chat", modes: ["free", "voice"] },
 ];
 const MODE_FALLBACK = [
@@ -3194,6 +3472,13 @@ const MODE_FALLBACK = [
     greeting_en: "What should I translate, and into which language?", greeting_ar: "ماذا أترجم، وإلى أي لغة؟",
     chips_en: ["Translate this to Arabic", "Translate this to English"],
     chips_ar: ["ترجم هذا إلى العربية", "ترجم هذا إلى الإنجليزية"] },
+  // Change 7: simplify mode (Problem 4 engine as a chat mode).
+  // The level choice rides as simplify_level on the message.
+  { id: "simplify", label_ar: "تبسيط", label_en: "Simplify", group: "create", pills: [],
+    placeholder_en: "Paste text to simplify…", placeholder_ar: "الصق نصاً لتبسيطه…",
+    greeting_en: "Paste a passage and I'll simplify it at your chosen level.", greeting_ar: "الصق مقطعاً وسأبسّطه لك بالمستوى الذي تختاره.",
+    chips_en: ["Simplify this text for me", "Make this easier to read", "Simplify for a young reader"],
+    chips_ar: ["بسّط لي هذا النص", "اجعل هذا أسهل في القراءة", "بسّط لقارئ صغير"] },
 ];
 // A Studio kind label for the modes that render one (nb_kind_*).
 const KIND_FOR_MODE = { deep_research: "research", audio_overview: "audio", flashcards: "flashcards", quiz: "quiz", study_plan: "plan", summarize: "summary" };
@@ -3239,6 +3524,28 @@ function chatModeOf(c) { return (c && c.mode) || (c && c.notebook_id ? "document
 function getCurrentMode() { return currentMode; }
 function getModes() { return allModes().map((m) => m.id); }
 function getDocScope() { return currentScope; }
+// Change 7: simplify level. The level rides on the next
+// /agent/chat request as `simplify_level` when the mode is
+// simplify; it persists per user like the pills. Default
+// "simple" (the middle level). No language is hardcoded
+// here — the server answers in the message's language.
+const SIMPLIFY_LEVELS = ["very_simple", "simple", "medium"];
+let simplifyLevel = "simple";
+try {
+  const stored = localStorage.getItem("documind-simplify-level");
+  if (SIMPLIFY_LEVELS.includes(stored)) simplifyLevel = stored;
+} catch (e) {}
+function getSimplifyLevel() { return simplifyLevel; }
+function setSimplifyLevel(level) {
+  if (!SIMPLIFY_LEVELS.includes(level)) return;
+  simplifyLevel = level;
+  try { localStorage.setItem("documind-simplify-level", simplifyLevel); } catch (e) {}
+  applySimplifyLevelUI();
+}
+function applySimplifyLevelUI() {
+  document.querySelectorAll("#simplify-levels .simplify-level-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.level === simplifyLevel));
+}
 try {
   const last = localStorage.getItem("documind-last-mode");
   // Documents-pill migration (decision 81 -> unified modes):
@@ -3258,43 +3565,40 @@ async function loadModes() {
         return Object.assign({}, fb, m);
       });
       if (d.groups && typeof d.groups === "object") serverGroups = d.groups;
-      renderModeSheet();
+      renderModeSlider();
       applyModeUI();
     }
   } catch (e) {}
 }
-function renderModeSheet() {
-  const box = $("mode-sheet-groups");
-  if (!box) return;
-  box.innerHTML = "";
-  MODE_GROUPS.forEach((g) => {
-    const label = document.createElement("div");
-    label.className = "mode-sheet-group-label";
-    const sg = serverGroups && serverGroups[g.id];
-    label.textContent = uiLang === "ar" ? ((sg && sg.label_ar) || g.label_ar) : ((sg && sg.label_en) || g.label_en);
-    box.appendChild(label);
-    const group = document.createElement("div");
-    group.className = "account-group";
-    g.modes.forEach((id) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "account-row account-row-link mode-sheet-item" + (id === currentMode ? " active" : "");
-      b.dataset.mode = id;
-      const lab = document.createElement("span");
-      lab.className = "account-row-label";
-      lab.textContent = modeLabel(id);
-      b.appendChild(lab);
-      if (id === currentMode) {
-        const mark = document.createElement("span");
-        mark.className = "mode-badge";
-        mark.textContent = "✓";
-        b.appendChild(mark);
-      }
-      b.addEventListener("click", () => { $("mode-sheet").hidden = true; setMode(id); });
-      group.appendChild(b);
-    });
-    box.appendChild(group);
+// Change 1: the mode slider. One pill per mode, in registry
+// order, inside the top nav. Rebuilt only when the mode list
+// or the UI language changes (rebuilding would reset the
+// scroll position); the active pill is toggled by
+// applyModeUI() below.
+let _modeSliderKey = null;
+function renderModeSlider() {
+  const track = $("mode-slider-track");
+  if (!track) return;
+  const key = allModes().map((m) => m.id).join(",") + "|" + uiLang;
+  if (key === _modeSliderKey && track.children.length) return;
+  _modeSliderKey = key;
+  track.innerHTML = "";
+  allModes().forEach((m) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "mode-chip";
+    b.dataset.mode = m.id;
+    b.textContent = modeLabel(m.id);
+    b.addEventListener("click", () => setMode(m.id));
+    track.appendChild(b);
   });
+  // Mark the active pill here — do NOT call applyModeUI()
+  // from this builder: it runs at top level, before `let
+  // notebooks` is initialised, and applyModeUI reads it via
+  // renderDocScopeOptions(). applyModeUI() re-toggles the
+  // active pill on every later call anyway.
+  track.querySelectorAll(".mode-chip[data-mode]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.mode === currentMode));
 }
 function renderDocScopeOptions() {
   const sel = $("doc-scope-select");
@@ -3321,9 +3625,22 @@ function setDocScope(type, notebookId) {
 }
 function applyModeUI() {
   if (!modesReady) return;
-  document.querySelectorAll("#mode-bar .mode-chip[data-mode]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.mode === currentMode);
+  const chatActive = $("tool-chat") && $("tool-chat").classList.contains("active");
+  const slider = $("mode-slider");
+  if (slider) slider.hidden = !chatActive;
+  renderModeSlider();
+  let activePill = null;
+  document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]").forEach((b) => {
+    const on = b.dataset.mode === currentMode;
+    b.classList.toggle("active", on);
+    if (on) activePill = b;
   });
+  // Keep the active pill visible in the slider without yanking
+  // the scroll on every call — "nearest" only scrolls when the
+  // pill is out of view.
+  if (activePill && activePill.scrollIntoView) {
+    try { activePill.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" }); } catch (e) {}
+  }
   const input = $("chat-input");
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const pills = $("chat-pills");
@@ -3333,6 +3650,11 @@ function applyModeUI() {
   if (pills) pills.hidden = !pillsAllowed(currentMode) || (!pillEnabled(currentMode, "deepthink") && !pillEnabled(currentMode, "search"));
   const scopeRow = $("doc-scope-row");
   if (scopeRow) scopeRow.hidden = currentMode !== "documents";
+  // Change 7: the simplify level choice lives in the composer
+  // and shows only in simplify mode.
+  const simRow = $("simplify-level-row");
+  if (simRow) simRow.hidden = currentMode !== "simplify";
+  applySimplifyLevelUI();
   renderDocScopeOptions();
   const badge = $("mode-scope-badge");
   if (badge) {
@@ -3343,36 +3665,27 @@ function applyModeUI() {
   const tutRow = $("tutor-upload-row");
   if (tutRow) tutRow.hidden = currentMode !== "tutor";
   const top = $("topbar-title");
-  const chatActive = $("tool-chat") && $("tool-chat").classList.contains("active");
   if (top && chatActive) top.textContent = modeLabel(currentMode);
-  renderModeSheet();
 }
 function setMode(id, opts) {
   opts = opts || {};
   if (!allModes().some((m) => m.id === id)) return;
-  const fromTutor = currentMode === "tutor";
-  const toTutor = id === "tutor";
-  if (toTutor && !fromTutor && !opts.keepThread) {
-    saveCurrentChat();
-    const data = loadStoredChats();
-    const tutorRec = data.chats.find((c) => chatModeOf(c) === "tutor");
-    if (tutorRec) openChat(tutorRec.id);
-    else startNewChat({ mode: "tutor" });
-    currentMode = "tutor";
-  } else if (fromTutor && !toTutor && !opts.keepThread) {
-    saveCurrentChat();
-    const data = loadStoredChats();
-    const rec = data.chats.filter((c) => c.id !== chatId && chatModeOf(c) !== "tutor").sort((a, b) => b.updated - a.updated)[0];
-    if (rec) { openChat(rec.id); currentMode = id; }
-    else startNewChat({ mode: id });
-  } else {
-    currentMode = id;
-  }
+  // Change 2: mode is a property of the MESSAGE. Switching
+  // modes only picks the mode for the NEXT message — it never
+  // opens, creates or resumes another conversation, and the
+  // thread id (chatId + chatTutorSession) never changes here.
+  // The tutor's structured state is keyed by that same thread
+  // id, so switching to tutor and back resumes it in this
+  // conversation. The record's `mode` (history badge) is NOT
+  // updated here — it becomes the latest mode only once a
+  // message is actually sent in that mode (saveCurrentChat
+  // runs on every message); switching without sending must not
+  // re-badge the conversation.
+  currentMode = id;
   try { localStorage.setItem("documind-last-mode", currentMode); } catch (e) {}
   if (currentMode === "tutor") syncTutorSession();
   applyModeUI();
   renderChatLog();
-  saveCurrentChat();
 }
 async function notebookContext(id) {
   if (notebookContextCache[id]) return notebookContextCache[id];
@@ -3383,24 +3696,19 @@ async function notebookContext(id) {
     return text;
   } catch (e) { return null; }
 }
-document.querySelectorAll("#mode-bar .mode-chip[data-mode]").forEach((b) => {
-  b.addEventListener("click", () => setMode(b.dataset.mode));
-});
-const _modeAllBtn = $("mode-all-btn");
-if (_modeAllBtn) _modeAllBtn.addEventListener("click", () => { renderModeSheet(); $("mode-sheet").hidden = false; });
-const _modeCloseBtn = $("mode-sheet-close-btn");
-if (_modeCloseBtn) _modeCloseBtn.addEventListener("click", () => { $("mode-sheet").hidden = true; });
-const _modeSheet = $("mode-sheet");
-if (_modeSheet) _modeSheet.addEventListener("click", (e) => { if (e.target === _modeSheet) _modeSheet.hidden = true; });
 const _scopeSel = $("doc-scope-select");
 if (_scopeSel) _scopeSel.addEventListener("change", () => {
   const v = _scopeSel.value;
   if (v && v.indexOf("nb:") === 0) setDocScope("notebook", v.slice(3));
   else setDocScope("library", null);
 });
+// Change 7: simplify level buttons (in the composer).
+document.querySelectorAll("#simplify-levels .simplify-level-btn").forEach((b) =>
+  b.addEventListener("click", () => setSimplifyLevel(b.dataset.level)));
+applySimplifyLevelUI();
 const _scopeBadge = $("mode-scope-badge");
 if (_scopeBadge) _scopeBadge.addEventListener("click", () => setMode("documents"));
-renderModeSheet();
+renderModeSlider();
 loadModes();
 
 // --- Decision 74-memory-UI, item B: composer pills ------------------
@@ -3701,7 +4009,8 @@ function renderNotebookLog() {
     div.dir = isArabicText(text) ? "rtl" : "ltr";
     let html = "";
     if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
-    html += m.who === "bot" ? md(text) : esc(text);
+    const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
+    html += hasCards ? "" : (m.who === "bot" ? md(text) : esc(text));
     const src = chatSourceLabel(m.source);
     if (src || (m.citations && m.citations.length)) {
       html += '<div class="src-row">';
@@ -3711,6 +4020,7 @@ function renderNotebookLog() {
     if (m.citations && m.citations.length)
       html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
     div.innerHTML = html;
+    if (hasCards) div.appendChild(buildFlashcardDeck(m));
     // Decision 76: an audio-overview message carries the player
     // (server audio) or a Listen button (browser voice fallback).
     if (m.who === "bot" && m.audio) {
@@ -3895,7 +4205,7 @@ async function sendNotebookMessage() {
   // answer stands.
   currentMode = "documents";
   currentScope = { type: "notebook", notebookId: currentNotebook };
-  addChatMsg("user", text);
+  addChatMsg("user", text, { mode: "documents" });
   const typing = addNotebookTyping();
   try {
     await routeDocuments(text, { notebookId: currentNotebook, noFallback: true });
@@ -3963,6 +4273,90 @@ function flashcardsText(d) {
     ? cards.map((c, i) => (i + 1) + ". " + c.question + "\n" + c.answer).join("\n\n")
     : t("tut_no_reply");
 }
+// Live fix (0f85ac9 verification): generated cards rendered as
+// STATIC TEXT — clicking one did nothing. A message carrying
+// structured `cards` now renders an interactive flip/review
+// deck instead (the numbered text stays in m.text as the
+// fallback for older threads and the server sync). Review
+// progress (current card, known/learning counts, flipped side)
+// lives in a WeakMap keyed by the message object, so a log
+// re-render keeps the place; reopening the chat restarts the
+// deck at card 1.
+const fcState = new WeakMap();
+function fcStateOf(m) {
+  let st = fcState.get(m);
+  if (!st) { st = { i: 0, known: 0, unknown: 0, flipped: false }; fcState.set(m, st); }
+  return st;
+}
+function buildFlashcardDeck(m) {
+  const cards = m.cards || [];
+  const st = fcStateOf(m);
+  const wrap = document.createElement("div");
+  wrap.className = "fc-deck";
+  const render = () => {
+    wrap.innerHTML = "";
+    if (st.i >= cards.length) {
+      const done = document.createElement("div");
+      done.className = "fc-done";
+      done.innerHTML = '<div class="fc-done-title">' + esc(t("fc_done")) + '</div>' +
+        '<div class="fc-done-sub">' + esc(t("fc_done_sub", { known: st.known, unknown: st.unknown })) + '</div>';
+      const again = document.createElement("button");
+      again.type = "button";
+      again.className = "secondary";
+      again.textContent = t("fc_again");
+      again.addEventListener("click", () => { st.i = 0; st.known = 0; st.unknown = 0; st.flipped = false; render(); });
+      done.appendChild(again);
+      wrap.appendChild(done);
+      return;
+    }
+    const card = cards[st.i] || {};
+    const prog = document.createElement("div");
+    prog.className = "fc-progress";
+    prog.textContent = t("fc_card_of", { i: st.i + 1, n: cards.length }) + "  ·  ✓ " + st.known + "  ·  ✗ " + st.unknown;
+    wrap.appendChild(prog);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fc-card";
+    btn.innerHTML = '<div class="fc-side-label">' + esc(st.flipped ? t("fc_answer") : t("fc_question")) + '</div>' +
+      '<div class="fc-body">' + esc(st.flipped ? (card.answer || "") : (card.question || "")) + '</div>' +
+      '<div class="fc-hint">' + esc(st.flipped ? t("fc_tap_question") : t("fc_tap_flip")) + '</div>';
+    btn.addEventListener("click", () => { st.flipped = !st.flipped; render(); });
+    wrap.appendChild(btn);
+    const actions = document.createElement("div");
+    actions.className = "fc-actions";
+    const know = document.createElement("button");
+    know.type = "button";
+    know.className = "fc-know";
+    know.textContent = t("fc_know");
+    know.addEventListener("click", () => { st.known += 1; st.i += 1; st.flipped = false; render(); });
+    const dont = document.createElement("button");
+    dont.type = "button";
+    dont.className = "fc-dont";
+    dont.textContent = t("fc_dont");
+    dont.addEventListener("click", () => { st.unknown += 1; st.i += 1; st.flipped = false; render(); });
+    actions.appendChild(know);
+    actions.appendChild(dont);
+    wrap.appendChild(actions);
+    // Anki export for THIS deck: the cards belong to a
+    // notebook (m.notebookId) — the Studio button alone is not
+    // reachable from the main chat, and it silently did nothing
+    // there. Library-scope cards carry no notebook id, so no
+    // export is offered for them.
+    if (m.notebookId) {
+      const expRow = document.createElement("div");
+      expRow.className = "fc-export-row";
+      const exp = document.createElement("button");
+      exp.type = "button";
+      exp.className = "secondary fc-export-btn";
+      exp.textContent = t("nb_export_anki");
+      exp.addEventListener("click", () => downloadFlashcardsApkg(m.notebookId));
+      expRow.appendChild(exp);
+      wrap.appendChild(expRow);
+    }
+  };
+  render();
+  return wrap;
+}
 async function postNotebookAudio(notebookId, topic) {
   const body = {};
   if (topic) body.topic = topic;
@@ -3970,7 +4364,12 @@ async function postNotebookAudio(notebookId, topic) {
   return api("/notebooks/audio-overview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 function audioMsgOpts(d) {
-  const opts = { kind: "audio", lang: d.language || "en" };
+  // Change 5: the playback language comes from the SERVER
+  // (d.language — the language the script was written in).
+  // Only when the server says nothing do we fall back to
+  // detecting it from the script text — never a hardcoded
+  // "en", or an Arabic overview would play in an English voice.
+  const opts = { kind: "audio", lang: d.language || (isArabicText(d.script) ? "ar" : "en") };
   if (d.audio_available && d.audio_base64) {
     opts.audio = { mime: d.audio_mime || "audio/mpeg", base64: d.audio_base64 };
   } else {
@@ -3988,7 +4387,7 @@ async function runUnifiedResearch(topic) {
 }
 async function runUnifiedFlashcards(topic) {
   const d = await postNotebookFlashcards(topic, currentScope.notebookId);
-  addChatMsg("bot", flashcardsText(d), { kind: "flashcards", source: "rag" });
+  addChatMsg("bot", flashcardsText(d), { kind: "flashcards", source: "rag", cards: d.cards || [], notebookId: currentScope.notebookId || null });
   // Anki export needs a notebook (unstored library cards carry
   // no id); only offer it for a notebook scope.
   const exp = $("nb-flashcards-export-btn");
@@ -4010,9 +4409,13 @@ async function runNotebookFlashcards() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    const d = await postNotebookFlashcards(null, currentNotebook);
+    // Live fix: the Studio button posted no topic and the
+    // server answered "topic must not be empty" — the notebook
+    // title is the topic when the user did not give one.
+    const nb = notebooks.find((n) => n.id === currentNotebook);
+    const d = await postNotebookFlashcards((nb && nb.title) || null, currentNotebook);
     typing.remove();
-    addNotebookMsg("bot", flashcardsText(d), { kind: "flashcards" });
+    addNotebookMsg("bot", flashcardsText(d), { kind: "flashcards", cards: d.cards || [], notebookId: currentNotebook });
     const exp = $("nb-flashcards-export-btn");
     if (exp) exp.hidden = !(d.cards && d.cards.length);
   } catch (e) {
@@ -4062,13 +4465,28 @@ async function runNotebookResearch() {
 // script plus server audio when synthesis worked; when it did
 // not, the message carries a "Listen" button that speaks the
 // script with the browser's SpeechSynthesis instead.
+// Change 5: the voice follows the LANGUAGE of the text being
+// spoken — the server-provided language when given, otherwise
+// detected from the text itself. No hardcoded en-US: an Arabic
+// script (or an Arabic voice-mode reply) used to be read aloud
+// in an English voice.
 function speakText(text, lang) {
   try {
     const synth = window.speechSynthesis;
     if (!synth || !text) return;
     synth.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang === "ar" ? "ar-EG" : "en-US";
+    let tag = String(lang || "").trim();
+    if (tag === "ar") tag = "ar-EG";
+    else if (tag === "en") tag = "en-US";
+    else if (!tag) tag = isArabicText(text) ? "ar-EG" : "en-US";
+    u.lang = tag;
+    try {
+      const voices = typeof synth.getVoices === "function" ? synth.getVoices() : [];
+      const base = tag.slice(0, 2).toLowerCase();
+      const match = voices.find((v) => (v.lang || "").toLowerCase().indexOf(base) === 0);
+      if (match) u.voice = match;
+    } catch (e) {}
     synth.speak(u);
   } catch (e) {}
 }
@@ -4119,13 +4537,23 @@ async function downloadNotebookExport(format) {
     addNotebookMsg("bot", t("tut_error") + (e.message || String(e)));
   }
 }
-async function downloadFlashcardsApkg() {
-  if (!currentNotebook || notebookDocs.length === 0) return;
+async function downloadFlashcardsApkg(notebookId) {
+  // Live fix (0f85ac9 verification): the Anki button
+  // downloaded nothing and said nothing. The notebook is
+  // resolved from the deck that was clicked, else the open
+  // notebook, else the scoped notebook of the unified chat —
+  // and every outcome is REPORTED as a chat message: a
+  // download, a clear error, or "nothing to export". Never a
+  // silent return. (The export endpoint itself is the backend
+  // worker's; this side only wires to it and reports.)
+  const nbId = notebookId || currentNotebook || (currentScope && currentScope.notebookId) || null;
+  if (!nbId) { addChatMsg("bot", t("fc_export_none")); return; }
   try {
-    const res = await fetchWithAuth("/notebooks/" + encodeURIComponent(currentNotebook) + "/flashcards/export.apkg");
+    const res = await fetchWithAuth("/notebooks/" + encodeURIComponent(nbId) + "/flashcards/export.apkg");
     await downloadBlob(res, "flashcards.apkg");
+    addChatMsg("bot", t("fc_exported"));
   } catch (e) {
-    addNotebookMsg("bot", t("tut_error") + (e.message || String(e)));
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)));
   }
 }
 
@@ -4193,7 +4621,11 @@ function renderChatLog() {
     div.className = "msg " + m.who;
     const text = m.greeting ? modeGreeting(currentMode) : m.text;
     div.dir = isArabicText(text) ? "rtl" : "ltr";
-    let html = m.who === "bot" ? md(text) : esc(text);
+    // Flashcards review (live fix): a message carrying
+    // structured cards renders the interactive flip/review deck
+    // below, not the static numbered list.
+    const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
+    let html = hasCards ? "" : (m.who === "bot" ? md(text) : esc(text));
     if (m.who === "bot" && m.thinking) {
       html += '<details class="thinking"><summary>' + esc(t("chat_thinking")) + '</summary><div class="thinking-body">' + esc(m.thinking) + '</div></details>';
     }
@@ -4217,6 +4649,7 @@ function renderChatLog() {
     if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
     if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
     div.innerHTML = html;
+    if (hasCards) div.appendChild(buildFlashcardDeck(m));
     // Decision 76: an audio-overview message carries the player
     // (server audio) or a Listen button (browser voice fallback)
     // — the same rendering the notebook log uses.
@@ -4489,7 +4922,16 @@ async function askAgentChat(text, opts) {
     await routeDocuments(text, {});
     return { needsDocuments: false };
   }
-  const body = { session_id: chatTutorSession, message: text, mode };
+  // Change 2: mode is per-MESSAGE. Every outgoing message
+  // carries `chat_mode` (the new contract; the backend reads
+  // it and echoes it back, and the session mode is the latest
+  // mode). `mode` is sent alongside with the same value so the
+  // 0f85ac9 server — which reads `mode` — keeps working until
+  // the backend switch lands; it is an alias, not a second
+  // signal. The SAME session_id (chatTutorSession) rides on
+  // every message of the conversation, tutor included, so the
+  // tutor's state resumes in this thread.
+  const body = { session_id: chatTutorSession, message: text, mode, chat_mode: mode };
   body.free = mode === "free";
   if (mode === "free" || mode === "documents" || mode === "voice") {
     const mems = formatMemories();
@@ -4500,14 +4942,17 @@ async function askAgentChat(text, opts) {
   // or the other modes.
   if (pillSearch && pillEnabled(mode, "search")) body.force_search = true;
   if (pillDeepthink && pillEnabled(mode, "deepthink")) body.deepthink = true;
+  // Change 7: the simplify level rides with the message.
+  if (mode === "simplify") body.simplify_level = simplifyLevel;
   if (opts.checkDocuments) body.check_documents = true;
   if (opts.context) {
     body.context = opts.context.text;
     if (opts.context.source) body.context_source = opts.context.source;
-  } else if (!["free", "tutor", "documents", "voice"].includes(mode) && currentScope.type === "notebook" && currentScope.notebookId) {
+  } else if (!["free", "tutor", "documents", "voice", "simplify"].includes(mode) && currentScope.type === "notebook" && currentScope.notebookId) {
     // Prompt modes needing notebook context (quiz, study plan,
     // writing, ...) fetch it from the notebook and send it
-    // with the message.
+    // with the message. Simplify is excluded: the pasted text
+    // IS the input — notebook context would pollute it.
     const ctx = await notebookContext(currentScope.notebookId);
     if (ctx) body.context = ctx;
   }
@@ -4536,7 +4981,7 @@ async function askAgentChat(text, opts) {
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
   const thinking = d.thinking || (d.data && d.data.free_chat && d.data.free_chat.thinking) || null;
   const msgOpts = {
-    source: (search && search.used) ? "web" : (mode === "tutor" ? "tutor" : (mode === "documents" ? "rag" : "free")),
+    source: (search && search.used) ? "web" : (mode === "tutor" ? "tutor" : (mode === "documents" ? "rag" : (mode === "simplify" ? "simplify" : "free"))),
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     sources: searchSources,
     thinking: thinking,
@@ -4572,7 +5017,11 @@ async function askAgentChat(text, opts) {
     }
   }
   addChatMsg("bot", replyText, msgOpts);
-  if (mode === "voice" && d.reply) speakText(d.reply, null);
+  // Change 5: the voice reply is spoken in the language the
+  // server used for it (d.language when present) — never a
+  // hardcoded en-US. speakText() detects from the text when
+  // no language is given.
+  if (mode === "voice" && d.reply) speakText(d.reply, d.language || null);
   if (mode === "free" || mode === "documents" || mode === "voice") maybeExtractMemories(text);
   return { needsDocuments: false };
 }
@@ -4619,6 +5068,16 @@ async function routeText(text) {
     await routeDocuments(text, {});
     return;
   }
+  if (mode === "simplify") {
+    // Change 7: the passage is the message; the level rides
+    // as simplify_level on the /agent/chat body (askAgentChat
+    // adds it). This does NOT take the free-chat shortcut
+    // (isSimplifyAsk -> /learn/simplify with a fixed age
+    // group) — the mode, the level and chat_mode are the
+    // contract here.
+    await askAgentChat(text, { mode: "simplify" });
+    return;
+  }
   // Deep research, flashcards and audio overview NEVER go to
   // /agent/chat — the server answers those with a mode_marker
   // redirect there. The real endpoints take the topic directly
@@ -4660,12 +5119,12 @@ async function routeDocuments(text, opts) {
       const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body) });
       if (!isRagAbstention(d)) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
         maybeExtractMemories(text);
         return;
       }
       if (noFallback) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
         return;
       }
       await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
@@ -4693,7 +5152,9 @@ async function sendChat() {
   if (!text && !file) { addChatMsg("bot", t("chat_err_empty")); return; }
   let userText = text;
   if (file) userText = (userText ? userText + "\n" : "") + t("chat_attached_file", { name: file.name });
-  addChatMsg("user", userText);
+  // Change 2: the mode is a property of the MESSAGE — stamp
+  // the mode this message is sent in onto the stored message.
+  addChatMsg("user", userText, { mode: currentMode });
   input.value = "";
   clearChatFile();
   chatBusy = true;
@@ -4749,7 +5210,7 @@ async function sendChat() {
         const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: text }) });
         if (!isRagAbstention(d)) {
-          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
         } else {
           await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
         }

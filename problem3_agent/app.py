@@ -48,12 +48,24 @@ class ChatRequest(BaseModel):
     # the main chat never searches the library unasked.
     check_documents: bool = False
     # Unified modes (server P3 build): the chat mode for this
-    # turn — one of the 13 ids in GET /agent/modes. When given
-    # it wins over the legacy `free` flag (tutor is the only
-    # mode that does not take the free shortcut); without it
-    # `free` decides as before (free chat vs tutor). An unknown
-    # id is a 400 — the client codes against the registry.
+    # turn — one of the 14 ids in GET /agent/modes. `chat_mode`
+    # is the contract field name (the client sends it on every
+    # message); `mode` is the legacy alias from the 0f85ac9
+    # build, kept so older clients keep working. When both are
+    # present they carry the same value and `chat_mode` wins.
+    # The mode is a property of the MESSAGE, not of the
+    # conversation: one session serves every mode, and the
+    # response echoes the mode actually used for this message.
+    # Without either, `free` decides as before (free chat vs
+    # tutor). An unknown id is a 400 — the client codes
+    # against the registry.
     mode: str | None = None
+    chat_mode: str | None = None
+    # Change 7: simplify mode's per-message level — the
+    # client's level choice (very_simple / simple / medium,
+    # default simple). Validated below; an unknown value is a
+    # 400 like an unknown mode.
+    simplify_level: str | None = None
     # Documents-mode scope: {"type": "library"} or {"type":
     # "notebook", "notebook_id": "<id>"}. The server echoes it
     # back in the response; the library search itself runs
@@ -64,7 +76,7 @@ class ChatRequest(BaseModel):
 @router.get("/modes")
 def modes():
     """The unified-modes registry the client renders its mode
-    picker from: all 13 modes with labels, groups, placeholders,
+    picker from: all 14 modes with labels, groups, placeholders,
     suggestion chips and which pills each mode allows."""
     from .modes import MODE_GROUPS
     return {"modes": list_modes(), "groups": MODE_GROUPS}
@@ -78,11 +90,25 @@ def chat(req: ChatRequest):
     if not req.session_id or not req.session_id.strip():
         raise HTTPException(status_code=400,
                             detail="session_id must not be empty.")
-    mode = (req.mode or "").strip().lower() or None
+    # `chat_mode` is the contract field; `mode` is the legacy
+    # alias. When both arrive they agree (the client sends
+    # both); chat_mode wins when they do not.
+    mode = ((req.chat_mode or req.mode) or "").strip().lower() \
+        or None
     if mode is not None and get_mode(mode) is None:
         raise HTTPException(
             status_code=400,
-            detail=f"unknown mode {req.mode!r}; see GET /agent/modes.")
+            detail=f"unknown mode {mode!r}; see GET /agent/modes.")
+    # Change 7: the simplify level is validated the same way —
+    # an unknown value is a 400, never a silent default.
+    simplify_level = (req.simplify_level or "").strip().lower() \
+        or None
+    if simplify_level is not None and simplify_level not in (
+            "very_simple", "simple", "medium"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown simplify_level {simplify_level!r}; "
+                   "use very_simple, simple or medium.")
     try:
         scope = validate_scope(req.scope)
     except ValueError as exc:
@@ -96,7 +122,8 @@ def chat(req: ChatRequest):
                               force_search=req.force_search,
                               deepthink=req.deepthink,
                               check_documents=req.check_documents,
-                              mode=mode, scope=scope)
+                              mode=mode, scope=scope,
+                              simplify_level=simplify_level)
 
 
 @router.post("/upload")

@@ -51,7 +51,7 @@ from problem3_agent.search import fallback_search
 from . import llm
 from .app import ingest_text_document
 from .auth import Principal, require_account_user
-from .notebooks import _notebook_or_404
+from .notebooks import _LANG_NAMES, _notebook_or_404
 from .supabase_store import SupabaseError, supabase as _sb
 
 router = APIRouter(prefix="/notebooks", tags=["deep-research"])
@@ -71,7 +71,8 @@ _PLAN_SYSTEM = (
     "searchable sub-questions that together cover the topic from "
     "different angles. Each question is one sentence and "
     "self-contained (repeat the topic's key terms — never refer "
-    "to it as 'this' or 'it'). Reply with JSON only, nothing "
+    "to it as 'this' or 'it'). Write the questions in {lang}."
+    "{terms} Reply with JSON only, nothing "
     "else.")
 
 _SYNTH_SYSTEM = (
@@ -85,22 +86,57 @@ _SYNTH_SYSTEM = (
     "title and 2-4 sentences. Refer to web sources by their "
     "number ([1], [2], ...) so the reader can check them, and "
     "cite notebook documents by their file name; never invent "
-    "a URL, a title, or a source.")
+    "a URL, a title, or a source. Write the report in {lang}."
+    "{terms}")
+
+
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+def _topic_language(topic: str) -> str:
+    """'ar' when the topic carries any Arabic letter, else
+    'en': the report follows the USER's request, never the
+    (mostly English) search results — an Arabic topic gets
+    an Arabic report."""
+    return "ar" if _ARABIC_RE.search(topic or "") else "en"
+
+
+# Arabic reports keep technical terms in English in their
+# standard form — never translated (the per-message language
+# rule, change 5).
+_AR_TERMS_RULE = (
+    " When the report is Arabic, write Arabic prose but keep "
+    "technical terms in English in their standard form — "
+    "never translate a technical term into Arabic.")
+
+
+def _language_terms(lang: str) -> str:
+    """The mixed-input rule for an Arabic report; nothing for
+    English (its terms are already English)."""
+    return _AR_TERMS_RULE if lang == "ar" else ""
 
 
 class ResearchRequest(BaseModel):
     topic: str = ""
 
 
-def _plan_questions(topic: str) -> list[str]:
+def _plan_questions(topic: str, lang: str = "en") -> list[str]:
     """One LLM call -> 3-5 sub-questions (capped at 5).
 
     Any failure — the call itself, unusable JSON, an empty list
     — falls back to the topic itself as the single question:
-    planning must never fail the research."""
+    planning must never fail the research. The questions are
+    written in the topic's language, so the searches run in
+    the language the user asked in."""
     try:
+        # .replace, not .format: the system text carries JSON
+        # braces ({"questions": [...]}) that .format would read
+        # as placeholders.
         reply = llm.chat(
-            [{"role": "system", "content": _PLAN_SYSTEM},
+            [{"role": "system",
+              "content": _PLAN_SYSTEM.replace(
+                  "{lang}", _LANG_NAMES[lang]).replace(
+                      "{terms}", _language_terms(lang))},
              {"role": "user", "content": topic}],
             temperature=0.0, max_tokens=512).strip()
     except Exception:  # noqa: BLE001 - plan failure degrades, never fails
@@ -241,16 +277,24 @@ def _template_report(topic: str,
 
 def _synthesize(topic: str,
                 per_question: list[tuple[str, list[dict]]],
-                notebook_text: str) -> dict:
+                notebook_text: str, lang: str = "en") -> dict:
     """One LLM call -> {"title", "sections": [...]}.
 
     The reply must be JSON with a non-empty title and at least
     one section carrying a title and text; anything else falls
-    back to the deterministic template report."""
+    back to the deterministic template report. The report is
+    written in the topic's language (the user's request),
+    never in the search results' language."""
     evidence = _format_evidence(per_question, notebook_text)
     try:
+        # .replace, not .format: the system text carries JSON
+        # braces ({"title": ..., "sections": [...]}) that
+        # .format would read as placeholders.
         reply = llm.chat(
-            [{"role": "system", "content": _SYNTH_SYSTEM},
+            [{"role": "system",
+              "content": _SYNTH_SYSTEM.replace(
+                  "{lang}", _LANG_NAMES[lang]).replace(
+                      "{terms}", _language_terms(lang))},
              {"role": "user",
               "content": f"Topic: {topic}\n\nSources:\n{evidence}"}],
             temperature=0.0).strip()
@@ -346,7 +390,11 @@ def _research_core(user: Principal, topic: str,
         _notebook_or_404(user, notebook_id)
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
-    questions = _plan_questions(topic)
+    # The report's language follows the user's request (the
+    # topic), never the search results: plan questions and
+    # synthesis both run in it.
+    lang = _topic_language(topic)
+    questions = _plan_questions(topic, lang)
     per_question = _run_searches(questions)
     notebook_text = (_notebook_context_best_effort(user, notebook_id)
                      if notebook_id is not None else "")
@@ -358,7 +406,7 @@ def _research_core(user: Principal, topic: str,
                     else "Web search returned no results for "
                          "this topic."))
     sources = _sources_from(per_question)
-    report = _synthesize(topic, per_question, notebook_text)
+    report = _synthesize(topic, per_question, notebook_text, lang)
     doc_id = (_save_report(user, notebook_id, topic, report, sources)
               if notebook_id is not None else None)
     return {"report": report, "sources": sources, "doc_id": doc_id,

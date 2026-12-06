@@ -687,3 +687,38 @@ def test_topic_research_anonymous_503(anon_env):
     r = _research_topic(None, TOPIC)
     assert r.status_code == 503, r.text
     assert r.json()["detail"] == "Deep Research is not configured."
+
+
+# --- Change 5: the report follows the topic's language ----------------
+
+
+def test_research_report_uses_topic_language_arabic(research_env):
+    """Change 5: an Arabic topic gets an Arabic report — the
+    plan questions AND the synthesis run in Arabic, not in the
+    (English) search results' language. (Fails on pre-change
+    code, where neither prompt named a language at all.)"""
+    _fake, _sb, llm_calls, search_calls = research_env
+    topic = "الذكاء الاصطناعي في التعليم"
+    r = client.post("/notebooks/research", headers=A,
+                    json={"topic": topic})
+    assert r.status_code == 200, r.text
+    assert r.json()["report"]["title"] == f"Report: {topic}"
+    assert len(llm_calls) == 2
+    plan_system = llm_calls[0][0][0]["content"]
+    synth_system = llm_calls[1][0][0]["content"]
+    assert "Write the questions in Arabic" in plan_system, plan_system
+    assert "Write the report in Arabic" in synth_system, synth_system
+    assert "keep technical terms in English" in synth_system, \
+        synth_system
+
+
+def test_research_report_uses_topic_language_english(research_env):
+    """The mirror: an English topic gets an English report."""
+    _fake, _sb, llm_calls, search_calls = research_env
+    r = client.post("/notebooks/research", headers=A,
+                    json={"topic": "quantum batteries for grid storage"})
+    assert r.status_code == 200, r.text
+    plan_system = llm_calls[0][0][0]["content"]
+    synth_system = llm_calls[1][0][0]["content"]
+    assert "Write the questions in English" in plan_system, plan_system
+    assert "Write the report in English" in synth_system, synth_system

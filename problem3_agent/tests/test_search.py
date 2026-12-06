@@ -1307,15 +1307,23 @@ def test_free_chat_strips_citation_markers_from_fallback_reply(monkeypatch):
      "مباراة الزمالك أمام مولودية الجزائر على قناة beIN Sports.",
      False),
     ("النهارده اي", "اليوم هو الجمعة 4 ديسمبر 2026.", False),
-    # No dominant script on either side: never a mismatch.
-    ("؟", "Hello!", False),
+    # Change 5: the question's language is any-Arabic-script
+    # presence (the same rule as problem1_rag's
+    # _question_language) — even a lone Arabic letter or
+    # question mark makes the question Arabic, so a fully
+    # English reply mismatches. A script-free reply never does.
+    ("؟", "Hello!", True),
     ("hello", "؟؟؟", False),
-    ("a ب", "hello", False),
+    ("a ب", "hello", True),
 ])
 def test_language_mismatch_detector(question, reply, mismatch):
-    """Decision 68: the script-ratio detector flags a reply
-    dominated by the other script than the question, and only
-    that — mixed answers and script-free texts never retry."""
+    """Decision 68 / change 5: the detector flags a reply
+    dominated by the other script than the question. The
+    question's language is any-Arabic-script presence — a
+    mixed question such as 'اريد machine learning' is Arabic,
+    even when Latin letters outnumber Arabic ones — while the
+    reply side stays dominant-script, so mixed answers and
+    script-free replies never retry."""
     assert agent._language_mismatch(question, reply) is mismatch
 
 

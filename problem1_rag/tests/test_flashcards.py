@@ -621,8 +621,10 @@ def test_topic_flashcards_unknown_and_cross_user_404(llm_env):
 def test_topic_flashcards_validation(llm_env):
     _fake, _sb, calls = llm_env
     nb_id = _seed_notebook(A)
+    # An empty topic is a 400 only WITHOUT a notebook: with
+    # one, the whole notebook is the subject (Studio tab).
     for bad in ("", "   "):
-        r = _generate_topic(A, bad, notebook_id=nb_id)
+        r = _generate_topic(A, bad)
         assert r.status_code == 400, r.text
         assert r.json()["detail"] == "topic must not be empty."
     for bad_count in (0, 21):
@@ -638,3 +640,75 @@ def test_topic_flashcards_anonymous_503(anon_env):
     r = _generate_topic(None, "annual leave")
     assert r.status_code == 503, r.text
     assert r.json()["detail"] == "Flashcards are not configured."
+
+
+# --- Change 5 + Studio fix: topic-optional generation, language -----
+
+
+def test_topic_flashcards_without_topic_with_notebook(llm_env):
+    """The live 0f85ac9 Studio failure: the Studio tab calls
+    the topic endpoint with a notebook and NO topic, and the
+    server answered 400 'topic must not be empty.' — the card
+    never generated. With a notebook the topic is optional:
+    the cards cover the whole notebook and are stored. (Fails
+    on pre-change code with the 400.)"""
+    _fake, _sb, calls = llm_env
+    nb_id = _seed_notebook(A)
+    r = client.post("/notebooks/flashcards", headers=A,
+                    json={"notebook_id": nb_id, "count": 2})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stored"] is True
+    assert body["notebook_id"] == nb_id
+    assert len(body["cards"]) == 2
+    assert all(c["id"] for c in body["cards"])
+    assert len(calls) == 1
+    messages, _kwargs = calls[0]
+    # No topic narrows the prompt: the cards cover the whole
+    # notebook ("flashcards as JSON", no "about ...").
+    assert "flashcards as JSON only" in messages[0]["content"]
+    assert LEAVE_TEXT in messages[1]["content"]
+    # The cards are SAVED, so the Anki export has something
+    # to export (the live export failure was downstream of
+    # this 400: no cards were ever saved).
+    listed = client.get(f"/notebooks/{nb_id}/flashcards",
+                        headers=A).json()["cards"]
+    assert len(listed) == 2
+
+
+def test_topic_flashcards_arabic_topic_english_docs(llm_env):
+    """Change 5: an Arabic topic about English documents gets
+    Arabic cards — the language follows the request, not the
+    documents. (Fails on pre-change code, where the prompt
+    said English.)"""
+    _fake, _sb, calls = llm_env
+    nb_id = _seed_notebook(A)
+    r = _generate_topic(A, "بطاقات عن الإجازة السنوية",
+                        notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    system = calls[0][0][0]["content"]
+    assert "in Arabic" in system, system
+    assert "keep technical terms in English" in system, system
+
+
+def test_generate_then_export_end_to_end(llm_env):
+    """The Studio flow end to end through the topic endpoint:
+    generate (no topic, notebook scope) -> the cards are
+    saved -> the Anki export downloads a real .apkg with
+    those cards. (Fails on pre-change code at the generate
+    step, and pins the export chain the live check never
+    confirmed.)"""
+    _fake, _sb, calls = llm_env
+    nb_id = _seed_notebook(A, title="Physics")
+    r = client.post("/notebooks/flashcards", headers=A,
+                    json={"notebook_id": nb_id, "count": 2})
+    assert r.status_code == 200, r.text
+    r = client.get(f"/notebooks/{nb_id}/flashcards/export.apkg",
+                   headers=A)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.content[:2] == b"PK"
+    notes = _apkg_notes(r.content)
+    assert len(notes) == 2
+    assert ("How many days of annual leave do employees get?",
+            "21 days.") in notes

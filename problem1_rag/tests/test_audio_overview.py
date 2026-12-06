@@ -416,3 +416,97 @@ def test_topic_overview_anonymous_503(anon_env):
     r = _overview_topic(None, "annual leave")
     assert r.status_code == 503, r.text
     assert r.json()["detail"] == "Audio Overview is not configured."
+
+
+# --- Change 5: the overview follows the request's language --------
+
+
+def _fake_audio(monkeypatch):
+    """Capture the TTS language: synthesis 'works' and records
+    the lang it was asked for."""
+    seen = {}
+
+    def _fake_gtts(script, lang):
+        seen["lang"] = lang
+        seen["script"] = script
+        return (b"fake-mp3", "audio/mpeg")
+
+    monkeypatch.setattr(ao, "_synthesize_gtts", _fake_gtts)
+    return seen
+
+
+def test_topic_overview_uses_topic_language_not_documents(
+        llm_env, monkeypatch):
+    """Change 5, the reported bug: an Arabic request ('اريد
+    machine learning') about ENGLISH documents gets an Arabic
+    script AND Arabic TTS — the language comes from the
+    request, never the documents. (Fails on pre-change code,
+    where the language came from the documents and the script
+    was English.)"""
+    _fake, _sb, calls = llm_env
+    seen = _fake_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = _overview_topic(A, "اريد machine learning",
+                        notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["language"] == "ar", body
+    assert body["audio_available"] is True
+    assert body["audio_base64"] is not None
+    assert seen["lang"] == "ar", seen
+    system = calls[0][0][0]["content"]
+    assert "Write in Arabic" in system, system
+    assert "keep technical terms in English" in system, system
+
+
+def test_topic_overview_english_topic_arabic_docs(llm_env, monkeypatch):
+    """The mirror: an English request about Arabic documents
+    gets an English script and English TTS."""
+    _fake, _sb, calls = llm_env
+    seen = _fake_audio(monkeypatch)
+    nb_id = _seed_notebook(A, doc="leave-ar.txt", text=AR_TEXT)
+    r = _overview_topic(A, "machine learning", notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["language"] == "en", body
+    assert seen["lang"] == "en", seen
+    assert "Write in English" in calls[0][0][0]["content"]
+
+
+def test_topic_overview_neutral_topic_falls_back_to_documents(
+        llm_env, monkeypatch):
+    """A language-neutral topic (no letters of either script)
+    falls back to the documents' language. A Latin-only topic
+    is English — the same any-Arabic rule as the chat: only
+    Arabic script flips the language."""
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A, doc="leave-ar.txt", text=AR_TEXT)
+    r = _overview_topic(A, "123", notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar", r.text
+    r = _overview_topic(A, "YOLO", notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "en", r.text
+
+
+def test_notebook_overview_lang_param(llm_env, monkeypatch):
+    """The notebook-bound endpoint (no request text) takes an
+    optional {"lang"}: the Studio tab can pass the language
+    the user asked in. Without it — or with an invalid value
+    — the documents' language decides, as before."""
+    _fake, _sb, calls = llm_env
+    seen = _fake_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = client.post(f"/notebooks/{nb_id}/audio-overview",
+                    headers=A, json={"lang": "ar"})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar", r.text
+    assert seen["lang"] == "ar", seen
+    r = client.post(f"/notebooks/{nb_id}/audio-overview",
+                    headers=A, json={"lang": "xx"})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "en", r.text
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "en", r.text

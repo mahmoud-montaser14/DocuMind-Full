@@ -664,8 +664,24 @@ def _glued_query(question: str) -> str | None:
 
 # The exact sentence the model is told to output when the documents
 # contain no answer (prompts.py SYSTEM_PROMPT). One constant, so the
-# generation-abstention check below cannot drift from it.
+# generation-abstention check below cannot drift from it. The
+# sentence is a machine-readable signal (the client detects an
+# abstention from it, and the generation retry compares against
+# it), so the MODEL always outputs this English form — but the
+# USER-facing answer is localised at the return points below
+# (_abstention_text): an Arabic question gets the Arabic sentence,
+# never an English one (change 5 — the live 0f85ac9 case was a
+# docs-scope Arabic question abstaining in English).
 ABSTENTION_TEXT = "I couldn't find this in the uploaded documents."
+ABSTENTION_TEXT_AR = "لم أجد هذا في المستندات المرفوعة."
+
+
+def _abstention_text(question: str) -> str:
+    """The user-facing abstention in the question's language
+    (Arabic-script presence decides, as everywhere else)."""
+    return (ABSTENTION_TEXT_AR
+            if _question_language(question) == "ar"
+            else ABSTENTION_TEXT)
 
 
 def _generation_retry_question(translated: str, original: str,
@@ -1027,8 +1043,9 @@ async def ask(req: AskRequest,
         # top retrieved chunks ride along (text included) so the
         # free chat can see the document instead of hitting the
         # same dead end. The RAG section itself still shows only
-        # the honest abstention.
-        return {"trace_id": trace_id, "answer": ABSTENTION_TEXT,
+        # the honest abstention — in the question's language
+        # (change 5), not always English.
+        return {"trace_id": trace_id, "answer": _abstention_text(question),
                 "abstained": True, "best_score": round(best, 3),
                 "citations": [], "mode": "abstention",
                 "notebook_id": notebook_id,
@@ -1098,7 +1115,16 @@ async def ask(req: AskRequest,
         answer = results[0]["text"][:800]
         mode = "extractive-fallback (no LLM_API_KEY)"
     user_history.append({"question": question, "answer": answer})
-    return {"trace_id": trace_id, "answer": answer, "abstained": False,
+    # A model abstention that survived the retry is still an
+    # abstention: the answer is localised like the retrieval
+    # one (change 5), and the flag says so — the client used
+    # to see abstained False with the English sentinel text
+    # here, and only the text-equality fallback caught it.
+    model_abstained = answer.strip() == ABSTENTION_TEXT
+    if model_abstained:
+        answer = _abstention_text(question)
+    return {"trace_id": trace_id, "answer": answer,
+            "abstained": model_abstained,
             "best_score": round(best, 3), "citations": citations, "mode": mode,
             "notebook_id": notebook_id,
             "scope": {"type": scope_type, "notebook_id": notebook_id},

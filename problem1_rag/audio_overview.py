@@ -8,9 +8,15 @@ POST /notebooks/{notebook_id}/audio-overview -> {
 The script is a spoken-style overview (2-4 minutes, ~300-450
 words) written by ONE LLM call grounded ONLY in the
 notebook's own documents (the decision-75 context cap,
-12,000 chars); the language of the script is the documents'
-language. An empty notebook answers 400, an unknown (or
-another user's) notebook 404, no LLM configured 503.
+12,000 chars); the language of the script follows the USER's
+request (the topic) — an Arabic request gets an Arabic script
+and Arabic TTS even when every document is English — and
+falls back to the documents' language only when the request
+carries no language signal (an acronym alone). The
+notebook-bound endpoint has no request text, so it still
+uses the documents' language. An empty notebook answers
+400, an unknown (or another user's) notebook 404, no LLM
+configured 503.
 
 The audio is synthesized server-side when possible — gTTS
 only, with no key and no card (edge-tts was dropped
@@ -65,11 +71,47 @@ def _is_arabic(text: str) -> bool:
     return arabic > len(text) / 3
 
 
+def _has_arabic(text: str | None) -> bool:
+    """Any Arabic letter at all (the chat's rule): a mixed
+    request such as "اريد machine learning" is Arabic, even
+    though Latin letters outnumber Arabic ones."""
+    return bool(text) and bool(_ARABIC_RE.search(text))
+
+
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def _request_language(topic: str | None, docs_text: str) -> str:
+    """The overview's language follows the USER's request,
+    never the documents: an Arabic topic gets an Arabic script
+    (and Arabic TTS) even when every document is English —
+    the reported bug was exactly this (an Arabic "اريد machine
+    learning" answered with a fully English script, because
+    the language came from the English documents). A topic
+    with no Arabic script is English; a topic with no letters
+    of either script (digits alone) falls back to the
+    documents' language."""
+    if _has_arabic(topic):
+        return "ar"
+    if topic and _LATIN_RE.search(topic):
+        return "en"
+    return "ar" if _is_arabic(docs_text) else "en"
+
+
+# Arabic scripts keep technical terms in English in their
+# standard form — never translated (the per-message language
+# rule, change 5).
+_AR_TERMS_RULE = (
+    " When the script is Arabic, write Arabic prose but keep "
+    "technical terms in English in their standard form — "
+    "never translate a technical term into Arabic.")
+
+
 _SCRIPT_SYSTEM = (
     "You write spoken audio overviews of a set of documents. "
     "Write in {lang}, in a warm spoken style, as if you are "
     "talking the listener through the documents — no headings, "
-    "no bullet lists, no markdown, no stage directions. "
+    "no bullet lists, no markdown, no stage directions.{terms} "
     "Cover the main ideas in the order a listener would follow "
     "them, about 300-450 words (2-4 minutes spoken). Use ONLY "
     "the documents below; do not add facts from outside them, "
@@ -88,7 +130,9 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
                         + user_content)
     reply = llm.chat([
         {"role": "system",
-         "content": _SCRIPT_SYSTEM.format(lang=_LANG_NAMES[lang])},
+         "content": _SCRIPT_SYSTEM.format(
+             lang=_LANG_NAMES[lang],
+             terms=_AR_TERMS_RULE if lang == "ar" else "")},
         {"role": "user", "content": user_content},
     ], temperature=0.3, max_tokens=1200)
     return (reply or "").strip()
@@ -156,23 +200,42 @@ def audio_overview_topic(req: TopicOverviewRequest,
         text, _truncated = _notebook_context(user, notebook_id)
     else:
         text, _truncated = _library_context_for_topic(user, topic)
-    lang = "ar" if _is_arabic(text) else "en"
+    # The script's language follows the request (the topic),
+    # not the documents — see _request_language.
+    lang = _request_language(topic, text)
     body = _overview_response(text, lang, topic)
     body["topic"] = topic
     body["notebook_id"] = notebook_id
     return body
 
 
+class NotebookOverviewRequest(BaseModel):
+    """{"lang"?: "ar" | "en"} — the Studio tab may pass the
+    language the user asked in; without it (or with an
+    invalid value) the script uses the documents' language,
+    as before. The unified chat never calls this endpoint —
+    it uses the topic endpoint, where the topic itself carries
+    the language."""
+    lang: str | None = None
+
+
 @router.post("/{notebook_id}/audio-overview")
 def audio_overview(notebook_id: str,
+                   req: NotebookOverviewRequest | None = None,
                    user: Principal = Depends(require_account_user)):
     """The spoken overview of a notebook: script + audio when
     synthesis worked, script alone (audio_available=false)
-    when it did not."""
+    when it did not. The script's language is the request's
+    `lang` when given, else the documents' language."""
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
     text, _truncated = _notebook_context(user, notebook_id)
-    lang = "ar" if _is_arabic(text) else "en"
+    lang = (req.lang or "").strip().lower() \
+        if req is not None else ""
+    if lang not in _LANG_NAMES:
+        # No (valid) request language: the documents decide,
+        # as before.
+        lang = "ar" if _is_arabic(text) else "en"
     return _overview_response(text, lang)
 
 

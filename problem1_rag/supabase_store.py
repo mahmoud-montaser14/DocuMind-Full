@@ -314,8 +314,10 @@ class SupabaseStore:
         (whole message arrays included — the browser merges them
         into its local cache). Decision 75: notebook_id rides
         along when the session is a notebook thread. Decision
-        84: mode rides along when the session belongs to a
-        unified mode (None for pre-mode threads)."""
+        84: mode rides along (None for pre-mode threads) — it
+        is the LATEST mode used in the session, not the mode
+        the session belongs to: one thread holds many modes
+        (change 2)."""
         params = {"select": "session_id,title,messages,updated_at,"
                             "user_id,notebook_id,mode",
                   "order": "updated_at.desc"}
@@ -336,8 +338,10 @@ class SupabaseStore:
         passed through when the session is a notebook thread
         (session id "nb:<notebook-id>"); omitted otherwise, so
         plain sessions are unchanged. Decision 84: mode is
-        passed through the same way (p_mode) when the session
-        belongs to a unified mode; omitted otherwise."""
+        passed through the same way (p_mode); omitted
+        otherwise. Change 2: mode is the LATEST mode used in
+        the session, overwritten on every upsert — the
+        per-message modes live on the messages themselves."""
         body = {"p_session_id": session_id, "p_title": title,
                 "p_messages": messages}
         if user_id is not None:

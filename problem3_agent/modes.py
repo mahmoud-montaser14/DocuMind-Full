@@ -1,6 +1,6 @@
 """Unified-modes registry (server P3 build).
 
-The 13 modes of the unified chat, shared contract with the
+The 14 modes of the unified chat, shared contract with the
 client: GET /agent/modes returns this registry, and POST
 /agent/chat accepts `mode` (plus an optional `scope`) and
 answers in that mode. The client renders the mode picker from
@@ -244,6 +244,34 @@ MODES = [
             _s("ترجم إلى الإنجليزية", "Translate into English"),
             _s("ترجم إلى العربية", "Translate into Arabic"),
             _s("ترجم هذا المقطع", "Translate this passage"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        # Change 7: Problem 4's simplify engine as a mode — the
+        # message IS the passage, and `simplify_level`
+        # (very_simple / simple / medium) rides per-message on
+        # /agent/chat. No document_questions entry: the
+        # standalone "أسئلة المستندات" tool is the same feature
+        # as Documents mode (both POST /qa/ask over the whole
+        # library, cited answers, abstention when not found —
+        # and neither scopes to ONE document, so a second mode
+        # would duplicate Documents), and Documents is strictly
+        # more capable (library + notebook scope).
+        "id": "simplify",
+        "label_ar": "مبسّط النصوص",
+        "label_en": "Simplify Text",
+        "group": "learn",
+        "icon": "sparkle",
+        "placeholder_ar": "الصق النص لتبسيطه…",
+        "placeholder_en": "Paste text to simplify…",
+        "suggestions": [
+            _s("بسّط هذا النص لطفل",
+               "Simplify this text for a child"),
+            _s("بسّط شرح التمثيل الضوئي",
+               "Simplify the photosynthesis explanation"),
+            _s("اجعل هذا المقطع أسهل",
+               "Make this passage easier"),
         ],
         "pills": dict(_PILLS_NONE),
     },

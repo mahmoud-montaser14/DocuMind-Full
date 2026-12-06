@@ -21,8 +21,13 @@ from fastapi.testclient import TestClient
 from problem3_agent import free_router as free_router_module
 from problem3_agent.agent import (
     _CODE_EXAMPLE_RULE,
+    _language_mismatch,
+    _llm_explain,
+    _llm_quiz,
     _rewrite_deepthink_answer,
     clear_sessions,
+    get_session,
+    handle_message,
 )
 from problem3_agent.app import router as agent_router
 from problem3_agent.modes import (
@@ -86,16 +91,23 @@ EXPECTED_IDS = {
     "free", "documents", "tutor", "deep_research", "quiz",
     "flashcards", "audio_overview", "socratic", "voice",
     "study_plan", "writing", "summarize", "translate",
+    "simplify",
 }
 
 
-def test_modes_endpoint_returns_all_thirteen():
+def test_modes_endpoint_returns_all_fourteen():
     r = client.get("/agent/modes")
     assert r.status_code == 200, r.text
     payload = r.json()
     modes = payload["modes"]
     assert {m["id"] for m in modes} == EXPECTED_IDS, modes
-    assert len(modes) == 13
+    assert len(modes) == 14
+    # Change 7 verdict, pinned: no document_questions mode —
+    # the standalone "أسئلة المستندات" tool is the same
+    # feature as Documents mode (both POST /qa/ask over the
+    # whole library; neither scopes to ONE document), so a
+    # second mode would duplicate it.
+    assert "document_questions" not in {m["id"] for m in modes}
     assert set(payload["groups"]) == {"learn", "search", "create",
                                       "chat"}
     for m in modes:
@@ -129,9 +141,12 @@ def test_modes_registry_helpers():
     assert get_mode("FREE")["id"] == "free"
     assert get_mode("nope") is None
     assert get_mode(None) is None
+    assert get_mode("document_questions") is None
+    assert get_mode("simplify")["group"] == "learn"
+    assert not pills_allowed("simplify")
     assert MODE_MARKERS == {"deep_research": "/notebooks/research",
                             "audio_overview": "studio"}
-    assert len(list_modes()) == 13
+    assert len(list_modes()) == 14
     # list_modes returns copies: mutating one must not corrupt
     # the registry.
     listed = list_modes()
@@ -804,3 +819,483 @@ def test_deepthink_allowed_in_documents_mode(monkeypatch):
     assert body["chat_mode"] == "documents", body
     assert body["thinking"] is not None, body
     assert body["data"]["free_chat"]["needs_documents"] is False, body
+
+
+# --- Per-message mode (change 2) --------------------------------------
+
+
+def _llm_on(monkeypatch):
+    """The free/prompt modes need the LLM stubbed back on (the
+    tutor/quiz engine runs without one). The free router is
+    pinned to a general question too, so no message in the
+    sequence depends on its LLM fallback."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {"provider": None, "results": [],
+                                   "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.free_router._llm_json",
+        lambda prompt, min_interval=None: {
+            "intent": "general_question", "memory_keys": [],
+            "need_conversation_history": False,
+            "need_web_search": False, "confidence": 0.9,
+            "needs_documents": False})
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None, exclude=None: "The capital is Paris.")
+
+
+def test_per_message_mode_all_fourteen_one_session(monkeypatch):
+    """Change 2: ONE session, all 14 modes — every reply is
+    badged with the mode of ITS OWN message, and the tutor
+    quiz started first resumes after every switch. One chat
+    that uses 10 modes must not become 10 chats: the whole
+    sequence runs on one session id, one LangGraph thread,
+    and the quiz state (current_index) advances across the
+    tutor/quiz turns no matter how many other modes ran in
+    between. (Fails on pre-change code, where switching to
+    tutor started a separate tutor conversation.)"""
+    _no_llm(monkeypatch)
+    # Tutor: start a quiz on algebra, answer question 1.
+    body = _chat("m-13", "quiz me on algebra", mode="tutor")
+    assert body["chat_mode"] == "tutor", body
+    assert body["intent"] == "generate_quiz", body
+    body = _chat("m-13", "a", mode="tutor")
+    assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["quiz"]["current_index"] == 1, body
+    # Free turn in the same session.
+    _llm_on(monkeypatch)
+    body = _chat("m-13", "what is the capital of France?",
+                 mode="free")
+    assert body["chat_mode"] == "free", body
+    assert "Paris" in body["reply"], body
+    # Documents turn: no attached context, so it routes to
+    # the RAG path (needs_documents, empty reply) — still
+    # the same session.
+    body = _chat("m-13", "what is the capital of France?",
+                 mode="documents")
+    assert body["chat_mode"] == "documents", body
+    assert body["data"]["free_chat"]["needs_documents"] is True, body
+    # Quiz mode answers the SAME quiz the tutor started —
+    # the two modes share one engine and one session state.
+    _no_llm(monkeypatch)
+    body = _chat("m-13", "b", mode="quiz")
+    assert body["chat_mode"] == "quiz", body
+    assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["quiz"]["current_index"] == 2, body
+    # The prompt modes, each badged with its own mode.
+    _llm_on(monkeypatch)
+    for mode, message in (
+            ("flashcards", "flashcards for photosynthesis"),
+            ("socratic", "why is the sky blue?"),
+            ("voice", "tell me about space"),
+            ("study_plan", "study plan for physics"),
+            ("writing", "write an intro about AI"),
+            ("summarize", "summarise photosynthesis"),
+            ("translate", "translate this to Arabic")):
+        body = _chat("m-13", message, mode=mode)
+        assert body["chat_mode"] == mode, body
+        assert body["reply"], body
+    # The marker modes: a redirect reply, never a hallucinated
+    # report or audio — still the same session.
+    for mode in ("deep_research", "audio_overview"):
+        body = _chat("m-13", "research AI in education", mode=mode)
+        assert body["chat_mode"] == mode, body
+        assert body["tool"] == "mode_marker", body
+    # Simplify (change 7): the Problem 4 engine, in the same
+    # session, with its per-message level — the hard words go,
+    # the quiz state is untouched.
+    body = _chat("m-13",
+                 "The experiment will commence at approximately "
+                 "nine o'clock.",
+                 mode="simplify", simplify_level="very_simple")
+    assert body["chat_mode"] == "simplify", body
+    assert "commence" not in body["reply"], body
+    assert "approximately" not in body["reply"], body
+    assert body["data"]["simplify"]["level"] == "very_simple", body
+    assert body["data"]["simplify"]["age_group"] == "7-9", body
+    # Back to tutor: the quiz resumes at question 3 and
+    # finishes — nothing in between reset it.
+    _no_llm(monkeypatch)
+    body = _chat("m-13", "c", mode="tutor")
+    assert body["chat_mode"] == "tutor", body
+    assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["quiz"]["current_index"] == 3, body
+    assert body["data"]["evaluation"]["finished"] is True, body
+    # One thread: the checkpoint still holds the finished quiz
+    # for this session id.
+    session = get_session("m-13")
+    assert session["current_quiz"]["current_index"] == 3, session
+
+
+def test_tutor_resumes_after_interleaved_free_modes(monkeypatch):
+    """Tutor state survives interleaved non-tutor messages:
+    quiz, three free turns, then the next tutor answer grades
+    question 2 — not a restart."""
+    _no_llm(monkeypatch)
+    _chat("m-resume", "quiz me on algebra", mode="tutor")
+    _chat("m-resume", "a", mode="tutor")
+    _llm_on(monkeypatch)
+    for _ in range(3):
+        body = _chat("m-resume", "what is the capital of France?",
+                     mode="free")
+        assert body["chat_mode"] == "free", body
+    _no_llm(monkeypatch)
+    body = _chat("m-resume", "b", mode="tutor")
+    assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["quiz"]["current_index"] == 2, body
+
+
+def test_chat_mode_field_accepted_and_wins(monkeypatch):
+    """The contract field is `chat_mode`: a request carrying
+    only chat_mode routes by it, and when both `chat_mode`
+    and the legacy `mode` are present they agree — chat_mode
+    wins. (Fails on pre-change code, which read only `mode`
+    and silently dropped `chat_mode`.)"""
+    _no_llm(monkeypatch)
+    body = _chat("m-cm-1", "explain photosynthesis",
+                 chat_mode="tutor")
+    assert body["chat_mode"] == "tutor", body
+    assert body["intent"] == "explain_topic", body
+    body = _chat("m-cm-2", "explain photosynthesis",
+                 chat_mode="tutor", mode="free")
+    assert body["chat_mode"] == "tutor", body
+    assert body["intent"] == "explain_topic", body
+
+
+def test_unknown_chat_mode_rejected(monkeypatch):
+    r = client.post("/agent/chat", json={
+        "session_id": "m-cm-400", "message": "hi",
+        "chat_mode": "nope"})
+    assert r.status_code == 400, r.text
+    assert "unknown mode" in r.json()["detail"]
+
+
+# --- Language follows the message (change 5) --------------------------
+
+
+def test_free_mixed_arabic_question_is_retried_in_arabic(monkeypatch):
+    """Change 5, the reported shape: 'اريد machine learning'
+    is an ARABIC question even though Latin letters outnumber
+    Arabic ones. A fully English first reply must be detected
+    as a mismatch and retried in Arabic — not kept. (Fails on
+    pre-change code: the dominant-script test called the
+    question English, so no retry ever fired.)"""
+    _no_search(monkeypatch)
+    monkeypatch.setattr(
+        "problem3_agent.free_router._llm_json",
+        lambda prompt, min_interval=None: {
+            "intent": "general_question", "memory_keys": [],
+            "need_conversation_history": False,
+            "need_web_search": False, "confidence": 0.9,
+            "needs_documents": False})
+    english = ("Machine learning is a branch of artificial "
+               "intelligence. It allows systems to learn from "
+               "data and improve over time.")
+    arabic = ("تعلم الآلة هو فرع من الذكاء الاصطناعي يتيح "
+              "للأنظمة التعلم من البيانات.")
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None, exclude=None):
+        system = "\n".join(m["content"] for m in messages
+                           if m["role"] == "system")
+        if "IMPORTANT: the user's message is in Arabic" in system:
+            return arabic
+        return english
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
+    body = _chat("m-lang-1", "اريد machine learning", mode="free")
+    assert body["reply"] == arabic, body
+    actions = [s["action"] for s in body["trace"]]
+    assert "language_retry_used" in actions, body
+
+
+def test_language_mismatch_mixed_question_is_arabic():
+    """The mismatch detector reads a mixed question as Arabic:
+    an Arabic reply (even one full of English tech terms) is
+    not a mismatch, and a fully English reply is."""
+    assert _language_mismatch(
+        "اريد machine learning",
+        "تعلم الآلة (Machine Learning) هو فرع من الذكاء "
+        "الاصطناعي.") is False
+    assert _language_mismatch(
+        "اريد machine learning",
+        "Machine learning is a branch of artificial "
+        "intelligence.") is True
+    assert _language_mismatch(
+        "Explain machine learning",
+        "Machine learning is a branch of artificial "
+        "intelligence.") is False
+
+
+def test_free_system_prompt_carries_mixed_language_rule(monkeypatch):
+    """The free system prompt names the mixed-input rule for an
+    Arabic question: Arabic prose, English technical terms in
+    their standard form, never translated. (Fails on
+    pre-change code, where the rule said only 'same language'
+    and the model translated the terms.)"""
+    _no_search(monkeypatch)
+    seen = {}
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None, exclude=None):
+        seen["system"] = "\n".join(
+            m["content"] for m in messages if m["role"] == "system")
+        return "تعلم الآلة هو فرع من الذكاء الاصطناعي."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
+    _chat("m-lang-2", "اريد machine learning", mode="free")
+    assert "keep the technical terms in English in their " \
+        "standard form" in seen["system"], seen
+    assert "never translate a technical term" in seen["system"], seen
+
+
+def test_deepthink_rewrite_uses_question_language_mixed(monkeypatch):
+    """The DeepThink rewrite targets the QUESTION's language
+    by the any-Arabic rule: 'اريد machine learning' rewrites
+    in Arabic, not English. The failover/exclusion logic is
+    untouched — only the target language changed. (Fails on
+    pre-change code, where the dominant-script target was
+    English.)"""
+    seen = {}
+    draft = ("Machine learning is a branch of artificial "
+             "intelligence. It allows systems to learn from data "
+             "and improve over time without being explicitly "
+             "programmed. Common applications include image "
+             "recognition and natural language processing.")
+    rewrite = ("تعلم الآلة هو فرع من الذكاء الاصطناعي يتيح "
+               "للأنظمة التعلم من البيانات والتحسن مع الوقت دون "
+               "برمجة صريحة. من تطبيقاته الشائعة تمييز الصور "
+               "ومعالجة اللغة الطبيعية.")
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None, exclude=None):
+        seen["prompt"] = "\n".join(
+            m["content"] for m in messages)
+        seen["exclude"] = exclude
+        return rewrite
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
+    out = _rewrite_deepthink_answer("اريد machine learning",
+                                    draft, None)
+    assert out == rewrite, out
+    assert "clean, natural Arabic" in seen["prompt"], seen
+    assert seen["exclude"] == {"nvidia"}, seen
+
+
+def test_tutor_explain_uses_message_language_not_note(monkeypatch):
+    """Tutor explain: an Arabic question about an English note
+    is explained in Arabic — the note's language no longer
+    decides. (Fails on pre-change code, which wrote the
+    explanation in the note's language.)"""
+    seen = {}
+
+    def _fake_json(prompt, min_interval=None):
+        seen["prompt"] = prompt
+        return {"definition": "Photosynthesis is how plants "
+                              "make food.",
+                "key_points": ["Plants use sunlight."],
+                "example": "A leaf in sunlight.",
+                "common_mistake": "Thinking plants eat soil."}
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _fake_json)
+    note = {"key": "photo.txt",
+            "text": "Photosynthesis is how plants make food."}
+    _llm_explain("photosynthesis", note,
+                 message="اشرح التمثيل الضوئي")
+    assert "Write the explanation in Arabic" in seen["prompt"], seen
+    assert "Keep technical terms in English" in seen["prompt"], seen
+    # And the mirror: an English question about an Arabic note
+    # is explained in English.
+    seen.clear()
+    ar_note = {"key": "photo-ar.txt",
+               "text": "التمثيل الضوئي هو كيف تصنع النباتات غذاءها."}
+    _llm_explain("photosynthesis", ar_note,
+                 message="explain photosynthesis")
+    assert "Write the explanation in English" in seen["prompt"], seen
+
+
+def test_tutor_quiz_uses_message_language_not_note(monkeypatch):
+    """Tutor quiz: same rule as explain — the questions follow
+    the student's message, not the note."""
+    seen = {}
+
+    def _fake_json(prompt, min_interval=None):
+        seen["prompt"] = prompt
+        return {"questions": [
+            {"question": "q1", "options": ["a", "b", "c", "d"],
+             "correct": 0, "explanation": "e1"},
+            {"question": "q2", "options": ["a", "b", "c", "d"],
+             "correct": 1, "explanation": "e2"},
+            {"question": "q3", "options": ["a", "b", "c", "d"],
+             "correct": 2, "explanation": "e3"}]}
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _fake_json)
+    note = {"key": "photo.txt",
+            "text": "Photosynthesis is how plants make food."}
+    _llm_quiz("photosynthesis", note, message="اختبرني في التمثيل الضوئي")
+    assert "Write the questions in Arabic" in seen["prompt"], seen
+
+
+# --- Simplify mode (change 7, Problem 4 engine) ----------------------
+
+
+def _stub_simplify(monkeypatch):
+    """Replace the Problem 4 engine with a recording stub so
+    the level mapping is pinned without depending on the
+    engine's own behaviour."""
+    seen = {}
+
+    def _fake(text, age_group, highlight_keywords=True):
+        seen["text"] = text
+        seen["age_group"] = age_group
+        seen["highlight_keywords"] = highlight_keywords
+        return {"original_text": text,
+                "simplified_text": "Simple version.",
+                "sentences": ["Simple version."],
+                "key_words": [],
+                "read_aloud_script": "Simple version.",
+                "formatting_hints": {},
+                "reading_level_before": {},
+                "reading_level_after": {},
+                "mode": "rule-based-fallback"}
+
+    monkeypatch.setattr("problem4_inclusive.simplify.simplify",
+                        _fake)
+    return seen
+
+
+def _force_rule_based(monkeypatch):
+    """The real engine, rule-based only: Problem 4's LLM is
+    off whatever the environment holds."""
+    monkeypatch.setattr(
+        "problem4_inclusive.simplify.llm.available",
+        lambda: False)
+
+
+def test_simplify_level_mapping(monkeypatch):
+    """Change 7: the client's level rides per-message and maps
+    to the engine's age_group — very_simple is the youngest
+    (7-9), simple is 10-12, medium is the engine default
+    (None), and no level at all defaults to simple. (Fails on
+    pre-change code, which has no simplify mode at all.)"""
+    cases = [("very_simple", "7-9"), ("simple", "10-12"),
+             ("medium", None)]
+    for level, age_group in cases:
+        seen = _stub_simplify(monkeypatch)
+        body = _chat("m-simp-map",
+                     "The experiment will commence soon.",
+                     mode="simplify", simplify_level=level)
+        assert body["chat_mode"] == "simplify", body
+        assert body["reply"] == "Simple version.", body
+        assert seen["age_group"] == age_group, (level, seen)
+        assert body["data"]["simplify"]["level"] == level, body
+        assert body["data"]["simplify"]["age_group"] == age_group, \
+            body
+    seen = _stub_simplify(monkeypatch)
+    body = _chat("m-simp-map", "The experiment will commence soon.",
+                 mode="simplify")
+    assert seen["age_group"] == "10-12", seen
+    assert body["data"]["simplify"]["level"] == "simple", body
+
+
+def test_simplify_real_engine_english(monkeypatch):
+    """The real Problem 4 engine, rule-based: an English
+    passage is actually simplified — hard words replaced,
+    key words extracted — and the reply echoes the mode and
+    the engine's own mode. (Fails on pre-change code.)"""
+    _force_rule_based(monkeypatch)
+    body = _chat("m-simp-en",
+                 "The experiment will commence at approximately "
+                 "nine o'clock.",
+                 mode="simplify", simplify_level="very_simple")
+    assert body["chat_mode"] == "simplify", body
+    assert body["reply"] == \
+        "The experiment will start at about nine o'clock.", body
+    assert body["mode"] == "rule-based-fallback", body
+    data = body["data"]["simplify"]
+    assert data["language"] == "en", data
+    assert data["engine_mode"] == "rule-based-fallback", data
+    assert data["sentences"] == [body["reply"]], data
+    assert data["reading_level_after"], data
+
+
+def test_simplify_real_engine_arabic_passthrough(monkeypatch):
+    """Change 5 for simplify: an Arabic passage comes back
+    Arabic — never an English simplification of it. The
+    honest limit, pinned: the Problem 4 engine is
+    English-by-design (its word lists, validator and
+    splitter are English), so an Arabic passage is returned
+    essentially unsimplified (rule-based passthrough) — the
+    reply IS the Arabic text, and the language field says
+    so. A real Arabic simplifier is a Problem 4 rebuild,
+    not this batch. (Fails on pre-change code.)"""
+    _force_rule_based(monkeypatch)
+    passage = ("التمثيل الضوئي هو العملية التي تستخدمها النباتات "
+               "لتحويل ضوء الشمس إلى طاقة كيميائية مخزنة في "
+               "الجلوكوز.")
+    body = _chat("m-simp-ar", passage, mode="simplify")
+    assert body["chat_mode"] == "simplify", body
+    assert body["reply"] == passage, body
+    assert body["data"]["simplify"]["language"] == "ar", body
+    assert not any("a" <= ch <= "z" or "A" <= ch <= "Z"
+                   for ch in body["reply"]), body
+
+
+def test_simplify_invalid_level_rejected():
+    r = client.post("/agent/chat", json={
+        "session_id": "m-simp-400",
+        "message": "Some text to simplify.",
+        "chat_mode": "simplify", "simplify_level": "extreme"})
+    assert r.status_code == 400, r.text
+    assert "simplify_level" in r.json()["detail"]
+
+
+def test_simplify_too_long_is_friendly_reply():
+    body = _chat("m-simp-long", "word " * 500, mode="simplify")
+    assert body["chat_mode"] == "simplify", body
+    assert body["data"]["simplify"]["error"] == "too_long", body
+    assert "2000" in body["reply"], body
+
+
+def test_simplify_blocklisted_word_is_friendly_reply():
+    body = _chat("m-simp-block",
+                 "The ghost lived in the old house.",
+                 mode="simplify")
+    assert body["chat_mode"] == "simplify", body
+    assert body["data"]["simplify"]["error"] == "blocklisted_word", \
+        body
+    assert body["reply"], body
+
+
+def test_simplify_empty_text_via_handle_message(monkeypatch):
+    """The chat endpoint 400s an empty message before the
+    node runs; direct callers get the friendly reply instead
+    of an engine call."""
+    clear_sessions()
+    out = handle_message("m-simp-empty", "   ", mode="simplify")
+    assert out["chat_mode"] == "simplify", out
+    assert out["data"]["simplify"]["error"] == "empty_text", out
+    assert "Paste the text" in out["reply"], out
+
+
+def test_simplify_is_per_message(monkeypatch):
+    """Simplify is a per-message mode like the others: a
+    tutor quiz survives a simplify turn in the same session
+    and resumes afterwards."""
+    _no_llm(monkeypatch)
+    _chat("m-simp-mix", "quiz me on algebra", mode="tutor")
+    _chat("m-simp-mix", "a", mode="tutor")
+    seen = _stub_simplify(monkeypatch)
+    body = _chat("m-simp-mix", "The experiment will commence soon.",
+                 mode="simplify", simplify_level="medium")
+    assert body["chat_mode"] == "simplify", body
+    assert seen["age_group"] is None, seen
+    _no_llm(monkeypatch)
+    body = _chat("m-simp-mix", "b", mode="tutor")
+    assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["quiz"]["current_index"] == 2, body

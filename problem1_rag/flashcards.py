@@ -5,7 +5,8 @@ POST /notebooks/{id}/flashcards generates cards with ONE LLM
 call (problem1's llm.chat, failover chain included), grounded
 only in the notebook's own chunks — the prompt forbids facts
 beyond the documents, and the questions are written in the
-documents' language. The cards are SAVED (the caller owns
+request's language (the topic endpoint) or the documents'
+language (the notebook endpoint, which has no request). The cards are SAVED (the caller owns
 them) and returned; GET lists the caller's saved cards for
 that notebook, newest first; DELETE removes one. GET
 /notebooks/{id}/flashcards/export.apkg builds a real .apkg
@@ -66,6 +67,14 @@ _MODEL = genanki.Model(
     css=".card { font-family: arial; font-size: 20px; "
         "text-align: center; }")
 
+# Arabic cards keep technical terms in English in their
+# standard form — never translated (the per-message language
+# rule, change 5).
+_AR_TERMS_RULE = (
+    " When the cards are Arabic, write Arabic prose but keep "
+    "technical terms in English in their standard form — "
+    "never translate a technical term into Arabic.")
+
 _GENERATE_SYSTEM = (
     "You write flashcards from the documents below in {lang}. "
     "Write exactly {count} flashcards{topic} as JSON only: "
@@ -74,7 +83,7 @@ _GENERATE_SYSTEM = (
     "answer is short — one sentence or a short phrase — and "
     "comes only from the documents. Never invent a fact that "
     "is not in the documents. Write the questions and answers "
-    "in {lang}.")
+    "in {lang}.{terms}")
 
 
 class GenerateRequest(BaseModel):
@@ -86,7 +95,12 @@ class TopicGenerateRequest(BaseModel):
     decision 84: flashcards about a topic, optionally from
     one notebook. Without a notebook the cards are grounded
     in the library documents that cover the topic, and are
-    NOT stored (there is no notebook to attach them to)."""
+    NOT stored (there is no notebook to attach them to). The
+    topic is required WITHOUT a notebook (there is nothing
+    else to ground the cards in); WITH a notebook it is
+    optional — the Studio tab generates from the whole
+    notebook without asking for one, and must never fail
+    with "topic must not be empty."""
     topic: str = ""
     notebook_id: str | None = None
     count: int = 10
@@ -101,15 +115,20 @@ def _generate_cards_from_text(text: str, truncated: bool,
     the notebook-bound one (Studio tab) and the topic one
     (unified modes). `topic` narrows the cards to that topic
     ("" when the whole context is the subject); `source`
-    names where the text came from, for the prompt. 502 when
-    the model returns nothing usable; 503 (RuntimeError)
-    when the LLM call itself fails."""
-    lang = "ar" if _is_arabic(text) else "en"
+    names where the text came from, for the prompt. The
+    cards' language follows the TOPIC when one is given (an
+    Arabic request gets Arabic cards even from English
+    documents) and the documents otherwise — the notebook
+    endpoint has no request. 502 when the model returns
+    nothing usable; 503 (RuntimeError) when the LLM call
+    itself fails."""
+    lang = _request_language(topic, text)
     lang_name = "Arabic" if lang == "ar" else "English"
     topic_clause = (f" about {topic}" if (topic or "").strip()
                     else "")
-    system = _GENERATE_SYSTEM.format(lang=lang_name, count=count,
-                                     topic=topic_clause)
+    system = _GENERATE_SYSTEM.format(
+        lang=lang_name, count=count, topic=topic_clause,
+        terms=_AR_TERMS_RULE if lang == "ar" else "")
     user_prompt = f"Documents (from {source}):\n\n{text}"
     if truncated:
         user_prompt += f"\n\n{_TRUNCATED_NOTE}"
@@ -137,20 +156,28 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
     notebook-bound endpoint), otherwise from the library
     documents that cover the topic (returned only, stored
     false — there is no notebook to attach them to). 400
-    when count is not 1–20, the topic is empty, or (without
-    a notebook) nothing in the library covers the topic;
-    404 when the notebook is not the caller's; 503 with no
-    LLM; 502 when the model returns nothing usable or
-    Supabase fails. Returns {"cards": [{question, answer,
-    id?}], "stored": bool, "notebook_id": str | null} — the
-    unstored cards carry no id."""
+    when count is not 1–20, the topic is empty without a
+    notebook, or (without a notebook) nothing in the library
+    covers the topic; 404 when the notebook is not the
+    caller's; 503 with no LLM; 502 when the model returns
+    nothing usable or Supabase fails. With a notebook and no
+    topic the cards cover the whole notebook (the Studio tab
+    never asks for a topic) and are stored. Returns {"cards":
+    [{question, answer, id?}], "stored": bool, "notebook_id":
+    str | null} — the unstored cards carry no id."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
         raise HTTPException(status_code=503,
                             detail="Flashcards are not configured.")
     topic = (req.topic or "").strip()
-    if not topic:
+    notebook_id = (req.notebook_id or "").strip() or None
+    # The topic is required only when there is no notebook to
+    # ground the cards in: with a notebook the whole notebook
+    # is the subject (the Studio tab's "generate" needs no
+    # topic at all — the live 0f85ac9 failure was exactly this
+    # 400, "topic must not be empty.", from a Studio click).
+    if not topic and notebook_id is None:
         raise HTTPException(status_code=400,
                             detail="topic must not be empty.")
     if not 1 <= req.count <= MAX_COUNT:
@@ -159,7 +186,6 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
             detail=f"count must be 1–{MAX_COUNT}.")
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
-    notebook_id = (req.notebook_id or "").strip() or None
     if notebook_id is not None:
         text, truncated = _notebook_context(user, notebook_id)
         source = "the notebook"
@@ -217,6 +243,23 @@ def _is_arabic(text: str) -> bool:
     """True when the text carries Arabic letters (script
     detection — the same rule the retrieval layer uses)."""
     return any("\u0600" <= ch <= "\u06ff" for ch in (text or ""))
+
+
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def _request_language(topic: str | None, docs_text: str) -> str:
+    """The cards' language follows the USER's request, never
+    the documents: an Arabic topic gets Arabic cards even
+    when every document is English. A topic with no Arabic
+    script is English; a language-neutral topic (an acronym
+    alone) or no topic at all falls back to the documents'
+    language."""
+    if _is_arabic(topic):
+        return "ar"
+    if topic and _LATIN_RE.search(topic):
+        return "en"
+    return "ar" if _is_arabic(docs_text) else "en"
 
 
 def _parse_cards(reply: str) -> list[dict]:

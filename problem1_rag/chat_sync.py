@@ -44,9 +44,38 @@ MAX_TITLE_CHARS = 200
 # "audio" (an audio-overview attachment) and "speak" (a
 # voice-conversation turn): all three used to be dropped on
 # save, so a synced thread lost them on the other device.
+# Change 2 (per-message mode): "chat_mode" and "mode" ride
+# along the same way — the mode is a property of the MESSAGE,
+# so each stored message keeps the mode it was written in;
+# without them a synced thread forgets which mode each turn
+# used. `chat_mode` is the canonical key (the /agent/chat
+# contract); `mode` is the key the client stamps on stored
+# messages (the same value). Both are validated the same way
+# below: they must be strings, and are stripped and capped
+# like the session mode.
 _MESSAGE_KEYS = ("source", "grounding", "citations", "sources",
                  "meta", "greeting", "kind", "thinking", "audio",
-                 "speak")
+                 "speak", "chat_mode", "mode")
+
+
+def _latest_message_mode(messages: list[dict]) -> str | None:
+    """The mode of the latest message that carries one (the
+    session's stored mode is DERIVED from its own messages,
+    never taken from a bare `mode` field). A mode pick in
+    another session — or a stale mode saved with this thread's
+    unchanged messages — can never re-badge this thread: only
+    a message sent WITHIN this session moves its badge. This
+    is the server-side end of the live-verified badge shift
+    (0f85ac9): picking a mode from the sheet rewrote the
+    previous thread's badge, because the mode rode on the
+    upsert instead of on the messages. `chat_mode` wins when
+    a message carries both keys; `mode` is the fallback."""
+    for m in reversed(messages):
+        for key in ("chat_mode", "mode"):
+            value = m.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:MAX_MODE_CHARS]
+    return None
 
 MAX_MODE_CHARS = 64
 
@@ -58,10 +87,17 @@ class SessionUpsert(BaseModel):
     # carries its notebook_id, so the client can open the
     # notebook view instead of the main chat log for it.
     notebook_id: str | None = None
-    # Decision 84 (unified modes): which mode this thread
-    # belongs to ("free", "documents", "tutor", "research",
+    # Decision 84 (unified modes): which mode was used LATEST
+    # in this thread ("free", "documents", "tutor", "research",
     # "quiz", "flashcards", "audio", "voice", "plan",
     # "writing", "summarize", "translate", "socratic", ...).
+    # The mode is a property of the MESSAGE, not of the thread:
+    # one thread holds many modes (each message carries its own
+    # chat_mode / mode), and this field is only the latest one.
+    # The server DERIVES it from the messages on save
+    # (_latest_message_mode); the value sent here is only a
+    # fallback for threads whose messages carry no mode yet —
+    # so a mode pick elsewhere can never re-badge this thread.
     # None = a thread from before modes existed.
     mode: str | None = None
 
@@ -93,6 +129,22 @@ def _validate_messages(messages) -> list[dict]:
                                 detail="a message is too long.")
         kept = {"who": m["who"], "text": m["text"]}
         for key in _MESSAGE_KEYS:
+            if key in ("chat_mode", "mode"):
+                # Per-message mode (change 2): it must be a
+                # string when present; it is stripped and
+                # capped like the session mode, and dropped
+                # when blank — a non-string is a 400, like any
+                # other malformed message field.
+                if key in m:
+                    mode = m[key]
+                    if not isinstance(mode, str):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"{key} must be a string.")
+                    mode = mode.strip()
+                    if mode:
+                        kept[key] = mode[:MAX_MODE_CHARS]
+                continue
             if key in m:
                 kept[key] = m[key]
         cleaned.append(kept)
@@ -138,9 +190,19 @@ def save_session(session_id: str, req: SessionUpsert,
     # Decision 84: the mode rides along (trimmed, capped like
     # the title); None stays None — an upsert without a mode
     # stores NULL, exactly like a notebook_id-less upsert.
-    mode = (req.mode or "").strip() or None
-    if mode is not None:
-        mode = mode[:MAX_MODE_CHARS]
+    # Change 2: the stored mode is DERIVED from the thread's
+    # own messages (the latest message that carries one) — the
+    # request's mode is only a fallback for threads whose
+    # messages predate per-message modes. A mode the caller
+    # sends WITHOUT a matching message in this thread (a mode
+    # pick in another session, a stale save on switch) never
+    # rewrites this thread's badge — that is the live-verified
+    # 0f85ac9 badge shift, eliminated here on the server.
+    mode = _latest_message_mode(messages)
+    if mode is None:
+        mode = (req.mode or "").strip() or None
+        if mode is not None:
+            mode = mode[:MAX_MODE_CHARS]
     try:
         _sb.upsert_chat_session(session_id, title, messages,
                                 user.user_id, user.token,

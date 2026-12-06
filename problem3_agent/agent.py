@@ -158,6 +158,13 @@ class AgentState(TypedDict, total=False):
     # no document question ever reaches the library — the client
     # change alone cannot work.)
     check_documents: bool
+    # Change 7: simplify mode's per-message level
+    # (very_simple / simple / medium, default simple),
+    # supplied fresh each turn. Declared here for the same
+    # reason as check_documents: an undeclared key is dropped
+    # from the graph input and the node would always see the
+    # default.
+    simplify_level: str | None
     # Decision 74-memory-UI, thinking trace: the reasoning for
     # this turn (DeepThink only), surfaced to the UI in a
     # collapsible block; None otherwise.
@@ -640,6 +647,21 @@ MODEL_KNOWLEDGE_CUTOFF = (
     or "31 March 2025")
 
 
+def _lang_instruction(lang: str, noun: str) -> str:
+    """'Write the {noun} in {lang}' — plus, for Arabic, the
+    mixed-input rule: Arabic prose, technical terms kept in
+    English in their standard form, never translated. The
+    tutor's JSON prompts (explain / plan / quiz / grade) all
+    build their language line through here, so the rule is
+    stated the same way everywhere."""
+    sentence = f"Write the {noun} in {lang}."
+    if lang == "Arabic":
+        sentence += (" Keep technical terms in English in their "
+                     "standard form — never translate a technical "
+                     "term into Arabic.")
+    return sentence
+
+
 def _llm_explain(topic: str, note: dict | None = None,
                  message: str = "") -> dict:
     """Explain a topic with the LLM. When a source note is given,
@@ -661,7 +683,11 @@ def _llm_explain(topic: str, note: dict | None = None,
         lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = note["key"]
     elif note is not None:
-        lang = "Arabic" if is_arabic(note["text"]) else "English"
+        # Reply language follows the student's message, not the
+        # note: an Arabic question about an English note is
+        # answered in Arabic (the note's language decided it
+        # before the per-message language rule).
+        lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = topic
     else:
         lang = "Arabic" if is_arabic(topic) else "English"
@@ -675,7 +701,7 @@ def _llm_explain(topic: str, note: dict | None = None,
             "with keys definition (string), key_points (list of "
             "strings), example (string), common_mistake (string); "
             "keep it short. "
-            f"Write the explanation in {lang}.\n"
+            f"{_lang_instruction(lang, 'explanation')}\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
             f"Topic: {prompt_topic}")
     else:
@@ -684,7 +710,7 @@ def _llm_explain(topic: str, note: dict | None = None,
             "keys definition (string), key_points (list of strings), "
             "example (string), common_mistake (string). Do not "
             "invent facts you are unsure of; keep it short. "
-            f"Write the explanation in {lang}.\n"
+            f"{_lang_instruction(lang, 'explanation')}\n"
             f"Topic: {topic}")
     data = _llm_json(prompt)
     for key in ("definition", "key_points", "example", "common_mistake"):
@@ -730,7 +756,7 @@ def _llm_plan(topic: str, note: dict, days: int, level: str,
         "of one object per day, each with day (number), topic "
         "(string), activities (list of 3 strings), review (string)), "
         "tip (string). "
-        f"Write the plan in {lang}.\n"
+        f"{_lang_instruction(lang, 'plan')}\n"
         f"Document ({note['title']}):\n{context}\n"
         f"Topic: {note['title']}\n"
         f"Days: {days}\n"
@@ -761,16 +787,20 @@ def _llm_grade(question: dict, student_text: str) -> dict:
     Returns {"correct": bool, "feedback": str}. Correct is true
     when the student's answer means the same as the correct option,
     even if worded differently. Raises on an invalid answer (the
-    caller asks for a letter instead)."""
+    caller asks for a letter instead). The feedback is written in
+    the question's language — the quiz's language — so an Arabic
+    quiz is graded with Arabic feedback."""
     options = "\n".join(
         f"  {chr(97 + i)}) {o}" for i, o in enumerate(question["options"]))
+    lang = "Arabic" if is_arabic(question["question"]) else "English"
     data = _llm_json(
         "Grade the student's free-text answer to this multiple-choice "
         "question. Return JSON only: {\"correct\": true/false, "
         "\"feedback\": \"one short sentence\"}. correct is true when "
         "the student's answer means the same as the correct option, "
         "even if it is worded differently. Do not mark a vague or "
-        "unrelated answer correct.\n"
+        "unrelated answer correct. "
+        f"{_lang_instruction(lang, 'feedback')}\n"
         f"Question: {question['question']}\n{options}\n"
         f"Correct option: {chr(97 + question['correct'])}) "
         f"{question['options'][question['correct']]}\n"
@@ -797,7 +827,9 @@ def _llm_quiz(topic: str, note: dict | None = None,
         lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = note["key"]
     elif note is not None:
-        lang = "Arabic" if is_arabic(note["text"]) else "English"
+        # Reply language follows the student's message, not the
+        # note — as in _llm_explain.
+        lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = topic
     else:
         lang = "Arabic" if is_arabic(topic) else "English"
@@ -811,7 +843,7 @@ def _llm_quiz(topic: str, note: dict | None = None,
             "exactly 3 objects, each with question (string), options "
             "(list of exactly 4 strings), correct (0-based index, "
             "0-3), explanation (string). "
-            f"Write the questions in {lang}.\n"
+            f"{_lang_instruction(lang, 'questions')}\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
             f"Topic: {prompt_topic}")
     else:
@@ -821,7 +853,7 @@ def _llm_quiz(topic: str, note: dict | None = None,
             "objects, each with question (string), options (list of "
             "exactly 4 strings), correct (0-based index, 0-3), "
             "explanation (string). Do not invent facts you are unsure of. "
-            f"Write the questions in {lang}."
+            f"{_lang_instruction(lang, 'questions')}"
             "\nTopic: " + topic)
     data = _llm_json(prompt)
     questions = data.get("questions")
@@ -1254,7 +1286,11 @@ _LANGUAGE_RULE = (
     "Language rule: answer in the SAME language as the user's "
     "message. If the message is Arabic, answer fully in Arabic; "
     "if it is English, answer fully in English. Do not switch "
-    "languages.")
+    "languages. When the message mixes Arabic with English "
+    "technical terms (for example 'اريد machine learning'), "
+    "answer in Arabic prose and keep the technical terms in "
+    "English in their standard form — never translate a "
+    "technical term or an acronym into Arabic.")
 
 
 # Decision 63: how a web-grounded answer is shaped — like
@@ -1691,6 +1727,21 @@ def _dominant_script(text: str) -> str | None:
     if latin > arabic:
         return "latin"
     return None
+
+
+def _question_script(question: str) -> str | None:
+    """'arabic' / 'latin' / None for a question's language:
+    any Arabic script means Arabic — a mixed question such as
+    'اريد machine learning' is Arabic even though Latin letters
+    outnumber Arabic ones — otherwise the dominant script
+    decides, and no letters at all means None. The single rule
+    every language decision in this module uses (mismatch
+    retry, DeepThink rewrite, slip detection and repair), so a
+    mixed question is never read as English in one place and
+    Arabic in another."""
+    if is_arabic(question):
+        return "arabic"
+    return _dominant_script(question)
 
 
 def _strip_leading_foreign_paragraph(text: str) -> str:
@@ -2171,7 +2222,11 @@ def _find_foreign_slips(text: str, question: str) -> list[str]:
       there is no French wordlist to tell them from English.)"""
     if not text or not question:
         return []
-    target = _dominant_script(question)
+    # The answer's language is the question's language by the
+    # _question_script rule: a mixed question such as "اريد
+    # machine learning" is Arabic, so a correct Arabic reply
+    # to it is not "repaired" word by word.
+    target = _question_script(question)
     if target is None:
         return []
     # Fix round 9: slips are foreign words in an otherwise
@@ -2356,7 +2411,11 @@ def _repair_foreign_slips(text: str, question: str) -> str:
         if not slips:
             return text
         batch = slips[:_REPAIR_MAX_WORDS_PER_CALL]
-        target = _dominant_script(question)
+        # The answer's language is the question's language by
+        # the _question_script rule — the same target the
+        # detector used, so the repair never "fixes" a correct
+        # Arabic reply to a mixed question into English.
+        target = _question_script(question)
         lang_name = "Arabic" if target == "arabic" else "English"
         prompt = (
             f"You fix foreign words that slipped into an otherwise "
@@ -2532,7 +2591,11 @@ def _rewrite_deepthink_answer(question: str, draft: str,
     context, the smaller prompt. Every fenced code block from
     the draft must survive verbatim in the rewrite, or it is
     rejected — the rewrite must never alter code."""
-    target = _dominant_script(question)
+    # Target language: any Arabic script in the question means
+    # Arabic (see _question_script). A question with no letters
+    # at all still skips the rewrite, as before. The failover /
+    # exclusion / retry logic below is untouched (rounds 10/11).
+    target = _question_script(question)
     if target is None or not draft.strip():
         return None
     lang_name = "Arabic" if target == "arabic" else "English"
@@ -2652,8 +2715,15 @@ def _language_mismatch(question: str, reply: str) -> bool:
     mostly-English analysis. Mixed text is fine as long as the
     question's script still dominates the reply: a few Latin
     words such as 'beIN Sports' inside an Arabic answer do not
-    count as a mismatch."""
-    question_script = _dominant_script(question)
+    count as a mismatch. The QUESTION side uses _question_script
+    (any-Arabic-letter rule), not the dominant script: a mixed
+    question such as 'اريد machine learning' is Arabic even
+    though Latin letters outnumber Arabic ones — the
+    dominant-script test called it English, so a fully English
+    reply to it was never retried. The REPLY side keeps the
+    dominant script: Arabic prose with English technical terms
+    still dominates Arabic, as it should."""
+    question_script = _question_script(question)
     reply_script = _dominant_script(reply)
     return (question_script is not None and reply_script is not None
             and question_script != reply_script)
@@ -2661,12 +2731,20 @@ def _language_mismatch(question: str, reply: str) -> bool:
 
 def _language_retry_note(question_is_arabic: bool) -> str:
     """The language rule, repeated for a retry — explicit and
-    absolute, naming the required language."""
+    absolute, naming the required language. The Arabic case
+    still allows English technical terms in their standard
+    form (the mixed-input rule): 'no English at all' would
+    force the model to translate 'Machine Learning' into
+    Arabic, which is exactly the mistranslation the rule
+    exists to prevent."""
     if question_is_arabic:
         return ("IMPORTANT: the user's message is in Arabic. Your "
                 "ENTIRE answer must be in Arabic — every word, "
                 "including the bullet list and the closing line. "
-                "Do not write any English.")
+                "Technical terms stay in English in their standard "
+                "form (Machine Learning, Deep Learning, YOLO) — "
+                "never translate a technical term into Arabic — "
+                "but do not write any other English.")
     return ("IMPORTANT: the user's message is in English. Your "
             "ENTIRE answer must be in English — every word, "
             "including the bullet list and the closing line. "
@@ -2814,6 +2892,116 @@ def _mode_marker_reply(state: dict, trace: "_Trace",
             "trace": trace.steps}
 
 
+# Simplify levels (change 7): the client's per-message level
+# choice maps to Problem 4's age_group — the engine's only
+# knob. very_simple is the youngest (shortest sentences, 10
+# words); simple is 10-12; medium is the engine default (no
+# age target, 12 words — the same cap as 10-12, only the LLM
+# prompt's age label differs). The engine is reused as-is
+# (problem4_inclusive is not touched in this batch).
+_SIMPLIFY_LEVEL_TO_AGE = {
+    "very_simple": "7-9",
+    "simple": "10-12",
+    "medium": None,
+}
+
+
+def _node_simplify(state: dict, trace: "_Trace") -> dict:
+    """Simplify mode: Problem 4's simplify engine as a chat
+    mode — the message IS the passage, simplified in place.
+    No free router, no search, no memory routing: a pasted
+    passage is not a question, and routing it through the
+    free chain would search the web for it. The level rides
+    per-message (state["simplify_level"], default "simple").
+
+    Language (change 5): the engine is English-by-design —
+    its word lists, validator and sentence splitter are
+    English (problem4_inclusive/simplify.py: _WORD_RE is
+    [A-Za-z]+, the hard-word list and glossary are English,
+    split_sentences splits on [.!?] only). An Arabic passage
+    therefore comes back Arabic but essentially unsimplified:
+    the rule-based path has no Arabic word to replace and no
+    Arabic break to split on, and the LLM path's validator
+    rejects an Arabic simplification as ungrounded (no shared
+    Latin word) and falls back the same way. That is a real
+    limit of reusing the engine as-is, and it is reported as
+    such — but the mode never answers an Arabic passage in
+    English: the reply is the Arabic text, and
+    `data.simplify.language` says "ar". A proper Arabic
+    simplifier is a Problem 4 rebuild, not this batch. The
+    endpoint's guards (empty / too long / blocklisted word)
+    are answered as in-language chat replies, not HTTP
+    errors — the chat endpoint already 400s an empty
+    message before this node runs."""
+    from problem4_inclusive.simplify import (
+        MAX_TEXT_CHARS,
+        contains_blocklisted_word,
+        simplify,
+    )
+
+    clean = state["message"]
+    ar = is_arabic(clean)
+    level = (state.get("simplify_level") or "simple").strip().lower()
+    if level not in _SIMPLIFY_LEVEL_TO_AGE:
+        level = "simple"
+    age_group = _SIMPLIFY_LEVEL_TO_AGE[level]
+
+    def _error_reply(code: str, reply: str) -> dict:
+        trace.add("simplify",
+                  f"Problem 4 engine refused the passage: {code}")
+        return {"tool": "simplify", "mode": "rule-based-fallback",
+                "data": {"simplify": {
+                    "error": code, "level": level,
+                    "age_group": age_group,
+                    "language": "ar" if ar else "en"}},
+                "reply": reply,
+                "router": "keyword",
+                "thinking": None,
+                "trace": trace.steps}
+
+    if not clean:
+        return _error_reply(
+            "empty_text",
+            "الصق النص اللي عايز تبسّطه هنا." if ar else
+            "Paste the text you want simplified here.")
+    if len(clean) > MAX_TEXT_CHARS:
+        return _error_reply(
+            "too_long",
+            f"النص طويل جداً — الحد الأقصى {MAX_TEXT_CHARS} حرف."
+            if ar else
+            "Text is too long — the limit is "
+            f"{MAX_TEXT_CHARS} characters.")
+    if contains_blocklisted_word(clean):
+        return _error_reply(
+            "blocklisted_word",
+            "النص فيه كلمة الأداة مش بتقبلها للقراء الصغار."
+            if ar else
+            "The text contains a word this tool does not accept "
+            "for young readers.")
+    result = simplify(clean, age_group, highlight_keywords=True)
+    trace.add("simplify",
+              f"Problem 4 engine, level={level} "
+              f"age_group={age_group or 'default'} "
+              f"engine_mode={result['mode']}")
+    return {"tool": "simplify", "mode": result["mode"],
+            "data": {"simplify": {
+                "simplified_text": result["simplified_text"],
+                "sentences": result["sentences"],
+                "key_words": result["key_words"],
+                "reading_level_before":
+                    result["reading_level_before"],
+                "reading_level_after":
+                    result["reading_level_after"],
+                "engine_mode": result["mode"],
+                "level": level,
+                "age_group": age_group,
+                "language": "ar" if ar else "en"}},
+            "reply": result["simplified_text"],
+            "router": "keyword",
+            "thinking": None,
+            "trace": trace.steps}
+
+
 def _node_free(state: dict) -> dict:
     """Free chat and the unified prompt modes: answer the message
     directly with one LLM call — no verification, no
@@ -2824,8 +3012,9 @@ def _node_free(state: dict) -> dict:
     voice, flashcards) run the same chain with a constrained
     system instruction; documents mode routes to the RAG path
     (needs_documents) unless an attached document was supplied;
-    deep_research and audio_overview are markers that return a
-    redirect reply. Tutor and quiz never reach this node (the
+    simplify mode routes to the Problem 4 engine
+    (_node_simplify), never the LLM chain; deep_research and
+    audio_overview are markers that return a redirect reply. Tutor and quiz never reach this node (the
     router sends them to the tutor/quiz nodes). The free-chat
     router (decision 74-fix) decides the tool policy first:
     personal questions are answered from the user's saved
@@ -2858,6 +3047,10 @@ def _node_free(state: dict) -> dict:
         # Marker mode (deep_research / audio_overview): no LLM
         # call, no hallucinated report — a redirect reply.
         return _mode_marker_reply(state, trace, chat_mode)
+    if chat_mode == "simplify":
+        # Simplify mode (Problem 4 engine): the message is the
+        # passage — no router, no search, no RAG.
+        return _node_simplify(state, trace)
     # Explicit document context (the chat's free fallback after a
     # RAG abstention on an attached document), read early: the
     # documents-mode branch below needs it before anything runs.
@@ -3997,7 +4190,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
                    deepthink: bool = False,
                    check_documents: bool = False,
                    mode: str | None = None,
-                   scope: dict | None = None) -> dict:
+                   scope: dict | None = None,
+                   simplify_level: str | None = None) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -4006,14 +4200,22 @@ def handle_message(session_id: str, message: str, free: bool = False,
     SESSION_TTL_SECONDS) is deleted first, so the turn starts
     fresh.
 
-    Unified modes: `mode` is the chat mode for this turn (see
+    Unified modes: `mode` is the chat mode for THIS message (see
     modes.py); without it the legacy `free` flag decides (free
-    chat vs tutor). The tutor and the quiz share this session's
-    checkpoint, so switching away from a tutor/quiz conversation
-    and back resumes it. The response carries `chat_mode` (the
-    conversation mode, for the client badge) alongside `mode`
-    (unchanged: the tool mode, "llm" / "rule-based-fallback" /
-    "free"), plus the `scope` echo."""
+    chat vs tutor). The mode is a property of the message, not
+    of the conversation: one session/thread serves every mode,
+    switching modes never starts a new session, and the tutor
+    and the quiz share this session's checkpoint, so switching
+    away from a tutor/quiz conversation and back resumes it.
+    `simplify_level` rides with a simplify-mode message only
+    (very_simple / simple / medium, default simple — the app
+    layer validates it). The response carries `chat_mode` (the
+    mode actually used for this message, for the client badge)
+    alongside `mode` (unchanged: the tool mode, "llm" /
+    "rule-based-fallback" / "free"), plus the `scope` echo. The
+    session's stored mode (chat_sessions.mode, decision 84) is
+    the LATEST mode used in it — the client upserts it with
+    each message; the server never splits a session by mode."""
     trace_id = new_trace_id()
     raw = message or ""
     force_error = FORCE_ERROR_TOKEN in raw
@@ -4044,6 +4246,7 @@ def handle_message(session_id: str, message: str, free: bool = False,
              "force_search": force_search,
              "deepthink": deepthink,
              "check_documents": check_documents,
+             "simplify_level": simplify_level,
              "thinking": None,
              "trace_id": trace_id,
              "trace": [],
