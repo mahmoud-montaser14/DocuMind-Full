@@ -218,7 +218,7 @@ def test_free_mode_answers_and_badges(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "The capital is Paris.")
+        min_interval=None, exclude=None, **kwargs: "The capital is Paris.")
     body = _chat("m-free", "what is the capital of France?",
                  mode="free")
     assert body["chat_mode"] == "free", body
@@ -235,7 +235,7 @@ def test_legacy_free_flag_still_maps(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "The capital is Paris.")
+        min_interval=None, exclude=None, **kwargs: "The capital is Paris.")
     assert _chat("m-leg-1", "what is the capital of France?",
                  free=True)["chat_mode"] == "free"
     _no_llm(monkeypatch)
@@ -296,9 +296,11 @@ def test_tutor_state_preserved_across_switch(monkeypatch):
     # Tutor: start a quiz on algebra (deterministic bank).
     body = _chat("m-switch", "quiz me on algebra", mode="tutor")
     assert body["intent"] == "generate_quiz", body
-    # (The generate step returns the raw quiz: questions list,
-    # no total/current_index — those live on the grade payload.)
-    assert len(body["data"]["quiz"]["questions"]) == 3, body
+    # §88: data.quiz.questions carries only the question being
+    # asked (1); the quiz size rides as total_questions (3).
+    # current_index still lives on the grade payload.
+    assert len(body["data"]["quiz"]["questions"]) == 1, body
+    assert body["data"]["quiz"]["total_questions"] == 3, body
     # Tutor: answer the first question.
     body = _chat("m-switch", "a", mode="tutor")
     assert body["intent"] == "evaluate_answer", body
@@ -314,7 +316,7 @@ def test_tutor_state_preserved_across_switch(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "The capital is Paris.")
+        min_interval=None, exclude=None, **kwargs: "The capital is Paris.")
     body = _chat("m-switch", "what is the capital of France?",
                  mode="free")
     assert body["chat_mode"] == "free", body
@@ -416,7 +418,8 @@ def test_quiz_mode_full_loop(monkeypatch):
     body = _chat("m-quiz", "quiz me on algebra", mode="quiz")
     assert body["chat_mode"] == "quiz", body
     assert body["intent"] == "generate_quiz", body
-    assert len(body["data"]["quiz"]["questions"]) == 3, body
+    assert len(body["data"]["quiz"]["questions"]) == 1, body
+    assert body["data"]["quiz"]["total_questions"] == 3, body
     assert "Question 1" in body["reply"], body
     body = _chat("m-quiz", "a", mode="quiz")
     assert body["intent"] == "evaluate_answer", body
@@ -441,7 +444,8 @@ def test_quiz_mode_asks_for_topic_then_starts(monkeypatch):
     assert "quiz" in body["reply"].lower(), body
     body = _chat("m-quiz-2", "algebra", mode="quiz")
     assert body["intent"] == "generate_quiz", body
-    assert len(body["data"]["quiz"]["questions"]) == 3, body
+    assert len(body["data"]["quiz"]["questions"]) == 1, body
+    assert body["data"]["quiz"]["total_questions"] == 3, body
 
 
 def test_quiz_mode_fresh_request_restarts(monkeypatch):
@@ -452,7 +456,8 @@ def test_quiz_mode_fresh_request_restarts(monkeypatch):
     _chat("m-quiz-3", "quiz me on algebra", mode="quiz")
     body = _chat("m-quiz-3", "quiz me on fractions", mode="quiz")
     assert body["intent"] == "generate_quiz", body
-    assert len(body["data"]["quiz"]["questions"]) == 3, body
+    assert len(body["data"]["quiz"]["questions"]) == 1, body
+    assert body["data"]["quiz"]["total_questions"] == 3, body
     assert body["data"]["quiz"]["topic"] == "fractions", body
 
 
@@ -479,7 +484,7 @@ def test_prompt_mode_constrained_system_prompt(monkeypatch, mode, marker):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "Mode answer."
@@ -516,7 +521,7 @@ def test_prompt_mode_ignores_pills(monkeypatch, mode):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "Mode answer.")
+        min_interval=None, exclude=None, **kwargs: "Mode answer.")
     body = _chat("m-pill", "Explain photosynthesis",
                  mode=mode, force_search=True, deepthink=True)
     assert body["chat_mode"] == mode, body
@@ -532,7 +537,7 @@ def test_summarize_mode_uses_context(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "Summary here."
@@ -590,7 +595,7 @@ def test_documents_mode_routes_to_rag(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "The capital is Paris.")
+        min_interval=None, exclude=None, **kwargs: "The capital is Paris.")
     body = _chat("m-doc", "what is the capital of France?",
                  mode="documents")
     assert body["chat_mode"] == "documents", body
@@ -606,7 +611,7 @@ def test_documents_mode_with_context_answers_from_it(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "From your document: photosynthesis."
@@ -632,7 +637,7 @@ def test_decision_81_free_by_default_no_library_search(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "Deep learning is a "
+        min_interval=None, exclude=None, **kwargs: "Deep learning is a "
         "branch of machine learning.")
     body = _chat("m-81", "اشرح لي التعلم العميق", mode="free",
                  check_documents=True)
@@ -676,7 +681,7 @@ def test_free_system_prompt_asks_for_code_example(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "Deep learning uses neural networks."
@@ -698,7 +703,7 @@ def test_technical_answer_keeps_fenced_code_block(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: answer)
+        min_interval=None, exclude=None, **kwargs: answer)
     body = _chat("m-code-2", "اشرح لي التعلم العميق", mode="free")
     assert "```python" in body["reply"], body
     assert "torch.nn.Linear(128, 10)" in body["reply"], body
@@ -719,7 +724,7 @@ def test_rewrite_prompt_asks_for_code_when_draft_has_none(monkeypatch):
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
                    min_interval=None, exclude=None,
-                   groq_failover=True):
+                   groq_failover=True, **kwargs):
         seen["prompt"] = "\n".join(
             m["content"] for m in messages)
         return rewrite
@@ -745,7 +750,7 @@ def test_rewrite_prompt_skips_code_rule_when_draft_has_code(monkeypatch):
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
                    min_interval=None, exclude=None,
-                   groq_failover=True):
+                   groq_failover=True, **kwargs):
         seen["prompt"] = "\n".join(
             m["content"] for m in messages)
         return draft
@@ -788,7 +793,7 @@ def test_deepthink_rewrite_still_runs_in_free_mode(monkeypatch):
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
                    min_interval=None, exclude=None,
-                   groq_failover=True):
+                   groq_failover=True, **kwargs):
         seen["exclude"] = exclude
         seen["prompt"] = "\n".join(
             m["content"] for m in messages if m["role"] == "user")
@@ -818,7 +823,7 @@ def test_deepthink_allowed_in_documents_mode(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "rewrite")
+        min_interval=None, exclude=None, **kwargs: "rewrite")
     body = _chat("m-dt-doc", "summarise this", mode="documents",
                  deepthink=True,
                  context="Photosynthesis is how plants make food.",
@@ -853,7 +858,7 @@ def _llm_on(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None: "The capital is Paris.")
+        min_interval=None, exclude=None, **kwargs: "The capital is Paris.")
 
 
 def test_per_message_mode_all_fourteen_one_session(monkeypatch):
@@ -1007,7 +1012,7 @@ def test_free_mixed_arabic_question_is_retried_in_arabic(monkeypatch):
               "للأنظمة التعلم من البيانات.")
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None, **kwargs):
         system = "\n".join(m["content"] for m in messages
                            if m["role"] == "system")
         if "IMPORTANT: the user's message is in Arabic" in system:
@@ -1049,7 +1054,7 @@ def test_free_system_prompt_carries_mixed_language_rule(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "تعلم الآلة هو فرع من الذكاء الاصطناعي."
@@ -1081,7 +1086,7 @@ def test_deepthink_rewrite_uses_question_language_mixed(monkeypatch):
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
                    min_interval=None, exclude=None,
-                   groq_failover=True):
+                   groq_failover=True, **kwargs):
         seen["prompt"] = "\n".join(
             m["content"] for m in messages)
         seen["exclude"] = exclude

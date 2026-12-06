@@ -61,7 +61,7 @@ def _stubbed_chat(calls, answer="The answer."):
     """Fake llm.chat: records every call's system prompt and
     returns `answer`."""
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         system = messages[0]["content"]
         calls.append(system)
         assert "friendly, helpful general assistant" in system
@@ -220,7 +220,7 @@ def _fake_llm_router(monkeypatch, payload):
     """Fake llm.chat answering the router's JSON call with
     `payload` (a dict) and failing any other call."""
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         system = messages[0]["content"]
         assert system.startswith("Answer with valid JSON only")
         return json.dumps(payload)
@@ -247,7 +247,7 @@ def test_router_llm_fallback_caches_repeated_message(monkeypatch):
     calls = []
 
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         calls.append(messages)
         return json.dumps({
             "intent": "general_question", "memory_keys": [],
@@ -271,7 +271,7 @@ def test_router_llm_fallback_caches_repeated_message(monkeypatch):
 
 def test_router_llm_failure_keeps_keyword_result(monkeypatch):
     def failing(messages, temperature=0.0, max_tokens=1024,
-                min_interval=None):
+                min_interval=None, **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.free_router.llm.available",
@@ -447,7 +447,7 @@ def test_free_chat_llm_fallback_router_field_says_llm(monkeypatch):
     calls = []
 
     def fake_llm(messages, temperature=0.0, max_tokens=1024,
-                 min_interval=None):
+                 min_interval=None, **kwargs):
         system = messages[0]["content"]
         calls.append(system)
         if system.startswith("Answer with valid JSON only"):
@@ -489,7 +489,7 @@ def _fake_llm_doc(monkeypatch, needs, calls=None):
     general_question payload. Branches on the user prompt: the
     doc call asks about the user's OWN uploaded documents."""
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         system = messages[0]["content"]
         assert system.startswith("Answer with valid JSON only")
         user = messages[-1]["content"]
@@ -539,7 +539,7 @@ def test_doc_unlisted_document_phrasings_reach_classifier(monkeypatch,
     seen = {}
 
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         user = messages[-1]["content"]
         if "OWN uploaded documents" in user:
             calls.append("doc")
@@ -631,7 +631,7 @@ def test_agent_chat_check_documents_returns_needs_documents(monkeypatch):
     needs_documents with an EMPTY reply and no generated answer
     — the client runs the RAG path instead."""
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         system = messages[0]["content"]
         if system.startswith("Answer with valid JSON only"):
             user = messages[-1]["content"]
@@ -665,7 +665,7 @@ def test_agent_chat_general_question_with_library_is_free(monkeypatch):
     check_documents=True and the doc classifier saying False —
     a normal free reply, no needs_documents, no RAG."""
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         system = messages[0]["content"]
         if system.startswith("Answer with valid JSON only"):
             user = messages[-1]["content"]

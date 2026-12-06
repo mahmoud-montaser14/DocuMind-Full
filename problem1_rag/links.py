@@ -590,14 +590,88 @@ def _fetch_link_text(url: str, http_get=None) -> str:
     """Fetch a page's readable text via Jina Reader — keyless:
     GET https://r.jina.ai/<url> returns the page as Markdown.
     Returns the text capped at MAX_LINK_TEXT_CHARS. Raises on
-    any failure or an empty page."""
+    any failure or an empty page.
+
+    §88: Jina refuses some pages outright (live: example.com
+    403'd twice from r.jina.ai, so the add failed with a bare
+    502). A Jina failure now falls back to a DIRECT fetch with
+    a browser User-Agent, converted from HTML to text with the
+    stdlib only — a page Jina refuses is often perfectly
+    readable directly. When BOTH fail, the error names both
+    causes, so the user sees why instead of a bare status —
+    never a fake success. Raises ValueError (the callers map
+    it to a 502), never a bare HTTP status."""
     get = http_get or httpx.get
-    resp = get(f"{JINA_READER_URL}{url}", timeout=20.0)
+    jina_error: Exception | None = None
+    try:
+        resp = get(f"{JINA_READER_URL}{url}", timeout=20.0)
+        resp.raise_for_status()
+        text = (resp.text or "").strip()
+        if not text:
+            raise ValueError("Jina Reader returned an empty page")
+        return text[:MAX_LINK_TEXT_CHARS]
+    except Exception as exc:  # noqa: BLE001 - fall back, then report both
+        jina_error = exc
+    try:
+        return _fetch_link_direct(url, http_get=http_get)
+    except Exception as direct_exc:  # noqa: BLE001 - report both causes
+        raise ValueError(
+            f"Could not read '{url}': Jina Reader failed "
+            f"({type(jina_error).__name__}: {jina_error}) and a "
+            f"direct fetch failed ({type(direct_exc).__name__}: "
+            f"{direct_exc})") from direct_exc
+
+
+# A direct fetch pretends to be a browser: some sites refuse
+# the default httpx User-Agent (or no User-Agent at all) while
+# serving a normal browser fine. No key, no new service — the
+# same URL, fetched directly.
+_DIRECT_FETCH_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/120.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,"
+               "application/xml;q=0.9,*/*;q=0.8"),
+}
+
+
+def _fetch_link_direct(url: str, http_get=None) -> str:
+    """Fetch the URL directly and convert the HTML to readable
+    text (stdlib only — see _html_to_text). Raises on any
+    failure or when the page has no readable text."""
+    get = http_get or httpx.get
+    resp = get(url, timeout=20.0, headers=_DIRECT_FETCH_HEADERS,
+               follow_redirects=True)
     resp.raise_for_status()
-    text = (resp.text or "").strip()
-    if not text:
-        raise ValueError("Jina Reader returned an empty page")
+    text = _html_to_text(resp.text or "")
+    if not text.strip():
+        raise ValueError("direct fetch returned no readable text")
     return text[:MAX_LINK_TEXT_CHARS]
+
+
+_SCRIPT_STYLE_RE = re.compile(
+    r"<(script|style|noscript|template)[^>]*>.*?</\1>",
+    re.IGNORECASE | re.DOTALL)
+_BLOCK_END_RE = re.compile(
+    r"</(p|div|section|article|h[1-6]|li|tr|br|hr)[^>]*>",
+    re.IGNORECASE)
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"[ \t]+")
+
+
+def _html_to_text(html_text: str) -> str:
+    """HTML -> readable text with the stdlib only: drop script /
+    style / noscript / template blocks whole, turn block ends
+    into line breaks, strip the remaining tags, unescape
+    entities, and collapse whitespace — one non-blank line per
+    block, so a page becomes readable prose, not a tag soup."""
+    text = _SCRIPT_STYLE_RE.sub(" ", html_text or "")
+    text = _BLOCK_END_RE.sub("\n", text)
+    text = _TAG_RE.sub(" ", text)
+    text = html.unescape(text)
+    lines = [_WS_RE.sub(" ", line).strip()
+             for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
 
 
 def _fetch_link_content(url: str, http_get=None,

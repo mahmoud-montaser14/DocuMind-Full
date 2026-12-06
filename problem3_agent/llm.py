@@ -59,6 +59,11 @@ Hidden Qwen cap (NOT on the limits page): 1,000 output tokens
 per minute (OTPM) — a rewrite call 429'd twice on it and
 succeeded only after a 65 s wait, so OTPM 429s wait out the
 per-minute window instead of hammering (see _is_otpm_error).
+§88: that wait is what made first replies take 60-90 s and
+follow-ups 3-5 min then 504 — an OTPM 429 now fails over
+IMMEDIATELY to the next provider (its own pool can answer
+now) instead of waiting out the window inside one request;
+a plain 429 gets one short wait, then also fails over.
 """
 from __future__ import annotations
 
@@ -124,8 +129,26 @@ GROQ_FAILOVER_NAME = "groq-120b"
 PROMPT_GUARD_THRESHOLD = 0.5
 # Hidden Qwen output-tokens-per-minute cap (measured 2026-12-06):
 # an OTPM 429 waits at least this long, at most OTPM_MAX_WAIT_S.
+# §88: these are kept only as documentation of the measured cap —
+# _call_provider_full no longer waits them out (see
+# _OTPMExhausted): waiting 60 s inside a request that must fit
+# the function timeout is what turned an OTPM 429 into a 3-5 min
+# reply.
 OTPM_MIN_WAIT_S = 60.0
 OTPM_MAX_WAIT_S = 65.0
+# A plain (non-OTPM) 429 gets at most this one short wait before
+# the provider is abandoned for the next one (§88). A provider
+# Retry-After longer than this is NOT honoured — the next
+# provider answers now, and the capped provider is retried on
+# the next message, not this one.
+MAX_429_WAIT_S = 10.0
+
+
+class _OTPMExhausted(RuntimeError):
+    """An OTPM 429 from one provider: the per-minute output-token
+    cap is hit, and the right move is immediate failover to the
+    next provider — never a 60-65 s wait inside this request
+    (§88). chat() catches it per provider and moves on."""
 
 logger = logging.getLogger(__name__)
 # Name of the provider that answered the most recent successful
@@ -447,13 +470,29 @@ def _call_provider_full(provider: dict, messages: list[dict],
     `max_attempts` the retry count (both default to the module
     constants): bounded callers — e.g. simplify, which must fit
     inside the 60 s function timeout — pass a short timeout and
-    a single attempt instead of the default 3 x 30 s."""
+    a single attempt instead of the default 3 x 30 s.
+    `min_interval` 0.0 skips the spacing: chat() passes it for
+    every provider after the first, so a failover does not pay
+    7 s per provider on top of the failure that caused it; the
+    first attempt of a chat() call still spaces the burst.
+    Retries within one provider never re-throttle either — the
+    backoff below is the spacing there.
+
+    §88 (fail over fast, never wait out a cap): an OTPM 429
+    raises _OTPMExhausted at once — no sleep, no retry on this
+    provider — so chat() moves to the next provider now. A
+    plain 429 gets ONE short wait (Retry-After when the
+    provider sends one, capped at MAX_429_WAIT_S, else 10 s);
+    a second 429 on the same provider fails over immediately
+    instead of waiting 20 s more. Anything else keeps the
+    1 s / 2 s exponential backoff."""
     attempts = MAX_RETRIES + 1 if max_attempts is None else max_attempts
     timeout = TIMEOUT_S if timeout_s is None else timeout_s
     last_exc: Exception | None = None
     for attempt in range(attempts):
         try:
-            _throttle(min_interval)
+            if attempt == 0:
+                _throttle(min_interval)
             resp = httpx.post(
                 f"{provider['base_url']}/chat/completions",
                 headers={"Authorization": f"Bearer {provider['api_key']}"},
@@ -465,41 +504,45 @@ def _call_provider_full(provider: dict, messages: list[dict],
             content = message.get("content")
             if content is None or not str(content).strip():
                 raise RuntimeError("LLM returned an empty reply")
-            reasoning = message.get("reasoning_content")
+            # Reasoning models return their thinking in a
+            # separate field — `reasoning_content` on NVIDIA,
+            # `reasoning` on some OpenAI-compatible endpoints.
+            # Either is captured here instead of being dropped
+            # (§88: a reasoning call whose thinking field was
+            # missed showed no thinking block at all).
+            reasoning = (message.get("reasoning_content")
+                         or message.get("reasoning"))
             reasoning = (reasoning.strip()
                          if isinstance(reasoning, str) and reasoning.strip()
                          else None)
             return content, reasoning
         except Exception as exc:  # timeout / 5xx / rate limit
             last_exc = exc
-            if attempt < attempts - 1:
-                # Retry-After header / "try again in Xs", when
-                # the provider sends one; otherwise 10s/20s for
-                # a 429, 1s/2s for anything else. OTPM 429s (the
-                # hidden 1,000 output-tokens/min cap) wait out
-                # the per-minute window instead: Groq's "try
-                # again in 4.02s" understates it — the call that
-                # 429'd twice only succeeded after a 65 s wait,
-                # so the floor is 60 s (capped at 65 s). Retry
-                # COUNTS are unchanged: this only changes how
-                # long a retry waits, never how many retries
-                # happen.
-                wait = 2 ** attempt
-                status = getattr(exc, "response", None)
-                is_429 = (status is not None
-                          and getattr(status, "status_code", None) == 429) \
-                    or "429" in str(exc)
-                if is_429:
-                    retry_after = _retry_after_seconds(exc)
-                    if _is_otpm_error(exc):
-                        wait = min(OTPM_MAX_WAIT_S,
-                                   max(OTPM_MIN_WAIT_S,
-                                       retry_after or 0.0))
-                    elif retry_after is not None:
-                        wait = retry_after
-                    else:
-                        wait = 10 * (attempt + 1)
+            if attempt >= attempts - 1:
+                break
+            if _is_otpm_error(exc):
+                # §88: fail over NOW — waiting out the 60 s
+                # per-minute window inside this request is what
+                # made replies take minutes, and the next
+                # provider has its own pool.
+                raise _OTPMExhausted(
+                    f"provider {provider['name']} hit its "
+                    f"output-tokens-per-minute cap: {exc}") from exc
+            status = getattr(exc, "response", None)
+            is_429 = (status is not None
+                      and getattr(status, "status_code", None) == 429) \
+                or "429" in str(exc)
+            if is_429:
+                if attempt > 0:
+                    # Second 429 on this provider: fail over
+                    # now instead of waiting 20 s more.
+                    break
+                retry_after = _retry_after_seconds(exc)
+                wait = (min(retry_after, MAX_429_WAIT_S)
+                        if retry_after is not None else 10.0)
                 time.sleep(wait)
+            else:
+                time.sleep(2 ** attempt)
     # Decision 66-fix: when the provider answers with an HTTP
     # error, surface the first 500 chars of its response body —
     # the status line alone ("413 Payload Too Large") says nothing
@@ -532,7 +575,9 @@ def _call_provider(provider: dict, messages: list[dict],
 def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                         max_tokens: int | None = None,
                         min_interval: float | None = None,
-                        fallback_instruction: str | None = None
+                        fallback_instruction: str | None = None,
+                        timeout_s: float | None = None,
+                        max_attempts: int | None = None
                         ) -> tuple[str, str | None, bool]:
     """DeepThink (decision 74-memory-UI, item B): answer with the
     reasoning model already in the failover chain (NVIDIA
@@ -550,7 +595,13 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
     reasoning_content field — telling it in text to think step
     by step made it narrate its planning into the content stream
     (it parroted the instruction itself, live 2026-12-06), so
-    the reasoning call must never see that instruction."""
+    the reasoning call must never see that instruction.
+    §88: `timeout_s` / `max_attempts` bound the reasoning call
+    (defaults: 30 s, 3 attempts). The DeepThink path passes one
+    long attempt instead — a reasoning model needs time, but a
+    failed attempt must fail over fast to the default chain
+    rather than retrying the same slow model twice more, which
+    is what made Ultra never answer in 4 min live."""
     global _last_provider
     chain = resolve_llm_chain()
     reasoning_model = _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL
@@ -560,9 +611,18 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                        if p["model"] == reasoning_model), None)
     if target is not None:
         try:
+            # Pass timeout_s / max_attempts only when set — the
+            # same stub rule as chat_utility and agent._llm_json:
+            # callers that never bound the call must keep working
+            # with stubs that do not take those kwargs.
+            provider_kwargs: dict = {}
+            if timeout_s is not None:
+                provider_kwargs["timeout_s"] = timeout_s
+            if max_attempts is not None:
+                provider_kwargs["max_attempts"] = max_attempts
             content, reasoning = _call_provider_full(
                 target, _guard_prompt_size(messages), temperature,
-                max_tokens, min_interval)
+                max_tokens, min_interval, **provider_kwargs)
             _last_provider = target["name"]
             logger.info("LLM answered via reasoning model %s",
                         target["model"])
@@ -582,8 +642,14 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
             fallback_messages = (
                 [{"role": "system", "content": fallback_instruction}]
                 + fallback_messages)
-    content = chat(fallback_messages, temperature=temperature,
-                   max_tokens=max_tokens, min_interval=min_interval)
+    fallback_kwargs: dict = {"temperature": temperature,
+                            "max_tokens": max_tokens,
+                            "min_interval": min_interval}
+    if timeout_s is not None:
+        fallback_kwargs["timeout_s"] = timeout_s
+    if max_attempts is not None:
+        fallback_kwargs["max_attempts"] = max_attempts
+    content = chat(fallback_messages, **fallback_kwargs)
     return content, None, False
 
 
@@ -727,6 +793,13 @@ def chat(messages: list[dict], temperature: float = 0.0,
     the whole chain stays inside the 60 s function timeout;
     the defaults are unchanged for every other caller.
 
+    §88: an OTPM 429 fails over IMMEDIATELY (see
+    _OTPMExhausted) — the next provider answers now instead of
+    this request waiting out the 60 s per-minute window — and a
+    plain 429 gets one short wait before failing over. Failover
+    providers skip the 7 s throttle, so a chain that has to walk
+    does not pay 7 s per provider on top of the failure.
+
     min_interval overrides the default 7 s throttle for this call —
     the router passes 2 s (its calls are small and rare), and so do
     the two verification calls (same shape: one small JSON answer);
@@ -744,6 +817,7 @@ def chat(messages: list[dict], temperature: float = 0.0,
     # it (see _guard_prompt_size).
     messages = _guard_prompt_size(messages)
     errors: list[str] = []
+    attempted = 0
     for provider in chain:
         if exclude and provider["name"] in exclude:
             continue
@@ -751,10 +825,18 @@ def chat(messages: list[dict], temperature: float = 0.0,
             continue
         try:
             content = _call_provider(provider, messages, temperature,
-                                     max_tokens, min_interval,
+                                     max_tokens,
+                                     0.0 if attempted else min_interval,
                                      timeout_s=timeout_s,
                                      max_attempts=max_attempts)
+        except _OTPMExhausted as exc:
+            attempted += 1
+            errors.append(f"{provider['name']}: {exc}")
+            logger.info("LLM provider %s hit its OTPM cap; failing "
+                        "over immediately", provider["name"])
+            continue
         except Exception as exc:
+            attempted += 1
             errors.append(f"{provider['name']}: {exc}")
             logger.info("LLM provider %s failed (%s); trying next provider",
                         provider["name"], exc)

@@ -179,7 +179,10 @@ def test_scenario1_plan_then_quiz():
     assert second["intent"] == "generate_quiz"
     assert second["data"]["quiz"]["topic"] == "photosynthesis"
     assert second["data"]["quiz"]["topic"] == first["data"]["plan"]["topic"]
-    assert len(second["data"]["quiz"]["questions"]) == 3
+    # §88: data.quiz.questions carries only the question being
+    # asked (1); the quiz size rides as total_questions (3).
+    assert len(second["data"]["quiz"]["questions"]) == 1
+    assert second["data"]["quiz"]["total_questions"] == 3
     assert second["steps"] <= MAX_STEPS
 
     session = get_session("s1")
@@ -306,7 +309,8 @@ def test_quiz_unknown_topic_uses_generic_bank(monkeypatch):
     body = _chat("q4", "Give me a quiz on quantum computing")
     assert body["intent"] == "generate_quiz"
     assert body["data"]["quiz"]["bank"] == "generic"
-    assert len(body["data"]["quiz"]["questions"]) == 3
+    assert len(body["data"]["quiz"]["questions"]) == 1
+    assert body["data"]["quiz"]["total_questions"] == 3
 
 
 # --- Max-steps guard, session isolation, misc -----------------------
@@ -404,7 +408,8 @@ def test_invalid_llm_quiz_json_falls_back(monkeypatch):
                         lambda *a, **k: '{"questions": []}')
     body = _chat("badjson2", "Give me a quiz on photosynthesis")
     assert body["mode"] == "rule-based-fallback"
-    assert len(body["data"]["quiz"]["questions"]) == 3
+    assert len(body["data"]["quiz"]["questions"]) == 1
+    assert body["data"]["quiz"]["total_questions"] == 3
 
 
 # --- LLM router -------------------------------------------------------
@@ -413,7 +418,7 @@ def test_invalid_llm_quiz_json_falls_back(monkeypatch):
 # exercised in the normal suite; the model's actual judgement on
 # the probes is measured live (see test_probes_llm_router_live).
 
-def _fake_router_chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+def _fake_router_chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
     """Canned router answers keyed on the message inside the prompt.
     Anything unrecognised is `unknown` — the router must never
     invent an intent. Only the text after 'Message: ' is inspected:
@@ -567,7 +572,7 @@ def _quiz_fake(verify_answers=None, verify_garbage=False):
          "options": ["Glucose", "Protein", "Fat", "Salt"],
          "correct": 0, "explanation": "Glucose is the product."}]})
 
-    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
         prompt = messages[-1]["content"]
         if "Write 3 multiple-choice" in prompt:
             return quiz_json
@@ -591,7 +596,11 @@ def test_llm_quiz_verification_drops_wrong_answer(monkeypatch):
     assert body["intent"] == "generate_quiz", body
     assert body["mode"] == "llm", body
     quiz = body["data"]["quiz"]
-    assert len(quiz["questions"]) == 2, quiz
+    # §88: one question dropped by verification, so the quiz
+    # holds 2 — but data.quiz.questions carries only the
+    # current one.
+    assert len(quiz["questions"]) == 1, quiz
+    assert quiz["total_questions"] == 2, quiz
     assert quiz["verified"] == 2
     assert quiz["dropped"] == 1
     assert quiz["bank"] == "llm"
@@ -608,7 +617,8 @@ def test_llm_quiz_verification_all_dropped_falls_back(monkeypatch):
     body = _chat("v2", "Give me a quiz on photosynthesis")
     assert body["mode"] == "rule-based-fallback", body
     quiz = body["data"]["quiz"]
-    assert len(quiz["questions"]) == 3
+    assert len(quiz["questions"]) == 1
+    assert quiz["total_questions"] == 3
     assert quiz["bank"] != "llm"
     assert "llm_fallback" in [t["action"] for t in body["trace"]]
 
@@ -623,14 +633,15 @@ def test_llm_quiz_verification_failure_keeps_quiz(monkeypatch):
     body = _chat("v3", "Give me a quiz on photosynthesis")
     assert body["mode"] == "llm", body
     quiz = body["data"]["quiz"]
-    assert len(quiz["questions"]) == 3
+    assert len(quiz["questions"]) == 1
+    assert quiz["total_questions"] == 3
     assert "verified" not in quiz
     assert "llm_verify_failed" in [t["action"] for t in body["trace"]]
 
 
 # --- Free-text answer grading ------------------------------------------
 
-def _grade_fake(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+def _grade_fake(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
     """Stubbed grader: correct when the student's answer (last line
     of the prompt) mentions chloroplast, wrong otherwise."""
     prompt = messages[-1]["content"]
@@ -723,7 +734,7 @@ def _explain_fake(extra_key_point=None, verify_verdicts=None,
     import re
     prompts = []
 
-    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
         prompt = messages[-1]["content"]
         prompts.append(prompt)
         if "supported by the source notes" in prompt:
@@ -895,7 +906,7 @@ def test_llm_quiz_grounded_stubbed(monkeypatch):
     prompts = []
 
     def _grounded_chat(messages, temperature=0.0, max_tokens=1024,
-                       min_interval=None):
+                       min_interval=None, **kwargs):
         prompts.append(messages[-1]["content"])
         return inner(messages, temperature, max_tokens, min_interval)
 
@@ -1017,7 +1028,7 @@ def test_session_survives_restart_and_expires(monkeypatch):
 # --- Free chat (unified chat screen) --------------------------------
 
 def _fake_free_chat(messages, temperature=0.0, max_tokens=1024,
-                    min_interval=None):
+                    min_interval=None, **kwargs):
     """Canned free-chat answer: echoes the user's last message so
     the test proves the message reached the model untouched by any
     router, and the system prompt carries the greeting instruction.
@@ -1330,7 +1341,7 @@ def test_session_doc_retrieval():
 
 
 def _fake_doc_chat(messages, temperature=0.0, max_tokens=1024,
-                   min_interval=None):
+                   min_interval=None, **kwargs):
     """Canned explain + verify: the explanation comes from the
     document chunk, and every sentence verifies against it."""
     prompt = "\n".join(m["content"] for m in messages)
@@ -1380,7 +1391,7 @@ def test_free_chat_with_doc_context_is_grounded(monkeypatch):
     document — the model ignores the document when it does not
     cover the question."""
     def _fake_context_chat(messages, temperature=0.0, max_tokens=1024,
-                           min_interval=None):
+                           min_interval=None, **kwargs):
         system = "\n".join(m["content"] for m in messages
                            if m["role"] == "system")
         assert "using ONLY the document context" not in system
@@ -1433,7 +1444,7 @@ def test_free_chat_with_doc_context_still_searches_live_facts(monkeypatch):
                             "failed": []})
 
     def _fake_search_chat(messages, temperature=0.0, max_tokens=1024,
-                          min_interval=None):
+                          min_interval=None, **kwargs):
         system = "\n".join(m["content"] for m in messages
                            if m["role"] == "system")
         assert "SamplyLED" in system  # doc context still in the prompt
@@ -1473,7 +1484,7 @@ def test_free_chat_with_doc_context_answers_date_from_prompt(monkeypatch):
                                    "failed": []})
 
     def _fake_date_chat(messages, temperature=0.0, max_tokens=1024,
-                        min_interval=None):
+                        min_interval=None, **kwargs):
         system = "\n".join(m["content"] for m in messages
                            if m["role"] == "system")
         assert "Today is" in system
@@ -1717,7 +1728,7 @@ def _arabic_explain_fake():
     import re
     prompts = []
 
-    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
         prompt = messages[-1]["content"]
         prompts.append(prompt)
         if "supported by the source notes" in prompt:
@@ -1810,7 +1821,7 @@ def _arabic_quiz_fake(verify_answers=None):
          "options": ["الجلوكوز", "البروتين", "الدهون", "الملح"],
          "correct": 0, "explanation": "الجلوكوز هو الناتج."}]})
 
-    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None):
+    def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
         prompt = messages[-1]["content"]
         if "Write 3 multiple-choice" in prompt:
             return quiz_json
@@ -1829,7 +1840,7 @@ def test_llm_quiz_arabic_grounded_stubbed(monkeypatch):
     prompts = []
 
     def _llm_chat(messages, temperature=0.0, max_tokens=1024,
-                  min_interval=None):
+                  min_interval=None, **kwargs):
         prompts.append(messages[-1]["content"])
         return _arabic_quiz_fake(verify_answers=[1, 2, 0])(
             messages, temperature, max_tokens, min_interval)
@@ -1873,7 +1884,7 @@ def test_llm_quiz_arabic_ungrounded_stubbed(monkeypatch):
 
 def _capturing_free_chat(calls):
     def _fake(messages, temperature=0.0, max_tokens=1024,
-              min_interval=None):
+              min_interval=None, **kwargs):
         calls.append(messages)
         return "FREE: " + messages[-1]["content"]
     return _fake

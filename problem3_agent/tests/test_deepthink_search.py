@@ -329,7 +329,7 @@ def test_force_search_runs_search_router_would_skip(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "The capital is Paris.")
+        min_interval=None, **kwargs: "The capital is Paris.")
     body = _chat("force-1", "what is the capital of France?",
                  force_search=True)
     assert calls == ["what is the capital of France?"]
@@ -348,7 +348,7 @@ def test_force_search_off_router_decides(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "The capital is Paris.")
+        min_interval=None, **kwargs: "The capital is Paris.")
     body = _chat("force-2", "what is the capital of France?")
     assert body["data"]["free_chat"].get("search") is None, body
     assert not any("search_forced" in s for s in body["trace"]), body
@@ -370,7 +370,7 @@ def test_force_search_never_searches_memory_intents(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "Your name is Mahmoud.")
+        min_interval=None, **kwargs: "Your name is Mahmoud.")
     body = _chat("force-3", "what is my name?",
                  memories="- Name: Mahmoud", force_search=True)
     assert body["data"]["free_chat"].get("search") is None, body
@@ -426,7 +426,7 @@ def test_deepthink_falls_back_when_reasoning_model_fails(monkeypatch):
         raise RuntimeError("reasoning model down")
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None):
+                   min_interval=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "<think>step one</think>The answer is 4."
@@ -457,7 +457,7 @@ def test_deepthink_off_never_calls_reasoning_model(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "<think>secret plan</think>Visible answer.")
+        min_interval=None, **kwargs: "<think>secret plan</think>Visible answer.")
     body = _chat("deep-3", "what is the capital of France?")
     assert body["reply"] == "Visible answer.", body
     assert body["thinking"] is None, body
@@ -753,7 +753,7 @@ def test_chat_with_reasoning_falls_back_to_default_chain(monkeypatch):
             RuntimeError("nvidia down")))
     monkeypatch.setattr("problem3_agent.llm.chat",
                         lambda messages, temperature=0.0, max_tokens=None,
-                        min_interval=None: "default answer")
+                        min_interval=None, **kwargs: "default answer")
     content, reasoning, used = llm_module.chat_with_reasoning(
         [{"role": "user", "content": "hi"}])
     assert (content, reasoning, used) == ("default answer", None, False)
@@ -1267,7 +1267,7 @@ def test_handle_message_no_repair_when_clean(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "التعلم العميق هو فرع من تعلم الآلة.")
+        min_interval=None, **kwargs: "التعلم العميق هو فرع من تعلم الآلة.")
     body = _chat("slip-3", "اشرح لي التعلم العميق")
     assert body["reply"] == "التعلم العميق هو فرع من تعلم الآلة."
 
@@ -1854,7 +1854,7 @@ def test_handle_message_free_chat_unaffected_by_rewrite(monkeypatch):
     calls = {"chat": 0}
 
     def _counting_chat(messages, temperature=0.0, max_tokens=None,
-                       min_interval=None):
+                       min_interval=None, **kwargs):
         calls["chat"] += 1
         return "التعلم العميق هو فرع من تعلم الآلة."
 

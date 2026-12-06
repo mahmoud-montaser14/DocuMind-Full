@@ -622,22 +622,37 @@ def _translate_question(question: str) -> str | None:
     fails, the reply is empty, or the translation is identical
     to the input — in all those cases the caller abstains exactly
     as before. Translation never fails the ask.
+
+    §88: the translation rides the FAST utility model
+    (allam-2-7b, its own pool, ~1 s) first, not the main chain
+    — the live Documents-pill failure was an Arabic question
+    against English docs whose translation went through the
+    main chain and died in the OTPM waits, so retrieval never
+    bridged the language gap and the question abstained. When
+    the primary is not Groq, chat_utility IS the main chain,
+    so this is the same call; when the utility call fails it
+    falls back to the main chain itself, and the explicit
+    chat() below is the last resort.
     """
     if not llm.available():
         return None
     target = "en" if _question_language(question) == "ar" else "ar"
     target_name = "English" if target == "en" else "Arabic"
-    try:
-        translated = llm.chat([
-            {"role": "system", "content": (
-                f"Translate the following question into {target_name}. "
-                "Output only the translation, no explanation, "
-                "no quotation marks.")},
-            {"role": "user", "content": question},
-        ], max_tokens=128).strip()
-    except Exception as exc:  # LLM error: abstain as before
-        logger.info("question translation failed, abstaining as before: %s", exc)
-        return None
+    messages = [
+        {"role": "system", "content": (
+            f"Translate the following question into {target_name}. "
+            "Output only the translation, no explanation, "
+            "no quotation marks.")},
+        {"role": "user", "content": question},
+    ]
+    translated = None
+    for call in (llm.chat_utility, llm.chat):
+        try:
+            translated = call(messages, max_tokens=128).strip()
+            break
+        except Exception as exc:  # LLM error: try the next call
+            logger.info("question translation via %s failed: %s",
+                        getattr(call, "__name__", call), exc)
     if not translated or translated == question:
         return None
     return translated
@@ -717,7 +732,18 @@ def _free_fallback_answer(question: str) -> str | None:
     retrieval gate already decided the chunks do not cover the
     question (best score below the relevance threshold, the same
     bar the chat's docContextRelevant uses), so offering them
-    would only ground the answer in irrelevant text."""
+    would only ground the answer in irrelevant text.
+
+    §88: an access refusal is not an answer. The prompt already
+    forbids refusing for lack of document access, but a model
+    asked about the user's own document can still refuse that
+    way (live: "لا يمكنني الوصول إلى مستنداتك الشخصية" under
+    the free-fallback marker). A refusal is detected and the
+    call is retried ONCE with the instruction repeated
+    explicitly; a second refusal is replaced by an honest
+    declined note — the marker must never head a refusal, and
+    a refusal must never be passed off as a free answer.
+    """
     if not llm.available():
         return None
     try:
@@ -731,7 +757,73 @@ def _free_fallback_answer(question: str) -> str | None:
         return None
     if not answer or answer.strip() == ABSTENTION_TEXT:
         return None
+    if _is_access_refusal(answer):
+        logger.info("free fallback refused on document access; "
+                    "retrying once with the instruction repeated")
+        try:
+            answer = llm.chat(
+                [{"role": "system",
+                  "content": FREE_FALLBACK_SYSTEM_PROMPT + (
+                      "\nAnswer the question itself from your "
+                      "general knowledge. Do not refuse on the "
+                      "grounds that you cannot access the user's "
+                      "documents or files.")},
+                 {"role": "user", "content": question}]).strip()
+        except Exception as exc:  # LLM error: never fail the ask
+            logger.info("free fallback refusal retry failed: %s", exc)
+            return None
+        if not answer or answer.strip() == ABSTENTION_TEXT:
+            return None
+        if _is_access_refusal(answer):
+            return _free_fallback_declined_text(question)
     return answer
+
+
+# Access-refusal markers (§88): the short phrases a model uses
+# when it refuses for lack of document access, in both
+# languages, normalised (lowercased, punctuation stripped)
+# before matching. This is a refusal guard, not a question
+# classifier: it only ever inspects an answer the model
+# already produced, and it matches the refusal itself — a
+# genuine answer that merely mentions documents ("your
+# documents say...") contains none of these phrases.
+_ACCESS_REFUSAL_MARKERS = (
+    "can't access", "cannot access", "couldn't access",
+    "could not access", "don't have access", "do not have access",
+    "no access to", "not able to access", "unable to access",
+    "i don't have access", "i cannot access",
+    "لا يمكنني الوصول", "لا أستطيع الوصول", "لا استطيع الوصول",
+    "ليس لدي وصول", "لا يمكنني الاطلاع", "لا أستطيع الاطلاع",
+    "لا استطيع الاطلاع", "ليس لدي صلاحية", "لا أملك صلاحية",
+    "لا املك صلاحية", "لا يمكنني الوصول إلى مستنداتك",
+    "لا يمكنني الوصول الى مستنداتك",
+)
+
+
+def _is_access_refusal(answer: str) -> bool:
+    """True when the answer refuses on the grounds of document
+    access (§88). Normalised matching only: the answer AND the
+    markers are lowercased with punctuation stripped, so a
+    refusal with different punctuation still matches, while an
+    answer that merely mentions access in another sense does
+    not."""
+    def _norm(text: str) -> str:
+        text = re.sub(r"[^\w\s\u0600-\u06ff]", " ", text.lower())
+        return re.sub(r"\s+", " ", text).strip()
+
+    text = _norm(answer or "")
+    return any(_norm(marker) in text for marker in _ACCESS_REFUSAL_MARKERS)
+
+
+def _free_fallback_declined_text(question: str) -> str:
+    """The free-fallback reply when the model declines twice
+    (§88): an honest note that it declined to answer freely,
+    in the question's language — the marker heads this, never
+    a refusal, and the reply still carries no abstention
+    sentence."""
+    if _question_language(question) == "ar":
+        return "النموذج رفض الإجابة بحرية عن هذا السؤال."
+    return "The model declined to answer this question freely."
 
 
 def _free_fallback_no_model_text(question: str) -> str:

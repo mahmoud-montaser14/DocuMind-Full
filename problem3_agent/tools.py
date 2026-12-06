@@ -867,19 +867,23 @@ def _generic_quiz(topic: str) -> list:
     ]
 
 
-def generate_quiz(topic: str) -> dict:
-    """Return 3 multiple-choice questions for a topic.
+def generate_quiz(topic: str, count: int = 3) -> dict:
+    """Return `count` multiple-choice questions for a topic
+    (§88: the student may ask for one question — the bank is
+    sliced to the requested count, at most the 3 it holds).
 
     Deterministic: from QUIZ_BANK for a known topic, otherwise the
     generic bank. The LLM (in agent.py) may replace this content when
     a key is present, but this fallback is always available.
     """
+    count = max(1, min(10, count))
     topic = canonical_topic(topic) or "general study"
     questions = _bank_lookup(QUIZ_BANK, topic)
     if questions is not None:
-        return {"topic": topic, "questions": [dict(q) for q in questions],
+        return {"topic": topic,
+                "questions": [dict(q) for q in questions[:count]],
                 "bank": "topic"}
-    return {"topic": topic, "questions": _generic_quiz(topic),
+    return {"topic": topic, "questions": _generic_quiz(topic)[:count],
             "bank": "generic"}
 
 

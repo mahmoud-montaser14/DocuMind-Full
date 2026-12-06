@@ -664,7 +664,7 @@ def _stubbed_chat(calls, answer="The answer."):
     """Fake llm.chat: records every call's system prompt and
     returns `answer`."""
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         system = messages[0]["content"]
         calls.append(system)
         assert "friendly, helpful general assistant" in system
@@ -1435,7 +1435,7 @@ def _sequential_chat(answers):
     replies = iter(answers)
 
     def fake(messages, temperature=0.0, max_tokens=1024,
-             min_interval=None):
+             min_interval=None, **kwargs):
         calls.append(messages[0]["content"])
         return next(replies)
 

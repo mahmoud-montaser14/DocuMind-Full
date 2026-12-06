@@ -19,7 +19,12 @@ grade), and a `finalize` node that appends the turn to history.
 Session state lives in the graph's state and is persisted by a
 SQLite checkpointer (SqliteSaver), so a session survives a server
 restart; sessions older than SESSION_TTL_SECONDS are treated as
-expired. The in-memory dict store is gone.
+expired. The in-memory dict store is gone. §88: the SQLite file
+lives in /tmp on Vercel, so it is per-container — a quiz started
+on one instance is gone on the next. The persistent fields are
+therefore ALSO saved to Supabase (tutor_store.py, table
+tutor_sessions) after every turn and restored when the local
+checkpointer is empty, so a quiz survives a cold start.
 
 Every response carries a "trace" list of steps, each with the action
 taken and the reason it was selected, so the evaluation can show why
@@ -42,6 +47,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from . import llm
+from . import tutor_store
 from .free_router import route_free_chat, select_memories
 from .logging_config import Timer, logger, new_trace_id
 from .modes import MODE_MARKERS, normalize_mode, pills_allowed
@@ -246,15 +252,90 @@ def _open_saver() -> SqliteSaver:
 _SAVER = _open_saver()
 
 
+# --- Supabase tutor-state persistence (§88) -----------------------
+# The checkpointer above is per-container on Vercel (/tmp), so a
+# quiz started on one instance is gone on the next — live, a bare
+# "a" answer came back "There is no active quiz right now" and
+# quiz mode asked for a topic it already had. The persistent
+# fields below are ALSO saved to Supabase (tutor_store.py,
+# table tutor_sessions) after every turn, and restored when the
+# local checkpointer is empty. Every helper fails OPEN: a
+# persistence failure is logged, never raised — the local
+# checkpointer still holds this instance's state, and a failed
+# restore just starts a fresh session.
+_PERSISTENT_SESSION_FIELDS = (
+    "history", "current_plan", "current_quiz", "last_tool",
+    "last_topic", "pending_clarification", "updated_at")
+
+
+def _restore_tutor_state(session_id: str) -> dict | None:
+    """The Supabase-saved persistent state for this session, or
+    None when Supabase is unconfigured, the session was never
+    saved, the saved state expired, or the read failed."""
+    if not tutor_store.enabled():
+        return None
+    try:
+        row = tutor_store.get_tutor_session(session_id)
+    except Exception as exc:  # noqa: BLE001 - fail open
+        logger.info("tutor state restore failed (fail-open): %s", exc)
+        return None
+    if row is None:
+        return None
+    state = row.get("state") or {}
+    updated_at = state.get("updated_at") or 0
+    if time.time() - updated_at > SESSION_TTL_SECONDS:
+        return None  # expired: the caller starts fresh
+    restored = {k: state[k] for k in _PERSISTENT_SESSION_FIELDS
+                if k in state}
+    if restored:
+        logger.info("tutor state restored from Supabase for "
+                    "session %s (quiz active: %s)",
+                    session_id,
+                    bool((restored.get("current_quiz") or {}).get(
+                        "questions")))
+    return restored or None
+
+
+def _persist_tutor_state(session_id: str, final: dict) -> None:
+    """Save this turn's persistent tutor state to Supabase.
+    Fail-open: a persistence failure is logged, never raised."""
+    if not tutor_store.enabled():
+        return
+    state = {k: final.get(k) for k in _PERSISTENT_SESSION_FIELDS}
+    state["updated_at"] = final.get("updated_at") or time.time()
+    try:
+        tutor_store.save_tutor_session(session_id, state)
+    except Exception as exc:  # noqa: BLE001 - fail open
+        logger.info("tutor state persist failed (fail-open): %s", exc)
+
+
+def _delete_remote_tutor_state(session_id: str) -> None:
+    """Delete the Supabase-saved state (TTL expiry cleanup).
+    Fail-open, like the rest of this section."""
+    if not tutor_store.enabled():
+        return
+    try:
+        tutor_store.delete_tutor_session(session_id)
+    except Exception as exc:  # noqa: BLE001 - fail open
+        logger.info("tutor state delete failed (fail-open): %s", exc)
+
+
 def get_session(session_id: str) -> dict:
     """Read the session (the graph's persisted state) for a session
     id. A session with no checkpoint, or one older than the TTL, is
     returned as a fresh session — it is not created until the first
-    graph run."""
+    graph run. §88: when the local checkpointer is empty, the
+    Supabase-saved state is restored instead, so a session
+    survives a cold start."""
     values = _GRAPH.get_state(
         {"configurable": {"thread_id": session_id}}).values or {}
     if not values:
-        return _fresh_session(session_id)
+        restored = _restore_tutor_state(session_id)
+        if restored is None:
+            return _fresh_session(session_id)
+        session = _fresh_session(session_id)
+        session.update(restored)
+        return session
     updated_at = values.get("updated_at") or 0
     if time.time() - updated_at > SESSION_TTL_SECONDS:
         return _fresh_session(session_id)
@@ -306,6 +387,23 @@ _QUIZ_WORDS = ("quiz", "test me", "test myself", "test my",
                "اختبرني", "امتحنني", "اختبر", "امتحن", "أسئلة",
                "اسئلة", "اختبار", "امتحان", "اسألني", "اسئلني",
                "سؤال وجواب", "كويز")
+# §88: a quiz REQUEST names the asking, not just the word
+# "quiz" — "give me one question on photosynthesis" is a quiz
+# request, but the keyword list above only knows the plural
+# "give me questions". The rule is general, not a phrase list:
+# a give/ask verb aimed at the student (give ME / ask ME —
+# the Arabic verbs already carry the "me": اسألني، أعطني)
+# followed within a few words by a question-count noun.
+# The "me" is load-bearing: "I want to ask a question about
+# gravity" asks a question (explain), it does not ask to BE
+# quizzed — "ask a question" has no "me" and never matches.
+# Matched on the normalised spelling (see _norm_ar).
+_QUIZ_REQUEST_RE_EN = re.compile(
+    r"\b(give|ask|show|make|create|generate|prepare)\s+me\b"
+    r".{0,20}?\b(questions?|mcqs?)\b")
+_QUIZ_REQUEST_RE_AR = re.compile(
+    r"\b(اعطني|اسالني|اسئلني|اعمل|اعملي|جهز|حضر|اطرح)\b"
+    r".{0,20}?\b(اسئله|سؤال)\b")
 _PLAN_WORDS = ("study plan", "study schedule", "schedule", "timetable",
                "roadmap", "study timetable", "revision plan", "make a plan",
                "prepare for", "get ready for", "plan for", "help me study",
@@ -372,6 +470,8 @@ def _has_strong_intent(message: str) -> bool:
     lower = message.lower()
     norm = _norm_ar(lower)
     return (any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
+            or _QUIZ_REQUEST_RE_EN.search(lower) is not None
+            or _QUIZ_REQUEST_RE_AR.search(norm) is not None
             or any(_norm_ar(w) in norm for w in _PLAN_WORDS)
             or any(_norm_ar(w) in norm for w in _EXPLAIN_WORDS)
             or _ANSWER_RE.search(message) is not None)
@@ -380,6 +480,68 @@ def _has_strong_intent(message: str) -> bool:
 def _quiz_active(session: dict) -> bool:
     quiz = session.get("current_quiz")
     return bool(quiz and quiz.get("current_index", 0) < len(quiz.get("questions", [])))
+
+
+# Requested quiz size (§88): a quiz request names its size next
+# to a question-count noun — "one question", "3 أسئلة", "five
+# MCQs", "سؤال واحد", "٣ أسئلة" — or in the singular alone
+# ("ask me a question", "اسألني سؤال" = 1), or the Arabic dual
+# ("سؤالين" = 2). A bare plural ("give me questions") or no
+# count noun at all ("quiz me") keeps the default 3. The count
+# is clamped 1..10: the bank holds 3 per topic and the LLM is
+# asked for exactly N, so a huge N would only waste a
+# generation. Matching is on the normalised spelling (see
+# _norm_ar), so "أسئلة" matches as "اسئله" and "ثلاثة" as
+# "ثلاثه"; Arabic-Indic digits are translated first. This is a
+# general number rule, not a list of quiz phrases — any number
+# next to any question-count noun works, in either language.
+_QUIZ_COUNT_WORDS_EN = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+_QUIZ_COUNT_WORDS_AR = {
+    "واحد": 1, "واحده": 1, "اثنان": 2, "اثنين": 2, "اتنين": 2,
+    "ثلاثه": 3, "تلاته": 3, "اربعه": 4, "خمسه": 5, "سته": 6,
+    "سبعه": 7, "ثمانيه": 8, "تسعه": 9, "عشره": 10}
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_QUIZ_COUNT_NOUNS_NORM = r"(?:questions?|mcqs?|اسئله|سؤال)"
+_QUIZ_DEFAULT_COUNT = 3
+_QUIZ_MAX_COUNT = 10
+
+
+def _requested_quiz_count(message: str) -> int:
+    """How many questions this quiz request asks for (1..10,
+    default 3). See the table above for the rule."""
+    text = (message or "").translate(_ARABIC_DIGITS)
+    lower = text.lower()
+    norm = _norm_ar(lower)
+    nouns = _QUIZ_COUNT_NOUNS_NORM
+    # Arabic dual: سؤالين / سؤالان = 2, with no other number.
+    if re.search(r"\bسؤالين\b|\bسؤالان\b", norm):
+        return 2
+    # A digit next to a count noun, either order ("3 أسئلة",
+    # "questions 5").
+    match = (re.search(r"(\d{1,2})\s*" + nouns, norm)
+             or re.search(nouns + r"\s*(\d{1,2})", norm))
+    if match:
+        return max(1, min(_QUIZ_MAX_COUNT, int(match.group(1))))
+    # An English number word next to a count noun.
+    words_en = "|".join(_QUIZ_COUNT_WORDS_EN)
+    match = re.search(r"\b(" + words_en + r")\s+" + nouns, lower)
+    if match:
+        return _QUIZ_COUNT_WORDS_EN[match.group(1)]
+    # An Arabic number word next to a count noun, either order.
+    words_ar = "|".join(_QUIZ_COUNT_WORDS_AR)
+    match = (re.search(r"(" + words_ar + r")\s*" + nouns, norm)
+             or re.search(nouns + r"\s*(" + words_ar + r")", norm))
+    if match:
+        return _QUIZ_COUNT_WORDS_AR[match.group(1)]
+    # A singular question noun with no plural and no number
+    # ("ask me a question", "اسألني سؤال") asks for one.
+    if (re.search(r"\b(a|one)\s+question\b", lower)
+            or (re.search(r"\bسؤال\b", norm)
+                and not re.search(r"اسئله|questions", norm))):
+        return 1
+    return _QUIZ_DEFAULT_COUNT
 
 
 def classify_message(message: str, session: dict | None = None) -> tuple:
@@ -427,7 +589,9 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
     # match is on the normalized spelling (see _norm_ar), so
     # "خطه" matches the "خطة" keyword.
     norm = _norm_ar(lower)
-    if any(_norm_ar(w) in norm for w in _QUIZ_WORDS):
+    if (any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
+            or _QUIZ_REQUEST_RE_EN.search(lower) is not None
+            or _QUIZ_REQUEST_RE_AR.search(norm) is not None):
         use_topic = topic or session_topic
         if use_topic:
             return ("generate_quiz", use_topic,
@@ -858,13 +1022,16 @@ def _llm_grade(question: dict, student_text: str) -> dict:
 
 
 def _llm_quiz(topic: str, note: dict | None = None,
-              message: str = "") -> dict:
+              message: str = "", count: int = 3) -> dict:
     """Generate a quiz with the LLM. When a source note is given,
     the questions must come ONLY from it — the quiz is grounded in
     the note. Returns the quiz with 'grounded' (bool) and 'source'
     (note key or None). `message` is the student's raw message,
     used for the reply language when the topic is empty (the
-    document itself is the topic)."""
+    document itself is the topic). `count` is how many questions
+    the student asked for (§88: _requested_quiz_count, default
+    3) — the model is asked for exactly that many, and the
+    result is validated against it."""
     # Reply language: as in _llm_explain — for a session
     # document the question's language decides, otherwise the
     # note's language does. The topic the model is asked about
@@ -882,29 +1049,31 @@ def _llm_quiz(topic: str, note: dict | None = None,
         prompt_topic = topic
     if note is not None:
         prompt = (
-            "Write 3 multiple-choice questions on the topic below "
-            "for a student, using ONLY the information in the source "
-            "notes. Do not ask about facts that are not in the "
-            "notes. Return JSON with key questions: a list of "
-            "exactly 3 objects, each with question (string), options "
-            "(list of exactly 4 strings), correct (0-based index, "
-            "0-3), explanation (string). "
+            f"Write {count} multiple-choice questions on the topic "
+            "below for a student, using ONLY the information in "
+            "the source notes. Do not ask about facts that are not "
+            "in the notes. Return JSON with key questions: a list "
+            f"of exactly {count} objects, each with question "
+            "(string), options (list of exactly 4 strings), "
+            "correct (0-based index, 0-3), explanation (string). "
             f"{_lang_instruction(lang, 'questions')}\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
             f"Topic: {prompt_topic}")
     else:
         prompt = (
-            "Write 3 multiple-choice questions on the topic below for a "
-            "student. Return JSON with key questions: a list of exactly 3 "
-            "objects, each with question (string), options (list of "
-            "exactly 4 strings), correct (0-based index, 0-3), "
-            "explanation (string). Do not invent facts you are unsure of. "
+            f"Write {count} multiple-choice questions on the topic "
+            "below for a student. Return JSON with key questions: "
+            f"a list of exactly {count} objects, each with "
+            "question (string), options (list of exactly 4 "
+            "strings), correct (0-based index, 0-3), explanation "
+            "(string). Do not invent facts you are unsure of. "
             f"{_lang_instruction(lang, 'questions')}"
             "\nTopic: " + topic)
     data = _llm_json(prompt)
     questions = data.get("questions")
-    if not isinstance(questions, list) or len(questions) != 3:
-        raise ValueError("LLM quiz must contain exactly 3 questions")
+    if not isinstance(questions, list) or len(questions) != count:
+        raise ValueError(
+            f"LLM quiz must contain exactly {count} questions")
     for q in questions:
         if not isinstance(q, dict) or not isinstance(q.get("options"), list) \
                 or len(q["options"]) != 4 \
@@ -1161,7 +1330,9 @@ def _node_route(state: dict) -> dict:
         quiz_topic = extract_topic(clean) or ""
         current = state.get("current_quiz") or {}
         fresh_request = (
-            any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
+            (any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
+             or _QUIZ_REQUEST_RE_EN.search(clean.lower()) is not None
+             or _QUIZ_REQUEST_RE_AR.search(norm) is not None)
             and bool(quiz_topic)
             and quiz_topic != (current.get("topic") or ""))
         if _quiz_active(state) and not fresh_request:
@@ -2774,6 +2945,21 @@ _MEDIUM_CONCISE_INSTRUCTION = (
     "Keep your reasoning brief and to the point: a short outline "
     "of the key points, then the answer. Do not explore "
     "alternatives at length.")
+# §88 — DeepThink latency budget. Ultra never answered live in
+# 4 min: the reasoning call retried 3 x 30 s, then the rewrite
+# and the verification each walked the unbounded chain (3
+# attempts x 30 s per provider, plus OTPM waits). The reasoning
+# call gets ONE long attempt (a reasoning model needs time, but
+# a failed attempt must fail over fast, not retry the same slow
+# model), and the rewrite / verification are skipped outright
+# once the turn's budget is spent — the draft is kept, never
+# lost. Low needs none of this: it already takes the plain
+# default-model path (deepthink is False for low), and its live
+# slowness was the OTPM waits fixed in the LLM client.
+_DEEPTHINK_REASONING_TIMEOUT_S = 45.0
+_DEEPTHINK_BUDGET_S = 50.0
+_DEEPTHINK_PASS_TIMEOUT_S = 15.0
+_DEEPTHINK_PASS_MAX_ATTEMPTS = 1
 
 
 def _normalize_deepthink_effort(value: object) -> str:
@@ -2837,7 +3023,8 @@ def _rewrite_has_hard_slips(text: str, question: str) -> bool:
 def _rewrite_deepthink_answer(question: str, draft: str,
                               thinking: str | None,
                               thinking_chars: int
-                              = _REWRITE_THINKING_CHARS
+                              = _REWRITE_THINKING_CHARS,
+                              deadline: float | None = None
                               ) -> str | None:
     """Rewrite a DeepThink draft with the clean default model.
     Returns the rewritten answer, or None when the rewrite must
@@ -2946,6 +3133,10 @@ def _rewrite_deepthink_answer(question: str, draft: str,
             + thinking_part)
 
     def _attempt(use_thinking: str | None) -> str | None:
+        # §88: past the turn's DeepThink budget, do not start
+        # another pass — the caller keeps the draft.
+        if deadline is not None and time.monotonic() > deadline:
+            return None
         try:
             rewritten = llm.chat(
                 [{"role": "system",
@@ -2955,7 +3146,11 @@ def _rewrite_deepthink_answer(question: str, draft: str,
                  {"role": "user",
                   "content": _build_prompt(use_thinking)}],
                 temperature=0.0, exclude={"nvidia"},
-                groq_failover=False)
+                groq_failover=False,
+                # §88: bounded — one short attempt per provider,
+                # never the unbounded 3 x 30 s chain.
+                timeout_s=_DEEPTHINK_PASS_TIMEOUT_S,
+                max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
         except Exception:  # noqa: BLE001 - retry or keep the draft
             return None
         rewritten, _ = _split_thinking(rewritten)
@@ -2989,7 +3184,8 @@ def _rewrite_deepthink_answer(question: str, draft: str,
 def _verify_deepthink_answer(question: str, answer: str,
                              thinking: str | None,
                              thinking_chars: int
-                             = _DEEPTHINK_THINKING_CHARS["ultra"]
+                             = _DEEPTHINK_THINKING_CHARS["ultra"],
+                             deadline: float | None = None
                              ) -> str | None:
     """§86, Ultra only: a second clean-model pass over the final
     answer (the rewrite, or the draft when the rewrite was
@@ -3005,7 +3201,9 @@ def _verify_deepthink_answer(question: str, answer: str,
     the thinking context, and acceptance on length ratios +
     hard slips + code-verbatim only (no _find_foreign_slips,
     for the same "You Only Look Once" reason). Skipped when
-    there is no thinking to verify against."""
+    there is no thinking to verify against. §88: `deadline`
+    is the turn's DeepThink budget — past it, no pass starts,
+    and each attempt is bounded like the rewrite's."""
     target = _question_script(question)
     if target is None or not answer.strip() or not thinking:
         return None
@@ -3051,6 +3249,10 @@ def _verify_deepthink_answer(question: str, answer: str,
             + thinking_part)
 
     def _attempt(use_thinking: str | None) -> str | None:
+        # §88: past the turn's DeepThink budget, do not start
+        # another pass — the caller keeps the answer.
+        if deadline is not None and time.monotonic() > deadline:
+            return None
         try:
             verified = llm.chat(
                 [{"role": "system",
@@ -3060,7 +3262,11 @@ def _verify_deepthink_answer(question: str, answer: str,
                  {"role": "user",
                   "content": _build_prompt(use_thinking)}],
                 temperature=0.0, exclude={"nvidia"},
-                groq_failover=False)
+                groq_failover=False,
+                # §88: bounded — one short attempt per provider,
+                # never the unbounded 3 x 30 s chain.
+                timeout_s=_DEEPTHINK_PASS_TIMEOUT_S,
+                max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
         except Exception:  # noqa: BLE001 - retry or keep the answer
             return None
         verified, _ = _split_thinking(verified)
@@ -4281,6 +4487,13 @@ def _node_free(state: dict) -> dict:
     clean_message = clean
 
     def _generate(msgs: list[dict]) -> tuple[str, str | None, bool]:
+        # §88: the turn's DeepThink budget — the reasoning call,
+        # the rewrite and the verification all draw on it, and a
+        # pass past the deadline never starts. The draft is kept
+        # whenever a pass is skipped, so the answer is never lost
+        # to the budget.
+        deadline = (time.monotonic() + _DEEPTHINK_BUDGET_S
+                    if deepthink else None)
         if deepthink:
             used = False
             try:
@@ -4290,9 +4503,16 @@ def _node_free(state: dict) -> dict:
                 # INSTRUCTION). The think instruction is passed
                 # as the fallback, so only the default chain
                 # ever sees it.
+                # §88: ONE long attempt on the reasoning model
+                # (45 s), not 3 x 30 s — a failed attempt fails
+                # over fast to the default chain instead of
+                # retrying the same slow model, which is what
+                # made Ultra never answer live in 4 min.
                 content, reasoning, used = llm.chat_with_reasoning(
                     msgs, temperature=0.0,
-                    fallback_instruction=_THINK_INSTRUCTION)
+                    fallback_instruction=_THINK_INSTRUCTION,
+                    timeout_s=_DEEPTHINK_REASONING_TIMEOUT_S,
+                    max_attempts=1)
                 trace.add("deepthink_reasoning" if used
                           else "deepthink_fallback",
                           "reasoning model answered" if used else
@@ -4302,13 +4522,17 @@ def _node_free(state: dict) -> dict:
                 # Last resort (even the internal fallback
                 # failed): the default chain answers with the
                 # think instruction, so the trace still fills.
+                # §88: bounded too — one short attempt per
+                # provider, never the unbounded chain.
                 fallback_msgs = [dict(m) for m in msgs]
                 for m in fallback_msgs:
                     if m.get("role") == "system":
                         m["content"] = (m.get("content") or "") + "\n" \
                             + _THINK_INSTRUCTION
                         break
-                content = llm.chat(fallback_msgs, temperature=0.0)
+                content = llm.chat(fallback_msgs, temperature=0.0,
+                                   timeout_s=_DEEPTHINK_PASS_TIMEOUT_S,
+                                   max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
                 reasoning = None
             # Decision 82: the reasoning model may echo its
             # planning as raw untagged text at the start of the
@@ -4345,7 +4569,8 @@ def _node_free(state: dict) -> dict:
             if used:
                 rewrite = _rewrite_deepthink_answer(
                     clean_message, clean, thinking_here,
-                    thinking_chars=_DEEPTHINK_THINKING_CHARS[effort])
+                    thinking_chars=_DEEPTHINK_THINKING_CHARS[effort],
+                    deadline=deadline)
                 if rewrite is not None:
                     clean = rewrite
                     did_rewrite = True
@@ -4365,8 +4590,12 @@ def _node_free(state: dict) -> dict:
                     # model only, same acceptance bar as the
                     # rewrite. A rejected verification keeps the
                     # current answer; the answer is never lost.
+                    # §88: the pass is skipped past the turn's
+                    # budget (deadline) instead of starting a
+                    # third unbounded walk of the chain.
                     verified = _verify_deepthink_answer(
-                        clean_message, clean, thinking_here)
+                        clean_message, clean, thinking_here,
+                        deadline=deadline)
                     if verified is not None:
                         clean = verified
                         did_rewrite = True
@@ -4376,8 +4605,15 @@ def _node_free(state: dict) -> dict:
                             "or rejected; keeping the current "
                             "answer")
             return clean, thinking_here, did_rewrite
+        # §88: the plain path is bounded too (25 s, one attempt
+        # per provider) — the unbounded chain is what let a
+        # single free-chat turn run 3-5 min before a 504. A
+        # provider that cannot produce in 25 s fails over; a
+        # slow-but-working provider usually answers well inside
+        # it, and the failover still answers.
         clean, _extracted = _split_thinking(
-            llm.chat(msgs, temperature=0.0))
+            llm.chat(msgs, temperature=0.0,
+                     timeout_s=25.0, max_attempts=1))
         return _strip_citation_markers(clean), None, False
 
     if deepthink:
@@ -4771,6 +5007,11 @@ def _node_quiz(state: dict) -> dict:
     topic = state.get("topic") or ""
     clean = state["message"]
     force_error = state.get("force_error", False)
+    # §88: how many questions the student asked for (default 3)
+    # — "one question" used to generate 3 and the client showed
+    # all 3. The generation (LLM or bank) makes exactly that
+    # many, and the reply asks the first one.
+    count = _requested_quiz_count(clean)
     try:
         trace.add("generate_quiz",
                   f"router selected generate_quiz for topic '{topic}'")
@@ -4793,7 +5034,7 @@ def _node_quiz(state: dict) -> dict:
                           "the quiz comes from the model's memory "
                           "and is not verified against a source")
             try:
-                quiz = _llm_quiz(topic, note, message=clean)
+                quiz = _llm_quiz(topic, note, message=clean, count=count)
                 mode = "llm"
             except Exception:  # noqa: BLE001 - retry inside, then fallback
                 trace.add("llm_fallback",
@@ -4802,7 +5043,7 @@ def _node_quiz(state: dict) -> dict:
                           "question bank instead")
                 quiz = _call_tool_with_retry(
                     trace, "generate_quiz",
-                    lambda: generate_quiz(topic), force_error)
+                    lambda: generate_quiz(topic, count), force_error)
                 quiz = dict(quiz, grounded=False, source=None)
             else:
                 # Verify the generated quiz: one call in which the
@@ -4837,30 +5078,45 @@ def _node_quiz(state: dict) -> dict:
                             "question bank instead")
                         quiz = _call_tool_with_retry(
                             trace, "generate_quiz",
-                            lambda: generate_quiz(topic), force_error)
+                            lambda: generate_quiz(topic, count), force_error)
                         quiz = dict(quiz, grounded=False, source=None)
                         mode = "rule-based-fallback"
         else:
             quiz = _call_tool_with_retry(
                 trace, "generate_quiz",
-                lambda: generate_quiz(topic), force_error)
+                lambda: generate_quiz(topic, count), force_error)
             quiz = dict(quiz, grounded=False, source=None)
         quiz_state = {"topic": quiz["topic"],
                       "questions": quiz["questions"],
                       "current_index": 0, "score": 0,
                       "total_answered": 0}
+        # §88: the client renders data.quiz.questions, so it
+        # carries ONLY the question being asked right now — the
+        # full set used to ride along and the client showed all
+        # 3 when the student asked for 1. total_questions says
+        # how many the quiz holds; the state above keeps them
+        # all for grading. The reply names the actual count
+        # (verification may have dropped one).
+        total = len(quiz["questions"])
+        quiz_for_client = dict(quiz)
+        quiz_for_client["questions"] = quiz["questions"][:1]
+        quiz_for_client["total_questions"] = total
+        reply_count = (("سؤال واحد" if total == 1 else f"{total} أسئلة")
+                       if is_arabic(quiz["questions"][0].get("question") or "")
+                       else ("1 question" if total == 1
+                             else f"{total} questions"))
         return {
             "tool": "generate_quiz",
             "mode": mode,
             "current_quiz": quiz_state,
             "last_topic": canonical_topic(topic),
             "last_tool": "generate_quiz",
-            "data": {"quiz": quiz},
+            "data": {"quiz": quiz_for_client},
             "reply": ((f"إليك اختبارك في {quiz['topic']} "
-                      f"({len(quiz['questions'])} أسئلة):\n\n")
+                      f"({reply_count}):\n\n")
                       if is_arabic(quiz["questions"][0].get("question") or "")
                       else (f"Here is your quiz on {quiz['topic']} "
-                            f"({len(quiz['questions'])} questions):\n\n"))
+                            f"({reply_count}):\n\n"))
                       + _format_question(quiz["questions"][0], 1),
             "trace": trace.steps,
         }
@@ -5065,33 +5321,52 @@ def handle_message(session_id: str, message: str, free: bool = False,
                 > SESSION_TTL_SECONDS:
             _SAVER.delete_thread(session_id)
             clear_session_doc(session_id)
-        final = _GRAPH.invoke(
-            {"session_id": session_id,
-             "message": clean,
-             "force_error": force_error,
-             "free": free,
-             "chat_mode": chat_mode,
-             "scope": scope,
-             "context": context,
-             "context_source": context_source,
-             "memories": memories,
-             "force_search": force_search,
-             "deepthink": deepthink,
-             "deepthink_effort": deepthink_effort,
-             "use_documents": use_documents,
-             "check_documents": check_documents,
-             "simplify_level": simplify_level,
-             "thinking": None,
-             "trace_id": trace_id,
-             "trace": [],
-             "intent": "",
-             "topic": "",
-             "router": "keyword",
-             "tool": None,
-             "mode": "rule-based-fallback",
-             "reply": "",
-             "data": {}},
-            config)
+            _delete_remote_tutor_state(session_id)
+            saved = {}
+        # §88: the local checkpointer is empty on a fresh
+        # instance — restore the Supabase-saved state (a quiz
+        # in progress, the last topic) and seed the invoke
+        # input with it, so the turn resumes instead of
+        # starting fresh. The graph input fields below are the
+        # transient per-turn values; the restored persistent
+        # fields ride along and become this thread's state.
+        restored = None
+        if not saved:
+            restored = _restore_tutor_state(session_id)
+        invoke_input = {
+            "session_id": session_id,
+            "message": clean,
+            "force_error": force_error,
+            "free": free,
+            "chat_mode": chat_mode,
+            "scope": scope,
+            "context": context,
+            "context_source": context_source,
+            "memories": memories,
+            "force_search": force_search,
+            "deepthink": deepthink,
+            "deepthink_effort": deepthink_effort,
+            "use_documents": use_documents,
+            "check_documents": check_documents,
+            "simplify_level": simplify_level,
+            "thinking": None,
+            "trace_id": trace_id,
+            "trace": [],
+            "intent": "",
+            "topic": "",
+            "router": "keyword",
+            "tool": None,
+            "mode": "rule-based-fallback",
+            "reply": "",
+            "data": {},
+        }
+        if restored:
+            invoke_input.update(restored)
+        final = _GRAPH.invoke(invoke_input, config)
+    # §88: persist the turn's state to Supabase, so the next
+    # turn — on whatever instance it lands on — resumes the
+    # quiz instead of losing it. Fail-open, inside the helper.
+    _persist_tutor_state(session_id, final)
 
     # Grounding summary for the UI badge: whether this turn's
     # explanation, quiz, or plan came from a verified source note

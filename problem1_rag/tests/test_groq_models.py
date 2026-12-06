@@ -2,9 +2,10 @@
 
 allam-2-7b gets memory extraction (first, Qwen on invalid
 JSON), gpt-oss-120b is Groq-side failover after Qwen, and Qwen
-OTPM 429s wait out the per-minute window. Stubbed HTTP only —
-no real API calls. Targeted tests only; the coordinator runs
-the full suite separately.
+OTPM 429s fail over immediately (§88) instead of waiting out
+the per-minute window. Stubbed HTTP only — no real API calls.
+Targeted tests only; the coordinator runs the full suite
+separately.
 """
 import sys
 import time
@@ -128,10 +129,12 @@ def test_chat_utility_falls_back_to_qwen_on_allam_failure(
     assert "allam-2-7b" in models and "qwen/qwen3.8-27b" in models
 
 
-def test_otpm_429_waits_out_the_minute(monkeypatch, _clean_env):
-    """Qwen OTPM 429s wait 60 s per retry (the live call only
-    succeeded after a 65 s wait), with retry counts unchanged
-    — exactly 3 attempts."""
+def test_otpm_429_fails_over_immediately(monkeypatch, _clean_env):
+    """§88: a Qwen OTPM 429 no longer waits out the per-minute
+    window (60 s per retry — the live call only succeeded after
+    a 65 s wait, which is what made replies take minutes).
+    The provider is tried ONCE and the chain moves on at once:
+    exactly 1 attempt, no 60 s sleep anywhere."""
     _set_env(monkeypatch, **_GROQ_ENV, GROQ_FAILOVER_MODEL="")
     sleeps = _clean_env
     posts = _routed_post(monkeypatch, {
@@ -143,8 +146,30 @@ def test_otpm_429_waits_out_the_minute(monkeypatch, _clean_env):
                              "again in 4.02s.")})
     with pytest.raises(RuntimeError):
         llm.chat([{"role": "user", "content": "hi"}])
-    assert len(posts) == 3
-    assert [s for s in sleeps if s >= 60] == [60.0, 60.0]
+    assert len(posts) == 1
+    assert [s for s in sleeps if s >= 60] == []
+
+
+def test_otpm_429_fails_over_to_next_provider(monkeypatch, _clean_env):
+    """§88: with the Groq failover model in the chain, an OTPM
+    429 on Qwen answers from the next provider at once — the
+    user gets an answer instead of a 60 s wait, and the whole
+    call sleeps less than a second in total."""
+    _set_env(monkeypatch, **_GROQ_ENV)
+    sleeps = _clean_env
+    posts = _routed_post(monkeypatch, {
+        "qwen/qwen3.8-27b": ("err", 429,
+                             "Rate limit reached for model "
+                             "`qwen/qwen3.8-27b` on output tokens "
+                             "per minute (OTPM): Limit 1000, "
+                             "Used 992, Requested 75. Please try "
+                             "again in 4.02s."),
+        "openai/gpt-oss-120b": ("ok", "from-120b")})
+    out = llm.chat([{"role": "user", "content": "hi"}])
+    assert out == "from-120b"
+    assert [m for _, m in posts] == ["qwen/qwen3.8-27b",
+                                     "openai/gpt-oss-120b"]
+    assert sum(sleeps) < 1.0
 
 
 def test_extract_fact_uses_utility_first(monkeypatch):

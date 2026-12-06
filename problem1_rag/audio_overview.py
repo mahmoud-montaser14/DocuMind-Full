@@ -77,7 +77,8 @@ from pydantic import BaseModel
 from . import llm
 from .auth import Principal, require_account_user
 from .notebooks import (
-    _LANG_NAMES, _library_context_for_topic, _notebook_context,
+    _LANG_NAMES, _coverage_for_topic, _library_context_for_topic,
+    _notebook_context,
     NO_LLM_DETAIL)
 
 logger = logging.getLogger(__name__)
@@ -165,7 +166,12 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
              lang=_LANG_NAMES[lang],
              terms=_AR_TERMS_RULE if lang == "ar" else "")},
         {"role": "user", "content": user_content},
-    ], temperature=0.3, max_tokens=1200)
+    ], temperature=0.3, max_tokens=1200,
+        # §88: bounded like simplify (15 s x 1 attempt per
+        # provider) — the unbounded chain is what 504'd
+        # overviews live: one hung provider must fail over
+        # fast instead of eating the whole function timeout.
+        timeout_s=15.0, max_attempts=1)
     return (reply or "").strip()
 
 
@@ -206,6 +212,39 @@ class TopicOverviewRequest(BaseModel):
     the library documents that cover the topic."""
     topic: str = ""
     notebook_id: str | None = None
+
+
+@router.get("/audio-overview/coverage")
+def audio_overview_coverage(topic: str = "",
+                            notebook_id: str | None = None,
+                            user: Principal = Depends(
+                                require_account_user)):
+    """§88 — the pre-generation coverage check: does anything
+    cover this topic, before the client starts a generation
+    that would 400?
+
+    Decision: the overview stays DOCUMENT-GROUNDED — its
+    script uses ONLY the documents, so a topic nothing covers
+    still cannot generate (the 400 below stays). What changes
+    is WHEN the user learns it: the client calls this cheap
+    endpoint (one retrieval, no LLM call) before generating
+    and shows "no documents cover this topic" up front,
+    instead of starting a generation that fails. Returns
+    {"topic", "notebook_id", "covered", "doc_ids"}; 400 for
+    an empty topic or a notebook scope without an account,
+    404 for an unknown notebook, 502 on a Supabase failure —
+    the same errors the generation endpoint raises, so the
+    pre-check and the generation never disagree."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    topic = (topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    notebook_id = (notebook_id or "").strip() or None
+    covered, doc_ids = _coverage_for_topic(user, topic, notebook_id)
+    return {"topic": topic, "notebook_id": notebook_id,
+            "covered": covered, "doc_ids": doc_ids}
 
 
 @router.post("/audio-overview")

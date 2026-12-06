@@ -803,6 +803,22 @@
   </div>
 </div>
 
+<!-- §88: in-page confirmation. The bulk/single chat deletes
+     used native confirm(), which the cloud verification browser
+     auto-dismisses (like window.prompt() before it) — the delete
+     button then silently did nothing, with no error and no
+     feedback. A promise-based in-page dialog works in every
+     browser, including the headless verifier. -->
+<div id="confirm-dialog" class="auth-modal" hidden>
+  <div class="auth-modal-card">
+    <div class="auth-title" id="confirm-dialog-title"></div>
+    <div class="nb-dialog-btns">
+      <button type="button" class="primary" id="confirm-dialog-ok" data-i18n="confirm_delete">Delete</button>
+      <button type="button" class="secondary" id="confirm-dialog-cancel" data-i18n="recent_cancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <div id="account-sheet" class="account-sheet" hidden role="dialog" aria-label="Account">
   <div class="account-sheet-card">
     <button type="button" class="account-sheet-close" id="account-sheet-close-btn" aria-label="Close">×</button>
@@ -1155,6 +1171,8 @@ const I18N = {
     recent_cancel: "Cancel",
     recent_selected_n: "{n} selected",
     recent_delete_n_q: "Delete {n} chats?",
+    confirm_delete: "Delete",
+    chat_interrupted: "The previous reply was interrupted by a reload. Send your message again to retry.",
     rag_citations: "Citations",
     rag_audio_too_big: "Audio file {name} is over 4.5 MB — skipped (Vercel upload limit).",
     rag_audio_empty: "No speech recognised in {name} — skipped.",
@@ -1331,6 +1349,7 @@ const I18N = {
     tut_meta_tool: "tool",
     tut_error: "Error: ",
     tut_no_reply: "(no reply)",
+    audio_no_cover: "No documents cover this topic — add documents first",
     footer_a: "DocuMind — one demo server for the five problems. The language model is configured on the server (see ",
     footer_b: "); this page never sees or sends any API key.",
     api_error: "Request failed: {status}",
@@ -1491,6 +1510,8 @@ const I18N = {
     recent_cancel: "إلغاء",
     recent_selected_n: "{n} محدد",
     recent_delete_n_q: "حذف {n} محادثات؟",
+    confirm_delete: "حذف",
+    chat_interrupted: "انقطع الرد السابق بسبب إعادة تحميل الصفحة. أرسل رسالتك مرة أخرى لإعادة المحاولة.",
     rag_citations: "الاستشهادات",
     rag_audio_too_big: "الملف الصوتي {name} أكبر من 4.5 ميجا — تم تخطيه (حد الرفع على Vercel).",
     rag_audio_empty: "لم يتم التعرف على كلام في {name} — تم تخطيه.",
@@ -1688,6 +1709,7 @@ const I18N = {
     tut_meta_tool: "الأداة",
     tut_error: "خطأ: ",
     tut_no_reply: "(لا يوجد رد)",
+    audio_no_cover: "لا توجد مستندات تغطي هذا الموضوع — أضف مستندات أولاً",
     footer_a: "دوكو مايند — خادم تجريبي واحد للمشكلات الخمس. النموذج اللغوي مضبوط على الخادم (انظر ",
     footer_b: ")؛ هذه الصفحة لا ترى أي مفتاح API ولا ترسله.",
     api_error: "فشل الطلب: {status}",
@@ -2605,8 +2627,37 @@ function badgeText(kind, source) {
 let chatMsgs = [];
 let chatFile = null;
 let chatTutorSession = newSessionId();
-let chatBusy = false;
+let chatBusy = false; // mirror: busy state of the CURRENT thread only (see busyThreads)
 let chatId = null;
+// §88 (item 5): generation is tracked PER THREAD, not with one
+// global flag. The old global chatBusy disabled the send button
+// in EVERY chat while any reply generated, and an in-flight
+// reply landed in whatever thread was open when it finished
+// (a New Chat mid-generation received the old thread's answer,
+// and the old thread lost it). busyThreads holds the ids with
+// a send in flight; refreshSendButton disables the send button
+// only while the OPEN thread is busy.
+const busyThreads = new Set();
+let chatEpoch = 0; // thread switches; stale async work (pullChatsFromServer) must not switch threads after one
+function threadBusy(id) { return busyThreads.has(id); }
+function refreshSendButton() {
+  chatBusy = busyThreads.has(chatId);
+  const btn = $("chat-send-btn");
+  if (btn) btn.disabled = chatBusy;
+}
+// §88 (item 5): the in-flight send, persisted so a reload can
+// recover it (resumePendingSend). One record per user; it is
+// written when a text send starts and cleared when that send
+// completes. File sends are not persisted — the file cannot be
+// re-sent after a reload.
+const PENDING_KEY_BASE = "documind-pending";
+function pendingKey() { return PENDING_KEY_BASE + ":" + chatUserId(); }
+function savePendingSend(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) {} }
+function loadPendingSend() { try { const raw = localStorage.getItem(pendingKey()); return raw ? JSON.parse(raw) : null; } catch (e) { return null; } }
+function clearPendingSend(threadId) {
+  const p = loadPendingSend();
+  if (p && (!threadId || p.threadId === threadId)) { try { localStorage.removeItem(pendingKey()); } catch (e) {} }
+}
 
 const CHATS_KEY_BASE = "documind-chats";
 function chatUserId() {
@@ -2663,9 +2714,13 @@ function saveCurrentChat() {
   // a new chat saves the previous thread too, and must not
   // re-badge it. A thread with no tagged message yet keeps its
   // existing badge (a new one falls back to the current mode).
-  const latestModeMsg = [...msgs].reverse().find((m) => m && m.mode);
   const rec = data.chats.find((c) => c.id === chatId);
-  const latestMode = latestModeMsg ? latestModeMsg.mode : (rec ? rec.mode : currentMode);
+  // §88: the stored mode comes from the same derivation the
+  // history badge uses (latestMsgMode below, chat_mode first,
+  // then mode) — saveCurrentChat used to read only m.mode, so
+  // a thread whose messages carry only chat_mode was stored
+  // under the wrong mode and re-badged after a sync/reload.
+  const latestMode = latestMsgMode(msgs, rec ? rec.mode : currentMode);
   if (rec) {
     rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null; rec.mode = latestMode; rec.scope = currentScope;
   } else {
@@ -2679,11 +2734,11 @@ function saveCurrentChat() {
   syncChatToServer();
 }
 let recentMenuAt = 0;
-function askDeleteChat(c) {
+async function askDeleteChat(c) {
   const now = Date.now();
   if (now - recentMenuAt < 1500) return;
   recentMenuAt = now;
-  if (confirm(t("recent_delete_q", { title: c.title || t("nav_new_chat") }))) deleteChat(c.id);
+  if (await askConfirm(t("recent_delete_q", { title: c.title || t("nav_new_chat") }))) deleteChat(c.id);
 }
 let _recentFilterWired = false;
 function renderRecentFilter() {
@@ -2760,6 +2815,7 @@ function renderRecentChats() {
   updateRecentSelectBar();
 }
 function openChat(id) {
+  chatEpoch++;
   saveCurrentChat();
   if (recentSelecting) setRecentSelecting(false);
   const data = loadStoredChats();
@@ -2813,6 +2869,11 @@ function syncChatToServer() {
 }
 async function pullChatsFromServer() {
   if (!isSignedIn()) return;
+  // §88 (item 4): the thread the user is on may change while
+  // this awaits the server — only reopen a thread when the
+  // epoch is unchanged, or a late pull would yank the user
+  // back into the thread they just left via New Chat.
+  const epoch = chatEpoch;
   let server;
   try { server = await api("/chat/sessions"); }
   catch (e) { return; }
@@ -2845,6 +2906,7 @@ async function pullChatsFromServer() {
   const activeId = merged.some((c) => c.id === chatId) ? chatId : (merged[0] ? merged[0].id : null);
   storeChats({ activeId, chats: merged.slice(0, CHATS_MAX) });
   renderRecentChats();
+  if (epoch !== chatEpoch) return;
   if (activeId !== chatId) {
     chatId = null; chatMsgs = [];
     if (activeId) openChat(activeId);
@@ -2899,23 +2961,23 @@ function formatMemories() {
 }
 const REMEMBER_RE = /^\s*(please\s+)?(remember|افتكر|احفظ|تذكر|اتذكر)(?=$|[\s.,!؟،:;])/i;
 function isRememberAsk(text) { return REMEMBER_RE.test(text || ""); }
-async function handleRememberAsk(text) {
-  if (!isSignedIn()) { addChatMsg("bot", t("memory_need_sign_in")); return; }
-  const typing = addChatTyping();
+async function handleRememberAsk(text, threadId) {
+  if (!isSignedIn()) { addChatMsg("bot", t("memory_need_sign_in"), { threadId }); return; }
+  const typing = addChatTyping(threadId);
   try {
     const d = await api("/memory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
     if (d.saved) {
       await loadMemories();
-      addChatMsg("bot", t("memory_saved", { content: d.content || "" }));
+      addChatMsg("bot", t("memory_saved", { content: d.content || "" }), { threadId });
     } else if (d.reason === "secret") {
-      addChatMsg("bot", t("memory_secret"));
+      addChatMsg("bot", t("memory_secret"), { threadId });
     } else if (d.reason === "disabled") {
-      addChatMsg("bot", t("memory_disabled_note"));
+      addChatMsg("bot", t("memory_disabled_note"), { threadId });
     } else {
-      addChatMsg("bot", t("memory_nothing"));
+      addChatMsg("bot", t("memory_nothing"), { threadId });
     }
   } catch (e) {
-    addChatMsg("bot", t("tut_error") + (e.message || String(e)));
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId });
   } finally { typing.remove(); }
 }
 function renderMemories() {
@@ -3284,7 +3346,10 @@ function setRecentSelecting(on) {
 async function deleteSelectedChats() {
   if (!recentSelected.size) return;
   const ids = [...recentSelected];
-  if (!confirm(t("recent_delete_n_q", { n: ids.length }))) return;
+  // §88: native confirm() auto-dismisses in the cloud browser,
+  // so this returned early there and the button did nothing.
+  // The in-page dialog above always reaches the user.
+  if (!await askConfirm(t("recent_delete_n_q", { n: ids.length }))) return;
   await deleteChats(ids);
 }
 async function deleteChats(ids) {
@@ -3353,16 +3418,27 @@ function pillEnabled(id, pill) {
 // wins over `mode` on a message, mirroring the server's
 // _latest_message_mode in problem1_rag/chat_sync.py.
 function chatModeOf(c) {
-  if (c && Array.isArray(c.msgs)) {
-    for (let i = c.msgs.length - 1; i >= 0; i--) {
-      const m = c.msgs[i];
+  // §88: ONE derivation for the thread's badge, used by the
+  // history list, the filter, openChat and saveCurrentChat
+  // alike — the latest message that carries a mode, chat_mode
+  // first (the server's key) then mode. The stored rec.mode
+  // is only a fallback for threads whose messages predate
+  // per-message modes entirely. Two threads that share a
+  // title (same first user message) legitimately show
+  // different badges — they are different threads.
+  return latestMsgMode(c && c.msgs, (c && c.mode) || (c && c.notebook_id ? "documents" : "free"));
+}
+function latestMsgMode(msgs, fallback) {
+  if (Array.isArray(msgs)) {
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
       if (!m) continue;
       for (const k of ["chat_mode", "mode"]) {
         if (typeof m[k] === "string" && m[k].trim()) return m[k].trim();
       }
     }
   }
-  return (c && c.mode) || (c && c.notebook_id ? "documents" : "free");
+  return fallback;
 }
 function getCurrentMode() { return currentMode; }
 function getModes() { return allModes().map((m) => m.id); }
@@ -3770,6 +3846,29 @@ async function deleteNotebook(id) {
   renderRecentChats();
 }
 
+let _confirmResolve = null;
+function askConfirm(title) {
+  return new Promise((resolve) => {
+    if (_confirmResolve) { const prev = _confirmResolve; _confirmResolve = null; prev(false); }
+    _confirmResolve = resolve;
+    $("confirm-dialog-title").textContent = title;
+    $("confirm-dialog").hidden = false;
+    const ok = $("confirm-dialog-ok");
+    if (ok) ok.focus();
+  });
+}
+function closeConfirm(value) {
+  $("confirm-dialog").hidden = true;
+  const resolve = _confirmResolve;
+  _confirmResolve = null;
+  if (resolve) resolve(!!value);
+}
+$("confirm-dialog-ok").addEventListener("click", () => closeConfirm(true));
+$("confirm-dialog-cancel").addEventListener("click", () => closeConfirm(false));
+$("confirm-dialog").addEventListener("click", (e) => { if (e.target === $("confirm-dialog")) closeConfirm(false); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && _confirmResolve) closeConfirm(false);
+});
 let _nbDialogResolve = null;
 function askNotebookName(title, initial) {
   return new Promise((resolve) => {
@@ -3825,6 +3924,7 @@ function closeNotebookView() {
   applyModeUI();
 }
 async function openNotebook(id) {
+  chatEpoch++;
   saveCurrentChat();
   const nb = notebooks.find((n) => n.id === id);
   currentNotebook = id;
@@ -3951,7 +4051,10 @@ function renderNotebookLog() {
     let html = "";
     if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
     const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
-    html += hasCards ? "" : (m.who === "bot" ? md(text) : esc(text));
+    const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
+    if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
+    const showDeck = hasCards || !!parsedCards;
+    html += showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
     const src = chatSourceLabel(m.source);
     if (src || (m.citations && m.citations.length)) {
       html += '<div class="src-row">';
@@ -3961,7 +4064,7 @@ function renderNotebookLog() {
     if (m.citations && m.citations.length)
       html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
     div.innerHTML = html;
-    if (hasCards) div.appendChild(buildFlashcardDeck(m));
+    if (showDeck) div.appendChild(buildFlashcardDeck(m));
     // Decision 76: an audio-overview message carries the player
     // (server audio) or a Listen button (browser voice fallback).
     if (m.who === "bot" && m.audio) {
@@ -4138,6 +4241,12 @@ async function sendNotebookMessage() {
   const input = $("notebook-input");
   const text = input.value.trim();
   if (!text) return;
+  // §88 (item 3): this checked nbBusy but never SET it, so a
+  // double-click / Enter+click added the user message twice.
+  // The flag is set before the bubble renders and cleared in
+  // the finally, mirroring sendChat.
+  nbBusy = true;
+  setNotebookActionsEnabled();
   input.value = "";
   // The notebook Chat tab is the unified chat in Documents mode
   // scoped to this notebook: same thread, same pipeline as the
@@ -4149,15 +4258,17 @@ async function sendNotebookMessage() {
   addChatMsg("user", text, { mode: "documents" });
   const typing = addNotebookTyping();
   try {
-    await routeDocuments(text, { notebookId: currentNotebook, noFallback: true });
+    await routeDocuments(text, { notebookId: currentNotebook, noFallback: true, threadId: chatId });
   } catch (e) {
     addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
   } finally {
     typing.remove();
+    nbBusy = false;
+    setNotebookActionsEnabled();
   }
 }
 $("notebook-send-btn").addEventListener("click", () => { sendNotebookMessage(); });
-$("notebook-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("notebook-send-btn").click(); });
+$("notebook-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!nbBusy) $("notebook-send-btn").click(); } });
 async function runNotebookAction(kind) {
   if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
   nbBusy = true;
@@ -4213,6 +4324,76 @@ function flashcardsText(d) {
   return cards.length
     ? cards.map((c, i) => (i + 1) + ". " + c.question + "\n" + c.answer).join("\n\n")
     : t("tut_no_reply");
+}
+// §88: chat-generated flashcards arrive as PLAIN TEXT, not
+// structured cards. The /agent/chat flashcards prompt asks the
+// model for a numbered list, one card per two lines ('Front:'
+// / 'Back:'), and a free-chat flashcard ask returns the same
+// shape — so the reply rendered as numbered text with no deck
+// and no Listen button (only the structured
+// /notebooks/flashcards endpoint carries d.cards). Parse that
+// strict card shape back into structured cards at render time,
+// so every path gets the deck + the §86 Listen button
+// (Orpheus via speakReply, browser voice on failure). The
+// shape is strict on purpose: >= 2 items, each a non-empty
+// question (a "?" or a Front:/Question:/Q: marker) with a
+// non-empty answer (Back:/Answer:/A: marker or the lines
+// after the question), no a)/b) option lines (a quiz is not
+// a deck), and the list must be most of the message (a short
+// intro at most) — a numbered how-to or a quiz stays text.
+function parseFlashcardsText(text) {
+  if (!text || typeof text !== "string") return null;
+  const stripQ = (s) => s.replace(/^(front|question|q)\s*:\s*/i, "").trim();
+  const stripA = (s) => s.replace(/^(back|answer|a)\s*:\s*/i, "").trim();
+  const isOptionLine = (s) => /^[a-f][.)]\s+\S/i.test(s);
+  const parseItem = (raw) => {
+    const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) return null;
+    if (lines.some(isOptionLine)) return null;
+    const first = lines[0];
+    const qMarked = /^(front|question|q)\s*:/i.test(first);
+    const aMarked = lines.slice(1).some((l) => /^(back|answer|a)\s*:/i.test(l));
+    const question = stripQ(first);
+    const answer = stripA(lines.slice(1).join(" ").trim());
+    if (!question || !answer) return null;
+    if (question.length > 400 || answer.length > 800) return null;
+    if (!qMarked && !aMarked && !/\?\s*$/.test(question)) return null;
+    return { question, answer };
+  };
+  // Numbered shape: "1. Front: ...\nBack: ...\n\n2. ...".
+  const marker = /^\s*\d+[.)]\s+/gm;
+  const starts = [];
+  let mm;
+  while ((mm = marker.exec(text)) !== null) starts.push({ index: mm.index, len: mm[0].length });
+  if (starts.length >= 2) {
+    const intro = text.slice(0, starts[0].index).trim();
+    if (intro.length <= 200) {
+      const cards = [];
+      for (let i = 0; i < starts.length; i++) {
+        const from = starts[i].index + starts[i].len;
+        const to = i + 1 < starts.length ? starts[i + 1].index : text.length;
+        const card = parseItem(text.slice(from, to));
+        if (!card) return null;
+        cards.push(card);
+      }
+      if (cards.length >= 2) return cards;
+    }
+    return null;
+  }
+  // Unnumbered shape: "Front: ...\nBack: ..." blocks.
+  const blocks = text.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  if (blocks.length >= 2 && blocks.every((b) => /^front\s*:/i.test(b))) {
+    const intro = text.slice(0, text.search(/^front\s*:/im)).trim();
+    if (intro.length > 200) return null;
+    const cards = [];
+    for (const b of blocks) {
+      const card = parseItem(b);
+      if (!card) return null;
+      cards.push(card);
+    }
+    if (cards.length >= 2) return cards;
+  }
+  return null;
 }
 // Live fix (0f85ac9 verification): generated cards rendered as
 // STATIC TEXT — clicking one did nothing. A message carrying
@@ -4318,6 +4499,21 @@ async function postNotebookAudio(notebookId, topic) {
   if (notebookId) body.notebook_id = notebookId;
   return api("/notebooks/audio-overview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
+// §88 item 5: the audio overview is document-grounded — ask
+// the server whether any document covers the topic BEFORE
+// generating. Returns true/false, or null when the check
+// itself fails (fail-open: the generation endpoint still
+// 400s honestly for uncovered topics).
+async function checkAudioCoverage(topic, notebookId) {
+  const q = "/notebooks/audio-overview/coverage?topic=" + encodeURIComponent(topic || "");
+  const url = notebookId ? q + "&notebook_id=" + encodeURIComponent(notebookId) : q;
+  try {
+    const d = await api(url);
+    return d && typeof d.covered === "boolean" ? d.covered : null;
+  } catch (e) {
+    return null;
+  }
+}
 function audioMsgOpts(d) {
   // Change 5: the playback language comes from the SERVER
   // (d.language — the language the script was written in).
@@ -4334,23 +4530,34 @@ function audioMsgOpts(d) {
 }
 // Unified-mode runners (notebook scope): the mode's message IS
 // the topic — no dialog, unlike the Studio buttons.
-async function runUnifiedResearch(topic) {
-  const d = await postNotebookResearch(topic, currentScope.notebookId);
-  addChatMsg("bot", renderResearchText(d), { kind: "research", source: "rag" });
+async function runUnifiedResearch(topic, threadId, notebookId) {
+  const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
+  const d = await postNotebookResearch(topic, nbId);
+  addChatMsg("bot", renderResearchText(d), { kind: "research", source: "rag", threadId });
   await loadDocs();
   await renderNotebookDocs();
 }
-async function runUnifiedFlashcards(topic) {
-  const d = await postNotebookFlashcards(topic, currentScope.notebookId);
-  addChatMsg("bot", flashcardsText(d), { kind: "flashcards", source: "rag", cards: d.cards || [], notebookId: currentScope.notebookId || null });
+async function runUnifiedFlashcards(topic, threadId, notebookId) {
+  const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
+  const d = await postNotebookFlashcards(topic, nbId);
+  addChatMsg("bot", flashcardsText(d), { kind: "flashcards", source: "rag", cards: d.cards || [], notebookId: nbId || null, threadId });
   // Anki export needs a notebook (unstored library cards carry
   // no id); only offer it for a notebook scope.
   const exp = $("nb-flashcards-export-btn");
   if (exp) exp.hidden = !(currentScope.type === "notebook" && d.cards && d.cards.length);
 }
-async function runUnifiedAudio(topic) {
-  const d = await postNotebookAudio(currentScope.notebookId, topic);
-  addChatMsg("bot", d.script || t("tut_no_reply"), audioMsgOpts(d));
+async function runUnifiedAudio(topic, threadId, notebookId) {
+  const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
+  // §88 item 5: an uncovered topic is told up front — no
+  // generation starts, so the user never waits minutes for a
+  // rejection. A failed check fails open (generation runs).
+  const covered = await checkAudioCoverage(topic, nbId);
+  if (covered === false) {
+    addChatMsg("bot", t("audio_no_cover"), { threadId });
+    return;
+  }
+  const d = await postNotebookAudio(nbId, topic);
+  addChatMsg("bot", d.script || t("tut_no_reply"), Object.assign(audioMsgOpts(d), { threadId }));
 }
 // Decision 78: Flashcards — one LLM call generates the deck,
 // rendered as a kind-labelled message; the Anki export button
@@ -4546,7 +4753,23 @@ async function downloadFlashcardsApkg(notebookId) {
 }
 
 function startNewChat(opts) {
+  // §88 (item 4): a new chat is a clean break — the notebook
+  // view closes, and the composer is emptied, so the next send
+  // can never land in the previous thread. The scope resets to
+  // the whole library ONLY when leaving a notebook thread/view:
+  // a scope the user explicitly picked in the main chat (the
+  // scope picker) survives New Chat — check 122 pins that a
+  // picked notebook scope still sends its context after New
+  // Chat. The epoch bump also stops a stale
+  // pullChatsFromServer from reopening the old thread after
+  // the switch. An in-flight reply to the old thread is NOT
+  // cancelled: it is delivered to that thread's stored record
+  // (addChatMsg, item 5).
+  chatEpoch++;
   saveCurrentChat();
+  const wasNotebookThread = !!currentNotebook || (chatId && chatId.indexOf("nb:") === 0);
+  closeNotebookView();
+  if (wasNotebookThread) currentScope = { type: "library", notebookId: null };
   if (recentSelecting) setRecentSelecting(false);
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
@@ -4556,10 +4779,16 @@ function startNewChat(opts) {
   addChatMsg("bot", "", { greeting: true });
   renderRecentChats();
   applyModeUI();
+  $("chat-input").value = "";
+  clearChatFile();
+  refreshSendButton();
   $("chat-input").focus();
 }
 function resetChatForUser() {
+  chatEpoch++;
+  const wasNotebookThread = !!currentNotebook || (chatId && chatId.indexOf("nb:") === 0);
   closeNotebookView();
+  if (wasNotebookThread) currentScope = { type: "library", notebookId: null };
   if (recentSelecting) setRecentSelecting(false);
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
@@ -4568,17 +4797,26 @@ function resetChatForUser() {
   addChatMsg("bot", "", { greeting: true });
   renderRecentChats();
   applyModeUI();
+  $("chat-input").value = "";
+  clearChatFile();
+  refreshSendButton();
 }
 function restoreChats() {
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === data.activeId);
-  if (rec && rec.msgs && rec.msgs.length) { openChat(rec.id); return; }
-  chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
-  chatTutorSession = newSessionId();
-  syncTutorSession();
-  addChatMsg("bot", "", { greeting: true });
-  renderRecentChats();
-  applyModeUI();
+  if (rec && rec.msgs && rec.msgs.length) { openChat(rec.id); }
+  else {
+    chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
+    chatTutorSession = newSessionId();
+    syncTutorSession();
+    addChatMsg("bot", "", { greeting: true });
+    renderRecentChats();
+    applyModeUI();
+  }
+  // §88 (item 5): a send that was in flight when the page
+  // reloaded is recovered here (or left an interrupted notice
+  // when it cannot safely resume).
+  resumePendingSend();
 }
 
 $("chat-new-btn").addEventListener("click", () => { startNewChat(); });
@@ -4613,9 +4851,17 @@ function renderChatLog() {
     div.dir = isArabicText(text) ? "rtl" : "ltr";
     // Flashcards review (live fix): a message carrying
     // structured cards renders the interactive flip/review deck
-    // below, not the static numbered list.
+    // below, not the static numbered list. §88: a plain-text
+    // card list is parsed back into cards first
+    // (parseFlashcardsText) — the parsed cards are stored on
+    // the message, so the deck (and its Listen button) survive
+    // a reload and the server sync, exactly like structured
+    // cards. The numbered text stays in m.text as the fallback.
     const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
-    let html = hasCards ? "" : (m.who === "bot" ? md(text) : esc(text));
+    const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
+    if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
+    const showDeck = hasCards || !!parsedCards;
+    let html = showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
     if (m.who === "bot" && m.thinking) {
       html += '<details class="thinking"><summary>' + esc(t("chat_thinking")) + '</summary><div class="thinking-body">' + esc(m.thinking) + '</div></details>';
     }
@@ -4639,7 +4885,7 @@ function renderChatLog() {
     if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
     if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
     div.innerHTML = html;
-    if (hasCards) div.appendChild(buildFlashcardDeck(m));
+    if (showDeck) div.appendChild(buildFlashcardDeck(m));
     // Decision 76: an audio-overview message carries the player
     // (server audio) or a Listen button (browser voice fallback)
     // — the same rendering the notebook log uses.
@@ -4677,15 +4923,72 @@ function renderChatLog() {
     log.appendChild(chips);
   }
   log.scrollTop = log.scrollHeight;
+  // §88 (item 5): the send button follows the OPEN thread's
+  // busy state — opening a thread with a send in flight shows
+  // it disabled, opening any other thread leaves it enabled.
+  refreshSendButton();
 }
+let _lastUserAdd = null;
 function addChatMsg(who, text, opts) {
-  chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
+  opts = opts || {};
+  const msg = Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts);
+  delete msg.threadId;
+  // §88 (item 5): a message for a thread that is no longer
+  // open — an in-flight reply whose user switched threads, or
+  // a resumed send for another thread — is appended to that
+  // thread's stored record, never to the thread now on screen.
+  if (opts.threadId && opts.threadId !== chatId) {
+    appendStoredMsg(opts.threadId, msg);
+    return;
+  }
+  // §88 (item 3) dedupe backstop: an identical user message
+  // added twice in a row with no bot reply between them (a
+  // double invocation slipping past the send guards) renders
+  // once. Per thread, inside a 2 s window.
+  if (who === "user") {
+    const last = chatMsgs[chatMsgs.length - 1];
+    if (last && last.who === "user" && last.text === text && _lastUserAdd && _lastUserAdd.text === text && _lastUserAdd.threadId === chatId && Date.now() - _lastUserAdd.at < 2000) return;
+    _lastUserAdd = { text, threadId: chatId, at: Date.now() };
+  }
+  chatMsgs.push(msg);
   renderChatLog();
   // The notebook Chat tab shows the same unified thread.
   if (currentNotebook) renderNotebookLog();
   saveCurrentChat();
 }
-function addChatTyping() {
+function appendStoredMsg(threadId, msg) {
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === threadId);
+  if (!rec) return;
+  if (msg.who === "user") {
+    const last = (rec.msgs || [])[(rec.msgs || []).length - 1];
+    if (last && last.who === "user" && last.text === msg.text) return;
+  }
+  rec.msgs = (rec.msgs || []).concat([msg]).slice(-CHAT_MSGS_MAX);
+  rec.title = rec.title || chatTitle(rec.msgs);
+  rec.mode = latestMsgMode(rec.msgs, rec.mode);
+  rec.updated = Date.now();
+  storeChats(data);
+  renderRecentChats();
+  syncThreadToServer(threadId);
+}
+function syncThreadToServer(threadId) {
+  if (!isSignedIn() || !threadId) return;
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === threadId);
+  if (!rec) return;
+  api("/chat/sessions/" + encodeURIComponent(threadId), {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null })
+  }).catch(() => {});
+}
+function appendStoredBotMsg(threadId, text, opts) {
+  appendStoredMsg(threadId, Object.assign({ who: "bot", text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
+}
+function addChatTyping(threadId) {
+  // §88 (item 5): no typing indicator in a thread the send
+  // does not belong to — the caller gets a no-op remover.
+  if (threadId && threadId !== chatId) return { remove() {} };
   const log = $("chat-log");
   const div = document.createElement("div");
   div.className = "msg bot typing";
@@ -4972,9 +5275,9 @@ async function askAgentChat(text, opts) {
   // the redirect text.
   if (d && d.tool === "mode_marker" && d.data && d.data.mode_marker) {
     const mm = d.data.mode_marker.mode;
-    if (mm === "deep_research") { await runUnifiedResearch(text); return { needsDocuments: false }; }
-    if (mm === "audio_overview") { await runUnifiedAudio(text); return { needsDocuments: false }; }
-    addChatMsg("bot", d.reply || t("tut_no_reply"), { kind: KIND_FOR_MODE[mm] || null });
+    if (mm === "deep_research") { await runUnifiedResearch(text, opts.threadId); return { needsDocuments: false }; }
+    if (mm === "audio_overview") { await runUnifiedAudio(text, opts.threadId); return { needsDocuments: false }; }
+    addChatMsg("bot", d.reply || t("tut_no_reply"), { kind: KIND_FOR_MODE[mm] || null, threadId: opts.threadId });
     return { needsDocuments: false };
   }
   const g = d.grounding || (d.data && d.data.grounding) || {};
@@ -4982,6 +5285,9 @@ async function askAgentChat(text, opts) {
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
   const thinking = d.thinking || (d.data && d.data.free_chat && d.data.free_chat.thinking) || null;
   const msgOpts = {
+    // §88 (item 5): the reply belongs to the thread the send
+    // started in, even if the user has switched threads since.
+    threadId: opts.threadId || null,
     source: (search && search.used) ? "web" : (mode === "tutor" ? "tutor" : (mode === "documents" ? "rag" : (mode === "simplify" ? "simplify" : "free"))),
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     sources: searchSources,
@@ -5038,13 +5344,21 @@ async function askAgentChat(text, opts) {
 async function askTutorChat(text, context, opts) {
   return askAgentChat(text, Object.assign({}, opts || {}, { mode: currentMode, context: context || null }));
 }
-async function routeText(text) {
-  const mode = currentMode;
+async function routeText(text, opts) {
+  opts = opts || {};
+  // §88 (item 5): a resumed / in-flight send carries its
+  // thread (and mode / notebook scope) with it, so its reply
+  // lands in that thread even when another thread is open.
+  const tid = opts.threadId || null;
+  // undefined = use the live scope (a normal send); a value
+  // (id or null) = the resumed send's recorded scope.
+  const nbId = opts.notebookId;
+  const mode = opts.mode || currentMode;
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
       const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, age_group: "7-9", highlight_keywords: false }) });
-      addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null });
+      addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null, threadId: tid });
       return;
     }
     if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
@@ -5053,15 +5367,15 @@ async function routeText(text) {
       // honour it, so a signed-out pill-ON message is not
       // silently swallowed (routeDocuments falls back to the
       // free chat when there is no library to search).
-      const r0 = await askAgentChat(text, { mode: "free" });
-      if (r0 && r0.needsDocuments) await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true });
+      const r0 = await askAgentChat(text, { mode: "free", threadId: tid });
+      if (r0 && r0.needsDocuments) await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true, threadId: tid });
       return;
     }
     // Search pill ON: force a web search for this message — skip
     // the RAG attempt and go straight to the free chat, which
     // carries force_search. Pill OFF keeps the current behaviour.
     if (pillSearch) {
-      await askAgentChat(text, { mode: "free" });
+      await askAgentChat(text, { mode: "free", threadId: tid });
       return;
     }
     // §86: Documents pill ON — documents-first. askAgentChat
@@ -5071,8 +5385,8 @@ async function routeText(text) {
     // (whole library: no notebook picker outside Documents
     // mode). Pill OFF keeps the decision-81 behaviour below.
     if (pillDocuments) {
-      const r = await askAgentChat(text, { mode: "free" });
-      if (r && r.needsDocuments) await routeDocuments(text, { freeFallback: true, forceLibrary: true });
+      const r = await askAgentChat(text, { mode: "free", threadId: tid });
+      if (r && r.needsDocuments) await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid });
       return;
     }
     // Decision 81: the main chat is free by default — the
@@ -5080,9 +5394,9 @@ async function routeText(text) {
     // when the message itself is about the user's documents
     // (the server's smart router decides; askAgentChat sends
     // check_documents and reports needsDocuments).
-    const checked = await askAgentChat(text, { mode: "free", checkDocuments: true });
+    const checked = await askAgentChat(text, { mode: "free", checkDocuments: true, threadId: tid });
     if (checked && checked.needsDocuments) {
-      await routeDocuments(text, {});
+      await routeDocuments(text, { notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
     }
     return;
   }
@@ -5094,10 +5408,10 @@ async function routeText(text) {
     // directly for that message, whole library, free fallback.
     // Pill OFF keeps the strict tutor exactly as before.
     if (pillDocuments) {
-      await routeDocuments(text, { freeFallback: true, forceLibrary: true });
+      await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid });
       return;
     }
-    await askAgentChat(text, { mode: "tutor" });
+    await askAgentChat(text, { mode: "tutor", threadId: tid });
     return;
   }
   if (mode === "documents") {
@@ -5105,10 +5419,10 @@ async function routeText(text) {
     // with NO retrieval at all for that message (decision 81
     // intact — the library is searched only when asked).
     if (!pillDocuments) {
-      await askAgentChat(text, { mode: "free" });
+      await askAgentChat(text, { mode: "free", threadId: tid });
       return;
     }
-    await routeDocuments(text, { freeFallback: true });
+    await routeDocuments(text, { freeFallback: true, notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
     return;
   }
   if (mode === "simplify") {
@@ -5118,7 +5432,7 @@ async function routeText(text) {
     // (isSimplifyAsk -> /learn/simplify with a fixed age
     // group) — the mode, the level and chat_mode are the
     // contract here.
-    await askAgentChat(text, { mode: "simplify" });
+    await askAgentChat(text, { mode: "simplify", threadId: tid });
     return;
   }
   // Deep research, flashcards and audio overview NEVER go to
@@ -5132,18 +5446,18 @@ async function routeText(text) {
   // documents-first answer is the pill's behaviour in every
   // mode, and the endpoint runs again once the pill is off.
   if (mode === "deep_research") {
-    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true }); return; }
-    await runUnifiedResearch(text);
+    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid }); return; }
+    await runUnifiedResearch(text, tid, nbId);
     return;
   }
   if (mode === "flashcards") {
-    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true }); return; }
-    await runUnifiedFlashcards(text);
+    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid }); return; }
+    await runUnifiedFlashcards(text, tid, nbId);
     return;
   }
   if (mode === "audio_overview") {
-    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true }); return; }
-    await runUnifiedAudio(text);
+    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid }); return; }
+    await runUnifiedAudio(text, tid, nbId);
     return;
   }
   // Prompt modes (quiz, study_plan, writing, summarize,
@@ -5157,9 +5471,9 @@ async function routeText(text) {
   // Voice speaks the documents-first answer, as it would its
   // own reply — short answers via the server Orpheus voice
   // first (§86), longer ones via the browser voice.
-  const r = await askAgentChat(text, { mode });
+  const r = await askAgentChat(text, { mode, threadId: tid });
   if (r && r.needsDocuments) {
-    const ans = await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true });
+    const ans = await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true, threadId: tid });
     if (mode === "voice" && ans) speakReply(ans, null);
   }
 }
@@ -5178,6 +5492,7 @@ async function routeText(text) {
 // voice mode can speak it.
 async function routeDocuments(text, opts) {
   opts = opts || {};
+  const tid = opts.threadId || null;
   const freeFallback = !!opts.freeFallback;
   const nbId = opts.forceLibrary ? null : (opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null));
   const noFallback = !!opts.noFallback || !!nbId;
@@ -5195,12 +5510,12 @@ async function routeDocuments(text, opts) {
       // marker in the answer text — render it as-is, with no
       // abstention check (a free answer is never an abstention).
       if (d && d.free_fallback === true) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
         maybeExtractMemories(text);
         return d.answer;
       }
       if (!isRagAbstention(d)) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
         maybeExtractMemories(text);
         return d.answer;
       }
@@ -5213,116 +5528,170 @@ async function routeDocuments(text, opts) {
       // support never returns an abstention for a pill-ON
       // message, but an older deployment might.
       if (freeFallback) {
-        const fb = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, freeFallbackMarker: true });
+        const fb = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, freeFallbackMarker: true, threadId: tid });
         return (fb && fb.reply) || null;
       }
       if (noFallback) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
         return d.answer;
       }
-      const fb2 = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
+      const fb2 = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId: tid });
       return (fb2 && fb2.reply) || null;
     } catch (e) {
       if (noFallback) {
-        addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+        addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)), { threadId: tid });
         return null;
       }
     }
   } else if (noFallback) {
-    addChatMsg("bot", t("nb_no_docs"));
+    addChatMsg("bot", t("nb_no_docs"), { threadId: tid });
     return null;
   }
-  const fb3 = await askAgentChat(text, { mode: "free" });
+  const fb3 = await askAgentChat(text, { mode: "free", threadId: tid });
   return (fb3 && fb3.reply) || null;
 }
 async function askRag(text, opts) {
   return routeDocuments(text, opts || {});
 }
 async function sendChat() {
-  if (chatBusy) return;
+  // §88 (items 3 + 5): the busy flag is per-thread and is set
+  // BEFORE the user bubble renders — the old code rendered
+  // first and set the global flag after, so a second
+  // invocation in the gap could add the bubble twice, and the
+  // global flag blocked every other chat's send button while
+  // one reply generated. threadId is captured up front and
+  // rides through the whole pipeline, so the reply lands in
+  // this thread even if the user switches threads mid-flight.
+  const threadId = chatId;
+  if (busyThreads.has(threadId)) return;
   const input = $("chat-input");
   const text = input.value.trim();
   const file = chatFile;
   if (!text && !file) { addChatMsg("bot", t("chat_err_empty")); return; }
   let userText = text;
   if (file) userText = (userText ? userText + "\n" : "") + t("chat_attached_file", { name: file.name });
+  busyThreads.add(threadId);
+  refreshSendButton();
+  if (!file) savePendingSend({ threadId, text, mode: currentMode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
   // Change 2: the mode is a property of the MESSAGE — stamp
   // the mode this message is sent in onto the stored message.
-  addChatMsg("user", userText, { mode: currentMode });
+  addChatMsg("user", userText, { mode: currentMode, threadId });
   input.value = "";
   clearChatFile();
-  chatBusy = true;
-  $("chat-send-btn").disabled = true;
-  const typing = addChatTyping();
+  const typing = addChatTyping(threadId);
   try {
     if (!file && isRememberAsk(text)) {
       typing.remove();
-      await handleRememberAsk(text);
+      await handleRememberAsk(text, threadId);
       return;
     }
     if (file && isImageFile(file)) {
       typing.remove();
-      addChatMsg("bot", t("chat_img_phase2", { name: file.name }));
-      if (text) { const t2 = addChatTyping(); try { await routeText(text); } finally { t2.remove(); } }
+      addChatMsg("bot", t("chat_img_phase2", { name: file.name }), { threadId });
+      if (text) { const t2 = addChatTyping(threadId); try { await routeText(text, { threadId }); } finally { t2.remove(); } }
       return;
     }
     if (file && isAudioFile(file)) {
       let sendFile = file;
       if (![".wav", ".mp3"].includes(fileExt(file.name))) {
         try { sendFile = new File([await blobToWav16k(file)], file.name.replace(/\.[^.]+$/, "") + ".wav", { type: "audio/wav" }); }
-        catch (e) { typing.remove(); addChatMsg("bot", t("chat_audio_convert_failed", { name: file.name })); return; }
+        catch (e) { typing.remove(); addChatMsg("bot", t("chat_audio_convert_failed", { name: file.name }), { threadId }); return; }
       }
       let job;
       try { job = await transcribeAudioFile(sendFile); }
-      catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e))); return; }
+      catch (e) { typing.remove(); addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId }); return; }
       typing.remove();
       const transcript = (job.result && job.result.transcript) || "";
-      addChatMsg("bot", t("chat_transcript_of", { name: file.name }) + "\n" + (transcript || t("aud_empty")), { source: "transcript" });
+      addChatMsg("bot", t("chat_transcript_of", { name: file.name }) + "\n" + (transcript || t("aud_empty")), { source: "transcript", threadId });
       const effective = [transcript, text].filter(Boolean).join(" ");
       if (!effective) return;
-      const t2 = addChatTyping();
-      try { await routeText(effective); } finally { t2.remove(); }
+      const t2 = addChatTyping(threadId);
+      try { await routeText(effective, { threadId }); } finally { t2.remove(); }
       return;
     }
     if (file && isDocFile(file)) {
       if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
         typing.remove();
-        addChatMsg("bot", t("auth_need_sign_in"));
+        addChatMsg("bot", t("auth_need_sign_in"), { threadId });
         return;
       }
       const fd = new FormData(); fd.append("files", file);
       let up;
       try { up = await api("/qa/upload", { method: "POST", body: fd }); }
-      catch (e) { typing.remove(); addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e))); return; }
+      catch (e) { typing.remove(); addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)), { threadId }); return; }
       typing.remove();
       if (!text) {
-        addChatMsg("bot", t("chat_uploaded_noq", { name: file.name, c: up.chunks_indexed }));
+        addChatMsg("bot", t("chat_uploaded_noq", { name: file.name, c: up.chunks_indexed }), { threadId });
         return;
       }
-      const t2 = addChatTyping();
+      const t2 = addChatTyping(threadId);
       try {
         const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: text }) });
         if (!isRagAbstention(d)) {
-          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
+          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId });
         } else {
-          await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
+          await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId });
         }
-      } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
+      } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId }); }
       finally { t2.remove(); }
       return;
     }
-    try { await routeText(text); } finally { typing.remove(); }
+    try { await routeText(text, { threadId }); } finally { typing.remove(); }
   } catch (e) {
     typing.remove();
-    addChatMsg("bot", t("tut_error") + (e.message || String(e)));
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId });
   } finally {
-    chatBusy = false;
-    $("chat-send-btn").disabled = false;
+    busyThreads.delete(threadId);
+    clearPendingSend(threadId);
+    refreshSendButton();
   }
 }
+// §88 (item 5): recover a send that was in flight when the
+// page reloaded. The pending record holds the thread, the
+// text, the mode and the scope; the user bubble is already in
+// that thread, so the recovery re-runs only the generation —
+// never a second bubble. Modes whose server state is not
+// safe to replay (tutor, quiz: a repeated answer could be
+// graded twice) are NOT auto-resumed — the thread gets an
+// interrupted notice instead, and the user retries by sending
+// again. File sends were never persisted (the file is gone
+// after a reload), so they hit the same notice path only when
+// a pending record exists for them — which it never does;
+// that limit is documented, not silently papered over.
+const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview"];
+async function resumePendingSend() {
+  let p = null;
+  try { p = loadPendingSend(); } catch (e) { return false; }
+  if (!p || !p.threadId || !p.text) return false;
+  clearPendingSend();
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === p.threadId);
+  if (!rec || !Array.isArray(rec.msgs)) return false;
+  const userIdx = rec.msgs.map((m) => m.who).lastIndexOf("user");
+  if (userIdx < 0) return false;
+  if ((rec.msgs[userIdx].text || "") !== p.text) return false;
+  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim())) return false;
+  if (!PENDING_RESUME_MODES.includes(p.mode)) {
+    appendStoredBotMsg(p.threadId, t("chat_interrupted"));
+    return true;
+  }
+  busyThreads.add(p.threadId);
+  refreshSendButton();
+  try {
+    await routeText(p.text, { threadId: p.threadId, mode: p.mode || "free",
+      notebookId: p.scope && p.scope.type === "notebook" ? p.scope.notebookId : null,
+      forceLibrary: !(p.scope && p.scope.type === "notebook") });
+  } catch (e) {
+    appendStoredBotMsg(p.threadId, t("tut_error") + (e.message || String(e)));
+  } finally {
+    busyThreads.delete(p.threadId);
+    refreshSendButton();
+  }
+  return true;
+}
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
-$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send-btn").click(); });
+$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!chatBusy) $("chat-send-btn").click(); } });
 const pillDt = $("pill-deepthink");
 if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
 // §86: the caret opens the level picker WITHOUT toggling the

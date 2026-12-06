@@ -166,6 +166,51 @@ def _notebook_context(user: Principal,
     return "\n\n".join(parts), truncated
 
 
+def _coverage_for_topic(user: Principal, topic: str,
+                        notebook_id: str | None = None
+                        ) -> tuple[bool, list[str]]:
+    """(covered, doc_ids) for a topic — one retrieval, no LLM
+    call (§88, audio-overview pre-check). The same relevance
+    gate as /qa/ask and _library_context_for_topic, so the
+    pre-check and the generation agree: covered means the
+    generation endpoint will find context; uncovered means it
+    will 400. Library scope when notebook_id is None, else
+    that notebook's documents only. 404 for an unknown (or
+    another user's) notebook, 502 on a Supabase failure — the
+    same errors the generation endpoint raises. An empty
+    notebook is uncovered (not an error): there is nothing to
+    generate from, and the client says so before generating.
+    The sync runs first, so a document added on another device
+    counts."""
+    _sync_supabase(user)
+    user_store, _h, _loaded = _context_for(user)
+    doc_ids: set | None = None
+    if notebook_id is not None:
+        if user.anonymous or not _sb.enabled():
+            raise HTTPException(
+                status_code=400,
+                detail="Notebooks need an account.")
+        try:
+            notebooks = _sb.list_notebooks(user.user_id, user.token)
+            docs = _sb.list_notebook_documents(
+                notebook_id, user.user_id, user.token)
+        except SupabaseError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable: {exc}") from exc
+        if notebook_id not in {n["id"] for n in notebooks}:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Unknown notebook '{notebook_id}'.")
+        if not docs:
+            return False, []
+        doc_ids = set(docs)
+    results = retrieve(user_store, topic, top_k=5, doc_ids=doc_ids)
+    if not is_answerable(results):
+        return False, []
+    return True, sorted({r["doc_id"] for r in results})
+
+
 def _library_context_for_topic(user: Principal,
                                topic: str) -> tuple[str, bool]:
     """The library chunks relevant to `topic` as one text
