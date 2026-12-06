@@ -22,6 +22,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from pypdf import PdfReader
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -154,6 +155,16 @@ def _docx_text(content: bytes) -> str:
         return zf.read("word/document.xml").decode("utf-8")
 
 
+def _pdf_pages(content: bytes) -> tuple[int, str]:
+    """A PDF parsed with pypdf: (page count, whitespace-
+    normalised extracted text). Validity is asserted with
+    pypdf, never with fpdf2 (dropped 2026-12-06)."""
+    reader = PdfReader(io.BytesIO(content))
+    text = "\n".join(page.extract_text() or ""
+                     for page in reader.pages)
+    return len(reader.pages), " ".join(text.split())
+
+
 # --- 1. PDF export -----------------------------------------------------
 
 
@@ -166,10 +177,12 @@ def test_export_pdf_is_valid_pdf(llm_env):
     assert r.content.startswith(b"%PDF")
     assert "attachment" in r.headers["content-disposition"]
     assert "physics-export.pdf" in r.headers["content-disposition"]
+    pages, text = _pdf_pages(r.content)
+    assert pages == 2  # title+summary page, then one page per document
     # Title, summary (one LLM call) and document text are in it.
-    assert b"Physics" in r.content
-    assert b"SUMMARY" in r.content
-    assert b"21 days" in r.content
+    assert "Physics" in text
+    assert "SUMMARY" in text
+    assert "21 days" in text
     assert len(calls) == 1
     messages, kwargs = calls[0]
     assert "Only use facts from the documents." in \
@@ -185,24 +198,25 @@ def test_export_pdf_without_llm_uses_excerpt(nb_env, monkeypatch):
     r = client.get(f"/notebooks/{nb_id}/export?format=pdf", headers=A)
     assert r.status_code == 200, r.text
     assert r.content.startswith(b"%PDF")
-    assert b"21 days" in r.content
-    assert b"no language model" in r.content
+    _pages, text = _pdf_pages(r.content)
+    assert "21 days" in text
+    assert "no language model" in text
 
 
 def test_export_pdf_arabic_is_valid_with_note(nb_env, monkeypatch):
     # The honest PDF limitation: Arabic cannot be rendered by
-    # fpdf2's Latin-only core fonts, so the PDF stays valid and
-    # carries a clear note — the Word export carries the text.
+    # the writer's WinAnsi-only built-in fonts, so the PDF
+    # stays valid and carries a clear note — the Word export
+    # carries the text.
     _fake, _sb = nb_env
     nb_id = _seed_notebook(A, "arabic.txt", ARABIC_TEXT)
     monkeypatch.setattr(ex.llm, "available", lambda: False)
     r = client.get(f"/notebooks/{nb_id}/export?format=pdf", headers=A)
     assert r.status_code == 200, r.text
     assert r.content.startswith(b"%PDF")
-    # The note is line-wrapped in the PDF stream, so assert on
-    # single tokens, not on a phrase that spans a line break.
-    assert b"Arabic text" in r.content
-    assert b"Latin-only" in r.content
+    _pages, text = _pdf_pages(r.content)
+    assert "Arabic text" in text
+    assert "Latin-only" in text
 
 
 def test_export_pdf_long_document(nb_env, monkeypatch):
@@ -212,7 +226,17 @@ def test_export_pdf_long_document(nb_env, monkeypatch):
     r = client.get(f"/notebooks/{nb_id}/export?format=pdf", headers=A)
     assert r.status_code == 200, r.text
     assert r.content.startswith(b"%PDF")
-    assert b"Photosynthesis" in r.content
+    pages, text = _pdf_pages(r.content)
+    assert pages > 2  # the long document flows over pages
+    assert "Photosynthesis" in text
+
+
+def test_export_pdf_writer_has_no_fpdf_dependency():
+    """The PDF writer is zero-dependency: importing
+    export_share must not pull fpdf (or fontTools) in —
+    the 2026-12-06 bundle fix removed both."""
+    assert "fpdf" not in sys.modules
+    assert "fontTools" not in sys.modules
 
 
 # --- 2. Word export ----------------------------------------------------

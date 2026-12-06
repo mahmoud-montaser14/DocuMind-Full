@@ -9,15 +9,15 @@ notebook's documents — is pinned by asserting on the stubbed
 prompt: the notebook's chunk text is in it, and the system
 prompt forbids facts beyond the documents.
 
-The synthesis services are remote, so the tests stub them
-too: _synthesize_gtts / _synthesize_edge are monkeypatched
-to return fixed bytes or to raise, and the bounded-wait
-behaviour is pinned by a test that makes the thread hang
-(patched to sleep past the timeout) and asserts the endpoint
-still answers with audio_available=false instead of hanging.
-No test calls the real gTTS / edge-tts network — a live
-network check for the synthesis services is still owed (the
-VM could not reach them in the time allowed).
+The synthesis service is remote, so the tests stub it
+too: _synthesize_gtts is monkeypatched to return fixed
+bytes or to raise, and the bounded-wait behaviour is
+pinned by a test that makes the thread hang (patched to
+sleep past the timeout) and asserts the endpoint still
+answers with audio_available=false instead of hanging.
+No test calls the real gTTS network — a live network
+check for the synthesis service is still owed (the VM
+could not reach it in the time allowed).
 
 Honest limit (same as decision 70): true RLS enforcement can
 only be proven against the live project — the fake enforces
@@ -166,14 +166,11 @@ def _overview(headers, nb_id):
 
 
 def _no_audio(monkeypatch):
-    """Both synthesis backends fail — the endpoint must still
+    """The synthesis backend fails — the endpoint must still
     return the script with audio_available=false."""
     monkeypatch.setattr(
         ao, "_synthesize_gtts",
         lambda script, lang: (_ for _ in ()).throw(RuntimeError("gTTS down")))
-    monkeypatch.setattr(
-        ao, "_synthesize_edge",
-        lambda script, lang: (_ for _ in ()).throw(RuntimeError("edge down")))
 
 
 # --- 1. Script generation --------------------------------------------
@@ -267,29 +264,24 @@ def test_overview_audio_from_gtts(llm_env, monkeypatch):
     assert base64.b64decode(body["audio_base64"]) == b"fake-mp3-bytes"
 
 
-def test_overview_falls_back_to_edge_when_gtts_fails(llm_env, monkeypatch):
+def test_overview_gtts_failing_returns_script_without_audio(
+        llm_env, monkeypatch):
+    """gTTS down means no server audio — the endpoint still
+    returns the script with audio_available=false, and the
+    client speaks it via SpeechSynthesis instead."""
     _fake, _sb, _calls = llm_env
-    seen = []
-
-    def gtts_down(script, lang):
-        raise RuntimeError("gTTS down")
-
-    def edge_ok(script, lang):
-        seen.append(lang)
-        return b"fake-edge-bytes", "audio/mpeg"
-
-    monkeypatch.setattr(ao, "_synthesize_gtts", gtts_down)
-    monkeypatch.setattr(ao, "_synthesize_edge", edge_ok)
+    _no_audio(monkeypatch)
     nb_id = _seed_notebook(A)
     r = _overview(A, nb_id)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["audio_available"] is True
-    assert base64.b64decode(body["audio_base64"]) == b"fake-edge-bytes"
-    assert seen == ["en"]
+    assert body["script"] == SCRIPT_EN
+    assert body["audio_available"] is False
+    assert body["audio_base64"] is None
+    assert body["audio_mime"] is None
 
 
-def test_overview_both_backends_failing_still_returns_script(
+def test_overview_gtts_failing_still_returns_script(
         llm_env, monkeypatch):
     _fake, _sb, _calls = llm_env
     _no_audio(monkeypatch)
@@ -312,7 +304,6 @@ def test_overview_hung_synthesis_does_not_hang_the_request(
         time.sleep(30)
 
     monkeypatch.setattr(ao, "_synthesize_gtts", hang)
-    monkeypatch.setattr(ao, "_synthesize_edge", hang)
     nb_id = _seed_notebook(A)
     started = time.monotonic()
     r = _overview(A, nb_id)

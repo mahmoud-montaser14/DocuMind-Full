@@ -12,14 +12,15 @@ pattern); a notebook of another user reads exactly as absent
 the token is the credential, and the lookup RPC returns only
 the row the token names.
 
-PDF: fpdf2 with its core Latin fonts. fpdf2 ships no Arabic
-font and does no Arabic shaping, and no Arabic-capable TTF
-lives in this repo (and none is downloaded at runtime), so a
-PDF of Arabic content is still a valid PDF but carries the
-Latin content plus a clear note saying the Arabic text is
-omitted — the Word export (python-docx) carries the full
-Arabic text natively. That limitation is stated in the
-decision entry, not hidden.
+PDF: a zero-dependency minimal writer in this module
+(valid PDF 1.4, the built-in Helvetica family — no font
+embedding, no third-party package; fpdf2 was dropped
+2026-12-06, see decisions §80). The built-in fonts are
+Latin-only (WinAnsi), so a PDF of Arabic content is still
+a valid PDF but carries the Latin content plus a clear
+note saying the Arabic text is omitted — the Word export
+(python-docx) carries the full Arabic text natively. That
+limitation is stated in the decision entry, not hidden.
 
 Summary: ONE LLM call (problem1's llm.chat, failover chain),
 grounded in the notebook's documents (capped at 12,000 chars,
@@ -38,7 +39,6 @@ import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from fpdf import FPDF
 
 from . import llm
 from .auth import Principal, require_account_user
@@ -83,12 +83,233 @@ def _is_arabic(text: str) -> bool:
     return any("\u0600" <= ch <= "\u06ff" for ch in (text or ""))
 
 
-def _latin1(text: str) -> tuple[str, bool]:
-    """The text with every non-Latin-1 character dropped, plus
-    whether anything was dropped (fpdf2's core fonts are
-    Latin-1 only — anything else would raise)."""
-    kept = "".join(ch for ch in (text or "") if ord(ch) < 256)
-    return kept, len(kept) != len(text or "")
+# WinAnsi (cp1252) extras: Unicode punctuation that has no
+# Latin-1 code point but does have a cp1252 byte — the old
+# fpdf2 core fonts encoded these the same way, so keeping
+# them is no worse than the old PDF writer.
+_CP1252_EXTRA = {
+    "\u20ac": 0x80, "\u201a": 0x82, "\u0192": 0x83, "\u201e": 0x84,
+    "\u2026": 0x85, "\u2020": 0x86, "\u2021": 0x87, "\u02c6": 0x88,
+    "\u2030": 0x89, "\u0160": 0x8a, "\u2039": 0x8b, "\u0152": 0x8c,
+    "\u017d": 0x8e, "\u2018": 0x91, "\u2019": 0x92, "\u201c": 0x93,
+    "\u201d": 0x94, "\u2022": 0x95, "\u2013": 0x96, "\u2014": 0x97,
+    "\u02dc": 0x98, "\u2122": 0x99, "\u0161": 0x9a, "\u203a": 0x9b,
+    "\u0153": 0x9c, "\u017e": 0x9e, "\u0178": 0x9f,
+}
+
+
+def _winansi(text: str) -> tuple[bytes, bool]:
+    """The text as WinAnsi (cp1252) bytes, plus whether any
+    character could not be represented and was dropped (the
+    built-in Helvetica fonts are WinAnsi-only — anything
+    else would not render). Tabs become spaces, carriage
+    returns become newlines, other control characters are
+    dropped silently (they carry no text)."""
+    out = bytearray()
+    dropped = False
+    for ch in text or "":
+        code = ord(ch)
+        if ch == "\t":
+            out.append(0x20)
+        elif ch in ("\n", "\r"):
+            out.append(0x0A)
+        elif code < 32 or code == 127:
+            continue
+        elif code < 128:
+            out.append(code)
+        elif ch in _CP1252_EXTRA:
+            out.append(_CP1252_EXTRA[ch])
+        elif 160 <= code <= 255:
+            out.append(code)
+        else:
+            dropped = True
+    return bytes(out), dropped
+
+
+# Adobe AFM widths (units per 1000 em) for the built-in
+# Helvetica family, bytes 32-255 in WinAnsi order. The
+# regular table serves Helvetica and Helvetica-Oblique
+# (oblique is the slanted regular face, same widths).
+# Measured from the standard AFM data (the values fpdf2's
+# core fonts used) — static data, no dependency.
+_HELVETICA_WIDTHS = (
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 350,
+    556, 350, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+    350, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 350, 500, 667,
+    278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+)
+_HELVETICA_BOLD_WIDTHS = (
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 350,
+    556, 350, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+    350, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 350, 500, 667,
+    278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
+    611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556,
+)
+
+_PDF_PAGE_W = 595.28  # A4, points
+_PDF_PAGE_H = 841.89
+_PDF_MARGIN = 40.0
+_PDF_TEXT_W = _PDF_PAGE_W - 2 * _PDF_MARGIN
+
+
+def _text_width(data: bytes, size: float, bold: bool) -> float:
+    """The width of WinAnsi bytes at a font size, in points."""
+    table = _HELVETICA_BOLD_WIDTHS if bold else _HELVETICA_WIDTHS
+    total = 0
+    for byte in data:
+        if 32 <= byte <= 255:
+            total += table[byte - 32]
+    return total * size / 1000.0
+
+
+def _break_long_word(word: bytes, size: float, bold: bool,
+                     max_width: float) -> list[bytes]:
+    """A word wider than one line, broken by characters."""
+    lines: list[bytes] = []
+    current = bytearray()
+    width = 0.0
+    for byte in word:
+        bw = _text_width(bytes([byte]), size, bold)
+        if current and width + bw > max_width:
+            lines.append(bytes(current))
+            current = bytearray()
+            width = 0.0
+        current.append(byte)
+        width += bw
+    if current:
+        lines.append(bytes(current))
+    return lines
+
+
+def _wrap_lines(data: bytes, size: float, bold: bool,
+                max_width: float) -> list[bytes]:
+    """The WinAnsi bytes of one paragraph, word-wrapped to
+    lines that fit max_width (a single word longer than the
+    line is hard-broken by characters)."""
+    lines: list[bytes] = []
+    current = b""
+    for word in data.split(b" "):
+        if not word:
+            continue
+        word_w = _text_width(word, size, bold)
+        if word_w > max_width:
+            if current:
+                lines.append(current)
+                current = b""
+            lines.extend(_break_long_word(word, size, bold,
+                                          max_width))
+            continue
+        sep_w = _text_width(b" ", size, bold) if current else 0.0
+        if (_text_width(current, size, bold) + sep_w + word_w
+                <= max_width):
+            current = current + b" " + word if current else word
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines or [b""]
+
+
+def _pdf_escape(data: bytes) -> bytes:
+    """Literal-string escaping: backslash and parentheses."""
+    return (data.replace(b"\\", b"\\\\")
+                .replace(b"(", b"\\(").replace(b")", b"\\)"))
+
+
+class _PdfWriter:
+    """A minimal PDF 1.4 writer: A4 pages, built-in Helvetica
+    (regular / bold / oblique, WinAnsi), uncompressed content
+    streams so the text stays inspectable. No dependency."""
+
+    def __init__(self) -> None:
+        self._pages: list[list[tuple[str, float, float, bytes]]] = [[]]
+        self._y = _PDF_PAGE_H - _PDF_MARGIN
+
+    def new_page(self) -> None:
+        self._pages.append([])
+        self._y = _PDF_PAGE_H - _PDF_MARGIN
+
+    def text(self, font: str, size: float, data: bytes,
+             leading: float | None = None) -> None:
+        """A paragraph (newlines split) in the given font at
+        the current position, flowing onto new pages. font is
+        F1 (regular), F2 (bold) or F3 (oblique)."""
+        bold = font == "F2"
+        leading = leading or size * 1.4
+        for para in data.split(b"\n"):
+            for line in _wrap_lines(para, size, bold, _PDF_TEXT_W):
+                if self._y - size < _PDF_MARGIN:
+                    self.new_page()
+                self._pages[-1].append((font, size, self._y, line))
+                self._y -= leading
+
+    def gap(self, points: float) -> None:
+        self._y -= points
+
+    def build(self) -> bytes:
+        n_pages = len(self._pages)
+        # Objects: 1 catalog, 2 pages, 3 F1, 4 F2, 5 F3, then
+        # per page a page object + a content object.
+        objects: list[bytes] = []
+        kids = " ".join(f"{6 + 2 * i} 0 R" for i in range(n_pages))
+        objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+        objects.append(
+            f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>"
+            .encode("ascii"))
+        for base in ("Helvetica", "Helvetica-Bold",
+                     "Helvetica-Oblique"):
+            objects.append(
+                f"<< /Type /Font /Subtype /Type1 /BaseFont /{base} "
+                f"/Encoding /WinAnsiEncoding >>".encode("ascii"))
+        for i, lines in enumerate(self._pages):
+            content_no = 7 + 2 * i
+            stream = bytearray()
+            for font, size, y, line in lines:
+                stream += (b"BT /" + font.encode("ascii") +
+                           f" {size:g} Tf ".encode("ascii") +
+                           f"{_PDF_MARGIN:g} {y:g} Td (".encode("ascii") +
+                           _pdf_escape(line) + b") Tj ET\n")
+            objects.append(
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "
+                f"{_PDF_PAGE_W:g} {_PDF_PAGE_H:g}] /Resources << /Font "
+                f"<< /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> "
+                f"/Contents {content_no} 0 R >>".encode("ascii"))
+            objects.append(
+                b"<< /Length " + str(len(stream)).encode("ascii")
+                + b" >>\nstream\n" + bytes(stream) + b"endstream")
+        out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        offsets = []
+        for i, obj in enumerate(objects, start=1):
+            offsets.append(len(out))
+            out += f"{i} 0 obj\n".encode("ascii") + obj + b"\nendobj\n"
+        xref_at = len(out)
+        out += f"xref\n0 {len(objects) + 1}\n".encode("ascii")
+        out += b"0000000000 65535 f \n"
+        for off in offsets:
+            out += f"{off:010d} 00000 n \n".encode("ascii")
+        out += (f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+                f"startxref\n{xref_at}\n%%EOF".encode("ascii"))
+        return bytes(out)
 
 
 def _safe_filename(title: str, ext: str) -> str:
@@ -213,44 +434,34 @@ def _summary_text(docs: list[dict]) -> tuple[str, bool]:
 
 def _build_pdf(title: str, summary: str,
                docs: list[dict]) -> bytes:
-    """The export as PDF bytes (fpdf2, core Latin fonts,
-    compression off so the text stays inspectable). Arabic /
-    non-Latin text cannot be rendered — it is dropped and the
-    section carries the note (see the module docstring)."""
-    pdf = FPDF()
-    pdf.set_compression(False)
-    pdf.set_auto_page_break(auto=True, margin=20)
-    pdf.add_page()
-    pdf.set_font("Helvetica", "B", 18)
-    pdf.multi_cell(0, 10, _latin1(title)[0] or "Notebook",
-                   new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(4)
-    pdf.set_font("Helvetica", "B", 14)
-    pdf.multi_cell(0, 10, "Summary",
-                   new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 11)
-    body, dropped = _latin1(summary)
-    pdf.multi_cell(0, 6, body, new_x="LMARGIN", new_y="NEXT")
+    """The export as PDF bytes (the minimal writer above:
+    built-in Helvetica, WinAnsi, uncompressed streams so the
+    text stays inspectable). Arabic / non-Latin text cannot
+    be rendered — it is dropped and the section carries the
+    note (see the module docstring)."""
+    pdf = _PdfWriter()
+    title_bytes, _ = _winansi(title)
+    pdf.text("F2", 18, title_bytes or b"Notebook", leading=24)
+    pdf.gap(8)
+    pdf.text("F2", 14, b"Summary", leading=19)
+    body, dropped = _winansi(summary)
+    pdf.text("F1", 11, body, leading=15)
     if dropped:
-        pdf.set_font("Helvetica", "I", 10)
         note = (_ARABIC_PDF_NOTE if _is_arabic(summary)
                 else _NON_LATIN_PDF_NOTE)
-        pdf.multi_cell(0, 6, note, new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("Helvetica", "", 11)
+        pdf.text("F3", 10, _winansi(note)[0], leading=13.5)
     for doc in docs:
-        pdf.add_page()
-        pdf.set_font("Helvetica", "B", 14)
-        pdf.multi_cell(0, 10, _latin1(doc["title"])[0] or doc["doc_id"],
-                   new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("Helvetica", "", 11)
-        body, dropped = _latin1(doc["text"])
-        pdf.multi_cell(0, 6, body, new_x="LMARGIN", new_y="NEXT")
+        pdf.new_page()
+        head, _ = _winansi(doc["title"])
+        pdf.text("F2", 14, head or _winansi(doc["doc_id"])[0],
+                 leading=19)
+        body, dropped = _winansi(doc["text"])
+        pdf.text("F1", 11, body, leading=15)
         if dropped:
-            pdf.set_font("Helvetica", "I", 10)
             note = (_ARABIC_PDF_NOTE if _is_arabic(doc["text"])
                     else _NON_LATIN_PDF_NOTE)
-            pdf.multi_cell(0, 6, note, new_x="LMARGIN", new_y="NEXT")
-    return bytes(pdf.output())
+            pdf.text("F3", 10, _winansi(note)[0], leading=13.5)
+    return pdf.build()
 
 
 def _build_docx(title: str, summary: str,

@@ -5156,6 +5156,18 @@
     noted in code (_ARABIC_PDF_NOTE), 20 tests pass; full
     suite 874 passed, 10 skipped; harness 103 passed, 0
     failed. Still NOT pushed, NOT live-verified.
+    BUNDLE FIX 2026-12-06: the 6c463f0 push failed to build
+    on Vercel — [LAMBDA_SIZE_EXCEEDED] at 509.96 MB, over
+    the 500 MB limit by 9.96 MB. fpdf2==2.9.0 removed from
+    requirements.txt (fpdf2 3.2 MB + fontTools 35 MB, ~38 MB
+    saved): the PDF export is now a zero-dependency minimal
+    PDF 1.4 writer in export_share.py (built-in Helvetica,
+    WinAnsi, uncompressed streams, AFM widths as static
+    data), same route / filename / headers, same
+    _ARABIC_PDF_NOTE limitation (Latin text renders, Arabic
+    still needs the Word export). Tests now assert PDF
+    validity with pypdf (21 tests, incl. a no-fpdf guard).
+    Feature unchanged; python-docx stays.
 
 ### 76. Audio Overview (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5216,8 +5228,18 @@
     with the bounded 20 s wait in code, 11 tests pass;
     full suite 874 passed, 10 skipped; harness 103 passed,
     0 failed (checks 95–97). Still NOT pushed, NOT
-    live-verified; the real gTTS/edge-tts network path is
+    live-verified; the real gTTS network path is
     still owed a live check from the deployed app.
+    BUNDLE FIX 2026-12-06: the 6c463f0 push failed to build
+    on Vercel — [LAMBDA_SIZE_EXCEEDED] at 509.96 MB, over
+    the 500 MB limit by 9.96 MB. edge-tts==7.4.2 removed
+    from requirements.txt (edge-tts 0.25 MB + its aiohttp
+    stack ~12 MB saved): the synthesis chain is now gTTS
+    only, then audio_available=false with the client-side
+    SpeechSynthesis fallback (the designed behaviour when
+    synthesis fails). Tests updated (11 tests: the
+    edge-tts fallback test is now a gTTS-failure test).
+    Feature unchanged; gTTS stays.
 
 ## Limitations
 

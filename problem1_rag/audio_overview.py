@@ -13,13 +13,14 @@ language. An empty notebook answers 400, an unknown (or
 another user's) notebook 404, no LLM configured 503.
 
 The audio is synthesized server-side when possible — gTTS
-first, edge-tts as the fallback — with no key and no card.
-Both services are remote, so both run in a daemon thread
-with a bounded wait: a blocked network (or a service that
-never answers) can never hang the request. When synthesis
-fails or times out, the endpoint still returns the script
-with audio_available=false, and the client speaks it with
-the browser's SpeechSynthesis instead — the feature never
+only, with no key and no card (edge-tts was dropped
+2026-12-06, see decisions §76). gTTS is remote, so it
+runs in a daemon thread with a bounded wait: a blocked
+network (or a service that never answers) can never hang
+the request. When synthesis fails or times out, the
+endpoint still returns the script with
+audio_available=false, and the client speaks it with the
+browser's SpeechSynthesis instead — the feature never
 fails for want of audio.
 
 Auth/isolation: signed-in user only (require_account_user);
@@ -96,51 +97,26 @@ def _synthesize_gtts(script: str, lang: str) -> tuple[bytes, str] | None:
     return (data, "audio/mpeg") if data else None
 
 
-def _synthesize_edge(script: str, lang: str) -> tuple[bytes, str] | None:
-    """edge-tts into memory (its own async API, run on a fresh
-    loop). None on any failure."""
-    try:
-        import asyncio
-        import edge_tts
-    except ImportError:
-        return None
-    voice = "ar-EG-SalmaNeural" if lang == "ar" else "en-US-AriaNeural"
-    out = io.BytesIO()
-
-    async def _run() -> None:
-        communicate = edge_tts.Communicate(script, voice)
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                out.write(chunk["data"])
-
-    asyncio.run(_run())
-    data = out.getvalue()
-    return (data, "audio/mpeg") if data else None
-
-
 def _synthesize(script: str, lang: str) -> tuple[bytes, str] | None:
-    """gTTS first, edge-tts as the fallback, each in a daemon
-    thread with a bounded wait — a blocked network must never
-    hang the request. None when nothing produced audio."""
-    for fn in (_synthesize_gtts, _synthesize_edge):
-        result: list = []
-        error: list = []
+    """gTTS in a daemon thread with a bounded wait — a
+    blocked network must never hang the request. None when
+    it produced no audio (or timed out)."""
+    result: list = []
 
-        def _work() -> None:
-            try:
-                result.append(fn(script, lang))
-            except Exception as exc:  # noqa: BLE001 — any
-                # synthesis failure means "no audio", never a
-                # failed request.
-                error.append(exc)
+    def _work() -> None:
+        try:
+            result.append(_synthesize_gtts(script, lang))
+        except Exception:  # noqa: BLE001 — any synthesis
+            # failure means "no audio", never a failed request.
+            pass
 
-        thread = threading.Thread(target=_work, daemon=True)
-        thread.start()
-        thread.join(timeout=SYNTH_TIMEOUT_SECONDS)
-        if thread.is_alive():
-            continue
-        if result and result[0]:
-            return result[0]
+    thread = threading.Thread(target=_work, daemon=True)
+    thread.start()
+    thread.join(timeout=SYNTH_TIMEOUT_SECONDS)
+    if thread.is_alive():
+        return None
+    if result and result[0]:
+        return result[0]
     return None
 
 
