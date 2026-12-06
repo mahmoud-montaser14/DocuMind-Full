@@ -148,6 +148,15 @@ class AgentState(TypedDict, total=False):
     # this turn (DeepThink only), surfaced to the UI in a
     # collapsible block; None otherwise.
     thinking: str | None
+    # Fix round 10: True when this turn's DeepThink reply was
+    # rewritten by the clean default model (see
+    # _rewrite_deepthink_answer). handle_message reads it to
+    # skip the boundary repair for rewritten answers — the
+    # repair would re-introduce the mistranslation the rewrite
+    # just fixed (the detector flags "You Only Look Once").
+    # Declared here so LangGraph keeps the value (an undeclared
+    # key is dropped, decision 81).
+    deepthink_rewritten: bool
     trace_id: str
     trace: list
     intent: str
@@ -2323,6 +2332,125 @@ def _repair_foreign_slips(text: str, question: str) -> str:
     return best
 
 
+# Fix round 10: the architectural rewrite for DeepThink answers.
+# The reasoning model's Arabic is unreliable in TWO directions
+# at once — foreign-word slips (rounds 8–9) AND mistranslations
+# (live 0e30086: "YOLO (أنت فقط انظر مرة)", reversed "(العميق
+# التعلم)", "للشبهات" for objects, "فقدان" for loss). A word
+# repair cannot fix either reliably: it mistranslates the very
+# terms it should keep (the detector flags the words of "You
+# Only Look Once", so the repair translated the acronym
+# expansion). The fix is to rewrite the whole answer with the
+# clean default model (llm.chat — the failover chain whose
+# primary is Groq Qwen, proven live to write clean Arabic in
+# free chat), from the question + thinking + draft. The thinking
+# block still comes from the reasoning model, unchanged.
+# A rewrite that changes the length this much is a summary or
+# an invention, not a rewrite — reject it and keep the draft.
+_REWRITE_MIN_LEN_RATIO = 0.5
+_REWRITE_MAX_LEN_RATIO = 1.8
+# The thinking is supporting context for the rewriter, not the
+# answer — cap it so a long reasoning trace cannot blow the
+# prompt budget (the prompt guard caps at 90,000 chars anyway).
+_REWRITE_THINKING_CHARS = 8000
+
+
+def _rewrite_has_hard_slips(text: str, question: str) -> bool:
+    """Unambiguous foreign contamination in a rewritten answer:
+    a letter of a script foreign to both the answer language and
+    Latin (Cyrillic, kana, CJK, ...), or a token fusing Arabic
+    and Latin letters. Latin words alone are NOT hard slips —
+    technical terms stay in English — so this never rejects a
+    clean rewrite for its vocabulary. That is the trap a
+    _find_foreign_slips check would fall into: it flags the
+    words of "You Only Look Once", so a clean rewrite would be
+    rejected for containing them. Code, URLs and HTML are
+    masked, and a script the question itself uses is allowed."""
+    if not text or not question:
+        return False
+    question_has_other = any(
+        _script_of_char(ch) == "other" for ch in question)
+    masked = _mask_protected_spans(text)
+    for match in _WORD_RE.finditer(masked):
+        token = match.group(0)
+        scripts = {_script_of_char(ch) for ch in token}
+        scripts.discard(None)
+        if "other" in scripts and not question_has_other:
+            return True
+        if "arabic" in scripts and "latin" in scripts:
+            return True
+    return False
+
+
+def _rewrite_deepthink_answer(question: str, draft: str,
+                              thinking: str | None) -> str | None:
+    """Rewrite a DeepThink draft with the clean default model.
+    Returns the rewritten answer, or None when the rewrite must
+    not be used (no question language, empty draft, rewrite call
+    failed, empty rewrite, length outside the sanity ratios, or
+    hard foreign contamination in the rewrite). The caller keeps
+    the draft in every None case — the answer is never lost.
+    The rewrite is accepted on length + hard-slip checks only:
+    _find_foreign_slips is deliberately NOT run on it, because
+    it flags the words of "You Only Look Once" and would reject
+    a clean rewrite for its technical terms."""
+    target = _dominant_script(question)
+    if target is None or not draft.strip():
+        return None
+    lang_name = "Arabic" if target == "arabic" else "English"
+    thinking_part = ""
+    if thinking:
+        shown = thinking.strip()
+        if len(shown) > _REWRITE_THINKING_CHARS:
+            shown = shown[:_REWRITE_THINKING_CHARS] + "\n[...]"
+        thinking_part = (
+            "\n\nThe reasoning that led to the draft answer (context "
+            "only — do not quote it, and do not put any of it in the "
+            "answer):\n" + shown)
+    prompt = (
+        f"Rewrite the draft answer below in clean, natural {lang_name}. "
+        f"The draft was written by another model whose {lang_name} is "
+        "unreliable: it mixes in foreign words and mistranslates "
+        "technical terms word by word.\n"
+        "Rules:\n"
+        "- Preserve EVERYTHING: every section, heading, fact, number, "
+        "example, code block, table and equation. Do not shorten, "
+        "summarise, or drop anything.\n"
+        "- Write natural " + lang_name + " with correct word order.\n"
+        "- Keep technical terms in English in their standard form: "
+        "YOLO (You Only Look Once), Deep Learning, Machine Learning, "
+        "Backbone, Loss, Loss Function, Mean Squared Error, Bounding "
+        "Boxes, Object Detection, and every other technical term. "
+        "Never translate a technical term or an acronym expansion "
+        f"into {lang_name}.\n"
+        "- Fix any foreign word, garbled fragment, or wrong-word "
+        "translation in the draft.\n"
+        "- Return ONLY the rewritten answer, nothing else.\n"
+        f"Question:\n{question}\n\nDraft answer:\n{draft}"
+        + thinking_part)
+    try:
+        rewritten = llm.chat(
+            [{"role": "system",
+              "content": "You rewrite draft answers into clean, "
+                         f"natural {lang_name}. Return only the "
+                         "rewritten answer."},
+             {"role": "user", "content": prompt}],
+            temperature=0.0)
+    except Exception:  # noqa: BLE001 - caller keeps the draft
+        return None
+    rewritten, _ = _split_thinking(rewritten)
+    rewritten = _strip_citation_markers(rewritten).strip()
+    if not rewritten:
+        return None
+    if not (_REWRITE_MIN_LEN_RATIO * len(draft)
+            <= len(rewritten)
+            <= _REWRITE_MAX_LEN_RATIO * len(draft)):
+        return None
+    if _rewrite_has_hard_slips(rewritten, question):
+        return None
+    return rewritten
+
+
 # Fix round 8: this only catches a WHOLE reply in the wrong
 # language (dominant script). Single-word slips never flip the
 # dominant script, so this retry can never fix them — and a
@@ -2793,9 +2921,15 @@ def _node_free(state: dict) -> dict:
     # discarded language-retry never overwrites the kept reply's
     # thinking.
     thinking: str | None = None
+    rewritten = False
+    # The user's message, captured before _generate shadows the
+    # name `clean` with the answer it is cleaning — the rewrite
+    # needs the question as well as the draft.
+    clean_message = clean
 
-    def _generate(msgs: list[dict]) -> tuple[str, str | None]:
+    def _generate(msgs: list[dict]) -> tuple[str, str | None, bool]:
         if deepthink:
+            used = False
             try:
                 # Fix round 7: the reasoning model gets the
                 # answer-directly instruction only — never the
@@ -2845,10 +2979,26 @@ def _node_free(state: dict) -> dict:
             clean = _strip_leading_foreign_paragraph(clean)
             thinking_here = "\n\n".join(
                 t for t in (reasoning, extracted) if t) or None
-            return _strip_citation_markers(clean), thinking_here
+            clean = _strip_citation_markers(clean)
+            # Fix round 10: rewrite the answer with the clean
+            # default model — but ONLY when the reasoning model
+            # actually answered. The fallback (and last-resort)
+            # answers already come from the clean default chain,
+            # so rewriting them would only risk detail for
+            # nothing. A failed rewrite keeps the draft, and the
+            # boundary repair stays the backstop for it (see
+            # handle_message).
+            did_rewrite = False
+            if used:
+                rewrite = _rewrite_deepthink_answer(
+                    clean_message, clean, thinking_here)
+                if rewrite is not None:
+                    clean = rewrite
+                    did_rewrite = True
+            return clean, thinking_here, did_rewrite
         clean, _extracted = _split_thinking(
             llm.chat(msgs, temperature=0.0))
-        return _strip_citation_markers(clean), None
+        return _strip_citation_markers(clean), None, False
 
     if deepthink:
         system += "\n" + _ANSWER_DIRECTLY_INSTRUCTION
@@ -2860,7 +3010,7 @@ def _node_free(state: dict) -> dict:
     try:
         trace.add("free_chat",
                   "one direct LLM call, no verification")
-        reply, thinking = _generate(messages)
+        reply, thinking, rewritten = _generate(messages)
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
                   f"the free LLM call failed ({exc}); saying so "
@@ -2890,8 +3040,10 @@ def _node_free(state: dict) -> dict:
                           + [{"role": "user", "content": clean}])
         retry_reply = None
         retry_thinking = None
+        retry_rewritten = False
         try:
-            retry_reply, retry_thinking = _generate(retry_messages)
+            retry_reply, retry_thinking, retry_rewritten = \
+                _generate(retry_messages)
         except Exception as exc:  # noqa: BLE001 - keep first reply
             trace.add("language_retry_failed",
                       f"free reply came back in the wrong language; "
@@ -2899,6 +3051,7 @@ def _node_free(state: dict) -> dict:
         if retry_reply and not _language_mismatch(clean, retry_reply):
             reply = retry_reply
             thinking = retry_thinking
+            rewritten = retry_rewritten
             trace.add("language_retry_used",
                       "free reply came back in the wrong language; "
                       "retry answered in the right language")
@@ -2916,6 +3069,11 @@ def _node_free(state: dict) -> dict:
                "router": free_route["by"],
                # Thinking trace: only DeepThink surfaces it.
                "thinking": thinking if deepthink else None,
+               # Fix round 10: whether the kept reply was
+               # rewritten by the clean default model — the
+               # boundary repair must skip it (see
+               # handle_message). False for every other path.
+               "deepthink_rewritten": rewritten,
                "trace": trace.steps}
     if note is not None:
         updates["last_topic"] = canonical_topic(note["key"])
@@ -3532,7 +3690,16 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # Detect + one constrained repair call, only when slips are
     # found; the thinking block is never touched. See
     # _repair_foreign_slips.
-    reply = _repair_foreign_slips(reply, clean)
+    # Fix round 10: the repair does NOT run on a DeepThink
+    # answer rewritten by the clean default model. The detector
+    # flags the words of "You Only Look Once", so the repair
+    # would translate the acronym expansion and re-introduce
+    # the exact mistranslation the rewrite just fixed ("YOLO
+    # (أنت فقط انظر مرة)", live 0e30086). A rewritten answer
+    # is already clean; a failed rewrite keeps the draft, and
+    # the repair still runs for that case as the backstop.
+    if not final.get("deepthink_rewritten"):
+        reply = _repair_foreign_slips(reply, clean)
     data = final.get("data", {}) or {}
     src = data.get("explanation") or data.get("quiz") \
         or data.get("plan") or data.get("free_chat") or {}

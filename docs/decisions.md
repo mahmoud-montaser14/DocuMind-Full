@@ -6096,6 +6096,84 @@
     path). Full suite and harness counts in the round-9
     final report. NOT pushed, NOT live-verified.
 
+    FIX ROUND 10 2026-12-06 (live verification of
+    0e30086: the round-9 repair FIRED — ZERO foreign
+    slips in all 5 answers — but the repaired Arabic is
+    systematically mistranslated): "YOLO (أنت فقط انظر
+    مرة)" — the acronym expansion translated word by
+    word; reversed parentheticals everywhere in the
+    deep-learning answer ("(العميق التعلم)", "(الآلي
+    التعلم)", "(العميق العصبية الشبكات)", "(الإدخال
+    Layer)", "(Activation الدوال)", "Convolutional
+    العصبية الشبكات (CNN)"); wrong words ("للشبهات" for
+    objects, "المحيط الصناديق" for bounding boxes,
+    "الخلفية" for Backbone, "فقدان" for loss, "والصفوف"
+    for classes, "لتسلا إلى ميزات معقدة" garbled,
+    "اختيار’architecture" debris). DIAGNOSIS: the
+    word-level repair is exhausted — it mistranslates
+    the very terms it should keep, and the slip-count
+    acceptance cannot catch wrong Arabic (the residual
+    risk round 9 named, now live). One mistranslation
+    is PROVEN repair-caused: the detector flags the
+    words of "You Only Look Once" (probed: S2 slips
+    ['You', 'Only', 'Look', 'Once']), so the repair
+    translated the expansion; "Deep Learning" /
+    "Machine Learning" / "Loss Function" are
+    phrase-protected and were NOT flagged, so the
+    reversed parentheticals are more plausibly the
+    reasoning model's own bad Arabic — either way the
+    root cause is the same (the reasoning model cannot
+    write clean Arabic) and the fix is the same. FIX
+    (round 10, the round-9 architectural option):
+    _rewrite_deepthink_answer rewrites the DeepThink
+    final answer with the clean default model (llm.chat
+    — the failover chain whose primary is Groq Qwen,
+    proven live to write clean Arabic in free chat),
+    from the question + thinking (capped at 8000 chars)
+    + draft, with instructions to preserve EVERYTHING
+    (sections, facts, numbers, code, tables, equations
+    — free-length rule, no shortening) and to keep
+    technical terms in English in standard form, never
+    translating a term or an acronym expansion. The
+    thinking block still comes from the reasoning model,
+    unchanged. The rewrite runs ONLY when the reasoning
+    model actually answered (used=True) — the fallback
+    answer already comes from the clean chain. It is
+    accepted on length (0.5x–1.8x) + a hard-slip check
+    only (any non-Latin/non-target script letter, or an
+    Arabic+Latin fused token); _find_foreign_slips is
+    DELIBERATELY not run on the rewrite, because it
+    flags "You Only Look Once" and would reject a clean
+    rewrite for its technical terms. On any failure the
+    draft is kept. The boundary repair is SKIPPED for
+    rewritten answers (new AgentState field
+    deepthink_rewritten, threaded from _generate
+    through _node_free to handle_message): running it
+    on a clean rewrite would re-introduce the exact
+    mistranslation, since the detector flags the
+    expansion words. A failed rewrite keeps the draft
+    and the repair still runs as the backstop. Free
+    chat is untouched. Cost: one extra full-length LLM
+    call per DeepThink answer, via the existing
+    failover chain. Tests:
+    problem3_agent/tests/test_deepthink_search.py — 11
+    new round-10 tests (rewrite of the exact live
+    mistranslations YOLO + deep learning; empty/summary
+    rejection; hard-slip rejection; failure keeps the
+    draft; English rewrite; end-to-end rewrite with
+    thinking untouched and zero repair calls; the "You
+    Only Look Once" trap test — proving the detector
+    flags the expansion words; rewrite-failure fallback
+    to the repair; no rewrite on the fallback path;
+    free-chat unaffected (exactly one llm.chat call);
+    detail preservation — sections, facts, numbers,
+    code block and table all survive). Fail-check: the
+    new tests fail on the round-9 code (import error
+    for the new function; the end-to-end tests cannot
+    produce the clean rewrite without it). Full suite:
+    973 passed, 10 skipped; jsdom harness 120/120.
+    NOT pushed, NOT live-verified.
+
 ### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
     His request + ChatGPT profile screenshots 2026-12-06

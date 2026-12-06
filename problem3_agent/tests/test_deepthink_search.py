@@ -26,6 +26,7 @@ from problem3_agent.agent import (
     _find_foreign_slips,
     _language_mismatch,
     _repair_foreign_slips,
+    _rewrite_deepthink_answer,
     _separate_mixed_scripts,
     _split_thinking,
     _strip_leading_foreign_paragraph,
@@ -1560,3 +1561,351 @@ def test_handle_message_repairs_round9_deepthink_slips(monkeypatch):
     assert "الـ loss" in body["reply"]
     assert body["thinking"] is not None
     assert "Ensure no English" in body["thinking"]
+
+
+# --- Fix round 10: the round-9 repair mistranslated live -----------
+#
+# Diagnosis (proven against the exact 0e30086 live sentences):
+# the repair fired and removed every foreign slip, but its
+# per-word translations garbled the Arabic — "YOLO (أنت فقط انظر
+# مرة)", reversed "(العميق التعلم)", "للشبهات" for objects,
+# "فقدان" for loss. The detector flags the words of "You Only
+# Look Once", so the repair translated the acronym expansion;
+# the reversed parentheticals are what a per-word JSON mapping
+# produces (the probe below proves the detector flags the
+# expansion words). The word-level repair is exhausted: a
+# DeepThink answer is now rewritten by the clean default model
+# (Groq Qwen — proven live to write clean Arabic in free chat),
+# from the question + thinking + draft, keeping the thinking
+# block. The repair must never run on a rewritten answer: the
+# detector flags "You Only Look Once", so it would re-introduce
+# the exact mistranslation the rewrite just fixed.
+
+
+# The exact live mistranslations from 0e30086, as the drafts
+# the reasoning model produced (pre-repair text, reconstructed
+# from the live report), and the clean rewrites the default
+# model must produce for them.
+_DRAFT_R10_YOLO = (
+    "YOLO (أنت فقط انظر مرة) هو نموذج كشف كائنات (Object Detection) "
+    "يعتمد على فكرة أن النموذج يجرى عملية كشف واحدة فقط للشبهات في "
+    "الصورة. كل خلية تتوقع وجود كائنات متعددة (المحيط الصناديق). "
+    "شبكة Backbone هي الشبكة الأساسية، ودالة الفقدان (Loss Function) "
+    "تقيس الخطأ.")
+_CLEAN_R10_YOLO = (
+    "YOLO (You Only Look Once) هو نموذج كشف كائنات (Object Detection) "
+    "يعتمد على فكرة أن النموذج يجري عملية كشف واحدة فقط للكائنات في "
+    "الصورة. كل خلية تتوقع وجود كائنات متعددة (الصناديق المحيطة). "
+    "شبكة Backbone هي الشبكة الأساسية، ودالة الخسارة (Loss Function) "
+    "تقيس الخطأ.")
+_DRAFT_R10_DL = (
+    "التعلم العميق (العميق التعلم) هو فرع من فروع التعلم الآلي "
+    "(الآلي التعلم) الذي يعتمد على الشبكات العصبية العميقة (العميق "
+    "العصبية الشبكات). دالة الفقدان (Loss Function) تقيس الخطأ، "
+    "ومتوسط المربعات الخطأ يقيس الفرق.")
+_CLEAN_R10_DL = (
+    "التعلم العميق (Deep Learning) هو فرع من فروع التعلم الآلي "
+    "(Machine Learning) الذي يعتمد على الشبكات العصبية العميقة "
+    "(Deep Neural Networks). دالة الخسارة (Loss Function) تقيس "
+    "الخطأ، ومتوسط مربعات الخطأ يقيس الفرق.")
+
+
+def _r10_rewrite_stub(clean_text):
+    """A stub for llm.chat acting as the clean default model:
+    returns the fixed clean text for any rewrite prompt, and
+    records the prompt it was given."""
+    seen = {"prompt": None}
+
+    def _stub(messages, temperature=0.0, max_tokens=None,
+              min_interval=None):
+        seen["prompt"] = "\n".join(
+            str(m.get("content") or "") for m in messages)
+        return clean_text
+
+    _stub.seen = seen
+    return _stub
+
+
+def test_rewrite_deepthink_answer_live_mistranslations(monkeypatch):
+    """The rewrite turns the exact live mistranslations into
+    clean natural Arabic, with the question, draft and thinking
+    all in the prompt — and the prompt tells the model to keep
+    technical terms in English."""
+    stub = _r10_rewrite_stub(_CLEAN_R10_YOLO)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    out = _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO,
+        "api reasoning: YOLO is single-shot detection")
+    assert out == _CLEAN_R10_YOLO
+    prompt = stub.seen["prompt"]
+    assert "اشرح لي YOLO" in prompt
+    assert _DRAFT_R10_YOLO in prompt
+    assert "single-shot detection" in prompt
+    assert "Arabic" in prompt
+    assert "You Only Look Once" in prompt
+    # The deep-learning draft: same shape, different terms.
+    stub = _r10_rewrite_stub(_CLEAN_R10_DL)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    out = _rewrite_deepthink_answer(
+        _AR_Q_DL, _DRAFT_R10_DL, "api reasoning: deep learning basics")
+    assert out == _CLEAN_R10_DL
+    assert "Deep Learning" in out and "Machine Learning" in out
+    assert "(العميق التعلم)" not in out
+
+
+def test_rewrite_deepthink_answer_rejects_empty_and_summary(monkeypatch):
+    """An empty rewrite, or a rewrite that shrinks the draft to
+    a summary, is rejected and the caller keeps the draft."""
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "")
+    assert _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "YOLO نموذج سريع.")
+    assert _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
+
+
+def test_rewrite_deepthink_answer_rejects_hard_slips(monkeypatch):
+    """A rewrite that itself carries unambiguous foreign
+    contamination — Cyrillic, kana, or a fused Arabic+Latin
+    token — is rejected. Latin words alone are NOT hard slips:
+    a clean rewrite full of technical terms passes."""
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None:
+        "YOLO هو نموذج سريع لأن النموذج достигает سرعات عالية.")
+    assert _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: _CLEAN_R10_YOLO)
+    assert _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO, None) == _CLEAN_R10_YOLO
+
+
+def test_rewrite_deepthink_answer_failure_keeps_draft(monkeypatch):
+    """A failed rewrite call returns None — the caller keeps
+    the draft instead of losing the answer."""
+    def _boom(messages, temperature=0.0, max_tokens=None,
+              min_interval=None):
+        raise RuntimeError("LLM down")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _boom)
+    assert _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
+
+
+def test_rewrite_deepthink_answer_english(monkeypatch):
+    """An English question gets an English rewrite: the prompt
+    names English, and the draft's Arabic slip is fixed."""
+    stub = _r10_rewrite_stub(
+        "YOLO (You Only Look Once) is a fast object detection "
+        "model that predicts bounding boxes in one pass.")
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    out = _rewrite_deepthink_answer(
+        "Explain YOLO",
+        "YOLO (You Only Look Once) is a fast object detection model "
+        "that predicts bounding boxes and class scores in one pass, "
+        "but this draft mixes الكشف into the sentence.",
+        "api reasoning: YOLO single pass")
+    assert out.startswith("YOLO (You Only Look Once)")
+    assert "English" in stub.seen["prompt"]
+    assert "الكشف" not in out
+
+
+def test_handle_message_rewrites_deepthink_mistranslations(monkeypatch):
+    """End to end: a DeepThink draft carrying the exact live
+    mistranslations is rewritten by the clean model; the final
+    reply is the clean rewrite, the thinking block is untouched,
+    and the repair never runs (no _llm_json call, no repair
+    call at all)."""
+    _no_search(monkeypatch)
+    calls = {"repair": 0}
+    orig_repair = agent_module._repair_foreign_slips
+
+    def _spy_repair(text, question):
+        calls["repair"] += 1
+        return orig_repair(text, question)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("_llm_json must not run for a rewrite")
+
+    monkeypatch.setattr("problem3_agent.agent._repair_foreign_slips",
+                        _spy_repair)
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _must_not_run)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs: (
+                            _DRAFT_R10_YOLO,
+                            "api reasoning: checked YOLO, Ensure no English",
+                            True))
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _r10_rewrite_stub(_CLEAN_R10_YOLO))
+    body = _chat("rw-1", "اشرح لي YOLO", deepthink=True)
+    assert body["reply"] == _CLEAN_R10_YOLO
+    assert "أنت فقط انظر مرة" not in body["reply"]
+    assert "للشبهات" not in body["reply"]
+    assert "المحيط الصناديق" not in body["reply"]
+    assert "You Only Look Once" in body["reply"]
+    assert body["thinking"] is not None
+    assert "Ensure no English" in body["thinking"]
+    assert calls["repair"] == 0
+
+
+def test_handle_message_rewrite_keeps_you_only_look_once(monkeypatch):
+    """The trap, end to end: a clean rewrite contains 'YOLO (You
+    Only Look Once)' — and the detector DOES flag those words
+    (proven here), so running the repair on the rewrite would
+    re-introduce the exact round-10 mistranslation. The final
+    reply keeps the expansion intact."""
+    assert _find_foreign_slips(
+        _CLEAN_R10_YOLO, "اشرح لي YOLO") != []
+    _no_search(monkeypatch)
+    calls = {"repair": 0}
+    orig_repair = agent_module._repair_foreign_slips
+
+    def _spy_repair(text, question):
+        calls["repair"] += 1
+        return orig_repair(text, question)
+
+    monkeypatch.setattr("problem3_agent.agent._repair_foreign_slips",
+                        _spy_repair)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs: (
+                            _DRAFT_R10_YOLO,
+                            "api reasoning: checked YOLO", True))
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _r10_rewrite_stub(_CLEAN_R10_YOLO))
+    body = _chat("rw-2", "اشرح لي YOLO", deepthink=True)
+    assert "You Only Look Once" in body["reply"]
+    assert "Object Detection" in body["reply"]
+    assert calls["repair"] == 0
+
+
+def test_handle_message_rewrite_failure_falls_back_to_repair(monkeypatch):
+    """When the rewrite call fails, the draft survives and the
+    boundary repair runs as the backstop — the answer is never
+    lost and the thinking block is untouched."""
+    _no_search(monkeypatch)
+
+    def _boom(messages, temperature=0.0, max_tokens=None,
+              min_interval=None):
+        raise RuntimeError("rewrite model down")
+
+    def _fake_llm_json(prompt, min_interval=None):
+        assert "probabilité" in prompt
+        return {"fixes": {"probabilité": "احتمالية",
+                          "object": "كائن", "Fixe": "ثابتة"}}
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs: (
+                            "م probabilité للـ object في الخلية، وعادةً ما "
+                            "تكون النماذج Fixe.",
+                            "api reasoning: checked YOLO", True))
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _boom)
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _fake_llm_json)
+    body = _chat("rw-3", "اشرح لي YOLO", deepthink=True)
+    assert "probabilité" not in body["reply"]
+    assert "احتمالية" in body["reply"]
+    assert "Fixe" not in body["reply"]
+    assert body["thinking"] is not None
+
+
+def test_handle_message_no_rewrite_when_fallback(monkeypatch):
+    """When the reasoning model is unavailable the default chain
+    already answered — no rewrite call happens at all."""
+    _no_search(monkeypatch)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("llm.chat must not run on the fallback")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs: (
+                            "YOLO هو نموذج كشف أجسام سريع يعمل على GPU.",
+                            None, False))
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _must_not_run)
+    body = _chat("rw-4", "اشرح لي YOLO", deepthink=True)
+    assert body["reply"] == "YOLO هو نموذج كشف أجسام سريع يعمل على GPU."
+    assert body["thinking"] is None
+
+
+def test_handle_message_free_chat_unaffected_by_rewrite(monkeypatch):
+    """Free chat without DeepThink: exactly one llm.chat call
+    (the answer itself) — no rewrite."""
+    _no_search(monkeypatch)
+    calls = {"chat": 0}
+
+    def _counting_chat(messages, temperature=0.0, max_tokens=None,
+                       min_interval=None):
+        calls["chat"] += 1
+        return "التعلم العميق هو فرع من تعلم الآلة."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _counting_chat)
+    body = _chat("rw-5", "اشرح لي التعلم العميق")
+    assert body["reply"] == "التعلم العميق هو فرع من تعلم الآلة."
+    assert calls["chat"] == 1
+
+
+def test_handle_message_rewrite_preserves_detail(monkeypatch):
+    """Detail preservation, end to end: a detailed garbled draft
+    (sections, facts, numbers, a code block, a table) is
+    rewritten to a clean answer that keeps every section, fact,
+    number, code line and table row — no shortening. The prompt
+    the rewriter gets contains the whole draft, so it has
+    everything to preserve."""
+    _no_search(monkeypatch)
+    draft = (
+        "## ما هو YOLO\n"
+        "YOLO (أنت فقط انظر مرة) هو نموذج كشف كائنات سريع يعمل على GPU.\n"
+        "## كيف يعمل\n"
+        "يقسم الصورة إلى خلايا ويتوقع الصناديق والفئات في خطوة واحدة.\n"
+        "- 80 فئة في مجموعة COCO\n"
+        "- سرعة 45 FPS على GPU\n"
+        "```python\n"
+        "import torch\n"
+        "model = torch.hub.load('ultralytics/yolov5', 'yolov5s')\n"
+        "```\n"
+        "| الإصدار | السنة |\n"
+        "| YOLOv1 | 2016 |\n"
+        "| YOLOv8 | 2023 |")
+    clean = (
+        "## ما هو YOLO\n"
+        "YOLO (You Only Look Once) هو نموذج كشف كائنات سريع يعمل على GPU.\n"
+        "## كيف يعمل\n"
+        "يقسم الصورة إلى خلايا ويتوقع الصناديق والفئات في خطوة واحدة.\n"
+        "- 80 فئة في مجموعة COCO\n"
+        "- سرعة 45 FPS على GPU\n"
+        "```python\n"
+        "import torch\n"
+        "model = torch.hub.load('ultralytics/yolov5', 'yolov5s')\n"
+        "```\n"
+        "| الإصدار | السنة |\n"
+        "| YOLOv1 | 2016 |\n"
+        "| YOLOv8 | 2023 |")
+    stub = _r10_rewrite_stub(clean)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs: (
+                            draft,
+                            "api reasoning: YOLO sections and facts",
+                            True))
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    body = _chat("rw-6", "اشرح لي YOLO", deepthink=True)
+    assert body["reply"] == clean
+    for kept in ("## ما هو YOLO", "## كيف يعمل", "80 فئة", "45 FPS",
+                 "torch.hub.load", "YOLOv1", "2016", "YOLOv8", "2023"):
+        assert kept in body["reply"], kept
+    assert "أنت فقط انظر مرة" not in body["reply"]
+    # The rewriter was given the whole draft to preserve.
+    assert draft in stub.seen["prompt"]
+    assert body["thinking"] is not None
