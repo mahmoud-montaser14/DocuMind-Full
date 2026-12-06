@@ -23,6 +23,9 @@ from fastapi.testclient import TestClient
 from problem3_agent import agent as agent_module
 from problem3_agent import llm as llm_module
 from problem3_agent.agent import (
+    _find_foreign_slips,
+    _language_mismatch,
+    _repair_foreign_slips,
     _split_thinking,
     _strip_leading_foreign_paragraph,
     _strip_planning_preamble,
@@ -1043,3 +1046,219 @@ def test_answer_directly_instruction():
     assert "keep it short" not in _ANSWER_DIRECTLY_INSTRUCTION.lower()
     assert "reasonably short" not in _ANSWER_DIRECTLY_INSTRUCTION.lower()
     assert "be concise" not in _ANSWER_DIRECTLY_INSTRUCTION.lower()
+
+
+# --- Fix round 8: foreign-word slips --------------------------------
+
+_AR_Q = "اشرح لي YOLO"
+
+# Every exact live slip sentence from the 4f99322 verification
+# (2026-12-06 ~08:09-08:17 EET), with the slips the detector
+# must find. "object" alone counts too: it is a slip in Arabic
+# text (the legit use is the phrase "object detection").
+_LIVE_SLIP_CASES = [
+    ("م probabilité للـ object (احتمال وجود كائن داخل الخلية)",
+     ["probabilité", "object"]),
+    ("عادةً ما تكون النماذج Fixe", ["Fixe"]),
+    ("لأن النموذج يُجري توقعًا واحدًا فقط، достигает سرعات تصل "
+     "إلى 100+ FPS على GPU الحديثة", ["достигает"]),
+    ("يتم تعديل أوزان (Weights) و смещения (Biases) في الشبكة",
+     ["смещения"]),
+    ("يمثل القيم five: x, y, w, h, confidence", ["five"]),
+    ("خلايا (cells) arranged في مصفوفة", ["arranged"]),
+    ("توزيع الأحجام وال proporations في مجموعة البيانات",
+     ["proporations"]),
+    ("كما في approaches التقليدية مثل R-CNN", ["approaches"]),
+    ("YOLOv8 يدعم and pose estimation في الجدول", ["and"]),
+    ("1. البيانات enter: يتم إدخال البيانات إلى النموذج", ["enter"]),
+    ("لت autonomously تعلم مميزات معقدة", ["autonomously"]),
+    ("قد يحدث الOverfitting عند التدريب الطويل", ["الOverfitting"]),
+]
+
+
+def test_find_foreign_slips_live_sentences():
+    """Fix round 8: every exact live slip sentence from the
+    4f99322 verification is detected — French, Russian and
+    English slips alike."""
+    for text, expected in _LIVE_SLIP_CASES:
+        assert _find_foreign_slips(text, _AR_Q) == expected, text
+
+
+def test_find_foreign_slips_keeps_tech_terms():
+    """Legitimate technical terms survive: the live allowlist
+    (YOLO, CNN, GPU, FPS, R-CNN, Python) plus unlisted ones
+    (Transformer, PyTorch, IoU, mAP, anchor-free, ResNet50,
+    v3, code spans, URLs, phrases)."""
+    text = ("يستخدم YOLO شبكة CNN واحدة للكشف بسرعة 100 FPS على GPU "
+            "ويعتمد على R-CNN ويُدرَّب بـ Python و PyTorch ويُقيَّم بـ "
+            "mAP و IoU ويستخدم anchor-free detection و bounding boxes "
+            "و class probabilities و single-stage architecture، "
+            "ويبني على Transformer و ResNet50 و v3.")
+    assert _find_foreign_slips(text, _AR_Q) == [], text
+    code = ("استخدم `model.predict(image)` لحساب confidence، والرابط "
+            "https://docs.ultralytics.com يشرح YOLOv8.")
+    assert _find_foreign_slips(code, _AR_Q) == [], code
+    phrases = ("YOLOv8 يدعم pose estimation و object detection "
+               "و image segmentation و deep learning.")
+    assert _find_foreign_slips(phrases, _AR_Q) == [], phrases
+
+
+def test_find_foreign_slips_unlisted_slips():
+    """Generalisation: slip words NOT in the live evidence are
+    still detected — new French, Russian and English words."""
+    assert _find_foreign_slips(
+        "النموذج يعمل rapidement ويتعلم however من البيانات",
+        _AR_Q) == ["rapidement", "however"]
+    assert _find_foreign_slips("النتيجة быстро تظهر بعد التدريب",
+                                _AR_Q) == ["быстро"]
+    assert _find_foreign_slips("هذا cependant مهم للفهم",
+                                _AR_Q) == ["cependant"]
+    assert _find_foreign_slips("لأنه because يعمل بهذه الطريقة",
+                                _AR_Q) == ["because"]
+
+
+def test_find_foreign_slips_safety():
+    """Clean Arabic untouched; a whole reply in the wrong
+    language is NOT a slip case (the _language_mismatch retry
+    owns it); English answers flag Cyrillic/Arabic slips."""
+    assert _find_foreign_slips(
+        "التعلم العميق هو فرع من تعلم الآلة يستخدم الشبكات العصبية.",
+        _AR_Q) == []
+    # Whole English reply to an Arabic question: too foreign
+    # to repair word by word — the detector stays out.
+    assert _find_foreign_slips("YOLO is a fast object detection model.",
+                                _AR_Q) == []
+    assert _find_foreign_slips("", _AR_Q) == []
+    assert _find_foreign_slips("YOLO is fast and достигает 100 FPS.",
+                                "Explain YOLO") == ["достигает"]
+    assert _find_foreign_slips("YOLO is a نموذج for detection.",
+                                "Explain YOLO") == ["نموذج"]
+
+
+def test_language_mismatch_ignores_single_word_slips():
+    """Fix round 8: the whole-reply mismatch check stays whole
+    reply — a few slipped words in a normal detailed Arabic
+    answer never flip it (the repair pass owns the slip case).
+    Note: a very SHORT reply can still flip the dominant
+    script, which is why this test uses a realistic-length
+    answer, not a one-liner."""
+    reply = (
+        "YOLO هو نموذج كشف أجسام يعمل بمرحلة واحدة فقط، ويقسم "
+        "الصورة إلى شبكة من الخلايا، وكل خلية تتنبأ بالصناديق "
+        "المحيطة ودرجة الثقة، م probabilité للـ object داخل الخلية "
+        "تحدد وجود الكائن، وعادةً ما تكون النماذج Fixe في بنيتها، "
+        "وهذا يجعل النموذج سريعًا ومناسبًا للتطبيقات الفورية "
+        "مثل القيادة الذاتية والمراقبة والروبوتات.")
+    assert _language_mismatch("اشرح لي YOLO", reply) is False
+    assert _find_foreign_slips(reply, "اشرح لي YOLO") == [
+        "probabilité", "object", "Fixe"]
+
+
+def test_repair_foreign_slips_live(monkeypatch):
+    """The repair pass fixes the exact live slips and keeps the
+    tech terms; the detector finds nothing in the result."""
+    def _fake_llm_json(prompt, min_interval=None):
+        assert "probabilité" in prompt and "Fixe" in prompt
+        return {"fixes": {"probabilité": "احتمالية",
+                          "object": "كائن", "Fixe": "ثابتة"}}
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json",
+                        _fake_llm_json)
+    text = ("م probabilité للـ object (احتمال وجود كائن داخل الخلية) "
+            "وعادةً ما تكون النماذج Fixe.")
+    repaired = _repair_foreign_slips(text, _AR_Q)
+    assert "probabilité" not in repaired and "Fixe" not in repaired
+    assert "احتمالية" in repaired and "ثابتة" in repaired
+    assert _find_foreign_slips(repaired, _AR_Q) == []
+
+
+def test_repair_foreign_slips_no_call_when_clean(monkeypatch):
+    """Clean answers never cost an LLM call."""
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("_llm_json must not run for a clean answer")
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _must_not_run)
+    text = "التعلم العميق هو فرع من تعلم الآلة."
+    assert _repair_foreign_slips(text, _AR_Q) == text
+
+
+def test_repair_foreign_slips_keeps_original_on_failure(monkeypatch):
+    """A failed repair call, an empty mapping, or a repair the
+    detector rejects all keep the original answer."""
+    text = "م probabilité للـ object في الخلية."
+
+    def _boom(prompt, min_interval=None):
+        raise RuntimeError("LLM down")
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _boom)
+    assert _repair_foreign_slips(text, _AR_Q) == text
+    monkeypatch.setattr("problem3_agent.agent._llm_json",
+                        lambda prompt, min_interval=None: {"fixes": {}})
+    assert _repair_foreign_slips(text, _AR_Q) == text
+    # The repair maps the slip to itself: no improvement,
+    # rejected.
+    monkeypatch.setattr(
+        "problem3_agent.agent._llm_json",
+        lambda prompt, min_interval=None: {"fixes": {"probabilité": "probabilité"}})
+    assert _repair_foreign_slips(text, _AR_Q) == text
+
+
+def test_handle_message_repairs_deepthink_slips(monkeypatch):
+    """End to end: a DeepThink answer carrying the exact live
+    slips is repaired at the boundary; the thinking block is
+    untouched and the repair runs exactly once."""
+    _no_search(monkeypatch)
+    calls = {"repair": 0}
+
+    def _fake_reasoning(messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs):
+        return ("م probabilité للـ object في الخلية، وعادةً ما تكون "
+                "النماذج Fixe.",
+                "api reasoning: checked YOLO, Ensure no English", True)
+
+    def _fake_llm_json(prompt, min_interval=None):
+        calls["repair"] += 1
+        assert "probabilité" in prompt and "Fixe" in prompt
+        return {"fixes": {"probabilité": "احتمالية",
+                          "object": "كائن", "Fixe": "ثابتة"}}
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _fake_reasoning)
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _fake_llm_json)
+    body = _chat("slip-1", "اشرح لي YOLO", deepthink=True)
+    assert "probabilité" not in body["reply"]
+    assert "Fixe" not in body["reply"]
+    assert "احتمالية" in body["reply"]
+    assert _find_foreign_slips(body["reply"], "اشرح لي YOLO") == []
+    # The thinking block is never repaired or stripped.
+    assert body["thinking"] is not None
+    assert "Ensure no English" in body["thinking"]
+    assert calls["repair"] == 1
+
+
+def test_handle_message_no_repair_when_clean(monkeypatch):
+    """A clean DeepThink answer costs no repair call, and a
+    clean free-chat answer is untouched end to end — the
+    free-chat path is unaffected by the repair."""
+    _no_search(monkeypatch)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("_llm_json must not run for a clean answer")
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _must_not_run)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None, **kwargs: (
+            "YOLO هو نموذج كشف أجسام سريع يعمل على GPU.",
+            "api reasoning: checked YOLO", True))
+    body = _chat("slip-2", "اشرح لي YOLO", deepthink=True)
+    assert body["reply"] == "YOLO هو نموذج كشف أجسام سريع يعمل على GPU."
+    assert body["thinking"] is not None
+    # Free chat, clean answer: same, no repair call.
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "التعلم العميق هو فرع من تعلم الآلة.")
+    body = _chat("slip-3", "اشرح لي التعلم العميق")
+    assert body["reply"] == "التعلم العميق هو فرع من تعلم الآلة."

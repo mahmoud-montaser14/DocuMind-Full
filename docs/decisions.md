@@ -5938,6 +5938,65 @@
     wrong-language, not single-word slips). NOT pushed,
     NOT live-verified.
 
+    FIX ROUND 8 2026-12-06 (live verification of 4f99322:
+    the leak is FIXED — 4/4 DeepThink answers start directly
+    in Arabic, no planning paragraph, no instruction echo,
+    no English reasoning paragraph, no markers, thinking
+    blocks filled; free-chat sanity clean. NEW defect:
+    foreign-word slips inside ALL 4 DeepThink answers —
+    French "probabilité", "Fixe"; Russian "достигает",
+    "смещения"; English "five", "arranged", "proporations"
+    (misspelled), "approaches", "and pose estimation",
+    "enter", "autonomously", "الOverfitting". The model's
+    thinking says "Ensure no English" and still slips;
+    free-chat answers have NO slips — specific to the
+    reasoning-model path (NVIDIA nemotron reasons in
+    English; its multilingual weights leak French/Russian
+    words mid-sentence). A prompt instruction alone is
+    PROVEN insufficient. Root cause: single-word slips
+    never flip the dominant script, so _language_mismatch
+    never fires on them, and no repair existed.
+    Fix (detect + repair, not another instruction):
+    _find_foreign_slips (deterministic detector — Cyrillic
+    inside a non-Russian answer is always a slip; a token
+    mixing Arabic+Latin letters is always a slip; in an
+    Arabic answer a Latin word is a slip unless it is a
+    recognised tech term (455-word vocabulary + phrases,
+    by principle), contains a digit, is an all-caps
+    acronym, is a single letter, or is a word the user
+    wrote; in an English answer an Arabic-script word is
+    a slip; code spans, fenced code, URLs and HTML tags
+    are masked and never flagged; >12 slips or >35%
+    foreign is NOT a slip case — that is whole-reply
+    mismatch territory) + _repair_foreign_slips (one
+    constrained _llm_json call mapping each slipped word
+    to its correct replacement IN ITS SENTENCE, applied
+    deterministically; accepted only when the detector
+    finds strictly fewer slips in the result and the
+    length stays within 0.5x-1.6x, else the original is
+    kept — a bad repair can never make the answer worse;
+    no slips means no LLM call at all). Wired at the
+    handle_message boundary (defence in depth, like the
+    round-4 marker sanitize); the thinking block is never
+    touched. _language_mismatch is NOT extended — the
+    repair supersedes it for slips; the retry stays for
+    whole-reply mismatches only. Tests:
+    problem3_agent/tests/test_deepthink_search.py — 10
+    new (all 12 exact live slip sentences detected; tech
+    terms survive incl. unlisted Transformer/PyTorch/IoU/
+    mAP/anchor-free/ResNet50; unlisted French/Russian/
+    English slips detected; clean Arabic untouched;
+    whole-English reply not a slip case; English answers
+    flag Cyrillic/Arabic slips; repair of the live slips;
+    no call when clean; failure/empty/self-mapping
+    repairs keep the original; end-to-end DeepThink
+    repair at the boundary with thinking untouched and
+    exactly one repair call; clean DeepThink + clean
+    free-chat cost no call). The end-to-end repair test
+    FAILS with the boundary call disabled and PASSES with
+    it. Full suite and harness counts in the round-8
+    final report. NOT pushed, NOT live-verified.
+
 ### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
     His request + ChatGPT profile screenshots 2026-12-06

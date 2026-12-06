@@ -1781,6 +1781,328 @@ def _strip_planning_preamble(text: str) -> str:
     return result if result else text
 
 
+# Fix round 8 (live 2026-12-06, deployment 4f99322): foreign-word
+# slips inside DeepThink answers. The reasoning leak itself is
+# fixed (4/4 clean starts) — but the reasoning model (NVIDIA
+# nemotron reasons in English) leaks single foreign words
+# mid-sentence into Arabic answers: French "probabilité",
+# "Fixe"; Russian "достигает", "смещения"; English "five",
+# "arranged", "proporations", "approaches", "enter",
+# "autonomously", "الOverfitting". Its thinking even says
+# "Ensure no English" and still slips — a prompt instruction
+# alone is PROVEN insufficient, so the fix is detect + repair,
+# not another instruction. The repair runs at the
+# handle_message boundary (defence in depth, like the round-4
+# marker sanitize) and only fires when slips are actually
+# found: at most one extra LLM call per answer, and zero calls
+# for clean answers. It never touches the thinking block.
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+# Spans that are never slips: fenced code, inline code, URLs,
+# and inline HTML tags the app itself renders.
+_PROTECTED_SPAN_RE = re.compile(
+    r"```.*?```|`[^`\n]+`|https?://\S+|<[^<>\n]{1,60}>", re.DOTALL)
+# Word tokens: split on whitespace and sentence punctuation.
+# Hyphens stay inside tokens ("R-CNN", "single-stage").
+_WORD_RE = re.compile(r"[^\s\.,;:!?؟()\[\]{}«»\"'“”‘’،]+")
+# The allowlist, by principle — recognised technology names and
+# standard ML/AI/software terms that legitimately appear in
+# Latin script inside Arabic tech writing. This is a vocabulary,
+# NOT the slip list: the slips are whatever Latin/Cyrillic word
+# is NOT in it (and not structural — see below). A word missing
+# from the vocabulary is still safe: the repair LLM is told to
+# keep legitimate technical terms, so an over-flagged term
+# survives the repair unchanged.
+_TECH_VOCAB = frozenset("""
+3d ablation accuracy activation active-learning actor-critic adam adamw
+agent agents ai airflow alexnet algorithm algorithms amd anchor anchor-based
+anchor-free anchors android angular annotation annotations ansible anthropic
+api apis architecture architectures attention auc augmentation autoencoder
+aws azure backbone backpropagation bag-of-words bagging baseline baselines
+batch batches batchnorm bayesian benchmark benchmarks bert bias
+bias-variance biases bokeh boosting c cache catboost cdn celery cell cells
+chain-of-thought checkpoint checkpoints circleci classification client
+clients clip cloud clustering cnn cnns colab computer-vision confidence
+confusion-matrix continual-learning convolution convolutional copilot cot
+cpp cpu cpus critic cross-entropy cross-modal cross-validation css csv cuda
+cudnn curriculum-learning cutmix dall-e dask data-driven dataloader dataset
+datasets decay decision-tree decoder deeplab densenet detection detr
+diffusion dimensionality discriminator distillation django dnn dns docker
+dropout early-stopping efficientnet embedding embeddings encoder
+encoder-decoder end-to-end ensemble episode epoch epochs f1 fast-rcnn
+fastapi faster-rcnn fcn feature features federated-learning few-shot
+fine-tuned fine-tuning finetuning flask focal-loss framework frameworks ftp
+gan gans gcp gelu gemini generalization generator gensim git github gitlab
+golang googlenet gpt gpt-3 gpt-4 gpu gpus gradient gradients gradio grafana
+graphql graphrag grid grounding-dino gru gunicorn hadoop head high-level
+html http https hubert huggingface hyperparameter hyperparameter-tuning
+hyperparameters ide image-to-image in-context inception inference int8 intel
+ios iot iou java javascript jax jenkins json jupyter jwt k-means k-nearest
+kafka kaggle keras keypoint knn knowledge-distillation kotlin kubernetes
+label label-smoothing labels langchain langgraph latent layer layernorm
+layers learning-rate lenet lightgbm linear-regression linux llama llm llms
+logistic-regression long-term loss low-level lr lstm macos mae map mask-rcnn
+matplotlib matrix mean-squared-error meta meta-learning microsoft midjourney
+mistral mixup mlflow mlp mobilenet model-based model-compression
+model-selection momentum mongodb mosaic mse multi-head multi-modal
+multi-scale multi-task mysql naive-bayes neck neural-network nginx nlp nltk
+nms node nodejs non-maximum normalization numpy nvidia oauth
+object-detection on-device one-hot one-shot one-stage onnx open-source
+openai opencv openvino optimization optimizer optimizers overfitting owl-vit
+pandas pca perl php pipeline pipelines plotly policy pooling postgres
+postgresql pr-curve pre-trained precision preprocessing prometheus prompt
+prompts pruning pseudo-labeling pydantic python pytorch quantization query
+qwen r-cnn rag random-forest random-search raspberry-pi ray react recall
+redis regression regularization relu resnet resnet101 resnet50 rest
+retinanet retrieval reward rmse rnn roc router rtx ruby rule-based rust sam
+scala scalar scheduler scikit scikit-learn scipy sdk seaborn
+segment-anything segmentation segnet self-attention self-supervised
+self-training semi-supervised seq-to-seq server servers sgd short-term
+sigmoid single-stage sklearn softmax spacy spark sql sqlalchemy sqlite ssd
+ssh ssl stable-diffusion stacking state-of-the-art streamlit supervised
+support-vector-machine suppression svm swift t-sne t5 tanh tcp tensor
+tensorboard tensorflow tensorrt tensors terraform text-to-speech threshold
+thresholds tls token tokenizer tokenizers tokens tpu tpus training
+transformer transformers two-stage typescript ubuntu udp umap underfitting
+unet unsupervised uvicorn vae validation variance vector vectors vercel vgg
+vision-transformer vit vit-base voting vscode vue wandb warmup wav2vec
+weight-decay weights whisper windows word-embedding xgboost xml yaml yolo
+yolo-world yolonas yolov1 yolov10 yolov11 yolov12 yolov2 yolov3 yolov4
+yolov5 yolov7 yolov8 yolox zero-shot
+""".split())
+# Standard multi-word terms: the words are only legitimate
+# TOGETHER ("object" alone in Arabic text is a slip; "object
+# detection" is a term). Matched case-insensitively with
+# flexible whitespace; the words inside a match are allowed.
+_TECH_PHRASES = frozenset((
+    "object detection", "deep learning", "machine learning",
+    "computer vision", "natural language processing",
+    "bounding box", "bounding boxes", "class probabilities",
+    "class probability", "pose estimation", "image classification",
+    "semantic segmentation", "instance segmentation",
+    "panoptic segmentation", "transfer learning",
+    "data augmentation", "feature extraction",
+    "feature engineering", "state of the art", "real time",
+    "open source", "pre trained", "fine tuned", "end to end",
+    "non-maximum suppression", "mean average precision",
+    "intersection over union", "convolutional neural network",
+    "recurrent neural network", "large language model",
+    "large language models", "generative ai",
+    "artificial intelligence", "neural network",
+    "neural networks", "gradient descent",
+    "stochastic gradient descent", "learning rate",
+    "loss function", "activation function", "training data",
+    "test data", "validation data", "training set", "test set",
+    "validation set", "word embedding", "self attention",
+    "multi-head attention", "cross entropy",
+    "binary cross entropy", "mean squared error",
+    "support vector machine", "decision tree", "random forest",
+    "principal component analysis", "hyperparameter tuning",
+    "grid search", "random search", "model selection",
+    "bias variance", "bias-variance tradeoff", "few shot",
+    "zero shot", "one shot", "chain of thought",
+    "in context learning", "retrieval augmented generation",
+    "vision transformer", "vision transformers",
+    "image segmentation", "object tracking",
+    "multi object tracking", "keypoint detection",
+    "face recognition", "speech recognition",
+    "text to speech", "speech to text", "machine translation",
+    "question answering", "named entity recognition",
+    "sentiment analysis", "topic modeling",
+    "anomaly detection", "time series", "recommender system",
+    "reinforcement learning", "deep reinforcement learning",
+    "q learning", "policy gradient", "actor critic",
+    "monte carlo", "markov decision process", "fast r-cnn",
+    "faster r-cnn", "mask r-cnn", "one stage", "two stage",
+    "single stage", "anchor free", "anchor based",
+    "grid based", "one hot", "bag of words", "long term",
+    "short term", "high level", "low level",
+    "cross validation", "semi supervised", "self supervised",
+    "multi task", "multi modal", "cross modal",
+    "image to image", "seq to seq", "encoder decoder",
+    "confusion matrix", "pr curve", "roc curve",
+))
+# A reply this foreign is not a slip case — it is a whole-reply
+# language mismatch, which _language_mismatch owns. The repair
+# only fires for a handful of slipped words in an otherwise
+# correct-language answer.
+_MAX_SLIP_TOKENS = 12
+_MAX_SLIP_FRACTION = 0.35
+# A repair that changes the length this much is not a word
+# repair — it is a rewrite. Reject it and keep the original.
+_REPAIR_MIN_LEN_RATIO = 0.5
+_REPAIR_MAX_LEN_RATIO = 1.6
+
+
+def _mask_protected_spans(text: str) -> str:
+    """Blank out code, URLs and HTML tags with spaces (same
+    length, so offsets survive) — they are never slips."""
+    return _PROTECTED_SPAN_RE.sub(
+        lambda m: " " * (m.end() - m.start()), text)
+
+
+def _find_foreign_slips(text: str, question: str) -> list[str]:
+    """Foreign words that slipped into an answer written in the
+    question's language. Returns the slipped tokens in order of
+    first appearance, deduplicated. [] means clean — or not a
+    slip case at all (a whole reply in the wrong language is
+    _language_mismatch's job, not this detector's).
+
+    Rules, by principle, not by slip list:
+    - Cyrillic inside a non-Russian answer is ALWAYS a slip.
+    - One token mixing Arabic and Latin letters ("الOverfitting")
+      is ALWAYS a slip.
+    - In an Arabic answer, a Latin word is a slip unless it is
+      a recognised tech term (vocabulary / phrase), contains a
+      digit (YOLOv8, v3), is an all-caps acronym (GPU, FPS),
+      is a single letter (a math variable: x, y), or is a word
+      the user wrote in the question.
+    - In an English answer, an Arabic-script word is a slip.
+      (French words inside an English answer are out of scope:
+      there is no French wordlist to tell them from English.)"""
+    if not text or not question:
+        return []
+    target = _dominant_script(question)
+    if target is None:
+        return []
+    question_has_cyrillic = bool(_CYRILLIC_RE.search(question))
+    masked = _mask_protected_spans(text)
+    # Character spans covered by a tech phrase are allowed.
+    phrase_spans: list[tuple[int, int]] = []
+    for phrase in _TECH_PHRASES:
+        pattern = re.compile(
+            r"(?<![A-Za-z])"
+            + r"\s+".join(map(re.escape, phrase.split()))
+            + r"(?![A-Za-z])", re.IGNORECASE)
+        phrase_spans.extend(
+            (m.start(), m.end()) for m in pattern.finditer(masked))
+    question_words = {w.lower() for w in _WORD_RE.findall(question)}
+    found: list[str] = []
+    tokens = list(_WORD_RE.finditer(masked))
+    for match in tokens:
+        token = match.group(0).strip("*_#`~^|/\\=<>")
+        if not token:
+            continue
+        start, end = match.start(), match.end()
+        if any(s <= start and end <= e for s, e in phrase_spans):
+            continue
+        has_cyrillic = bool(_CYRILLIC_RE.search(token))
+        has_arabic = bool(_ARABIC_SCRIPT_RE.search(token))
+        has_latin = bool(_LATIN_SCRIPT_RE.search(token))
+        if has_cyrillic:
+            if question_has_cyrillic:
+                continue
+            found.append(token)
+        elif has_arabic and has_latin:
+            found.append(token)
+        elif target == "arabic" and has_latin and not has_arabic:
+            low = token.lower()
+            if low in _TECH_VOCAB:
+                continue
+            if any(ch.isdigit() for ch in token):
+                continue
+            if len(token) >= 2 and token.isupper():
+                continue
+            if len(token) == 1:
+                continue
+            if low in question_words:
+                continue
+            found.append(token)
+        elif target == "latin" and has_arabic and not has_latin:
+            found.append(token)
+    if len(found) > _MAX_SLIP_TOKENS or (
+            tokens and len(found) > _MAX_SLIP_FRACTION * len(tokens)):
+        return []
+    seen: set[str] = set()
+    slips: list[str] = []
+    for token in found:
+        if token not in seen:
+            seen.add(token)
+            slips.append(token)
+    return slips
+
+
+def _repair_foreign_slips(text: str, question: str) -> str:
+    """One constrained repair pass for foreign-word slips: the
+    detector names the slipped words, one small LLM JSON call
+    maps each to its correct replacement IN ITS SENTENCE, and
+    the replacements are applied deterministically. The repair
+    is accepted only when the detector finds strictly fewer
+    slips in the result and the length stays sane — otherwise
+    the original is kept, so a bad repair can never make the
+    answer worse. No slips means no LLM call at all. Any
+    failure (bad JSON, no usable fixes, repair rejected) also
+    returns the original: the answer is never lost."""
+    slips = _find_foreign_slips(text, question)
+    if not slips:
+        return text
+    target = _dominant_script(question)
+    lang_name = "Arabic" if target == "arabic" else "English"
+    prompt = (
+        f"You fix foreign words that slipped into an otherwise "
+        f"{lang_name} answer.\n"
+        "The answer text is below. The following words do not "
+        "belong in it: " + ", ".join(slips) + ".\n"
+        "Return JSON only: {\"fixes\": {\"<word as it appears>\": "
+        f"\"<correct {lang_name} replacement>\"}}.\n"
+        "Rules:\n"
+        "- Replace ONLY the listed words. Change nothing else: "
+        "keep the structure, length, punctuation, numbers, code, "
+        "URLs, and all technical terms (YOLO, CNN, GPU, FPS, "
+        "R-CNN, Python, Object Detection, Deep Learning, ...) "
+        "exactly as they are.\n"
+        "- Each replacement must be the correct " + lang_name
+        + " for that word IN ITS SENTENCE — use the sentence "
+        "context, so a verb gets the right tense and form.\n"
+        "- If a listed word is actually a legitimate technical "
+        "term, map it to itself (keep it unchanged).\n"
+        "- If a listed word is a misspelled technical term, map "
+        "it to the correctly spelled term.\n"
+        "Text:\n" + text)
+    try:
+        data = _llm_json(prompt, min_interval=2.0)
+    except Exception:  # noqa: BLE001 - keep the original answer
+        return text
+    fixes = data.get("fixes") if isinstance(data, dict) else None
+    if not isinstance(fixes, dict) or not fixes:
+        return text
+    repaired = text
+    applied = 0
+    for key, value in fixes.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        key = key.strip()
+        value = value.strip()
+        if not key or not value or "\n" in value or len(value) > 80:
+            continue
+        if key not in repaired:
+            match = re.search(re.escape(key), repaired, re.IGNORECASE)
+            if not match:
+                continue
+            key = match.group(0)
+        boundary = re.compile(
+            r"(?<![A-Za-z\u0400-\u04FF\u0621-\u06FF])"
+            + re.escape(key)
+            + r"(?![A-Za-z\u0400-\u04FF\u0621-\u06FF])")
+        repaired, n = boundary.subn(lambda _: value, repaired)
+        if n:
+            applied += 1
+    if not applied:
+        return text
+    if not (_REPAIR_MIN_LEN_RATIO * len(text)
+            <= len(repaired)
+            <= _REPAIR_MAX_LEN_RATIO * len(text)):
+        return text
+    if len(_find_foreign_slips(repaired, question)) >= len(slips):
+        return text
+    return repaired
+
+
+# Fix round 8: this only catches a WHOLE reply in the wrong
+# language (dominant script). Single-word slips never flip the
+# dominant script, so this retry can never fix them — and a
+# regeneration can slip again. _repair_foreign_slips owns the
+# slip case; this retry stays for whole-reply mismatches only.
+# Do not extend it to slips.
 def _language_mismatch(question: str, reply: str) -> bool:
     """True when the question and the reply are dominated by
     different scripts — e.g. an Arabic question answered with
@@ -2978,6 +3300,13 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # cleaned; the thinking trace the node extracted stays as
     # it was.
     reply = _split_thinking(final.get("reply", "") or "")[0]
+    # Fix round 8: foreign-word slips (a prompt instruction
+    # alone is proven insufficient — the reasoning model's
+    # thinking says "Ensure no English" and still slips).
+    # Detect + one constrained repair call, only when slips are
+    # found; the thinking block is never touched. See
+    # _repair_foreign_slips.
+    reply = _repair_foreign_slips(reply, clean)
     data = final.get("data", {}) or {}
     src = data.get("explanation") or data.get("quiz") \
         or data.get("plan") or data.get("free_chat") or {}
