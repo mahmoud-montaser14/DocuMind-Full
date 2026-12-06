@@ -4889,6 +4889,23 @@
     exactly one heartbeat (65 + 55 Hz) on entering
     horror. Line endings normalised CRLF → LF.
 
+    FIX ROUND 6 2026-12-06: "+ إضافة مصدر" did NOTHING in
+    a 0-doc notebook (fresh TEST-20261206, two clicks, no
+    picker, no panel, 0 docs) and no file input existed in
+    the sources area. The button/input/handler were all
+    correct in the code; the round-5 "verified correct" was
+    harness-only and the harness never covered the 0-doc
+    state (check 88 ran in a notebook that already had
+    docs). Fix: the file input is now VISIBLE in the
+    Sources tab (new .nb-file-input class, a dashed upload
+    row) instead of hidden — the button still .click()s it,
+    and the visible input is a second, directly drivable
+    path. Harness checks 88b/88c/88d cover the 0-doc case
+    explicitly (88b FAILS on the old code). Note: #nb-docs
+    is the LIBRARY picker (Add/Remove per library doc), not
+    the notebook's own list, so it is never empty in a 0-doc
+    notebook. Full detail in §74-memory-UI, fix round 6.
+
 ### 74-memory-UI. Memory screen, ChatGPT-inspired, + phase-2 extraction engine + DeepThink/Search pills + sticky notebook tabs + sound as effects (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
     Built on decision 74 (per-user memory backend: save/list/
@@ -5224,6 +5241,117 @@
     78/79 before any push. Fixed by deleting the
     duplicate line. Full suite and harness counts in the
     round-5 final report (decision 81/82/83 same round).
+
+    FIX ROUND 6 2026-12-06 (live verification of deeeadf:
+    decision 81 PASS, pills-in-composer PASS,
+    memory-in-profile PASS; four failures). (A) Memory
+    delete deleted the WRONG row — clicking × on "اسم
+    المستخدم هو محمود." deleted the AGE memory instead
+    (data loss; the age row was restored via chat
+    afterwards). Root cause: the list asked PostgREST for
+    created_at.desc alone, and PostgREST's order for rows
+    sharing a timestamp is NOT stable — the list could come
+    back in a different order between two fetches, so the
+    row the user clicked was not the row the delete
+    removed; the straightforward jsdom flow is correct (the
+    handler already closed over m.id), so the live
+    mechanism is the unstable order and/or a stale render.
+    Fixes: supabase_store.list_memories now orders
+    created_at.desc,id.desc in both the typed and the
+    legacy-fallback paths (the id tiebreak makes the order
+    deterministic); both delete handlers (renderMemories,
+    renderMemoryList) now stamp the row's stable id on the
+    button (data-id) and read it from event.currentTarget
+    at click time — never a closure over a possibly stale
+    render, never a list position — and re-fetch the list
+    from the server after a successful DELETE (optimistic
+    local filter first, then the re-fetch), so the rendered
+    rows can never disagree with the database. Tests:
+    test_list_memories_tied_timestamps_have_stable_order
+    (two rows sharing a timestamp list id-descending, on
+    every call, in both paths; FAILS on the old code) and
+    harness check 73b (click the × on the row located BY
+    ITS TEXT among a legacy+typed mix: the DELETE carries
+    exactly that row's id, the other two survive, and a GET
+    /memory follows the DELETE; FAILS on the old code).
+    (B) Memory screen first-open-empty with rows present:
+    the first open showed "لا يوجد شيء محفوظ بعد" in both
+    sections with 3 rows in the DB; after a new save it
+    showed all 3. Root cause, two code-proven defects: the
+    static HTML showed the empty texts by default (no
+    hidden attribute) and openMemoryScreen activated the
+    section BEFORE the fetches completed — and
+    loadMemorySummary was not even awaited — so the screen
+    displayed the empty state while fetching; and API
+    fetches had no cache mode, so a stale cached GET /memory
+    could serve old rows (the deleted name briefly
+    reappeared after a SQL delete until a fresh app load).
+    Fixes: the empty texts are hidden in the static HTML
+    and a loading state (new memory_loading i18n key) is
+    shown first; openMemoryScreen awaits BOTH loadMemories
+    and loadMemorySummary before rendering, so the empty
+    text appears only when a fetch confirms zero rows; each
+    fetch hides its loading element on every exit (success,
+    empty, error, not-signed-in, disabled);
+    fetchWithAuth sends cache: "no-store" on all API
+    requests. Tests: harness checks 74d (first open shows
+    loading, never the empty state, while the fetches are
+    held in flight by a gate), 74e (rows render once the
+    fetch resolves) and 74f (GET /memory is no-store) — all
+    FAIL on the old code. (C) DeepThink leak, intermittent
+    + same-language paraphrase: "اشرح لي YOLO" leaked an
+    ARABIC reasoning paragraph ("المستخدم طلب شرح YOLO.
+    اللغة العربية، لذا سأجيب بالكامل بالعربية. سأبدأ بتحديد
+    ما هو YOLO، ثم أشرح ك...") at the top of the answer,
+    with the thinking block also present; the second try was
+    clean. The round-5 verbatim tier missed it because the
+    echo is PARAPHRASED (not a verbatim copy of
+    reasoning_content) and in the SAME language/script as
+    the answer, so the foreign-script backstop does not
+    apply either. Fix: a fuzzy tier in
+    _strip_reasoning_overlap (problem3_agent/agent.py) —
+    _norm_tokens normalises text to content tokens (Arabic
+    diacritics/tatweel stripped, alef/teh/yeh unified,
+    attached ال/و/ب/ل/ف prefixes stripped only while the
+    remainder is still a word, function words dropped) and
+    _fuzzy_reasoning_overlap strips a leading paragraph
+    when its content-token containment in the reasoning is
+    >= 0.6 with a planning marker ("المستخدم", "سأ…", "the
+    user", "I will"…) or >= 0.8 without one; a
+    sentence-level fuzzy tier (threshold 0.75 + planning
+    marker) drops paraphrased planning sentences inside a
+    mixed paragraph. Safety: genuine same-language openings
+    share only topic words (containment ~0.08) and survive,
+    short intros survive, math/code survive. Tests:
+    test_strip_reasoning_overlap_arabic_paraphrase_live_
+    shape, ..._sentence_level, and
+    test_deepthink_arabic_paraphrase_echo_no_leak (end to
+    end) — all FAIL on the round-5 code and PASS with the
+    fix; test_strip_reasoning_overlap_keeps_genuine_arabic_
+    opening passes on both. See also §82. (D) "+ إضافة
+    مصدر" did NOTHING in a 0-doc notebook (fresh
+    TEST-20261206, two clicks, no picker, no panel, 0
+    docs) and no file input existed in the sources area.
+    The button/input/handler were all correct in the code
+    (the round-5 "verified correct" was harness-only and
+    the harness never covered the 0-doc state — check 88
+    ran in a notebook that already had docs). Fix: the file
+    input is now VISIBLE in the Sources tab (new
+    .nb-file-input class, a dashed upload row) instead of
+    hidden — the button still .click()s it, and the visible
+    input is a second, directly drivable path. Harness
+    checks 88b (0-doc notebook: visible input in the
+    Sources tab, empty state visible, every picker button
+    says Add), 88c (button opens the picker) and 88d
+    (setting files uploads + adds the doc) — 88b FAILS on
+    the old code. Note, found while fixing 88b: #nb-docs is
+    the LIBRARY picker (Add/Remove per library doc), not
+    the notebook's own list, so it is never empty in a
+    0-doc notebook — the 0-doc state is the empty-state
+    banner plus all-Add buttons. No live SQL migration is
+    needed in this round (the order change is a query
+    change, not a schema change). Full suite and harness
+    counts in the round-6 final report.
 
 ### 77. Deep Research (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5701,6 +5829,24 @@
     leaking through _split_thinking alone (cases B/C)
     and clean after the fix. NOT pushed, NOT
     live-verified.
+
+    FIX ROUND 6 2026-12-06: the leak came back, intermittent
+    and paraphrased in the SAME language as the answer — an
+    Arabic reasoning paragraph ("المستخدم طلب شرح YOLO…
+    سأبدأ بتحديد ما هو YOLO…") leaked at the top of the
+    answer on the first "اشرح لي YOLO" try (second try
+    clean). The verbatim tier and the foreign-script backstop
+    both miss a paraphrased same-language echo, so
+    _strip_reasoning_overlap gains a fuzzy tier: content-
+    token containment against the reasoning (>= 0.6 with a
+    planning marker, >= 0.8 without; sentence-level 0.75 +
+    marker). Tests: test_strip_reasoning_overlap_arabic_
+    paraphrase_live_shape, ..._sentence_level,
+    test_deepthink_arabic_paraphrase_echo_no_leak, and
+    test_strip_reasoning_overlap_keeps_genuine_arabic_
+    opening — the first three FAIL on the round-5 code and
+    PASS with the fix. Full detail in §74-memory-UI, fix
+    round 6.
 
 ### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 

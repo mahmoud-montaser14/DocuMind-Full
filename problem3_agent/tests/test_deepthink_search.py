@@ -553,6 +553,91 @@ def test_strip_reasoning_overlap_short_or_missing_reasoning():
     assert _strip_reasoning_overlap(content, "") == content
 
 
+# --- Fix round 6: paraphrased same-language echo ---------------------
+
+# Live 2026-12-06 ~07:00 EET: DeepThink ON, "اشرح لي YOLO", first
+# try. The echo is PARAPHRASED — not a verbatim copy of the
+# reasoning — and in the SAME language/script as the answer
+# (Arabic planning before an Arabic answer), so the round-5
+# verbatim tier and the foreign-script backstop both miss it.
+# The reasoning field is reconstructed from the leaked
+# paragraph's wording (the live field was not captured verbatim);
+# the echo restates the same plan with different words — "طلب"
+# for "يطلب", "بتحديد ما هو" for "بتعريف", and so on.
+_LIVE82_AR_REASONING = (
+    "المستخدم يطلب شرح YOLO باللغة العربية. سأجيب بالكامل "
+    "بالعربية. سأبدأ بتعريف YOLO، ثم أشرح كيف يعمل، ثم أذكر "
+    "مميزاته وإصداراته.")
+_LIVE82_AR_ECHO = (
+    "المستخدم طلب شرح YOLO. اللغة العربية، لذا سأجيب بالكامل "
+    "بالعربية. سأبدأ بتحديد ما هو YOLO، ثم أشرح كيف يعمل "
+    "ومميزاته.")
+
+
+def _82_ar_no_leak(answer):
+    """None of the live Arabic planning may appear in an answer."""
+    return ("المستخدم طلب" not in answer
+            and "سأجيب بالكامل" not in answer
+            and "سأبدأ بتحديد" not in answer)
+
+
+def test_strip_reasoning_overlap_arabic_paraphrase_live_shape():
+    """Fix round 6: the paraphrased same-language echo is stripped
+    by the fuzzy tier (containment ~0.85, planning markers) — the
+    verbatim tier alone leaves it untouched."""
+    content = _LIVE82_AR_ECHO + "\n\n" + _LIVE82_ARABIC
+    assert _strip_reasoning_overlap(content, _LIVE82_AR_REASONING) \
+        == _LIVE82_ARABIC
+
+
+def test_strip_reasoning_overlap_arabic_paraphrase_sentence_level():
+    """A mixed paragraph: the paraphrased planning sentence goes,
+    the answer sentence that follows it stays."""
+    content = ("المستخدم طلب شرح YOLO بالعربية وسأجيب بالكامل "
+               "بالعربية. YOLO هو نموذج كشف أجسام يعمل في خطوة "
+               "واحدة.\n\n" + _LIVE82_ARABIC)
+    result = _strip_reasoning_overlap(content, _LIVE82_AR_REASONING)
+    assert "المستخدم طلب" not in result, result
+    assert "YOLO هو نموذج كشف أجسام" in result, result
+    assert _LIVE82_ARABIC in result, result
+
+
+def test_strip_reasoning_overlap_keeps_genuine_arabic_opening():
+    """A genuine Arabic answer opening shares only topic words
+    with the Arabic reasoning (containment ~0.08) — it survives,
+    even though it is the same language/script."""
+    answer = ("YOLO هو إطار عمل شهير ومفتوح المصدر في مجال الرؤية "
+              "الحاسوبية، وتحديداً في مجال كشف الأشياء.\n\n"
+              "يعمل النموذج عن طريق تقسيم الصورة إلى شبكة وتوقع "
+              "المربعات المحيطة والفئات دفعة واحدة.")
+    assert _strip_reasoning_overlap(answer, _LIVE82_AR_REASONING) \
+        == answer
+    # A short Arabic intro that merely names the topic also
+    # survives (too short to judge an overlap).
+    short = "YOLO هو اختصار لـ You Only Look Once."
+    assert _strip_reasoning_overlap(
+        short + "\n\n" + _LIVE82_ARABIC, _LIVE82_AR_REASONING) \
+        == short + "\n\n" + _LIVE82_ARABIC
+
+
+def test_deepthink_arabic_paraphrase_echo_no_leak(monkeypatch):
+    """End to end, fix round 6: the reasoning model echoes its
+    planning as a paraphrased Arabic paragraph at the start of
+    the content and returns the same plan in the reasoning field.
+    The answer must contain no trace of the planning; the
+    thinking block must contain it."""
+    _no_search(monkeypatch)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: (_LIVE82_AR_ECHO + "\n\n" + _LIVE82_ARABIC,
+                         _LIVE82_AR_REASONING, True))
+    body = _chat("deep-yolo-ar", "اشرح لي YOLO", deepthink=True)
+    assert _82_ar_no_leak(body["reply"]), body
+    assert "YOLO هو اختصار" in body["reply"], body
+    assert body["thinking"] is not None, body
+    assert "المستخدم يطلب" in body["thinking"], body
+
+
 def test_strip_leading_foreign_paragraph_live_shape():
     """Backstop, no reasoning field: the substantial English
     planning paragraph before a substantial Arabic answer goes."""

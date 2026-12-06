@@ -110,6 +110,14 @@
   .nb-empty, .nb-welcome { text-align: center; padding: 24px 12px; }
   .nb-empty-title, .nb-welcome-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 6px; }
   .nb-add-source { width: 100%; margin-bottom: 10px; display: block; text-align: center; cursor: pointer; }
+  /* Fix round 6 (live 2026-12-06): the file input is VISIBLE in
+     the Sources tab — a dashed upload row — not hidden behind
+     the button. In a 0-doc notebook the hidden input was the
+     only upload path, and clicking "+ إضافة مصدر" opened no
+     picker at all (and no file input existed in the sources
+     area to fall back on). The button still triggers it; the
+     visible input is the second, directly drivable path. */
+  .nb-file-input { display: block; width: 100%; margin: 0 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: .9rem; }
   .nb-link-row { display: flex; gap: 8px; margin-bottom: 8px; }
   .nb-link-row input[type="url"] { flex: 1; min-width: 0; }
   .nb-chips { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
@@ -420,7 +428,7 @@
         <p class="muted" data-i18n="nb_sources_empty_text">أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.</p>
       </div>
       <button type="button" class="primary nb-add-source" id="nb-add-source-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
-      <input type="file" id="nb-quick-files" accept=".pdf,.txt,.wav,.mp3" multiple hidden>
+      <input type="file" id="nb-quick-files" class="nb-file-input" accept=".pdf,.txt,.wav,.mp3" multiple>
       <div class="nb-link-row">
         <input type="url" id="nb-quick-link" data-i18n-ph="nb_link_ph" placeholder="Paste a link…">
         <button type="button" class="secondary" id="nb-quick-link-btn" data-i18n="nb_add_link">Add link</button>
@@ -614,7 +622,8 @@
     <div id="memory-summary">
       <div class="memory-updated" id="memory-updated" hidden></div>
       <div id="memory-summary-sections"></div>
-      <p class="muted" id="memory-summary-empty" data-i18n="memory_summary_empty">Nothing saved yet — ask me to remember something in the chat.</p>
+      <p class="muted" id="memory-summary-loading" data-i18n="memory_loading" hidden>Loading your memories…</p>
+      <p class="muted" id="memory-summary-empty" data-i18n="memory_summary_empty" hidden>Nothing saved yet — ask me to remember something in the chat.</p>
     </div>
     <div class="account-group-label" data-i18n="memory_about_you">About you</div>
     <div class="account-group" style="padding: 14px;">
@@ -626,7 +635,8 @@
     </div>
     <div class="account-group-label" data-i18n="memory_saved_list">Saved memories</div>
     <div class="account-group" id="memory-list-group">
-      <div class="account-memory-empty" id="memory-list-empty" data-i18n="account_memory_empty">Nothing saved yet — ask me to remember something in the chat.</div>
+      <div class="account-memory-empty" id="memory-list-loading" data-i18n="memory_loading" hidden>Loading your memories…</div>
+      <div class="account-memory-empty" id="memory-list-empty" data-i18n="account_memory_empty" hidden>Nothing saved yet — ask me to remember something in the chat.</div>
       <div id="memory-list"></div>
     </div>
   </section>
@@ -717,7 +727,7 @@
     <div class="account-group-label" data-i18n="account_memory">Memory</div>
     <div class="account-group" id="account-memory-group">
       <button type="button" class="account-row account-row-link" id="account-memory-open-row"><span class="account-row-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 1.9-1.4 3.4H9c0-1.5-.5-2.5-1.4-3.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg></span><span class="account-row-label" data-i18n="nav_memory">Memory</span><span class="account-row-chevron" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span></button>
-      <div class="account-memory-empty" id="account-memory-empty" data-i18n="account_memory_empty">Nothing saved yet — ask me to remember something in the chat.</div>
+      <div class="account-memory-empty" id="account-memory-empty" data-i18n="account_memory_empty" hidden>Nothing saved yet — ask me to remember something in the chat.</div>
       <div id="account-memory-list"></div>
     </div>
     <button type="button" class="account-signout" id="account-signout-btn">
@@ -1113,6 +1123,7 @@ const I18N = {
     memory_enable_desc: "Save and use what you ask me to remember.",
     memory_summary: "Memory summary",
     memory_summary_empty: "Nothing saved yet — ask me to remember something in the chat.",
+    memory_loading: "Loading your memories…",
     memory_summary_error: "Couldn't load the memory summary — please try again.",
     memory_load_error: "Couldn't load your memories — please try again.",
     memory_updated: "Updated {when}",
@@ -1484,6 +1495,7 @@ const I18N = {
     memory_enable_desc: "احفظ واستخدم ما تطلب مني تذكره.",
     memory_summary: "ملخص الذاكرة",
     memory_summary_empty: "لا يوجد شيء محفوظ بعد — اطلب مني أن أتذكر شيئًا في المحادثة.",
+    memory_loading: "جارٍ تحميل الذكريات…",
     memory_summary_error: "تعذّر تحميل ملخص الذاكرة — حاول مرة أخرى.",
     memory_load_error: "تعذّر تحميل الذكريات — حاول مرة أخرى.",
     memory_updated: "تم التحديث {when}",
@@ -1830,6 +1842,10 @@ async function refreshAuth() {
 }
 function fetchWithAuth(path, options) {
   const opts = Object.assign({}, options);
+  // Fix round 6: dynamic user data must never be served from
+  // the HTTP cache — a stale cached GET /memory made a deleted
+  // memory reappear in the UI until a fresh app load.
+  opts.cache = "no-store";
   if (/^\/(qa|chat|memory|notebooks)(\/|$)/.test(path)) {
     const s = authSession();
     if (s && s.access_token) {
@@ -2785,12 +2801,21 @@ async function loadMemorySettings() {
 }
 async function loadMemories() {
   loadMemorySettings();
-  if (!isSignedIn()) { userMemories = []; memoryLoadError = false; renderMemories(); return; }
+  if (!isSignedIn()) {
+    userMemories = []; memoryLoadError = false;
+    const loading = $("memory-list-loading");
+    if (loading) loading.hidden = true;
+    renderMemories(); return;
+  }
   try {
     const d = await api("/memory");
     userMemories = Array.isArray(d.memories) ? d.memories : [];
     memoryLoadError = false;
   } catch (e) { memoryLoadError = true; }
+  // Fix round 6: the list fetch resolved (or failed) — the
+  // loading state ends here, never the empty state.
+  const loading = $("memory-list-loading");
+  if (loading) loading.hidden = true;
   renderMemories();
 }
 function formatMemories() {
@@ -2835,11 +2860,24 @@ function renderMemories() {
     del.className = "account-memory-del";
     del.textContent = "×";
     del.setAttribute("aria-label", t("account_memory_delete"));
-    del.addEventListener("click", async () => {
-      try { await api("/memory/" + encodeURIComponent(m.id), { method: "DELETE" }); }
+    del.dataset.id = m.id;
+    del.addEventListener("click", async (event) => {
+      // Fix round 6 (live 2026-12-06, data loss): clicking ×
+      // deleted the WRONG memory. Resolve the row by its stable
+      // id AT CLICK TIME, read from the button itself — never by
+      // a closure over a possibly stale render, never by list
+      // position — and re-fetch the list from the server after
+      // the delete, so the rendered rows can never disagree with
+      // the database (and a deleted row can never reappear from
+      // a stale copy).
+      const id = event.currentTarget.dataset.id;
+      try { await api("/memory/" + encodeURIComponent(id), { method: "DELETE" }); }
       catch (e) { return; }
-      userMemories = userMemories.filter((x) => x.id !== m.id);
+      userMemories = userMemories.filter((x) => x.id !== id);
       renderMemories();
+      await loadMemories();
+      renderMemoryList();
+      loadMemorySummary();
     });
     row.appendChild(span);
     row.appendChild(del);
@@ -2883,24 +2921,30 @@ async function loadMemorySummary() {
   const sectionsBox = $("memory-summary-sections");
   const empty = $("memory-summary-empty");
   const updated = $("memory-updated");
+  const loading = $("memory-summary-loading");
+  const hideLoading = () => { if (loading) loading.hidden = true; };
   if (!sectionsBox) return;
   sectionsBox.innerHTML = "";
   if (updated) updated.hidden = true;
   if (!isSignedIn()) {
+    hideLoading();
     if (empty) { empty.hidden = false; empty.textContent = t("memory_need_sign_in"); }
     return;
   }
   if (!memoryEnabled) {
+    hideLoading();
     if (empty) { empty.hidden = false; empty.textContent = t("memory_disabled_note"); }
     return;
   }
   try {
     const d = await api("/memory/summary?lang=" + encodeURIComponent(uiLang === "ar" ? "ar" : "en"));
     if (!d.sections || !d.sections.length) {
+      hideLoading();
       memorySummaryError = false;
       if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_empty"); }
       return;
     }
+    hideLoading();
     memorySummaryError = false;
     if (empty) empty.hidden = true;
     d.sections.forEach((s) => {
@@ -2922,6 +2966,7 @@ async function loadMemorySummary() {
     // Fix round 5: a failed summary fetch is an error, never
     // the honest empty state — the live screen showed "nothing
     // saved yet" over a saved memory because the fetch failed.
+    hideLoading();
     memorySummaryError = true;
     if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_error"); }
   }
@@ -2943,12 +2988,19 @@ function renderMemoryList() {
     del.className = "account-memory-del";
     del.textContent = "×";
     del.setAttribute("aria-label", t("account_memory_delete"));
-    del.addEventListener("click", async () => {
-      try { await api("/memory/" + encodeURIComponent(m.id), { method: "DELETE" }); }
+    del.dataset.id = m.id;
+    del.addEventListener("click", async (event) => {
+      // Fix round 6: same as renderMemories — resolve by the
+      // stable id read from the button at click time, and
+      // re-fetch from the server after the delete.
+      const id = event.currentTarget.dataset.id;
+      try { await api("/memory/" + encodeURIComponent(id), { method: "DELETE" }); }
       catch (e) { return; }
-      userMemories = userMemories.filter((x) => x.id !== m.id);
-      loadMemoryProfile();
+      userMemories = userMemories.filter((x) => x.id !== id);
       renderMemories();
+      renderMemoryList();
+      loadMemoryProfile();
+      await loadMemories();
       renderMemoryList();
       loadMemorySummary();
     });
@@ -2976,11 +3028,26 @@ async function openMemoryScreen() {
   // opens. It used to render whatever stale list happened to
   // be in memory, so a fact saved in the chat never showed up
   // here — including after a full page reload.
+  // Fix round 6: the first open STILL rendered "nothing saved
+  // yet" over rows that existed — the section was activated
+  // before the fetches completed (and the summary fetch was not
+  // even awaited), while the empty texts sat visible by default
+  // in the static HTML. Show a loading state first, await BOTH
+  // fetches, then render — the empty text appears only when a
+  // fetch confirms zero rows.
+  const summaryLoading = $("memory-summary-loading");
+  if (summaryLoading) summaryLoading.hidden = false;
+  const listLoading = $("memory-list-loading");
+  if (listLoading) listLoading.hidden = false;
+  const summaryEmpty = $("memory-summary-empty");
+  if (summaryEmpty) summaryEmpty.hidden = true;
+  const listEmpty = $("memory-list-empty");
+  if (listEmpty) listEmpty.hidden = true;
   await loadMemories();
   await loadMemorySettings();
   loadMemoryProfile();
   renderMemoryScreen();
-  loadMemorySummary();
+  await loadMemorySummary();
 }
 function closeMemoryScreen() {
   // Decision 83: Back returns to the profile sheet, over the

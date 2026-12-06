@@ -492,7 +492,20 @@ class FakeSupabase:
         if params.get("user_id", "").startswith("eq."):
             rows = [r for r in rows
                     if r.get("user_id") == params["user_id"][3:]]
-        rows.sort(key=lambda r: r["created_at"], reverse=True)
+        # Fix round 6: the store asks for created_at.desc,id.desc
+        # (the id tiebreak makes the order deterministic when
+        # timestamps tie — live PostgREST's order for tied rows is
+        # NOT stable, which is how a delete removed the wrong
+        # memory). The fake honours the requested order: with the
+        # tiebreak, ties sort by id descending; without it, ties
+        # keep insertion order (one possible live outcome).
+        # Recorded so tests can assert the tiebreak is requested.
+        self.last_memories_order = params.get("order", "")
+        if "id.desc" in self.last_memories_order:
+            rows.sort(key=lambda r: (r["created_at"], r["id"]),
+                      reverse=True)
+        else:
+            rows.sort(key=lambda r: r["created_at"], reverse=True)
         rows = self._project(rows, params.get("select", "*"))
         offset = int(params.get("offset", 0))
         limit = int(params.get("limit", 1000))
@@ -1586,6 +1599,38 @@ def test_list_memories_no_fallback_on_403(sb_env):
         sb.list_memories("user-a", "user-a")
     assert exc.value.status_code == 403
     assert "permission denied for table user_memories" in str(exc.value)
+
+
+def test_list_memories_tied_timestamps_have_stable_order(sb_env):
+    """Fix round 6 (live 2026-12-06): the list asked for
+    created_at.desc alone and PostgREST's order for rows sharing
+    a timestamp is NOT stable — the list could come back in a
+    different order between two fetches, so the row the user
+    clicked was not the row the delete removed. The store now
+    asks for an id tiebreak, so the order is deterministic: two
+    rows sharing a timestamp list id-descending, on every call,
+    in both the typed and the legacy paths."""
+    fake, sb = sb_env
+    same_time = "2026-12-06T06:00:00+00:00"
+    for mem_id, content in (("mem-a", "First fact."),
+                            ("mem-b", "Second fact.")):
+        fake.memories[mem_id] = {
+            "id": mem_id, "user_id": "user-a", "content": content,
+            "created_at": same_time, "updated_at": same_time,
+            "memory_type": "general", "memory_key": None,
+            "memory_value": None, "confidence": None,
+            "is_active": True}
+    rows = sb.list_memories("user-a", "user-a")
+    assert [r["id"] for r in rows] == ["mem-b", "mem-a"]
+    assert fake.last_memories_order == "created_at.desc,id.desc"
+    # The order is stable across a second fetch, and the legacy
+    # fallback path asks for the same tiebreak.
+    rows = sb.list_memories("user-a", "user-a")
+    assert [r["id"] for r in rows] == ["mem-b", "mem-a"]
+    fake.legacy_memories = True
+    rows = sb.list_memories("user-a", "user-a")
+    assert [r["id"] for r in rows] == ["mem-b", "mem-a"]
+    assert fake.last_memories_order == "created_at.desc,id.desc"
 
 
 # --- 14. Public share: owner RPCs refuse a service-key call

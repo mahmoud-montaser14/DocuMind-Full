@@ -369,7 +369,18 @@ class SupabaseStore:
         params = {"select": "id,content,created_at,user_id,"
                             "memory_type,memory_key,memory_value,"
                             "confidence,is_active",
-                  "order": "created_at.desc"}
+                  # Fix round 6 (live 2026-12-06): the order was
+                  # `created_at.desc` alone, and PostgREST's order
+                  # for rows sharing a timestamp is NOT stable —
+                  # the list could come back in a different order
+                  # between two fetches, so the row the user
+                  # clicked was not the row the UI thought it was
+                  # and a delete removed the wrong memory. The id
+                  # tiebreak makes the order deterministic (newest
+                  # first, id descending within a timestamp), so
+                  # the list the UI renders and the list the delete
+                  # resolves against can never silently disagree.
+                  "order": "created_at.desc,id.desc"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
         try:
@@ -392,7 +403,7 @@ class SupabaseStore:
             # missing column, and masking it would hide a real
             # grant problem.
             params = {"select": "id,content,created_at,user_id",
-                      "order": "created_at.desc"}
+                      "order": "created_at.desc,id.desc"}
             if user_id is not None:
                 params["user_id"] = f"eq.{user_id}"
             rows = self._paged_get("/rest/v1/user_memories", params,

@@ -1369,6 +1369,112 @@ def _norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", s).lower().strip()
 
 
+def _norm_tokens(s: str) -> set[str]:
+    """Content tokens of a text, normalised for comparing a reply
+    against its reasoning (decision 82, fix round 6). Lower-case,
+    Arabic diacritics/tatweel stripped, alef/teh/yeh unified,
+    punctuation dropped, common attached prefixes (ال، و، ب، ل، ف)
+    stripped when the remainder is still a word (so "بالعربية"
+    and "العربية" match, but "لغة" never becomes "غة"), and
+    function words dropped — the overlap then measures shared
+    CONTENT, not shared grammar. Returns a set (duplicates do
+    not inflate the count)."""
+    if not s:
+        return set()
+    text = s.lower()
+    # Arabic diacritics (064B-0652, 0670) and tatweel (0640).
+    text = re.sub(r"[\u064b-\u0652\u0670\u0640]", "", text)
+    text = (text.replace("أ", "ا").replace("إ", "ا")
+            .replace("آ", "ا").replace("ة", "ه").replace("ى", "ي"))
+    raw = re.findall(r"[\w]+", text, re.UNICODE)
+    out: set[str] = set()
+    for tok in raw:
+        # Strip attached prefixes, at most two, only while the
+        # remainder is still a word (>= 3 chars).
+        for _ in range(2):
+            stripped = False
+            for prefix in ("ال", "و", "ب", "ل", "ف"):
+                if (tok.startswith(prefix)
+                        and len(tok) - len(prefix) >= 3):
+                    tok = tok[len(prefix):]
+                    stripped = True
+                    break
+            if not stripped:
+                break
+        if len(tok) < 2 or tok in _STOPWORDS:
+            continue
+        out.add(tok)
+    return out
+
+
+# Function words dropped by _norm_tokens — they carry no content,
+# so two texts sharing only them are not an overlap.
+_STOPWORDS = frozenset({
+    "في", "من", "الي", "على", "ان", "ما", "هو", "هي", "هم", "نحن",
+    "انا", "انت", "ثم", "لذا", "هذا", "هذه", "ذلك", "تلك", "كان",
+    "يكون", "مع", "عن", "بعد", "قبل", "عند", "بين", "دون", "غير",
+    "كل", "اي", "او", "لكن", "كما", "اذا", "اذ", "حيث", "الذي",
+    "التي", "الذين", "قد", "لا", "لم", "لن", "حتى", "منذ", "عندما",
+    "بينما", "لان", "كي", "لكي", "الا", "سوى", "كيف", "متى", "اين",
+    "هل", "بعض", "جميع", "ايضا", "كذلك", "فقط", "جدا", "كثيرا",
+    "قليلا", "ربما", "the", "a", "an", "of", "to", "in", "on",
+    "and", "or", "is", "are", "was", "were", "it", "its", "this",
+    "that", "with", "for", "as", "by", "at", "from", "be", "been",
+    "i", "you", "he", "she", "we", "they", "my", "your", "his",
+    "her", "their", "our", "me", "him", "us", "them", "do", "does",
+    "did", "have", "has", "had", "will", "would", "can", "could",
+    "should", "may", "might", "must", "not", "no", "yes", "if",
+    "but", "so", "than", "then", "when", "where", "which", "who",
+    "whom", "what", "how", "why", "all", "any", "some", "more",
+    "most", "other", "into", "over", "under", "between", "through",
+    "during", "before", "after", "above", "below", "up", "down",
+    "out", "off", "again", "further", "once", "here", "there",
+    "very", "just", "also", "only", "own", "same", "too",
+})
+
+
+# Meta-language that marks planning text ("I will answer…",
+# "the user asks…") as opposed to answer content. A leading
+# paragraph that overlaps the reasoning AND carries one of
+# these is thinking, not answer — in any language.
+_PLANNING_MARKERS = (
+    "المستخدم", "سأ", "سوف", "يطلب", "أبدأ", "سأبدأ", "سأشرح",
+    "سأجيب", "سأتناول", "سأقوم", "أولاً", "اولا", "سأركز",
+    "المطلوب", "the user", "i need", "i will", "i should",
+    "let me", "user asks", "user wants", "i must",
+)
+
+
+def _has_planning_marker(text: str) -> bool:
+    """True when the text talks about the reply itself (planning
+    meta-language), not about the topic."""
+    lowered = _norm_text(text)
+    return any(m in lowered for m in _PLANNING_MARKERS)
+
+
+def _fuzzy_reasoning_overlap(para: str, reasoning_tokens: set[str],
+                             min_tokens: int = 6,
+                             threshold: float = 0.6) -> bool:
+    """Fuzzy overlap (fix round 6): is this leading paragraph a
+    paraphrased echo of the reasoning? Containment of the
+    paragraph's content tokens in the reasoning's token set —
+    a paraphrase shares most of its content words with the plan
+    it restates, while a genuine answer opening shares only the
+    topic words. A paragraph is an echo when it has enough
+    content tokens, its containment is at or above the threshold,
+    and it either carries planning meta-language or the
+    containment is very high (>= 0.8)."""
+    tokens = _norm_tokens(para)
+    if len(tokens) < min_tokens:
+        return False
+    if not reasoning_tokens:
+        return False
+    containment = (len(tokens & reasoning_tokens) / len(tokens))
+    if containment < threshold:
+        return False
+    return containment >= 0.8 or _has_planning_marker(para)
+
+
 def _strip_reasoning_overlap(text: str, reasoning: str | None) -> str:
     """Decision 82 (live, 2026-12-06): a reasoning model returns
     its thinking in a separate `reasoning_content` field AND may
@@ -1387,12 +1493,22 @@ def _strip_reasoning_overlap(text: str, reasoning: str | None) -> str:
     the reasoning is never stripped: it must appear verbatim
     (normalised) in the reasoning. Only LEADING text is ever
     stripped, at most three paragraphs, and an empty result keeps
-    the original text."""
+    the original text.
+    Fix round 6: the live echo is PARAPHRASED and in the SAME
+    language/script as the answer (Arabic planning before an
+    Arabic answer), so the verbatim tier and the foreign-script
+    backstop both miss it. A second, fuzzy tier compares the
+    leading paragraph's content tokens against the reasoning's
+    token set (containment) and strips it when the overlap is
+    high — a paraphrase shares most of its content words with
+    the plan it restates, while a genuine answer opening shares
+    only the topic words (see the keeps-paraphrase tests)."""
     if not text or not reasoning:
         return text
     n_reasoning = _norm_text(reasoning)
     if len(n_reasoning) < 40:
         return text
+    reasoning_tokens = _norm_tokens(reasoning)
     parts = re.split(r"(\n\s*\n)", text)
     stripped = 0
     while stripped < 3 and parts:
@@ -1404,20 +1520,35 @@ def _strip_reasoning_overlap(text: str, reasoning: str | None) -> str:
         whole = n_para in n_reasoning
         opening = n_para[:150] in n_reasoning
         rev_opening = n_para.startswith(n_reasoning[:150])
-        if has_more and (whole or opening or rev_opening):
+        fuzzy = _fuzzy_reasoning_overlap(para, reasoning_tokens)
+        if has_more and (whole or opening or rev_opening or fuzzy):
             # Drop the paragraph and its following separator.
             parts = parts[2:]
             stripped += 1
             continue
         # Sentence-level fallback: the paragraph mixes leaked
         # planning with answer text in one block — drop leading
-        # sentences that appear verbatim in the reasoning.
+        # sentences that appear verbatim in the reasoning, or
+        # that fuzzily restate it (fix round 6: a paraphrased
+        # sentence echo is judged by containment with a stricter
+        # threshold, and only when it carries planning
+        # meta-language).
         sentences = re.split(r"(?<=[.!؟])\s+", para)
         dropped = 0
-        while (dropped < len(sentences)
-               and len(_norm_text(sentences[dropped])) >= 30
-               and _norm_text(sentences[dropped]) in n_reasoning):
-            dropped += 1
+        while dropped < len(sentences):
+            n_sent = _norm_text(sentences[dropped])
+            if len(n_sent) < 30:
+                break
+            if n_sent in n_reasoning:
+                dropped += 1
+                continue
+            if _fuzzy_reasoning_overlap(sentences[dropped],
+                                        reasoning_tokens,
+                                        threshold=0.75) \
+                    and _has_planning_marker(sentences[dropped]):
+                dropped += 1
+                continue
+            break
         if dropped:
             parts[0] = " ".join(sentences[dropped:])
             stripped += 1
