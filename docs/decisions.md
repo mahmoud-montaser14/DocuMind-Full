@@ -5848,6 +5848,96 @@
     PASS with the fix. Full detail in §74-memory-UI, fix
     round 6.
 
+    FIX ROUND 7 2026-12-06 (root cause, not the next
+    shape): live on 0650626, DeepThink ON, "اشرح لي
+    YOLO", 2 of 3 tries leaked — try 1 a NUMBERED PLAN
+    at the top ("1. فهم السؤال: المستخدم يطلب شرح مفهوم
+    YOLO…" to "الآن أبدأ الإجابة النهائية باللغة
+    العربية…", wrapped in angle tags), try 2 clean, try
+    3 a long ENGLISH instruction-echo ("Now produce
+    final answer. We must provide step-by-step reasoning
+    in the tags, then a complete detailed answer in
+    Arabic only. Reasoning: • Identify language: Arabic.
+    • Determine content: … • Ensure answer is fully
+    Arabic, no English. Now produce final answer."). The
+    thinking block was present all 3 times. ROOT CAUSE,
+    proven by tracing the call end to end: the model
+    parrots the DeepThink INSTRUCTION, not its reasoning
+    — try 3's echo is nearly verbatim _THINK_INSTRUCTION
+    ("Put your step-by-step reasoning inside <think>…
+    </think> tags, then give your final answer…"), and
+    try 1's plan is the instruction performed as steps.
+    No overlap tier keyed on the reasoning_content field
+    can catch that (the field held actual YOLO reasoning,
+    different words), and the tag sweep only strips the
+    plan's wrapper tags while keeping their inner text.
+    A reasoning model reasons natively — its thinking
+    arrives in the API's separate reasoning_content
+    field, which already feeds the collapsible block —
+    so the text instruction is redundant for it AND
+    harmful. Fix (problem3_agent/agent.py +
+    problem3_agent/llm.py): (1) the reasoning-model call
+    now gets _ANSWER_DIRECTLY_INSTRUCTION instead
+    ("Begin your response directly with the final answer
+    in the requested language. Think silently — do not
+    write any planning, preamble, numbered plan, step
+    list, or meta-commentary… Give a complete, detailed
+    final answer.") and NEVER sees "Think step by step"
+    or "<think>"; the think instruction survives only
+    for the default chain, as chat_with_reasoning's new
+    fallback_instruction parameter (appended to a copy of
+    the system message when the reasoning model is not
+    used, plus the same append in _generate's last-resort
+    except branch), so the fallback trace still fills.
+    (2) Defence in depth: _strip_planning_preamble
+    strips LEADING planning in any language — a numbered
+    plan (a planning first step drops the whole
+    consecutive numbered block), an instruction echo,
+    first-person meta-commentary — by marker phrases
+    (EN: "the user asks", "now produce final answer",
+    "we must provide", "step-by-step reasoning", "in
+    the tags", "identify language", "determine content",
+    "i need to", "i will", "ensure no english", "fully
+    arabic", "^reasoning:"; AR, normalised: "المستخدم
+    طلب", "سابدا", "ساجيب", "الان ابدا", "فهم السؤال",
+    "تحديد ما هو/النقاط", "المطلوب", "تنظيم/كتابه/
+    صياغه الاجابه"; bullet plan verbs) — while a
+    genuine opening (greeting, definition, "سأشرح لك",
+    a numbered list of FACTS, "The final answer is 6
+    apples", math, fenced code) never matches; at most
+    12 leading units, and an empty result keeps the
+    original. (3) The cleaning order in _generate
+    changed to overlap → _split_thinking → preamble →
+    foreign backstop: the backstop used to run before
+    the preamble strip and swallowed the first genuine
+    paragraph together with a single-newline echo. One
+    real bug found while wiring it: _norm_text does NOT
+    do the Arabic unification (that lives in
+    _norm_tokens), so the normalised Arabic markers
+    missed "الآن أبدأ" until _is_planning_sentence
+    normalises first. Tests:
+    problem3_agent/tests/test_deepthink_search.py — 10
+    new (both live shapes end to end, the reasoning
+    call carrying no think instruction, the llm-level
+    fallback getting it, the preamble unit tests
+    including all six shapes through the pipeline and
+    the genuine-opening safety battery, the
+    answer-directly instruction contents); the 4
+    behaviour tests FAIL on the round-6 code and PASS
+    with the fix. Full suite 942 passed, 10 skipped;
+    jsdom harness 120/120. Secondary note (same try 3):
+    the Arabic answer contains a Spanish slip ("YOLO
+    هو نظام كشف objetos") — most plausibly the echo
+    itself destabilising language control (English
+    instruction-echo + Arabic answer), so the prompt
+    fix should cover it, but it cannot be reproduced
+    locally (needs the live model): check the answer
+    language live; if it recurs independently it is a
+    separate language-control issue (the
+    _language_mismatch retry only catches whole-reply
+    wrong-language, not single-word slips). NOT pushed,
+    NOT live-verified.
+
 ### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
     His request + ChatGPT profile screenshots 2026-12-06

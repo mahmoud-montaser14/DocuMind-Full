@@ -368,7 +368,8 @@ def _call_provider(provider: dict, messages: list[dict],
 
 def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                         max_tokens: int | None = None,
-                        min_interval: float | None = None
+                        min_interval: float | None = None,
+                        fallback_instruction: str | None = None
                         ) -> tuple[str, str | None, bool]:
     """DeepThink (decision 74-memory-UI, item B): answer with the
     reasoning model already in the failover chain (NVIDIA
@@ -378,7 +379,15 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
     to the default chain (the caller still asks that model to
     think step by step, so the trace is filled either way). The
     global default model and env config never change: this is a
-    per-request route only."""
+    per-request route only.
+    Fix round 7: the step-by-step text instruction is for the
+    FALLBACK only (fallback_instruction, appended to the system
+    message of a copy of `messages` when the reasoning model is
+    not used). A reasoning model reasons natively via the API
+    reasoning_content field — telling it in text to think step
+    by step made it narrate its planning into the content stream
+    (it parroted the instruction itself, live 2026-12-06), so
+    the reasoning call must never see that instruction."""
     global _last_provider
     chain = resolve_llm_chain()
     reasoning_model = _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL
@@ -398,7 +407,19 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
         except Exception as exc:  # noqa: BLE001 - fall back
             logger.info("Reasoning model failed (%s); using default chain",
                         exc)
-    content = chat(messages, temperature=temperature,
+    fallback_messages = messages
+    if fallback_instruction:
+        fallback_messages = [dict(m) for m in messages]
+        for m in fallback_messages:
+            if m.get("role") == "system":
+                m["content"] = (m.get("content") or "") + "\n" \
+                    + fallback_instruction
+                break
+        else:
+            fallback_messages = (
+                [{"role": "system", "content": fallback_instruction}]
+                + fallback_messages)
+    content = chat(fallback_messages, temperature=temperature,
                    max_tokens=max_tokens, min_interval=min_interval)
     return content, None, False
 

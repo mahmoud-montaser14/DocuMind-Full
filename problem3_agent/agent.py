@@ -1228,6 +1228,28 @@ _THINK_INSTRUCTION = (
     "separately and never appears in the answer itself. Give a "
     "complete, detailed final answer — thinking step by step "
     "does not mean answering briefly; do not shorten the answer.")
+# Fix round 7 (root cause, live 2026-12-06): _THINK_INSTRUCTION
+# above is for the FALLBACK chain only now. A reasoning model
+# (NVIDIA Nemotron) reasons natively — its thinking arrives in
+# the API's separate reasoning_content field, which already
+# feeds the collapsible block. Telling it, in text, to "think
+# step by step" and to put reasoning in <think> tags made it
+# narrate its planning into the content stream instead: it
+# parroted the instruction itself ("We must provide step-by-step
+# reasoning in the tags..."), opened with numbered plans, and
+# echoed its planning untagged. The reasoning-model call
+# therefore gets the opposite instruction — start directly with
+# the final answer, no preamble of any kind. The think
+# instruction is only ever sent to the default chain, as the
+# fallback (see chat_with_reasoning's fallback_instruction).
+_ANSWER_DIRECTLY_INSTRUCTION = (
+    "Begin your response directly with the final answer in the "
+    "requested language. Think silently — do not write any "
+    "planning, preamble, numbered plan, step list, or "
+    "meta-commentary about the request or about how you will "
+    "answer before the answer. The answer starts immediately "
+    "with the content the user asked for. Give a complete, "
+    "detailed final answer.")
 # Fix round 2 (live, 2026-12-06): the first DeepThink try leaked
 # the reasoning markers into the answer. The old regexes matched
 # only the exact literal "<think>" / "</think>" at the start of
@@ -1611,6 +1633,152 @@ def _strip_leading_foreign_paragraph(text: str) -> str:
             or first_script == rest_script):
         return text
     return rest.strip()
+
+
+# Fix round 7 (root cause, live 2026-12-06): the last tier of
+# the DeepThink defence. The earlier tiers cannot see this
+# shape: the model opens its reply with PLANNING — a numbered
+# plan ("1. فهم السؤال..."), an instruction echo ("Now produce
+# final answer. We must provide step-by-step reasoning in the
+# tags..."), first-person meta-commentary ("The user asks in
+# Arabic... I need to give...") — that duplicates the PROMPT,
+# not the reasoning field, so no overlap tier keyed on the
+# reasoning can catch it, and it may be in the same script as
+# the answer, so the foreign-script backstop cannot either.
+# Planning is always about what the reply is ABOUT TO DO, never
+# about the topic — so a leading sentence is planning when it
+# matches one of these phrases (English and Arabic, tested on
+# normalised text). A genuine answer opening (a greeting, a
+# definition, a numbered list of FACTS) never matches: "سأشرح
+# لك" is deliberately NOT a marker, and neither is a bare
+# "final answer" (a maths answer may open with it).
+_PLAN_SENTENCE_RES = tuple(re.compile(p) for p in (
+    # English: third-person user reference, instruction echo,
+    # first-person planning, language-control meta.
+    r"the user (asks|wants|requested|is asking)",
+    r"now produce (the )?final answer",
+    r"we must (provide|give|ensure)",
+    r"we need to understand",
+    r"understand the request",
+    r"step-by-step reasoning",
+    r"in the tags",
+    r"identify (the )?language",
+    r"determine (the )?content",
+    r"i need to (give|provide|explain|cover|mention)",
+    r"i will (explain|start|begin|give|cover)",
+    r"i['\u2019]ll (explain|start|begin|give|cover)",
+    r"let me (start|begin)",
+    r"ensure no english",
+    r"(fully|entirely) arabic",
+    r"^reasoning\s*:",
+    r"organizing the answer|writing the answer|structuring the answer",
+    # Arabic, in normalised form (alef unified, ة -> ه, ى -> ي):
+    # third-person user, "I will start/answer", language-choice
+    # meta, plan-step phrases.
+    r"المستخدم (طلب|يطلب|يريد|يسأل)",
+    r"سابدا",
+    r"ساجيب",
+    r"الان ابدا",
+    r"ابدا الاجابه",
+    r"لذا ساجيب",
+    r"فهم السؤال",
+    r"تحديد ما هو|تحديد النقاط",
+    r"المطلوب",
+    r"ساتناول|ساقوم",
+    r"تنظيم الاجابه|كتابه الاجابه|صياغه الاجابه",
+))
+# A bullet that starts with one of these verbs is a plan step,
+# not content ("• Identify language: ...", "• Mention speed...").
+_PLAN_BULLET_VERB_RE = re.compile(
+    r"^(identify|determine|explain|mention|ensure|note|cover|outline|list)\b")
+_PLAN_NUMBER_RE = re.compile(r"^\s*[0-9\u0660-\u0669]+[.)]\s+")
+_PLAN_BULLET_RE = re.compile(r"^[\s\u2022\-*]+")
+
+
+def _is_planning_sentence(sent: str) -> bool:
+    """True when one leading sentence is planning (meta-talk
+    about the reply itself), not answer content. Bullet
+    characters are stripped first, so a plan step written as a
+    bullet ("• Determine content: ...") is judged on its verb.
+    A bullet starting with a plan verb is planning even without
+    a marker phrase; a non-bullet sentence needs a phrase. The
+    text is Arabic-normalised first (diacritics/tatweel
+    stripped, alef/teh/yeh unified — the same unification as
+    _norm_tokens), because the markers are written in
+    normalised form and live model output varies the alef
+    forms ("الآن أبدأ" vs "الان ابدا")."""
+    text = _PLAN_BULLET_RE.sub("", _norm_text(sent)).strip()
+    if not text:
+        return False
+    text = re.sub(r"[\u064b-\u0652\u0670\u0640]", "", text)
+    text = (text.replace("أ", "ا").replace("إ", "ا")
+            .replace("آ", "ا").replace("ة", "ه").replace("ى", "ي"))
+    if any(rx.search(text) for rx in _PLAN_SENTENCE_RES):
+        return True
+    if sent.lstrip().startswith(("\u2022", "-", "*")):
+        return bool(_PLAN_BULLET_VERB_RE.search(text))
+    return False
+
+
+def _strip_planning_preamble(text: str) -> str:
+    """Strip LEADING planning from a DeepThink reply — a numbered
+    plan, an instruction echo, first-person meta-commentary — in
+    any language. Only leading material is ever touched: the
+    walk stops at the first content sentence, so a genuine
+    answer opening (greeting, definition, a numbered list of
+    facts) survives untouched. A numbered line that IS planning
+    opens a plan block, so the consecutive numbered steps go
+    with it (a plan's middle steps are unknowable in advance —
+    only the first step needs to prove the block is a plan; a
+    genuine list never starts with a planning step). At most
+    twelve leading units are dropped; if the text runs out, or
+    nothing is left, the original is returned unchanged."""
+    if not text:
+        return text
+    lines = text.split("\n")
+    kept: list[str] = []
+    i = 0
+    dropped = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            i += 1
+            continue
+        num = _PLAN_NUMBER_RE.match(stripped)
+        if num and _is_planning_sentence(stripped[num.end():]):
+            # Planning numbered step: drop this and the
+            # consecutive numbered steps of the same plan.
+            i += 1
+            dropped += 1
+            while i < len(lines) and _PLAN_NUMBER_RE.match(
+                    lines[i].strip()):
+                i += 1
+                dropped += 1
+            if dropped > 12:
+                return text
+            continue
+        if num:
+            break  # a numbered list of facts: the answer begins
+        sentences = re.split(r"(?<=[.!؟])\s+", stripped)
+        drop = 0
+        while drop < len(sentences) \
+                and _is_planning_sentence(sentences[drop]):
+            drop += 1
+            dropped += 1
+        if drop == len(sentences):
+            # Whole line was planning; continue to the next line.
+            i += 1
+            if dropped > 12:
+                return text
+            continue
+        kept.append(" ".join(sentences[drop:]))
+        kept.extend(lines[i + 1:])
+        break
+    else:
+        return text
+    result = "\n".join(kept).strip()
+    return result if result else text
 
 
 def _language_mismatch(question: str, reply: str) -> bool:
@@ -2081,15 +2249,31 @@ def _node_free(state: dict) -> dict:
     def _generate(msgs: list[dict]) -> tuple[str, str | None]:
         if deepthink:
             try:
+                # Fix round 7: the reasoning model gets the
+                # answer-directly instruction only — never the
+                # step-by-step text (see _ANSWER_DIRECTLY_
+                # INSTRUCTION). The think instruction is passed
+                # as the fallback, so only the default chain
+                # ever sees it.
                 content, reasoning, used = llm.chat_with_reasoning(
-                    msgs, temperature=0.0)
+                    msgs, temperature=0.0,
+                    fallback_instruction=_THINK_INSTRUCTION)
                 trace.add("deepthink_reasoning" if used
                           else "deepthink_fallback",
                           "reasoning model answered" if used else
                           "reasoning model unavailable; default chain "
                           "answered with the think instruction")
             except Exception:  # noqa: BLE001 - plain default call
-                content = llm.chat(msgs, temperature=0.0)
+                # Last resort (even the internal fallback
+                # failed): the default chain answers with the
+                # think instruction, so the trace still fills.
+                fallback_msgs = [dict(m) for m in msgs]
+                for m in fallback_msgs:
+                    if m.get("role") == "system":
+                        m["content"] = (m.get("content") or "") + "\n" \
+                            + _THINK_INSTRUCTION
+                        break
+                content = llm.chat(fallback_msgs, temperature=0.0)
                 reasoning = None
             # Decision 82: the reasoning model may echo its
             # planning as raw untagged text at the start of the
@@ -2100,8 +2284,17 @@ def _node_free(state: dict) -> dict:
             # where the field is absent or the echo is paraphrased.
             if reasoning:
                 content = _strip_reasoning_overlap(content, reasoning)
-            content = _strip_leading_foreign_paragraph(content)
             clean, extracted = _split_thinking(content)
+            # Fix round 7: the echo may duplicate the PROMPT,
+            # not the reasoning — a numbered plan or an
+            # instruction echo survives every tier above. Strip
+            # leading planning (any language) now that the tags
+            # are gone and the plan text is exposed, then the
+            # foreign-script backstop LAST: it used to run
+            # before the preamble strip and swallowed the first
+            # genuine paragraph together with the echo.
+            clean = _strip_planning_preamble(clean)
+            clean = _strip_leading_foreign_paragraph(clean)
             thinking_here = "\n\n".join(
                 t for t in (reasoning, extracted) if t) or None
             return _strip_citation_markers(clean), thinking_here
@@ -2110,7 +2303,7 @@ def _node_free(state: dict) -> dict:
         return _strip_citation_markers(clean), None
 
     if deepthink:
-        system += "\n" + _THINK_INSTRUCTION
+        system += "\n" + _ANSWER_DIRECTLY_INSTRUCTION
     messages = ([{"role": "system", "content": system}]
                 + [{"role": h.get("role", "user"),
                     "content": h.get("content", "")}

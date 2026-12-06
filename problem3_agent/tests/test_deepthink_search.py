@@ -25,7 +25,9 @@ from problem3_agent import llm as llm_module
 from problem3_agent.agent import (
     _split_thinking,
     _strip_leading_foreign_paragraph,
+    _strip_planning_preamble,
     _strip_reasoning_overlap,
+    _ANSWER_DIRECTLY_INSTRUCTION,
     _THINK_INSTRUCTION,
     clear_sessions,
 )
@@ -374,12 +376,15 @@ def test_force_search_never_searches_memory_intents(monkeypatch):
 def test_deepthink_reasoning_model_and_trace(monkeypatch):
     """DeepThink ON: the reasoning model answers, its API
     reasoning AND its <think> block both land in `thinking`,
-    and the answer itself carries no think tags."""
+    and the answer itself carries no think tags. Fix round 7:
+    the reasoning call carries the answer-directly instruction,
+    never the step-by-step text — the think instruction is for
+    the fallback chain only."""
     _no_search(monkeypatch)
     seen = {}
 
     def _fake_reasoning(messages, temperature=0.0, max_tokens=None,
-                        min_interval=None):
+                        min_interval=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return ("<think>Paris is the capital.</think>"
@@ -395,7 +400,8 @@ def test_deepthink_reasoning_model_and_trace(monkeypatch):
     assert body["thinking"] is not None, body
     assert "api reasoning: checked the question" in body["thinking"]
     assert "Paris is the capital." in body["thinking"]
-    assert "Think step by step" in seen["system"]
+    assert "Begin your response directly" in seen["system"], seen
+    assert "Think step by step" not in seen["system"], seen
     # (The "deepthink_reasoning" trace step is not asserted: the
     # trace caps at MAX_STEPS and later steps push early ones out
     # — decision 68. The thinking field is the proof.)
@@ -409,7 +415,7 @@ def test_deepthink_falls_back_when_reasoning_model_fails(monkeypatch):
     seen = {}
 
     def _boom(messages, temperature=0.0, max_tokens=None,
-              min_interval=None):
+              min_interval=None, **kwargs):
         raise RuntimeError("reasoning model down")
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
@@ -668,7 +674,7 @@ def test_deepthink_live_yolo_no_leak(monkeypatch):
     seen = {}
 
     def _fake_reasoning(messages, temperature=0.0, max_tokens=None,
-                        min_interval=None):
+                        min_interval=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return (_LIVE82_REASONING + "\n\n" + _LIVE82_ARABIC,
@@ -744,3 +750,296 @@ def test_chat_with_reasoning_falls_back_to_default_chain(monkeypatch):
     content, reasoning, used = llm_module.chat_with_reasoning(
         [{"role": "user", "content": "hi"}])
     assert (content, reasoning, used) == ("default answer", None, False)
+
+
+# --- Fix round 7: root cause — the prompt itself causes the leak ----
+
+# Live 2026-12-06 ~07:37-07:43 EET (deployment 0650626): DeepThink
+# ON, "اشرح لي YOLO", 2 of 3 tries leaked. The thinking block was
+# present all 3 times, so the strippers did their job on the
+# reasoning field — the model wrote NEW planning into `content`
+# that duplicates the DeepThink INSTRUCTION, not the reasoning:
+# it parrots what it was told to do. The reasoning model reasons
+# natively (API reasoning_content); the explicit "think step by
+# step" text instruction is redundant for it — and harmful.
+#
+# Try 1 — a NUMBERED PLAN at the top, wrapped in angle tags
+# (redacted here as <plan>...</plan>; the live report redacted
+# the tag names as <...>/....>). The tag sweep strips the tags
+# but keeps the inner text, so the plan itself leaked.
+_LIVE7_PLAN = (
+    "<plan>\n"
+    "1. فهم السؤال: المستخدم يطلب شرح مفهوم YOLO، وهو نموذج "
+    "كشف الأشياء (object detection) المشهور.\n"
+    "2. تحديد النقاط الرئيسية: التعريف، آلية العمل، المميزات.\n"
+    "3. تنظيم الإجابة باللغة العربية.\n"
+    "الآن أبدأ الإجابة النهائية باللغة العربية.\n"
+    "</plan>")
+# Try 3 — a long ENGLISH instruction-echo: the model restates the
+# DeepThink instruction ("We must provide step-by-step reasoning
+# in the tags...") and then the answer. Joined to the answer with
+# a single newline, as live (no blank line — the foreign-script
+# backstop cannot fire on it).
+_LIVE7_ECHO = (
+    "Now produce final answer. We need to understand the request: "
+    "user wants an explanation of YOLO in Arabic. We must provide "
+    "step-by-step reasoning in the tags, then a complete detailed "
+    "answer in Arabic only. Reasoning: \u2022 Identify language: "
+    "Arabic. \u2022 Determine content: YOLO (You Only Look Once) "
+    "is an object detection model. \u2022 Explain concept: "
+    "single-pass detection, CNN architecture, prediction per grid "
+    "cell, bounding boxes, class probabilities. \u2022 Mention "
+    "speed and accuracy, versions (v1 to v8, YOLOX, YOLOv7, "
+    "YOLOv8), applications relevant to AI developer. \u2022 Ensure "
+    "no English sentences except the term YOLO itself, which is a "
+    "proper name. \u2022 Ensure answer is fully Arabic, no "
+    "English. Now produce final answer.")
+# The reasoning field in both live tries held ACTUAL YOLO
+# reasoning (different words from the plan/echo), so no
+# overlap tier keyed on it can catch either shape.
+_LIVE7_REASONING = (
+    "YOLO is a single-pass object detection model. It divides "
+    "the image into a grid and predicts bounding boxes and class "
+    "probabilities per cell in one forward pass. Fast, real-time, "
+    "versions v1 to v8.")
+
+
+def _7_no_plan(answer):
+    """No trace of the numbered plan may appear in an answer."""
+    return ("فهم السؤال" not in answer
+            and "تحديد النقاط" not in answer
+            and "الآن أبدأ الإجابة" not in answer)
+
+
+def _7_no_echo(answer):
+    """No trace of the instruction echo may appear in an answer."""
+    return ("Now produce final answer" not in answer
+            and "We must provide" not in answer
+            and "step-by-step reasoning" not in answer
+            and "Identify language" not in answer
+            and "Ensure answer is fully Arabic" not in answer)
+
+
+def test_deepthink_round7_numbered_plan_no_leak(monkeypatch):
+    """End to end, round 7 try 1: the reasoning model opens with
+    a tag-wrapped numbered plan, then the answer. The plan must
+    go; the answer and the thinking block must stay."""
+    _no_search(monkeypatch)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: (_LIVE7_PLAN + "\n\n" + _LIVE82_ARABIC,
+                         _LIVE7_REASONING, True))
+    body = _chat("deep-yolo-7a", "اشرح لي YOLO", deepthink=True)
+    assert _7_no_plan(body["reply"]), body
+    assert "YOLO هو اختصار" in body["reply"], body
+    assert body["thinking"] is not None, body
+    assert "single-pass object detection" in body["thinking"], body
+
+
+def test_deepthink_round7_instruction_echo_no_leak(monkeypatch):
+    """End to end, round 7 try 3: the reasoning model opens with
+    an English instruction echo, then the Arabic answer. The echo
+    duplicates the prompt, not the reasoning, so the overlap
+    tiers cannot see it — only the prompt fix plus the preamble
+    detector can. The echo must go; the answer stays."""
+    _no_search(monkeypatch)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: (_LIVE7_ECHO + "\n" + _LIVE82_ARABIC,
+                         _LIVE7_REASONING, True))
+    body = _chat("deep-yolo-7b", "اشرح لي YOLO", deepthink=True)
+    assert _7_no_echo(body["reply"]), body
+    assert "YOLO هو اختصار" in body["reply"], body
+    assert body["thinking"] is not None, body
+    assert "single-pass object detection" in body["thinking"], body
+
+
+def test_deepthink_reasoning_call_has_no_think_instruction(monkeypatch):
+    """Root-cause wiring: the messages sent to the reasoning
+    model must NOT carry the 'think step by step' text
+    instruction — it reasons natively via the API reasoning
+    field. They must carry the answer-directly instruction
+    instead. The think instruction survives only for the
+    fallback chain (see the llm-level test below)."""
+    _no_search(monkeypatch)
+    seen = {}
+
+    def _fake_reasoning(*a, **k):
+        seen["system"] = "\n".join(
+            m["content"] for m in a[0] if m["role"] == "system")
+        return (_LIVE82_ARABIC, "api reasoning", True)
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _fake_reasoning)
+    body = _chat("deep-yolo-7c", "اشرح لي YOLO", deepthink=True)
+    assert "Think step by step" not in seen["system"], seen
+    assert "<think>" not in seen["system"], seen
+    assert "Begin your response directly" in seen["system"], seen
+    assert "complete, detailed" in seen["system"], seen
+    assert "YOLO هو اختصار" in body["reply"], body
+    assert body["thinking"] is not None, body
+
+
+def test_chat_with_reasoning_fallback_gets_think_instruction(monkeypatch):
+    """llm level: when the reasoning model fails, the default
+    chain still gets the think-step-by-step instruction (passed
+    as fallback_instruction), so its <think> block still fills
+    the trace. The reasoning call itself never sees it."""
+    chain = [
+        {"name": "nvidia",
+         "base_url": "https://integrate.api.nvidia.com/v1",
+         "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+         "api_key": "key-2"},
+    ]
+    monkeypatch.setattr("problem3_agent.llm.resolve_llm_chain",
+                        lambda: chain)
+    monkeypatch.setattr(
+        "problem3_agent.llm._call_provider_full",
+        lambda *a, **k: (_ for _ in ()).throw(
+            RuntimeError("nvidia down")))
+    seen = {}
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None):
+        seen["system"] = "\n".join(
+            m["content"] for m in messages if m["role"] == "system")
+        return "default answer"
+
+    monkeypatch.setattr("problem3_agent.llm.chat", _fake_chat)
+    content, reasoning, used = llm_module.chat_with_reasoning(
+        [{"role": "system", "content": "base system"},
+         {"role": "user", "content": "hi"}],
+        fallback_instruction=_THINK_INSTRUCTION)
+    assert (content, reasoning, used) == ("default answer", None, False)
+    assert "base system" in seen["system"], seen
+    assert "Think step by step" in seen["system"], seen
+
+
+# --- Fix round 7: planning-preamble detector (unit tests) -----------
+
+
+def _7_clean(content, reasoning):
+    """The DeepThink cleaning pipeline as _generate runs it:
+    overlap dedup, think-tag split, planning-preamble strip,
+    foreign-script backstop."""
+    if reasoning:
+        content = _strip_reasoning_overlap(content, reasoning)
+    clean, _extracted = _split_thinking(content)
+    clean = _strip_planning_preamble(clean)
+    clean = _strip_leading_foreign_paragraph(clean)
+    return clean
+
+
+def test_strip_planning_preamble_numbered_plan_live_shape():
+    """Round 7 try 1: the tag-wrapped numbered plan, after the
+    tag sweep exposes the plan text. The plan and its closer
+    go; the answer stays."""
+    content = _LIVE7_PLAN + "\n\n" + _LIVE82_ARABIC
+    clean, _ = _split_thinking(content)
+    assert _7_no_plan(_strip_planning_preamble(clean))
+    assert _LIVE82_ARABIC in _strip_planning_preamble(clean)
+
+
+def test_strip_planning_preamble_instruction_echo_live_shape():
+    """Round 7 try 3: the English instruction echo, single
+    newline before the Arabic answer (no blank line, so the
+    foreign backstop cannot fire on it). Every echo sentence
+    goes; the full Arabic answer — both paragraphs — stays."""
+    result = _strip_planning_preamble(_LIVE7_ECHO + "\n" + _LIVE82_ARABIC)
+    assert _7_no_echo(result), result
+    assert _LIVE82_ARABIC in result, result
+
+
+def test_strip_planning_preamble_keeps_genuine_openings():
+    """Safety: a genuine opening never matches a planning
+    marker — a greeting, a definition, the natural 'سأشرح لك'
+    opener (deliberately NOT a marker), a maths-style 'The
+    final answer is...' line, a comparison, and a fenced code
+    block that starts the answer."""
+    cases = [
+        "سأشرح لك YOLO ببساطة.\n\n" + _LIVE82_ARABIC,
+        "مرحباً! YOLO هو نموذج كشف أجسام.\n\n" + _LIVE82_ARABIC,
+        "YOLO هو اختصار لـ You Only Look Once.\n\n" + _LIVE82_ARABIC,
+        "The final answer is 6 apples.",
+        "60 < 90, so the second train is faster.",
+        "```python\n# I need to explain this\nprint('YOLO')\n```\n\n"
+        + _LIVE82_ARABIC,
+    ]
+    for text in cases:
+        assert _strip_planning_preamble(text) == text, text
+    # A planning sentence mixed into the first line goes; the
+    # answer sentence that follows it stays.
+    mixed = ("المستخدم طلب شرح YOLO بالعربية. YOLO هو نموذج كشف "
+             "أجسام يعمل في خطوة واحدة.")
+    assert _strip_planning_preamble(mixed) == (
+        "YOLO هو نموذج كشف أجسام يعمل في خطوة واحدة."), mixed
+    # Planning AFTER the answer has begun is never touched.
+    tail = _LIVE82_ARABIC + "\n\nسأبدأ بتحديد المزيد لاحقاً."
+    assert _strip_planning_preamble(tail) == tail, tail
+
+
+def test_strip_planning_preamble_keeps_numbered_content_list():
+    """Safety: a genuine answer that starts with a numbered
+    list of FACTS is content, not a plan — the walk stops at
+    the first line and nothing is dropped."""
+    text = ("1. السرعة: YOLO سريع جداً.\n"
+            "2. الدقة: عالية.\n"
+            "3. الإصدارات: من v1 إلى v8.")
+    assert _strip_planning_preamble(text) == text, text
+
+
+def test_strip_planning_preamble_all_six_shapes():
+    """Regression over every leak shape observed live, through
+    the full DeepThink pipeline. Shapes 1-3 are also covered
+    by their own earlier tests; here they must all come out
+    clean together with 4, 5, 6a, 6b."""
+    shapes = [
+        # 1. <think>-tagged reasoning.
+        ("<think>" + _LIVE82_REASONING + "</think>\n\n" + _LIVE82_ARABIC,
+         _LIVE82_REASONING),
+        # 2. Literal "<...>" markers.
+        ("YOLO هو اختصار لـ You Only Look Once. <...> يعمل النموذج "
+         "عن طريق تقسيم الصورة إلى شبكة.",
+         _LIVE7_REASONING),
+        # 3. <solution> section tags (inner text is content).
+        ("<solution>\nYOLO هو نموذج كشف أجسام.\n</solution>\n"
+         + _LIVE82_ARABIC, _LIVE7_REASONING),
+        # 4. Untagged English planning paragraph.
+        (_LIVE82_REASONING + "\n\n" + _LIVE82_ARABIC,
+         _LIVE82_REASONING),
+        # 5. Untagged Arabic paraphrase echo.
+        (_LIVE82_AR_ECHO + "\n\n" + _LIVE82_ARABIC,
+         _LIVE82_AR_REASONING),
+        # 6a. Numbered plan.
+        (_LIVE7_PLAN + "\n\n" + _LIVE82_ARABIC, _LIVE7_REASONING),
+        # 6b. Instruction echo.
+        (_LIVE7_ECHO + "\n" + _LIVE82_ARABIC, _LIVE7_REASONING),
+    ]
+    for content, reasoning in shapes:
+        result = _7_clean(content, reasoning)
+        assert "<think>" not in result and "</think>" not in result, result
+        assert "<solution>" not in result and "</solution>" not in result, result
+        assert "<...>" not in result, result
+        assert "<plan>" not in result and "</plan>" not in result, result
+        assert _82_no_leak(result), result
+        assert _82_ar_no_leak(result), result
+        assert _7_no_plan(result), result
+        assert _7_no_echo(result), result
+    # The section-tag shape keeps its inner (answer) text.
+    assert "YOLO هو نموذج كشف أجسام" in _7_clean(shapes[2][0], shapes[2][1])
+    # Every shape keeps the real Arabic answer.
+    for content, reasoning in shapes:
+        assert "YOLO هو اختصار" in _7_clean(content, reasoning), content
+
+
+def test_answer_directly_instruction():
+    """The reasoning-model instruction must start the answer
+    directly and ask for a complete, detailed one — never for
+    step-by-step thinking in text, never for a short one."""
+    assert "Begin your response directly" in _ANSWER_DIRECTLY_INSTRUCTION
+    assert "complete, detailed" in _ANSWER_DIRECTLY_INSTRUCTION
+    assert "Think step by step" not in _ANSWER_DIRECTLY_INSTRUCTION
+    assert "<think>" not in _ANSWER_DIRECTLY_INSTRUCTION
+    assert "keep it short" not in _ANSWER_DIRECTLY_INSTRUCTION.lower()
+    assert "reasonably short" not in _ANSWER_DIRECTLY_INSTRUCTION.lower()
+    assert "be concise" not in _ANSWER_DIRECTLY_INSTRUCTION.lower()
