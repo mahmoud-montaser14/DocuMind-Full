@@ -1,0 +1,34 @@
+-- FIX ROUND 3 — live patch (one-time run, 2026-12-06).
+-- Paste this into the Supabase SQL editor and run it once
+-- against the live project. Do NOT run it from the build.
+-- It is IDEMPOTENT: the grant is safe to re-run.
+--
+-- What it fixes (found by live re-verification of the
+-- a1bc53c patch, deployment 20ece64):
+--
+-- Memory save STILL 403s: GET /rest/v1/user_settings
+-- "permission denied for table user_settings" when the chat
+-- tries to save a fact. Fix round 2 granted service_role
+-- on the table — the WRONG role. Every get_memory_enabled
+-- call site (problem1_rag/memory.py: save_memory,
+-- get_memory_settings, extract_and_save, save_profile)
+-- passes the caller's token, and supabase_store._headers
+-- sends a user token as anon-key + user JWT, so the
+-- request runs as role `authenticated`, never as
+-- service_role. The migration file
+-- (supabase_schema_74_memory_ui.sql §3) DOES grant
+-- `authenticated` — but the live table predates that file
+-- (proven: the live set_memory_enabled returned boolean
+-- until fix round 2 replaced it with the TABLE form), so
+-- the live `authenticated` grant never landed. This one
+-- statement is the catch-up. RLS still applies: the
+-- "users own their settings" policy restricts every row
+-- to auth.uid() = user_id, so the grant opens no other
+-- user's row. `anon` is deliberately NOT granted.
+--
+-- Verify after running (SQL editor):
+--   select has_table_privilege('authenticated',
+--     'public.user_settings', 'SELECT');  -- must be true
+
+grant select, insert, update, delete
+  on public.user_settings to authenticated;

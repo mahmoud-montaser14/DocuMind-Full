@@ -102,6 +102,20 @@ class FakeSupabase:
         self._flashcard_seq = 0
         # Decision 80: share links keyed by token.
         self.share_links: dict = {}
+        # Fix round 3: per-table GRANTs, modelled after the
+        # live project. A request's role comes from _caller
+        # (service key -> service_role, any other token ->
+        # authenticated, no token -> anon), and a direct table
+        # read 403s when the role has no grant on that table,
+        # exactly like PostgREST ("permission denied for table
+        # ..."). The default mirrors the migration files + the
+        # fix-round-2 patch: user_settings is granted to
+        # authenticated AND service_role, never to anon. A test
+        # can flip a grant off to reproduce a live
+        # missing-grant state (the round-3 memory 403).
+        self.table_grants: dict[str, set[str]] = {
+            "user_settings": {"authenticated", "service_role"},
+        }
         self.calls: list[tuple[str, str]] = []
         self.fail = False  # when True, every request is a 500
         self.fail_connect = False  # when True, requests raise ConnectError
@@ -168,6 +182,11 @@ class FakeSupabase:
             return self._delete_flashcard(request)
         if path == "/rest/v1/user_settings":
             return self._user_settings(method, params, request)
+        if path == "/rest/v1/notebooks":
+            return self._notebooks_table(method, params, request)
+        if path == "/rest/v1/notebook_documents":
+            return self._notebook_documents_table(method, params,
+                                                  request)
         if path == "/rest/v1/rpc/set_memory_enabled":
             return self._set_memory_enabled(request)
         if path == "/rest/v1/rpc/create_notebook":
@@ -524,10 +543,21 @@ class FakeSupabase:
     def _user_settings(self, method, params, request):
         """The user_settings table (decision 74-memory-UI): GET
         only, scoped like the RLS policy — a caller reads only
-        their own row; empty list when there is no row."""
+        their own row; empty list when there is no row. Fix
+        round 3: the role's GRANT is enforced, like PostgREST
+        — a role with no grant on the table gets 403
+        "permission denied for table user_settings" (the live
+        memory-save 403: the request runs as `authenticated`,
+        and the live grant for that role was missing)."""
         if method != "GET":
             return httpx.Response(405, json={"message": "method not allowed"})
-        user, _service = self._caller(request)
+        user, service = self._caller(request)
+        role = ("service_role" if service else
+                "authenticated" if user is not None else "anon")
+        if role not in self.table_grants.get("user_settings", set()):
+            return httpx.Response(
+                403, json={"message": "permission denied for table "
+                           "user_settings"})
         rows = [dict(r) for r in self.user_settings.values()]
         if user is not None:
             rows = [r for r in rows if r.get("user_id") == user]
@@ -792,12 +822,64 @@ class FakeSupabase:
         return httpx.Response(200, json=[{
             "notebook_id": nb_id, "doc_id": doc_id}])
 
+    def _notebooks_table(self, method, params, request):
+        """The notebooks table (fix round 3): direct GET for the
+        public share path — a service-key read sees any row the
+        query filters name (RLS bypassed, like the real
+        service_role); a user token reads only their own rows."""
+        if method != "GET":
+            return httpx.Response(405, json={"message": "method not allowed"})
+        user, _service = self._caller(request)
+        rows = [dict(r) for r in self.notebooks.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("id", "").startswith("eq."):
+            rows = [r for r in rows if r["id"] == params["id"][3:]]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
+        rows = self._project(rows, params.get("select", "*"))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 1000))
+        return httpx.Response(200, json=rows[offset:offset + limit])
+
+    def _notebook_documents_table(self, method, params, request):
+        """The notebook_documents table (fix round 3): direct
+        GET for the public share path; same scoping as
+        _notebooks_table, in add order."""
+        if method != "GET":
+            return httpx.Response(405, json={"message": "method not allowed"})
+        user, _service = self._caller(request)
+        rows = [dict(v) for v in self.notebook_documents.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("notebook_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("notebook_id") == params["notebook_id"][3:]]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
+        if params.get("order", "").startswith("added_at"):
+            rows.sort(key=lambda r: r["added_at"])
+        rows = self._project(rows, params.get("select", "*"))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 1000))
+        return httpx.Response(200, json=rows[offset:offset + limit])
+
     def _list_notebooks(self, request):
         """The list_notebooks RPC: the caller's notebooks,
-        newest first, with doc counts; 403 on a user mismatch."""
-        user, _service = self._caller(request)
+        newest first, with doc counts; 403 on a user mismatch.
+        Fix round 3: the real RPC raises 'user mismatch' when
+        auth.uid() is NULL (a service-key call) and p_user_id
+        is set — the public share path hit exactly this live
+        (HTTP 400), while the fake used to answer the call, so
+        the bug escaped the tests. Modelled here as a 400."""
+        user, service = self._caller(request)
         body = json.loads(request.content or b"{}")
         p_user_id = body.get("p_user_id")
+        if service and p_user_id is not None:
+            return httpx.Response(
+                400, json={"message": "list_notebooks: user mismatch"})
         if user is not None and p_user_id != user:
             return httpx.Response(
                 403, json={"message": "list_notebooks: user mismatch"})
@@ -813,8 +895,16 @@ class FakeSupabase:
     def _list_notebook_documents(self, request):
         """The list_notebook_documents RPC: the doc_ids in a
         notebook, in add order; empty when the notebook is empty
-        OR not owned — the caller checks ownership separately."""
+        OR not owned — the caller checks ownership separately.
+        Fix round 3: same service-key guard as
+        _list_notebooks (auth.uid() NULL + p_user_id set is a
+        'user mismatch' in the real RPC)."""
+        user, service = self._caller(request)
         body = json.loads(request.content or b"{}")
+        if service and body.get("p_user_id") is not None:
+            return httpx.Response(
+                400, json={"message": "list_notebook_documents: "
+                           "user mismatch"})
         (owner_row, err) = self._notebook_owner(request, body)
         if err is not None:
             return err
@@ -1376,3 +1466,113 @@ def test_patch_without_user_filter_hits_every_users_row(sb_env):
                 token=None)
     assert fake.documents[("user-a", "notes.txt")]["deleted_at"] is not None
     assert fake.documents[("user-b", "notes.txt")]["deleted_at"] is not None
+
+
+# --- 13. user_settings read: the role that really makes the call
+# (fix round 3) -------------------------------------------------------
+# Live 2026-12-06 the memory save 403d on GET /rest/v1/
+# user_settings ("permission denied for table user_settings")
+# even after fix round 2 granted service_role on the table —
+# because the request never runs as service_role. Every
+# get_memory_enabled call site passes the caller's token, and
+# _headers(token) sends anon-key + user JWT, so the request
+# runs as `authenticated`. The migration file grants
+# authenticated, but the live table predates the file, so the
+# live grant never landed (fix: supabase_schema_fix_round3_
+# 2026-12-06.sql). These tests pin the call shape and prove
+# the fake reproduces the live failure when that grant is
+# missing.
+
+
+def test_get_memory_enabled_sends_user_token_not_service_key(sb_env):
+    """The call shape, pinned: a user-token call sends the
+    anon key as `apikey` and the user JWT as bearer — the
+    request runs as `authenticated`, never as service_role."""
+    _fake, sb = sb_env
+    assert sb._headers("user-a") == {
+        "apikey": "test-anon-key",
+        "Authorization": "Bearer user-a"}
+    assert sb._headers(None) == {
+        "apikey": "test-service-key",
+        "Authorization": "Bearer test-service-key"}
+    # No settings row yet: memory is on by default.
+    assert sb.get_memory_enabled("user-a", "user-a") is True
+    sb.set_memory_enabled(False, "user-a", "user-a")
+    assert sb.get_memory_enabled("user-a", "user-a") is False
+
+
+def test_get_memory_enabled_403_when_authenticated_grant_missing(sb_env):
+    """The live bug, reproduced: with the `authenticated`
+    grant on user_settings removed (the live state), the
+    user-token read 403s with exactly the live error."""
+    fake, sb = sb_env
+    fake.table_grants["user_settings"].discard("authenticated")
+    with pytest.raises(SupabaseError) as exc:
+        sb.get_memory_enabled("user-a", "user-a")
+    assert exc.value.status_code == 403
+    assert "permission denied for table user_settings" in str(exc.value)
+
+
+def test_get_memory_enabled_service_key_unaffected_by_that_grant(sb_env):
+    """The service-key path never needed the `authenticated`
+    grant — it kept working while the user-token path 403d,
+    which is how fix round 2's verification (service_role
+    has the grant) passed while live still failed."""
+    fake, sb = sb_env
+    fake.table_grants["user_settings"].discard("authenticated")
+    sb.set_memory_enabled(False, "user-a", None)
+    assert sb.get_memory_enabled("user-a", None) is False
+
+
+# --- 14. Public share: owner RPCs refuse a service-key call
+# (fix round 3) -------------------------------------------------------
+# Live 2026-12-06, GET /share/{token} answered 400
+# "list_notebooks: user mismatch": the public path called the
+# owner RPCs with the service key, and auth.uid() is NULL for
+# service_role, so the RPCs' auth.uid() = p_user_id check
+# refuses. The fake used to answer those calls, so the bug
+# escaped the tests. The fix reads the tables directly
+# (get_notebook / notebook_document_ids); these tests pin
+# both the RPC refusal and the direct reads.
+
+
+def test_list_notebooks_service_key_with_user_is_user_mismatch(sb_env):
+    """The live bug, reproduced at the store: a service-key
+    list_notebooks with a p_user_id raises exactly the live
+    400, and list_notebook_documents fails the same way."""
+    fake, sb = sb_env
+    row = sb.create_notebook("Physics", "user-a", "user-a")
+    nb_id = row["id"]
+    fake.notebook_documents[(nb_id, "leave.txt")] = {
+        "notebook_id": nb_id, "doc_id": "leave.txt",
+        "user_id": "user-a", "added_at": "2026-12-06T00:00:01+00:00"}
+    with pytest.raises(SupabaseError) as exc:
+        sb.list_notebooks("user-a", None)
+    assert exc.value.status_code == 400
+    assert "list_notebooks: user mismatch" in str(exc.value)
+    with pytest.raises(SupabaseError) as exc:
+        sb.list_notebook_documents(nb_id, "user-a", None)
+    assert exc.value.status_code == 400
+    assert "list_notebook_documents: user mismatch" in str(exc.value)
+    # A user-token call is unaffected by the guard.
+    assert [r["id"] for r in sb.list_notebooks("user-a", "user-a")] \
+        == [nb_id]
+
+
+def test_public_share_direct_reads_with_service_key(sb_env):
+    """The fix: direct table reads with the service key return
+    the notebook and its doc_ids, scoped to the owner — and
+    another user's id reads exactly as absent."""
+    fake, sb = sb_env
+    row = sb.create_notebook("Physics", "user-a", "user-a")
+    nb_id = row["id"]
+    fake.notebook_documents[(nb_id, "leave.txt")] = {
+        "notebook_id": nb_id, "doc_id": "leave.txt",
+        "user_id": "user-a", "added_at": "2026-12-06T00:00:01+00:00"}
+    got = sb.get_notebook(nb_id, "user-a", None)
+    assert got is not None and got["title"] == "Physics"
+    assert sb.notebook_document_ids(nb_id, "user-a", None) \
+        == ["leave.txt"]
+    assert sb.get_notebook(nb_id, "user-b", None) is None
+    assert sb.notebook_document_ids(nb_id, "user-b", None) == []
+    assert sb.get_notebook("nb-9999", "user-a", None) is None

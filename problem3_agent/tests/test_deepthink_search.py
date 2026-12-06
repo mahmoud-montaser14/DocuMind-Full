@@ -164,6 +164,45 @@ def test_split_thinking_mixed_blocks_and_orphans():
     assert "<" not in clean and ">" not in clean
 
 
+def test_split_thinking_strips_other_section_tags():
+    # Fix round 3 (live, 2026-12-06): the model wrapped the
+    # solution in <solution>...</solution> — a section tag,
+    # not a think tag — and both markers leaked into the
+    # answer. The markers go; the solution text stays (it is
+    # the answer, not reasoning), and nothing lands in
+    # thinking for it.
+    clean, thinking = _split_thinking(
+        "<solution>\nStep 1: 60 + 90 = 150 km/h.\n</solution>\n"
+        "The trains meet after 2 hours.")
+    assert "<solution>" not in clean
+    assert "</solution>" not in clean
+    assert "Step 1: 60 + 90 = 150 km/h." in clean
+    assert "The trains meet after 2 hours." in clean
+    assert thinking is None
+    assert "<" not in clean and ">" not in clean
+
+
+def test_split_thinking_strips_inline_section_tags():
+    # The same section tag mid-line: markers go, content stays.
+    clean, thinking = _split_thinking(
+        "Here is the <solution>worked answer</solution> done.")
+    assert clean == "Here is the worked answer done."
+    assert thinking is None
+
+
+def test_split_thinking_keeps_math_and_code():
+    # The generic sweep must never eat real content: math
+    # inequalities, single-letter comparisons, and a tag
+    # inside backticks all survive untouched.
+    text = ("Since 60 < 90, the second train is faster. "
+            "x < y and y > 0.")
+    assert _split_thinking(text) == (text, None)
+    assert _split_thinking("a < b > c is not standard")[0] == \
+        "a < b > c is not standard"
+    clean, _ = _split_thinking("In HTML, `<div>` is a container.")
+    assert clean == "In HTML, `<div>` is a container."
+
+
 # --- Search pill ------------------------------------------------------
 
 
@@ -312,6 +351,41 @@ def test_deepthink_off_never_calls_reasoning_model(monkeypatch):
     body = _chat("deep-3", "what is the capital of France?")
     assert body["reply"] == "Visible answer.", body
     assert body["thinking"] is None, body
+
+
+def test_deepthink_trains_live_shape_no_leak(monkeypatch):
+    """Fix round 3: the live two-question DeepThink session —
+    first answer clean with a <think> block, second (trains
+    60/90 km/h) wrapped its solution in <solution> markers
+    that leaked into the answer (one before the solution, one
+    before the last line). Both answers must be clean, and
+    the thinking block present for both."""
+    _no_search(monkeypatch)
+    answers = iter([
+        ("<think>Paris is the capital.</think>The capital is Paris.",
+         "api reasoning one", True),
+        ("<think>relative speed 60 + 90 = 150.</think>"
+         "<solution>\nStep 1: 60 + 90 = 150 km/h.\n</solution>\n"
+         "The trains meet after 2 hours.",
+         "api reasoning two", True),
+    ])
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: next(answers))
+    body = _chat("deep-live-1", "what is the capital of France?",
+                 deepthink=True)
+    assert body["reply"] == "The capital is Paris.", body
+    assert body["thinking"] is not None, body
+    body = _chat("deep-live-1",
+                 "two trains, 60 and 90 km/h, when do they meet?",
+                 deepthink=True)
+    assert "<solution>" not in body["reply"], body
+    assert "</solution>" not in body["reply"], body
+    assert "<" not in body["reply"] and ">" not in body["reply"], body
+    assert "150 km/h" in body["reply"], body
+    assert "2 hours" in body["reply"], body
+    assert body["thinking"] is not None, body
+    assert "relative speed" in body["thinking"], body
 
 
 # --- llm.chat_with_reasoning ------------------------------------------

@@ -5016,6 +5016,32 @@
     passed, 0 failed; app boots, all new endpoints in the
     OpenAPI table; secret scan clean on the new files.
     Still NOT pushed, NOT live-verified.
+    FIX ROUND 3 — DeepThink thinking-block leak, 2026-12-06
+    (live re-verification of a1bc53c, deployment 20ece64):
+    with DeepThink ON the first answer was clean, but the
+    second (trains 60/90 km/h) leaked TWO stray markers into
+    the answer — one before the solution, one before the
+    last line — despite the collapsible block being present.
+    The round-2 rewrite of _split_thinking only knew
+    think/thinking/reasoning tag names; the model had
+    wrapped its solution in a SECTION tag
+    (<solution>...</solution>), which sailed through. No
+    bypass path exists (Gemini grounding is skipped when
+    DeepThink is on, _generate covers the main call and the
+    language retry, no streaming path) — it was the tag
+    shape. Fix: a generic marker sweep in _split_thinking
+    (problem3_agent/agent.py) after the think extraction —
+    a shape rule, not a name list, so no new tag name can
+    leak again. Two tiers, both keep the inner text (a
+    section tag wraps answer content, not reasoning): a
+    line-start token is always structural, a mid-line token
+    must be a bare 2+-letter word (so "60 < 90", "x < y"
+    and "a < b > c" survive), and backticked code spans
+    (`<div>`) are stashed first. Tests: 4 new in
+    test_deepthink_search.py (section tags block + inline,
+    math/code safety, the two-question live scenario
+    end-to-end) — the 3 leak tests FAILED on the old code
+    and pass with the fix; 21 passed total.
     FIX ROUND 2 2026-12-06 ~03:49 EET (live verification of
     bcd930a found 2 bugs, both in the SQL, not the app):
     (1) memory save 403 — GET /rest/v1/user_settings
@@ -5026,6 +5052,29 @@
     supabase_schema_fix_2026-12-06.sql §1 (service_role
     grants on user_settings + every other table the server
     touches with the service key) — the parent runs it live.
+    FIX ROUND 3 2026-12-06 (live re-verification of a1bc53c,
+    deployment 20ece64, found the memory 403 STILL there):
+    fix round 2 granted the WRONG role. Every
+    get_memory_enabled call site passes the caller's token,
+    and _headers(token) sends anon-key + user JWT, so the
+    request runs as `authenticated`, never as service_role —
+    and the live `authenticated` grant never landed (the
+    live table predates supabase_schema_74_memory_ui.sql:
+    the live set_memory_enabled returned boolean until fix
+    round 2 replaced it). Fix: problem1_rag/
+    supabase_schema_fix_round3_2026-12-06.sql grants
+    select/insert/update/delete on user_settings to
+    authenticated (RLS still restricts rows to their owner;
+    anon is deliberately NOT granted) — the parent runs it
+    live; verify with has_table_privilege('authenticated',
+    'public.user_settings', 'SELECT'). No code change to
+    the call path (the user-token read is the design).
+    Tests: FakeSupabase now models per-table GRANTs by role
+    (table_grants; a missing grant 403s with the live
+    "permission denied for table ..." text), and 3 new tests
+    pin the call shape (user token, not service key),
+    reproduce the live 403 with the grant removed, and prove
+    the service-key path never needed it.
     (2) Two latent collisions in the same migration, found
     by auditing every RPC: add_memory_typed's UPDATE had
     bare memory_type / memory_key / is_active (all
@@ -5101,6 +5150,17 @@
     no `sources` key inside `report`, top-level sources
     are real https URLs, and the rendered report text lists
     every one with title + URL.
+    FIX ROUND 3 2026-12-06 (live re-verification of
+    a1bc53c, deployment 20ece64): the sources rendered as
+    plain non-clickable text — the report goes through
+    md(), which never linkified bare URLs. Fixed: md()
+    now turns a bare https?:// URL into a real
+    `<a href target="_blank" rel="noopener">` (trailing
+    punctuation stays outside the link; a trailing ) is
+    stripped only when it has no matching ( ; code spans
+    are stashed first, so a URL in backticks is never
+    linkified). Harness check 91b now asserts a real
+    anchor for the stub source URL.
 
 ### 78. Flashcards + Anki (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5223,6 +5283,32 @@
     to service_role on all four share RPCs (the server calls
     get_share_link with the service key). Same static guard
     as §74-memory-UI (test_supabase_sql_ambiguity.py).
+    FIX ROUND 3 2026-12-06 (live re-verification of
+    a1bc53c, deployment 20ece64): create worked and revoke
+    worked, but opening /share/{token} answered
+    {"detail": "Supabase unavailable: Supabase POST
+    /rest/v1/rpc/list_notebooks -> HTTP 400:
+    list_notebooks: user mismatch"}. The public endpoint
+    called list_notebooks(owner_id, None) — service key +
+    p_user_id — and that RPC checks auth.uid() = p_user_id
+    inside; auth.uid() is NULL for service_role, so it
+    raises for an anonymous visitor. The next call,
+    list_notebook_documents with the same shape, has the
+    identical guard and would have failed next. Fix: the
+    public path now reads the tables DIRECTLY with the
+    service key — get_notebook() and notebook_document_ids()
+    in supabase_store.py (the service_role table grants
+    landed in fix round 2) — and never calls the owner
+    RPCs; the share row's owner + notebook id scope every
+    read, so the anonymous view sees only that notebook's
+    documents. No new SQL. Tests: FakeSupabase now models
+    the real RPC guard (service key + p_user_id -> 400
+    'user mismatch', which is why the old tests passed
+    while live failed), direct-table handlers for
+    /rest/v1/notebooks + /rest/v1/notebook_documents, a
+    store test for both the refusal and the direct reads,
+    and an endpoint test asserting the anonymous GET
+    succeeds without calling either owner RPC.
 
 ### 76. Audio Overview (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 

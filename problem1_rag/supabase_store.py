@@ -683,6 +683,42 @@ class SupabaseStore:
         rows = resp.json()
         return rows[0] if rows else None
 
+    # -- public-share reads (decision 80, fix round 3) -----------
+    # Direct table reads for GET /share/{token} — NOT the
+    # list_notebooks / list_notebook_documents RPCs. Those RPCs
+    # check auth.uid() = p_user_id inside, and auth.uid() is
+    # NULL for a service-key call, so they raise 'user
+    # mismatch' for the anonymous share view (live 2026-12-06).
+    # A direct read with the service key has no such check;
+    # the share row's owner + notebook id scope every read, so
+    # the anonymous view sees only that notebook's documents.
+    # The service_role table grants these reads need landed in
+    # fix round 2 (notebooks, notebook_documents).
+    def get_notebook(self, notebook_id: str, user_id=None,
+                     token=None) -> dict | None:
+        """One notebook row by id, or None when it is absent
+        or not the owner's."""
+        params = {"select": "id,user_id,title,updated_at",
+                  "id": f"eq.{notebook_id}", "limit": 1}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        resp = self._request("GET", "/rest/v1/notebooks", params=params,
+                             token=token)
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def notebook_document_ids(self, notebook_id: str, user_id=None,
+                              token=None) -> list[str]:
+        """The doc_ids in a notebook, in add order (added_at)."""
+        params = {"select": "doc_id",
+                  "notebook_id": f"eq.{notebook_id}",
+                  "order": "added_at.asc"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        rows = self._paged_get("/rest/v1/notebook_documents", params,
+                               token=token)
+        return [r["doc_id"] for r in rows]
+
     # -- reads (raise SupabaseError; callers decide fail-open/closed) -
     def max_updated_at(self, user_id=None, token=None) -> str | None:
         params = {"select": "updated_at", "order": "updated_at.desc",

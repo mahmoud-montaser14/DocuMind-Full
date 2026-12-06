@@ -588,7 +588,14 @@ def get_shared_notebook(token: str):
     documents (capped), never anything else. Unknown or
     revoked token -> 404. The lookup runs under the service
     key (the store's token=None path); the share row's owner
-    scopes every read after it."""
+    scopes every read after it. Fix round 3: the notebook and
+    its doc_ids are read DIRECTLY from the notebooks /
+    notebook_documents tables (get_notebook /
+    notebook_document_ids) — the list_notebooks and
+    list_notebook_documents RPCs check auth.uid() =
+    p_user_id inside, and auth.uid() is NULL for a
+    service-key call, so they raised 'user mismatch' for an
+    anonymous visitor (live 2026-12-06)."""
     try:
         row = _sb.get_share_link(token)
     except SupabaseError as exc:
@@ -602,20 +609,18 @@ def get_shared_notebook(token: str):
     owner_id = row["user_id"]
     notebook_id = row["notebook_id"]
     try:
-        notebooks = _sb.list_notebooks(owner_id, None)
+        notebook = _sb.get_notebook(notebook_id, owner_id, None)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
-    notebook = next((r for r in notebooks if r["id"] == notebook_id),
-                    None)
     if notebook is None:
         raise HTTPException(
             status_code=404,
             detail="Unknown share link.")
     try:
-        doc_ids = _sb.list_notebook_documents(notebook_id, owner_id,
-                                              None)
+        doc_ids = _sb.notebook_document_ids(notebook_id, owner_id,
+                                            None)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,

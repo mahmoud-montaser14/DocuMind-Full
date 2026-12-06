@@ -720,6 +720,28 @@ function md(text) {
   s = s.replace(/`([^`\n]+)`/g, function (_, c) { codes.push(c); return "\u0001" + (codes.length - 1) + "\u0001"; });
   s = s.replace(/\*\*([^\n*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(^|[\s(>])\*([^\n*]+)\*(?=$|[\s).,;:!?])/g, "$1<em>$2</em>");
+  // Fix round 3: bare URLs become real links (target _blank) —
+  // the Deep Research sources rendered as plain text, so a
+  // source URL could not be opened. Runs on the escaped text
+  // (an & in a query string is &amp; here, which is correct
+  // inside an href); code spans are stashed as placeholders
+  // above, so a URL inside backticks is never linkified.
+  // Trailing punctuation stays outside the link; a trailing
+  // ) is stripped only when it has no matching ( in the URL.
+  s = s.replace(/https?:\/\/[^\s<>"']+/g, function (u) {
+    let end = u.length;
+    while (end > 0 && ".,;:!?".indexOf(u[end - 1]) !== -1) end -= 1;
+    let opens = 0, closes = 0;
+    for (let i = 0; i < end; i++) {
+      if (u[i] === "(") opens += 1;
+      else if (u[i] === ")") closes += 1;
+    }
+    while (end > 0 && u[end - 1] === ")" && closes > opens) {
+      end -= 1; closes -= 1;
+    }
+    const url = u.slice(0, end), tail = u.slice(end);
+    return '<a href="' + url + '" target="_blank" rel="noopener">' + url + "</a>" + tail;
+  });
   const lines = s.split("\n");
   let out = "", list = null, para = [];
   const closeList = function () { if (list) { out += "</" + list + ">"; list = null; } };

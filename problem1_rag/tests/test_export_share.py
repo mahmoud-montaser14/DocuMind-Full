@@ -389,6 +389,32 @@ def test_share_public_get_needs_no_auth(nb_env, monkeypatch):
     assert "21 days" in r.json()["documents"][0]["text"]
 
 
+def test_share_public_get_never_calls_owner_rpcs(nb_env):
+    """Fix round 3: the public GET reads the notebook and its
+    doc_ids DIRECTLY from the tables — the list_notebooks /
+    list_notebook_documents RPCs raise 'user mismatch' for a
+    service-key call (auth.uid() is NULL), which is exactly
+    the live 400. The fake now models that refusal, so a
+    regression to the RPC calls fails here."""
+    fake, _sb = nb_env
+    nb_id = _seed_notebook(A)
+    token = client.post(f"/notebooks/{nb_id}/share",
+                        headers=A).json()["token"]
+    fake.calls.clear()
+    r = client.get(f"/share/{token}")
+    assert r.status_code == 200, r.text
+    assert r.json()["notebook"] == {"id": nb_id, "title": "Physics"}
+    assert [d["doc_id"] for d in r.json()["documents"]] == ["leave.txt"]
+    rpc_paths = {p for _m, p in fake.calls
+                 if p.startswith("/rest/v1/rpc/")}
+    assert "/rest/v1/rpc/list_notebooks" not in rpc_paths, rpc_paths
+    assert "/rest/v1/rpc/list_notebook_documents" not in rpc_paths, \
+        rpc_paths
+    assert ("/rest/v1/notebooks") in {p for _m, p in fake.calls}
+    assert ("/rest/v1/notebook_documents") in \
+        {p for _m, p in fake.calls}
+
+
 def test_share_unknown_token_404(nb_env):
     _fake, _sb = nb_env
     r = client.get("/share/does-not-exist")

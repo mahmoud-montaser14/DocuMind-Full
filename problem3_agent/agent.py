@@ -1241,6 +1241,29 @@ _THINK_OPEN_RE = re.compile(
     r"<\s*" + _THINK_TAG + r"\b[^>]*>", re.IGNORECASE)
 _THINK_CLOSE_RE = re.compile(
     r"</\s*" + _THINK_TAG + r"\s*>", re.IGNORECASE)
+# Fix round 3 (live, 2026-12-06): the leak survived the
+# think-variant rewrite, so it is not a think tag at all — the
+# model wrapped its solution in a SECTION tag
+# (<solution>...</solution>: one marker before the solution,
+# one before the last line). The think regexes above only know
+# think/thinking/reasoning, so any other tag name sailed
+# straight through. The sweep below strips whatever tag-like
+# marker is left — it is a shape rule, not a name list, so no
+# new tag name can leak again. Both tiers keep the inner text
+# (a section tag wraps answer content, not reasoning):
+# a line-start token is always structural (a model section
+# wrapper starts its line; math never starts a line with a
+# tag), while a mid-line token must be a bare word of 2+
+# letters (so "x < y" and "a < b > c" survive). The token
+# content is at least 2 characters, so a lone "<b>" is never
+# eaten either. Code spans (`<div>`) are stashed first so an
+# HTML example is never touched.
+_STRAY_TAG_LINE_RE = re.compile(
+    r"(?m)^[ \t]*<\s*/?\s*[^<>\s\n][^<>\n]{1,60}?/?>[ \t]*")
+_STRAY_TAG_INLINE_RE = re.compile(
+    r"<\s*/?\s*[A-Za-z][A-Za-z0-9_-]{1,}"
+    r"(?:\s+[A-Za-z0-9_-]+)?\s*/?>")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
 
 
 def _split_thinking(text: str) -> tuple[str, str | None]:
@@ -1267,6 +1290,22 @@ def _split_thinking(text: str) -> tuple[str, str | None]:
     # removed from the answer, never shown.
     clean = _THINK_OPEN_RE.sub("", clean)
     clean = _THINK_CLOSE_RE.sub("", clean)
+    # Fix round 3: strip any remaining tag-like marker (a
+    # section tag such as <solution>, or a provider special
+    # token such as <|im_end|> at a line start), keeping the
+    # inner text. Code spans are stashed first so `<div>` in
+    # an example is never touched.
+    codes: list[str] = []
+
+    def _stash(match: "re.Match[str]") -> str:
+        codes.append(match.group(0))
+        return "\x01%d\x01" % (len(codes) - 1)
+
+    guarded = _CODE_SPAN_RE.sub(_stash, clean)
+    guarded = _STRAY_TAG_LINE_RE.sub("", guarded)
+    guarded = _STRAY_TAG_INLINE_RE.sub("", guarded)
+    clean = re.sub(r"\x01(\d+)\x01",
+                   lambda m: codes[int(m.group(1))], guarded)
     thinking_text = "\n\n".join(
         t.strip() for t in thinking if t.strip()) or None
     return clean.strip(), thinking_text
