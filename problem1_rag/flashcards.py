@@ -1,0 +1,294 @@
+"""Flashcards + Anki export (decision 78): one-click flashcards
+from a notebook's documents.
+
+POST /notebooks/{id}/flashcards generates cards with ONE LLM
+call (problem1's llm.chat, failover chain included), grounded
+only in the notebook's own chunks — the prompt forbids facts
+beyond the documents, and the questions are written in the
+documents' language. The cards are SAVED (the caller owns
+them) and returned; GET lists the caller's saved cards for
+that notebook, newest first; DELETE removes one. GET
+/notebooks/{id}/flashcards/export.apkg builds a real .apkg
+(genanki, pure Python) — one deck named after the notebook,
+one model (front=question, back=answer) — and returns the raw
+bytes as an attachment.
+
+Auth: require_account_user on every route (401 anonymous when
+configured; unconfigured Supabase -> GETs answer empty and
+writes are 503, same as notebooks — there is no server to
+sync to, and the browser stays local-only). A notebook of
+another user reads exactly as absent (404); a card of another
+user deletes exactly as absent (404). Supabase failures are
+502 — a flashcards call that cannot reach the server must not
+pretend success.
+
+Honest limits: generation sees the notebook's chunks capped
+at 12,000 chars (the notebooks._notebook_context cap), stated
+in the prompt when the cap cuts; a card the model returns
+malformed (empty question/answer, not an object) is dropped,
+never saved; when nothing usable parses, the call is a 502,
+not a fake deck.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import uuid
+
+import genanki
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel
+
+from . import llm
+from .auth import Principal, require_account_user
+from .notebooks import (
+    EMPTY_NOTEBOOK_DETAIL, NO_LLM_DETAIL, _TRUNCATED_NOTE,
+    _notebook_context, _notebook_or_404)
+from .supabase_store import SupabaseError, supabase as _sb
+
+router = APIRouter(tags=["flashcards"])
+
+MAX_COUNT = 20
+MAX_CARD_CHARS = 2000
+EMPTY_CARDS_DETAIL = "This notebook has no flashcards yet."
+
+# One fixed model for every deck (front=question, back=answer),
+# so a card re-exported from another notebook keeps its shape.
+_MODEL_ID = 1607392319
+_MODEL = genanki.Model(
+    _MODEL_ID, "DocuMind Flashcards",
+    fields=[{"name": "Question"}, {"name": "Answer"}],
+    templates=[{"name": "Card 1",
+                "qfmt": "{{Question}}",
+                "afmt": "{{FrontSide}}<hr id=\"answer\">{{Answer}}"}],
+    css=".card { font-family: arial; font-size: 20px; "
+        "text-align: center; }")
+
+_GENERATE_SYSTEM = (
+    "You write flashcards from the documents below in {lang}. "
+    "Write exactly {count} flashcards as JSON only: "
+    "{{\"cards\": [{{\"question\": ..., \"answer\": ...}}]}}. "
+    "Each question tests one fact from the documents; each "
+    "answer is short — one sentence or a short phrase — and "
+    "comes only from the documents. Never invent a fact that "
+    "is not in the documents. Write the questions and answers "
+    "in {lang}.")
+
+
+class GenerateRequest(BaseModel):
+    count: int = 10
+
+
+def _is_arabic(text: str) -> bool:
+    """True when the text carries Arabic letters (script
+    detection — the same rule the retrieval layer uses)."""
+    return any("\u0600" <= ch <= "\u06ff" for ch in (text or ""))
+
+
+def _parse_cards(reply: str) -> list[dict]:
+    """The model's JSON reply, as [{question, answer}].
+
+    Accepts {"cards": [...]} or a bare list; drops anything
+    malformed (not an object, empty question or answer) instead
+    of saving it; [] when the reply is not usable JSON at all.
+    Questions and answers are capped at MAX_CARD_CHARS."""
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if isinstance(parsed, dict):
+        items = parsed.get("cards")
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        return []
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        question = item.get("question")
+        answer = item.get("answer")
+        if not isinstance(question, str) or not isinstance(answer, str):
+            continue
+        question = question.strip()
+        answer = answer.strip()
+        if not question or not answer:
+            continue
+        out.append({"question": question[:MAX_CARD_CHARS],
+                    "answer": answer[:MAX_CARD_CHARS]})
+    return out
+
+
+def _card_shape(row: dict) -> dict:
+    return {"id": row["id"], "question": row["question"],
+            "answer": row["answer"]}
+
+
+def _deck_id(notebook_id: str) -> int:
+    """A stable Anki deck id for one notebook (1..2**31-1),
+    derived from the notebook id — re-exporting the same
+    notebook reuses the same deck."""
+    digest = hashlib.sha256(notebook_id.encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % (2 ** 31 - 1) + 1
+
+
+def _build_apkg(title: str, notebook_id: str,
+                cards: list[dict]) -> bytes:
+    """The .apkg bytes: one deck named after the notebook,
+    one note per card (front=question, back=answer). genanki
+    writes a zip (collection.anki2 + media); a BytesIO keeps
+    it in memory, nothing touches disk."""
+    deck = genanki.Deck(_deck_id(notebook_id), title)
+    for card in cards:
+        deck.add_note(genanki.Note(
+            model=_MODEL,
+            fields=[card["question"], card["answer"]]))
+    buf = io.BytesIO()
+    genanki.Package(deck).write_to_file(buf)
+    return buf.getvalue()
+
+
+def _apkg_filename(title: str) -> str:
+    """An attachment filename from the notebook title:
+    ASCII-only (Content-Disposition safe), anything else
+    falls back to "flashcards"."""
+    safe = "".join(ch if ch.isalnum() or ch in " -_" else "_"
+                   for ch in (title or "")).strip()
+    safe = safe.replace(" ", "_").strip("_")
+    safe = safe.encode("ascii", "ignore").decode("ascii")
+    return f"{safe or 'flashcards'}.apkg"
+
+
+@router.post("/notebooks/{notebook_id}/flashcards")
+def generate_flashcards(notebook_id: str, req: GenerateRequest,
+                        user: Principal = Depends(require_account_user)):
+    """Generate cards from the notebook's documents: one LLM
+    call, grounded only in those documents, then saved. 400
+    when count is not 1–20 or the notebook is empty; 404 when
+    the notebook is not the caller's; 503 with no LLM; 502
+    when the model returns nothing usable or Supabase fails."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    if not 1 <= req.count <= MAX_COUNT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"count must be 1–{MAX_COUNT}.")
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    text, truncated = _notebook_context(user, notebook_id)
+    lang = "ar" if _is_arabic(text) else "en"
+    lang_name = "Arabic" if lang == "ar" else "English"
+    system = _GENERATE_SYSTEM.format(lang=lang_name, count=req.count)
+    user_prompt = f"Documents (from the notebook):\n\n{text}"
+    if truncated:
+        user_prompt += f"\n\n{_TRUNCATED_NOTE}"
+    try:
+        reply = llm.chat(
+            [{"role": "system", "content": system},
+             {"role": "user", "content": user_prompt}],
+            temperature=0.0, max_tokens=4096)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    cards = _parse_cards(reply)
+    if not cards:
+        raise HTTPException(
+            status_code=502,
+            detail="The model did not return usable flashcards.")
+    try:
+        rows = _sb.add_flashcards(cards, notebook_id,
+                                  user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    return {"cards": [_card_shape(r) for r in rows]}
+
+
+@router.get("/notebooks/{notebook_id}/flashcards")
+def list_flashcards(notebook_id: str,
+                    user: Principal = Depends(require_account_user)):
+    """The caller's saved cards for the notebook, newest
+    first — or 404 when the notebook is not theirs."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        return {"cards": []}
+    _notebook_or_404(user, notebook_id)
+    try:
+        rows = _sb.list_flashcards(notebook_id, user.user_id,
+                                   user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    return {"cards": [_card_shape(r) for r in rows]}
+
+
+@router.delete("/flashcards/{card_id}")
+def delete_flashcard(card_id: str,
+                     user: Principal = Depends(require_account_user)):
+    """Delete one card. A card the caller does not own — or a
+    malformed id — is treated exactly as absent (404)."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    try:
+        uuid.UUID(card_id)
+    except (ValueError, AttributeError):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown flashcard '{card_id}'.") from None
+    try:
+        row = _sb.delete_flashcard(card_id, user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown flashcard '{card_id}'.")
+    return {"id": card_id}
+
+
+@router.get("/notebooks/{notebook_id}/flashcards/export.apkg")
+def export_flashcards(notebook_id: str,
+                      user: Principal = Depends(require_account_user)):
+    """The notebook's saved cards as a real .apkg (one deck
+    named after the notebook), returned as raw bytes with an
+    attachment filename. 400 when there are no cards yet; 404
+    when the notebook is not the caller's."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    notebook = _notebook_or_404(user, notebook_id)
+    try:
+        rows = _sb.list_flashcards(notebook_id, user.user_id,
+                                   user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    if not rows:
+        raise HTTPException(status_code=400, detail=EMPTY_CARDS_DETAIL)
+    title = notebook.get("title") or "flashcards"
+    data = _build_apkg(title, notebook_id, rows)
+    return Response(
+        content=data, media_type="application/octet-stream",
+        headers={"Content-Disposition":
+                 f'attachment; filename="{_apkg_filename(title)}"'})

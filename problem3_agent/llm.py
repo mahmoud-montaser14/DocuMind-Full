@@ -296,11 +296,14 @@ def _payload(provider: dict, messages: list[dict],
     return payload
 
 
-def _call_provider(provider: dict, messages: list[dict],
-                   temperature: float, max_tokens: int | None,
-                   min_interval: float | None) -> str:
-    """One provider, with the existing bounded retries. Returns the
-    reply content; raises on failure. A 429 (rate limit) gets a much
+def _call_provider_full(provider: dict, messages: list[dict],
+                        temperature: float, max_tokens: int | None,
+                        min_interval: float | None) -> tuple[str, str | None]:
+    """One provider, with the existing bounded retries. Returns
+    (reply content, reasoning_content or None): reasoning models
+    (NVIDIA Nemotron) return their thinking in a separate
+    `reasoning_content` field — it is captured here instead of
+    being dropped. Raises on failure. A 429 (rate limit) gets a much
     longer backoff than other errors. A None/blank reply counts as
     failure (the chain moves on) instead of returning None to a
     caller that expects a string. max_tokens=None sends no cap,
@@ -317,10 +320,15 @@ def _call_provider(provider: dict, messages: list[dict],
                 timeout=TIMEOUT_S,
             )
             resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
+            message = resp.json()["choices"][0]["message"]
+            content = message.get("content")
             if content is None or not str(content).strip():
                 raise RuntimeError("LLM returned an empty reply")
-            return content
+            reasoning = message.get("reasoning_content")
+            reasoning = (reasoning.strip()
+                         if isinstance(reasoning, str) and reasoning.strip()
+                         else None)
+            return content, reasoning
         except Exception as exc:  # timeout / 5xx / rate limit
             last_exc = exc
             if attempt < MAX_RETRIES:
@@ -346,6 +354,53 @@ def _call_provider(provider: dict, messages: list[dict],
             body = ""
     suffix = f" | provider response body: {body}" if body else ""
     raise RuntimeError(f"LLM call failed after {MAX_RETRIES + 1} attempts: {last_exc}{suffix}")
+
+
+def _call_provider(provider: dict, messages: list[dict],
+                   temperature: float, max_tokens: int | None,
+                   min_interval: float | None) -> str:
+    """One provider, with the existing bounded retries. Returns the
+    reply content; raises on failure. See _call_provider_full for
+    the reasoning_content variant."""
+    return _call_provider_full(provider, messages, temperature,
+                               max_tokens, min_interval)[0]
+
+
+def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
+                        max_tokens: int | None = None,
+                        min_interval: float | None = None
+                        ) -> tuple[str, str | None, bool]:
+    """DeepThink (decision 74-memory-UI, item B): answer with the
+    reasoning model already in the failover chain (NVIDIA
+    nemotron-3-nano-omni-30b-a3b-reasoning) first. Returns
+    (content, reasoning_or_None, used_reasoning_model). Any failure
+    of the reasoning model — or no NVIDIA key at all — falls back
+    to the default chain (the caller still asks that model to
+    think step by step, so the trace is filled either way). The
+    global default model and env config never change: this is a
+    per-request route only."""
+    global _last_provider
+    chain = resolve_llm_chain()
+    reasoning_model = _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL
+    target = next((p for p in chain if p["name"] == "nvidia"), None)
+    if target is None:
+        target = next((p for p in chain
+                       if p["model"] == reasoning_model), None)
+    if target is not None:
+        try:
+            content, reasoning = _call_provider_full(
+                target, _guard_prompt_size(messages), temperature,
+                max_tokens, min_interval)
+            _last_provider = target["name"]
+            logger.info("LLM answered via reasoning model %s",
+                        target["model"])
+            return content, reasoning, True
+        except Exception as exc:  # noqa: BLE001 - fall back
+            logger.info("Reasoning model failed (%s); using default chain",
+                        exc)
+    content = chat(messages, temperature=temperature,
+                   max_tokens=max_tokens, min_interval=min_interval)
+    return content, None, False
 
 
 def chat(messages: list[dict], temperature: float = 0.0,

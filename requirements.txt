@@ -22,6 +22,20 @@ youtube-transcript-api==1.2.6
 # android player client often works where it is blocked.
 # Pure Python, ~24 MB installed (extractors + JS runtimes).
 yt-dlp==2026.11.23
+# Decision 76: Audio Overview — server-side TTS (gTTS first,
+# edge-tts fallback; both remote, no key, no card). When both
+# fail, the endpoint returns the script with
+# audio_available=false and the client speaks it via
+# SpeechSynthesis.
+gTTS==2.5.4
+edge-tts==7.4.2
+# Decision 78: Flashcards + Anki export — .apkg via genanki
+# (pure Python).
+genanki==0.13.1
+# Decision 80: notebook export PDF (fpdf2, pure Python) + Word
+# (python-docx, pure Python).
+fpdf2==2.9.0
+python-docx==1.2.0
 numpy==2.2.6
 python-dotenv==1.0.1
 # problem2_audio: ASR (lazy imports in asr.py / diarize.py)

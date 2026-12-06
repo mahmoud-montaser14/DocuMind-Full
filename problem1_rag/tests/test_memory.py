@@ -11,6 +11,7 @@ proven against the live project — the fake enforces the same
 owner checks in Python as a test-double of the policies, and
 the live checklist does the two-real-users check.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -313,3 +314,301 @@ def test_supabase_down_is_502(memory_env, monkeypatch):
     assert r.status_code == 502, r.text
     r = client.delete("/memory/mem-0001", headers=A)
     assert r.status_code == 502, r.text
+
+
+# --- 7. Decision 74-memory-UI: typed store --------------------------
+
+def test_add_memory_typed_round_trip(memory_env):
+    fake, sb = memory_env
+    row = sb.add_memory_typed(
+        "Name: Mahmoud", "profile", "name", "Mahmoud", 1.0,
+        "user-a", "user-a")
+    assert row["memory_type"] == "profile"
+    assert row["memory_key"] == "name"
+    assert row["memory_value"] == "Mahmoud"
+    assert row["confidence"] == 1.0
+    assert row["is_active"] is True
+    listed = sb.list_memories("user-a", "user-a")
+    assert len(listed) == 1
+    assert listed[0]["content"] == "Name: Mahmoud"
+
+
+def test_profile_key_supersedes_older_active_row(memory_env):
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    sb.add_memory_typed("Name: Mahmoud M.", "profile", "name",
+                        "Mahmoud M.", 1.0, "user-a", "user-a")
+    listed = sb.list_memories("user-a", "user-a")
+    assert len(listed) == 2
+    active = [r for r in listed if r["is_active"]]
+    assert len(active) == 1
+    assert active[0]["content"] == "Name: Mahmoud M."
+    # The superseded row is still there, inactive — history.
+    assert [r for r in listed if not r["is_active"]][0]["content"] \
+        == "Name: Mahmoud"
+
+
+def test_typed_memories_are_per_user(memory_env):
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: A", "profile", "name", "A", 1.0,
+                        "user-a", "user-a")
+    assert sb.list_memories("user-b", "user-b") == []
+    with pytest.raises(Exception):
+        sb.add_memory_typed("Name: A", "profile", "name", "A", 1.0,
+                            "user-a", "user-b")
+
+
+# --- 8. Decision 74-memory-UI: extraction engine ---------------------
+
+def test_extract_memories_spec_example(monkeypatch):
+    """The spec's own example, end to end through the stubbed
+    LLM: 'أنا اسمي محمود وخريج حاسبات ومعلومات سنة 2025' →
+    name + graduation_year profile facts."""
+    _llm_says(monkeypatch, json.dumps({"facts": [
+        {"type": "profile", "key": "name", "value": "محمود",
+         "content": "الاسم: محمود", "confidence": 1.0},
+        {"type": "profile", "key": "graduation_year",
+         "value": "2025", "content": "سنة التخرج: 2025",
+         "confidence": 0.9}]}))
+    facts = memory_module.extract_memories(
+        "أنا اسمي محمود وخريج حاسبات ومعلومات سنة 2025")
+    assert len(facts) == 2
+    assert facts[0]["memory_type"] == "profile"
+    assert facts[0]["memory_key"] == "name"
+    assert facts[1]["memory_key"] == "graduation_year"
+
+
+def test_extract_memories_unlisted_cases(monkeypatch):
+    """Unlisted inputs (not in the spec): the engine passes the
+    LLM's typed facts through generically — episodic, semantic,
+    multiple facts, Arabic content — and drops what is not
+    usable (unknown type, missing key, a secret fact)."""
+    _llm_says(monkeypatch, json.dumps({"facts": [
+        {"type": "episodic", "key": "quiz_finished",
+         "value": "Numrah quiz", "content": "Finished the Numrah quiz",
+         "confidence": 0.9},
+        {"type": "semantic", "key": "prefers_language",
+         "value": "Python", "content": "Prefers Python",
+         "confidence": 0.8},
+        {"type": "profile", "key": "city", "value": "القاهرة",
+         "content": "المدينة: القاهرة", "confidence": 0.95},
+        {"type": "mystery", "key": "x", "value": "y",
+         "content": "Unknown type"},
+        {"type": "profile", "key": "", "value": "z",
+         "content": "No key"},
+        {"type": "profile", "key": "api_key", "value": "gsk_abc",
+         "content": "API key: gsk_abc"}]}))
+    facts = memory_module.extract_memories(
+        "I finished the Numrah quiz, I prefer Python, I live in Cairo")
+    assert [f["memory_key"] for f in facts] == [
+        "quiz_finished", "prefers_language", "city"]
+    assert facts[2]["memory_value"] == "القاهرة"
+
+
+def test_extract_memories_ignores_greetings_and_questions(monkeypatch):
+    _llm_says(monkeypatch, json.dumps({"facts": []}))
+    assert memory_module.extract_memories("hello") == []
+    assert memory_module.extract_memories("what is 2+2?") == []
+    assert memory_module.extract_memories("") == []
+
+
+def test_extract_memories_never_calls_llm_for_secrets(monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("LLM must not be called for a secret")
+
+    monkeypatch.setattr("problem1_rag.memory.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem1_rag.memory.llm.chat", boom)
+    assert memory_module.extract_memories(
+        "my password is hunter2") == []
+    assert memory_module.extract_memories(
+        "remember my api key gsk_abcdef") == []
+
+
+def test_extract_memories_no_llm_or_bad_json(monkeypatch):
+    monkeypatch.setattr("problem1_rag.memory.llm.available",
+                        lambda: False)
+    assert memory_module.extract_memories(
+        "my name is Mahmoud") == []
+    _llm_says(monkeypatch, "not json at all")
+    assert memory_module.extract_memories(
+        "my name is Mahmoud") == []
+
+
+def test_extract_endpoint_saves_typed_facts(memory_env, monkeypatch):
+    fake, sb = memory_env
+    _llm_says(monkeypatch, json.dumps({"facts": [
+        {"type": "profile", "key": "name", "value": "Mahmoud",
+         "content": "Name: Mahmoud", "confidence": 1.0},
+        {"type": "episodic", "key": "project_started",
+         "value": "DocuMind", "content": "Started DocuMind",
+         "confidence": 0.8}]}))
+    r = client.post("/memory/extract", headers=A,
+                    json={"text": "my name is Mahmoud, I started DocuMind"})
+    assert r.status_code == 200, r.text
+    assert r.json()["extracted"] == 2
+    listed = client.get("/memory", headers=A).json()["memories"]
+    assert len(listed) == 2
+    assert {m["memory_type"] for m in listed} == {"profile", "episodic"}
+    # B sees nothing.
+    assert client.get("/memory", headers=B).json() == {"memories": []}
+
+
+def test_extract_endpoint_disabled_and_secret(memory_env, monkeypatch):
+    fake, sb = memory_env
+    _llm_says(monkeypatch, json.dumps({"facts": [
+        {"type": "profile", "key": "name", "value": "Mahmoud",
+         "content": "Name: Mahmoud", "confidence": 1.0}]}))
+    client.post("/memory/settings", headers=A, json={"enabled": False})
+    r = client.post("/memory/extract", headers=A,
+                    json={"text": "my name is Mahmoud"})
+    assert r.json() == {"extracted": 0, "disabled": True}
+    assert client.get("/memory", headers=A).json() == {"memories": []}
+    client.post("/memory/settings", headers=A, json={"enabled": True})
+    r = client.post("/memory/extract", headers=A,
+                    json={"text": "my password is hunter2"})
+    assert r.json()["extracted"] == 0
+    assert r.json()["reason"] == "secret"
+
+
+def test_extract_endpoint_anonymous_is_503(anon_env):
+    r = client.post("/memory/extract", headers=A,
+                    json={"text": "my name is Mahmoud"})
+    assert r.status_code == 503, r.text
+
+
+# --- 9. Decision 74-memory-UI: settings -----------------------------
+
+def test_settings_default_on_and_persists(memory_env):
+    fake, sb = memory_env
+    r = client.get("/memory/settings", headers=A)
+    assert r.json() == {"enabled": True}
+    r = client.post("/memory/settings", headers=A,
+                    json={"enabled": False})
+    assert r.json() == {"enabled": False}
+    assert client.get("/memory/settings", headers=A).json() == {
+        "enabled": False}
+    # Per user: B is still on.
+    assert client.get("/memory/settings", headers=B).json() == {
+        "enabled": True}
+
+
+def test_save_refuses_when_disabled(memory_env, monkeypatch):
+    fake, sb = memory_env
+    _llm_says(monkeypatch, "The user likes green tea.")
+    client.post("/memory/settings", headers=A, json={"enabled": False})
+    r = client.post("/memory", headers=A,
+                    json={"text": "remember I like green tea"})
+    assert r.json() == {"saved": False, "reason": "disabled"}
+    assert client.get("/memory", headers=A).json() == {"memories": []}
+
+
+# --- 10. Decision 74-memory-UI: profile fields -----------------------
+
+def test_profile_save_and_readback(memory_env):
+    fake, sb = memory_env
+    r = client.post("/memory/profile", headers=A, json={
+        "preferred_name": "Mahmoud",
+        "profession": "AI Engineer",
+        "about": "Building DocuMind"})
+    assert r.status_code == 200, r.text
+    assert r.json()["saved"] is True
+    assert r.json()["profile"] == {
+        "preferred_name": "Mahmoud",
+        "profession": "AI Engineer",
+        "about": "Building DocuMind"}
+    listed = client.get("/memory", headers=A).json()["memories"]
+    assert len(listed) == 3
+    assert all(m["memory_type"] == "profile" for m in listed)
+    # B cannot see A's profile.
+    assert client.get("/memory", headers=B).json() == {"memories": []}
+
+
+def test_profile_upsert_replaces_and_clear_deletes(memory_env):
+    fake, sb = memory_env
+    client.post("/memory/profile", headers=A,
+                json={"preferred_name": "Mahmoud"})
+    r = client.post("/memory/profile", headers=A,
+                    json={"preferred_name": "Mahmoud M."})
+    assert r.json()["profile"]["preferred_name"] == "Mahmoud M."
+    listed = client.get("/memory", headers=A).json()["memories"]
+    assert len(listed) == 1  # one active name, never two
+    r = client.post("/memory/profile", headers=A,
+                    json={"preferred_name": ""})
+    assert r.json()["profile"]["preferred_name"] == ""
+    assert client.get("/memory", headers=A).json() == {"memories": []}
+
+
+def test_profile_refuses_secret_and_disabled(memory_env):
+    fake, sb = memory_env
+    r = client.post("/memory/profile", headers=A,
+                    json={"about": "my password is hunter2"})
+    assert r.json() == {"saved": False, "reason": "secret"}
+    assert client.get("/memory", headers=A).json() == {"memories": []}
+    client.post("/memory/settings", headers=A, json={"enabled": False})
+    r = client.post("/memory/profile", headers=A,
+                    json={"preferred_name": "Mahmoud"})
+    assert r.json() == {"saved": False, "reason": "disabled"}
+
+
+# --- 11. Decision 74-memory-UI: summary ------------------------------
+
+def test_summary_template_sections_come_from_memories(memory_env):
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    sb.add_memory_typed("Finished the Numrah quiz", "episodic",
+                        "quiz_finished", "Numrah quiz", 0.9,
+                        "user-a", "user-a")
+    sb.add_memory_typed("Prefers Python", "semantic",
+                        "prefers_language", "Python", 0.8,
+                        "user-a", "user-a")
+    r = client.get("/memory/summary?lang=en", headers=A)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["empty"] is False
+    assert body["generated"] == "template"
+    titles = [s["title"] for s in body["sections"]]
+    assert titles == ["Overview", "Events & experiences",
+                      "Knowledge & preferences"]
+    assert "Mahmoud" in body["sections"][0]["text"]
+    assert "Numrah" in body["sections"][1]["text"]
+    assert "Python" in body["sections"][2]["text"]
+    assert body["updated_at"] is not None
+    # B gets an empty summary, never A's facts.
+    other = client.get("/memory/summary?lang=en", headers=B).json()
+    assert other == {"sections": [], "updated_at": None, "empty": True,
+                     "generated": "template"}
+
+
+def test_summary_empty_is_honest(memory_env):
+    fake, sb = memory_env
+    r = client.get("/memory/summary?lang=ar", headers=A)
+    assert r.json() == {"sections": [], "updated_at": None,
+                        "empty": True, "generated": "template"}
+
+
+def test_summary_llm_path_when_available(memory_env, monkeypatch):
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    _llm_says(monkeypatch, json.dumps({"sections": [
+        {"title": "Overview",
+         "text": "The user is Mahmoud."}]}))
+    r = client.get("/memory/summary?lang=en", headers=A)
+    body = r.json()
+    assert body["generated"] == "llm"
+    assert body["sections"] == [
+        {"title": "Overview", "text": "The user is Mahmoud."}]
+
+
+def test_summary_llm_fallback_on_bad_reply(memory_env, monkeypatch):
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    _llm_says(monkeypatch, "not json")
+    r = client.get("/memory/summary?lang=en", headers=A)
+    body = r.json()
+    assert body["generated"] == "template"
+    assert body["sections"][0]["title"] == "Overview"

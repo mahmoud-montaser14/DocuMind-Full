@@ -37,6 +37,11 @@ from problem1_rag.app import load_saved_uploads, router as qa_router
 from problem1_rag.chat_sync import router as chat_sync_router
 from problem1_rag.memory import router as memory_router
 from problem1_rag.notebooks import router as notebooks_router
+from problem1_rag.deep_research import router as deep_research_router
+from problem1_rag.export_share import public_router as share_public_router
+from problem1_rag.export_share import router as export_share_router
+from problem1_rag.flashcards import router as flashcards_router
+from problem1_rag.audio_overview import router as audio_overview_router
 from problem2_audio.app import router as audio_router
 from problem3_agent.app import router as agent_router
 from problem4_inclusive.app import router as learn_router
@@ -72,6 +77,11 @@ app.include_router(qa_router)
 app.include_router(chat_sync_router)
 app.include_router(memory_router)
 app.include_router(notebooks_router)
+app.include_router(deep_research_router)
+app.include_router(export_share_router)
+app.include_router(share_public_router)
+app.include_router(flashcards_router)
+app.include_router(audio_overview_router)
 app.include_router(audio_router)
 app.include_router(agent_router)
 app.include_router(learn_router)

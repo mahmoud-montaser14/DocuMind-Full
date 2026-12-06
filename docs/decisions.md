@@ -4889,6 +4889,336 @@
     exactly one heartbeat (65 + 55 Hz) on entering
     horror. Line endings normalised CRLF → LF.
 
+### 74-memory-UI. Memory screen, ChatGPT-inspired, + phase-2 extraction engine + DeepThink/Search pills + sticky notebook tabs + sound as effects (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    Built on decision 74 (per-user memory backend: save/list/
+    use/refuse/delete). Phase 2 extraction engine
+    (problem1_rag/memory.py): after each free-chat message the
+    client fires POST /memory/extract (fire-and-forget); the
+    server runs one constrained LLM call that returns typed
+    facts — profile / episodic / semantic — with confidence,
+    saved via add_memory_typed into the decision-74 store
+    (new columns memory_type / memory_key / memory_value /
+    confidence / is_active + index (user_id, memory_key,
+    is_active); profile-key supersede deactivates older active
+    rows with the same key). The extraction is smart, not
+    pattern lists: the LLM decides what is saveable; greetings
+    and questions return no facts, secrets are refused before
+    the LLM is even called, and extraction never raises.
+    Per-user memory enable/disable: a user_settings table
+    (memory_enabled, default true) + set_memory_enabled RPC;
+    the toggle is enforced server-side on every write path
+    (save returns {"saved": false, "reason": "disabled"} when
+    off) and the client does not send memories when off.
+    Summary endpoint GET /memory/summary: one constrained LLM
+    call composes sectioned prose from the typed memories
+    (strict grounding — no invented content), with a
+    deterministic template fallback that groups by type; an
+    empty memory returns an honest empty state. Profile
+    endpoint POST /memory/profile upserts preferred name /
+    profession / about as profile memories (empty value
+    clears; secrets refuse the whole save).
+    SQL migration (NOT run live — parent arranges it):
+    problem1_rag/supabase_schema_74_memory_ui.sql.
+    Client (web/index.html): Memory screen as a new nav tab
+    (entry from the account sheet, "Manage memory"), with the
+    enable toggle, the sectioned "ملخص الذاكرة" summary with
+    an "Updated {when}" timestamp, editable profile fields,
+    and the saved-memories list with per-item delete.
+    Item A (account sheet + sound, his screenshot 2026-12-06
+    ~01:46 EET): the sheet was clipped at the left edge on
+    mobile RTL — fixed with width min(360px, 100vw),
+    max-width 100vw, no horizontal overflow. Sound, corrected
+    per his instruction "الصوت عايزة مؤثرات مش موسيقى"
+    (2026-12-06 ~01:49 EET): NO pitched musical tones — the
+    old horrorTone() sine notes are gone. The effects are
+    synthesized with Web Audio, no audio files: whisper =
+    band-passed white-noise burst (~1400 Hz, swell to 0.25
+    gain over 1.2 s); heartbeat = low thump (sine pitch-drop
+    120→45 Hz + short noise transient, two thumps 0.3 s
+    apart); the test sound on turning Sound ON is a brief
+    whoosh (band-passed noise sweeping 400→2400 Hz, 0.4 s),
+    played immediately inside the tap handler so the
+    AudioContext resumes on mobile (one shared context,
+    resumed in the gesture). The test whoosh plays on
+    enabling Sound in ANY theme; whisper/heartbeat stay
+    horror-only. Toggle persisted (documind-sound, default
+    off), reduced-motion respected. Honest caveat: audibility
+    on a real phone speaker is only provable by a live
+    listen — jsdom cannot play audio.
+    Item B (DeepThink + Search pills, DeepSeek-style, his
+    screenshot 2026-12-06 ~01:47 EET): two toggle pills in
+    the main-chat composer only (notebook chat is
+    doc-grounded — forcing web search there would break its
+    contract), states persist per user in localStorage.
+    Search ON = force web search for that message
+    (routeText skips the RAG attempt, askTutorChat with
+    force_search: true); OFF = current router-auto behaviour.
+    DeepThink ON = deepthink: true on the /agent/chat
+    request. Server (problem3_agent): ChatRequest gains
+    force_search / deepthink, threaded through
+    handle_message into the LangGraph state and surfaced as
+    top-level "thinking" in the response. In _node_free,
+    need_search = router need_web_search OR (force_search
+    AND intent not in profile_lookup / conversation_recall /
+    memory_update) — the memory intents are NEVER searched
+    even with the pill on (forcing a search there would
+    repeat the exact bug the smart router was built to fix).
+    DeepThink skips the Gemini grounded branch, runs the
+    fallback search when need_search, appends a
+    think-step-by-step instruction, and generates via
+    llm.chat_with_reasoning() — tries the NVIDIA reasoning
+    model first (nvidia/nemotron-3-nano-omni-30b-a3b-
+    reasoning, NVIDIA_MODEL env override), falls back to
+    the default chat() chain on any failure. llm.py:
+    _call_provider refactored to _call_provider_full
+    returning (content, reasoning_content) — NVIDIA returns
+    thinking in a separate reasoning_content field, now
+    captured instead of dropped. _split_thinking() strips
+    <think>...</think> (incl. unclosed tags) from EVERY free
+    reply as a defence; "thinking" is surfaced only when
+    DeepThink is on (API reasoning_content + extracted think
+    block joined). _generate() returns (answer, thinking)
+    so a discarded language-retry never overwrites the kept
+    reply's thinking. Thinking trace (approved 2026-12-06
+    ~01:52 EET): when DeepThink is ON the reasoning shows
+    in a collapsible "thinking" block in the chat
+    (DeepSeek-style <details class="thinking"> rendered by
+    renderChatLog from the message's thinking field); <think>
+    content is extracted into that block server-side and
+    never leaks into the main answer.
+    Item C (sticky notebook tabs, his screenshot 2026-12-06
+    ~01:48 EET): .nb-tabs { position: sticky; top: 0;
+    z-index: 5; background: var(--bg); } — works in all
+    three themes, does not break the bottom composer.
+    Tests: problem1_rag/tests/test_memory.py +
+    test_supabase_store.py — 48 passed (15 original + 17
+    new memory tests + store tests); problem3_agent/tests/
+    test_deepthink_search.py — 12 passed; jsdom harness
+    90 passed, 0 failed (64 original + 26 new: 65–75
+    memory screen, 76–82 pills + thinking trace, 83
+    sticky tabs, 84–85 sheet fit, 86–87 sound effects,
+    88 add-source label). Inline script passes node
+    --check. Live SQL still owed: the §74 migration above.
+    VERIFIED 2026-12-06 ~03:00 EET (overnight continuation,
+    new coordinator): every claim above checked against the
+    tree — memory screen (toggle, profile, prose summary,
+    per-item delete), LLM-only extraction (no question/
+    keyword lists; only a token-like secret guard regex),
+    sheet width min(360px, 100vw) + no x-overflow, sound
+    as noise/thump effects (no horrorTone, test whoosh
+    inside the tap handler, one shared resumed
+    AudioContext), pills + thinking trace (force_search
+    never searches memory intents; _split_thinking strips
+    <think> from every free reply), sticky .nb-tabs,
+    add-source label wired straight to the file input.
+    Full suite 874 passed, 10 skipped; jsdom harness 103
+    passed, 0 failed; app boots, all new endpoints in the
+    OpenAPI table; secret scan clean on the new files.
+    Still NOT pushed, NOT live-verified.
+
+### 77. Deep Research (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    POST /notebooks/{notebook_id}/research {topic}:
+    plans 3–5 sub-questions with ONE LLM call, runs the
+    existing web-search chain (problem3_agent/search.py
+    fallback_search — one call per sub-question, at most
+    5) for each, then synthesizes a structured report with
+    ONE more LLM call, grounded ONLY in the search results
+    plus the notebook's own documents. The report is saved
+    as a .txt document inside the notebook through the
+    shared ingest path (ingest_text_document +
+    add_notebook_document, the same flow as the notebook
+    link add), so it appears in Sources; when saving fails
+    the report is still returned with doc_id null. The
+    report's sources list is built server-side from the
+    real search results (title + URL, deduplicated) —
+    never from the LLM — so a source URL in the response
+    is always one the search actually returned. A failed
+    search never fails the research (that sub-question is
+    skipped); only when there is no evidence at all — no
+    search results AND no notebook documents — does the
+    endpoint answer 502 instead of inventing a report.
+    Auth/isolation: signed-in user only
+    (require_account_user); the notebook must belong to
+    the caller or 404; anonymous is 503, like the other
+    notebook writes. No LLM configured is 503. An empty
+    topic is 400. No new Supabase tables, no new
+    dependencies, no new SQL. One deliberate exception to
+    the "no problem imports another" rule: the module
+    imports fallback_search from problem3_agent.search
+    instead of re-implementing the search chain.
+    Client (web/index.html): a "Deep research" card in
+    the Studio grid; the topic comes from the same
+    in-page dialog as a notebook name; the report renders
+    as a kind-labelled message in the notebook chat
+    (title, sections, sources) and the Sources list
+    refreshes (loadDocs() first, the 75-add-fix pattern —
+    without it the picker would not list the new report
+    doc). Tests: problem1_rag/tests/
+    test_deep_research.py — 18 passed. Harness checks
+    91/91b (topic prompt, report renders with title /
+    sections / sources + saved doc). VERIFIED 2026-12-06
+    ~03:00 EET (overnight continuation): router mounted,
+    Studio card enabled + wired (topic via the in-page
+    dialog, report renders with title/sections/sources,
+    sources built server-side from real search results),
+    18 tests pass; full suite 874 passed, 10 skipped;
+    harness 103 passed, 0 failed. Still NOT pushed, NOT
+    live-verified.
+
+### 78. Flashcards + Anki (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    POST /notebooks/{notebook_id}/flashcards {count,
+    default 10, 1–20 else 400} → 201 cards: ONE LLM call
+    (temp 0, max_tokens 4096) grounded in the notebook's
+    chunks via notebooks._notebook_context (12,000-char
+    cap); the language of the cards is the documents'
+    language. GET /notebooks/{notebook_id}/flashcards
+    lists newest-first; DELETE /flashcards/{card_id}
+    deletes one card. GET /notebooks/{notebook_id}/
+    flashcards/export.apkg returns raw .apkg bytes via
+    genanki: one deck named after the notebook, stable
+    deck id = sha256 of the notebook id, one fixed model
+    (front = question, back = answer). An empty set
+    answers 400. SQL migration (NOT run live — parent
+    arranges it): problem1_rag/
+    supabase_schema_78_flashcards.sql (flashcards table,
+    RLS mirroring user_memories, RPCs add_flashcards /
+    delete_flashcard SECURITY DEFINER; the 75-fix-2
+    lesson applied — every column ref table-qualified).
+    Store: §78 region in supabase_store.py
+    (add_flashcards / list_flashcards / delete_flashcard);
+    FakeSupabase extended. New dependency:
+    genanki==0.13.1 (mounted in main.py). Client
+    (web/index.html): the Flashcards card in the Studio
+    grid is enabled (was "قريباً"); clicking it generates
+    the deck and renders the Q/A list as a kind-labelled
+    message in the notebook chat, and an "Anki (.apkg)"
+    button appears in the export row for the download.
+    Tests: problem1_rag/tests/test_flashcards.py — 19
+    passed. Harness checks 89/90 (generate + render,
+    Anki export downloads). Live SQL still owed: the §78
+    migration above. VERIFIED 2026-12-06 ~03:00 EET
+    (overnight continuation): router mounted, Studio card
+    enabled + wired (generate renders Q/A, Anki button
+    downloads the .apkg), store §78 region present, 19
+    tests pass; full suite 874 passed, 10 skipped;
+    harness 103 passed, 0 failed. Still NOT pushed, NOT
+    live-verified.
+
+### 80. Export PDF/Word + share link (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    GET /notebooks/{notebook_id}/export?format=pdf|docx
+    returns the notebook as a file (title, a generated
+    summary, and the full text of each document). Summary:
+    ONE LLM call (problem1's llm.chat, failover chain),
+    grounded in the notebook's documents (12,000-char
+    cap); no LLM — or a failed LLM call — falls back to
+    an excerpt of the documents' own text, labelled as
+    such; the export never fails for want of a summary.
+    Caps: 20,000 chars per document, 100,000 chars total.
+    POST /notebooks/{notebook_id}/share creates one
+    public share link (a random token); GET /share/{token}
+    reads that notebook only, with no account — the token
+    is the credential, and the lookup RPC returns only
+    the row the token names. DELETE /notebooks/
+    {notebook_id}/share revokes it. Auth: export and
+    share create/revoke require a signed-in owner
+    (require_account_user, the decision-75 pattern); a
+    notebook of another user reads exactly as absent
+    (404). SQL migration (NOT run live — parent
+    arranges it): problem1_rag/
+    supabase_schema_80_share_links.sql (share_links
+    table). New dependencies: fpdf2==2.9.0,
+    python-docx==1.2.0 (mounted in main.py).
+    HONEST LIMITATION: fpdf2 core fonts are Latin-only
+    — fpdf2 ships no Arabic font and does no Arabic
+    shaping, and no Arabic-capable TTF lives in this
+    repo (none is downloaded at runtime), so a PDF of
+    Arabic content is still a valid PDF but carries the
+    Latin content plus a clear note saying the Arabic
+    text is omitted. The Word export (python-docx)
+    carries the full Arabic text natively. Client
+    (web/index.html): an export row under the Studio
+    grid — PDF / Word buttons (blob download, filename
+    from Content-Disposition), a Share link button (the
+    full URL shown in the status line and copied to the
+    clipboard), and a Revoke share button. Tests:
+    problem1_rag/tests/test_export_share.py — 20 passed.
+    Harness checks 92/93/93b (PDF + Word downloads,
+    share creates + shows the URL, revoke clears it).
+    Live SQL still owed: the §80 migration above.
+    VERIFIED 2026-12-06 ~03:00 EET (overnight
+    continuation): routers mounted, export row wired (PDF
+    / Word blob downloads, share shows + copies the URL,
+    revoke clears it), Arabic-PDF limitation honestly
+    noted in code (_ARABIC_PDF_NOTE), 20 tests pass; full
+    suite 874 passed, 10 skipped; harness 103 passed, 0
+    failed. Still NOT pushed, NOT live-verified.
+
+### 76. Audio Overview (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    POST /notebooks/{notebook_id}/audio-overview -> {
+    "script", "language", "audio_base64" | null,
+    "audio_mime" | null, "audio_available" }: the script is
+    a spoken-style overview (2–4 minutes, ~300–450 words)
+    written by ONE LLM call grounded ONLY in the notebook's
+    own documents (the decision-75 context cap, 12,000
+    chars; the system prompt forbids headings, bullet lists,
+    markdown and facts beyond the documents); the language
+    of the script is the documents' language (the same
+    Arabic-detection rule the retrieval layer uses). An
+    empty notebook answers 400, an unknown (or another
+    user's) notebook 404, no LLM configured 503, an empty
+    script 502. The audio is synthesized server-side when
+    possible — gTTS first, edge-tts as the fallback
+    (ar-EG-SalmaNeural / en-US-AriaNeural), no key, no
+    card. Both services are remote, so both run in a
+    daemon thread with a bounded 20 s wait: a blocked
+    network (or a service that never answers) can never
+    hang the request. When synthesis fails or times out,
+    the endpoint still returns the script with
+    audio_available=false, and the client speaks it with
+    the browser's SpeechSynthesis instead — the feature
+    never fails for want of audio. Auth/isolation:
+    signed-in user only (require_account_user); anonymous
+    is 503. No new Supabase tables, no new SQL. New
+    dependencies: gTTS==2.5.4, edge-tts==7.4.2 (mounted
+    in main.py). Client (web/index.html): the Audio
+    overview card in the Studio grid is enabled (was
+    "قريباً"); clicking it renders the script as a
+    kind-labelled message in the notebook chat with an
+    <audio> player when server audio exists, or a
+    "Listen (browser voice)" button (SpeechSynthesis,
+    ar-EG / en-US) when it does not. The audio rides in
+    the chat message model, so it survives re-renders and
+    is persisted with the chat. Tests: problem1_rag/
+    tests/test_audio_overview.py — 11 passed (script
+    grounded in the notebook docs, Arabic language,
+    400/404/503/502 paths, gTTS audio, edge-tts fallback,
+    both-backends-failing still returns the script, a
+    hung synthesis backend is cut off by the bounded
+    wait, anonymous 503). Harness checks 95–97 (card
+    disabled at 0 docs, player renders with a data URI,
+    Listen button speaks via the stubbed
+    SpeechSynthesis). NOT verified live: the real gTTS /
+    edge-tts network path — a live synthesis check from
+    the deployed app is still owed (a gTTS probe from
+    the VM timed out at 60 s; the synthesis services may
+    be unreachable from the sandbox egress, which is
+    exactly the case audio_available=false exists for).
+    VERIFIED 2026-12-06 ~03:00 EET (overnight
+    continuation): the feature IS complete despite the 76
+    child having been cancelled — router mounted, Studio
+    card enabled + wired (player with data URI, Listen
+    button via SpeechSynthesis), daemon-thread synthesis
+    with the bounded 20 s wait in code, 11 tests pass;
+    full suite 874 passed, 10 skipped; harness 103 passed,
+    0 failed (checks 95–97). Still NOT pushed, NOT
+    live-verified; the real gTTS/edge-tts network path is
+    still owed a live check from the deployed app.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

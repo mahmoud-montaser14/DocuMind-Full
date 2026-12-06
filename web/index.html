@@ -102,14 +102,14 @@
   .nb-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .nb-header h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nb-count { color: var(--muted); font-size: .9rem; white-space: nowrap; }
-  .nb-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+  .nb-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; position: sticky; top: 0; z-index: 5; background: var(--bg); }
   .nb-tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; padding: 10px 4px; cursor: pointer; font-size: .95rem; font-weight: 600; color: var(--muted); }
   .nb-tab.active { color: var(--text); border-bottom-color: var(--accent); }
   .nb-panel { display: flex; flex-direction: column; flex: 1; }
   .nb-panel[hidden] { display: none; }
   .nb-empty, .nb-welcome { text-align: center; padding: 24px 12px; }
   .nb-empty-title, .nb-welcome-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 6px; }
-  .nb-add-source { width: 100%; margin-bottom: 10px; }
+  .nb-add-source { width: 100%; margin-bottom: 10px; display: block; text-align: center; cursor: pointer; }
   .nb-link-row { display: flex; gap: 8px; margin-bottom: 8px; }
   .nb-link-row input[type="url"] { flex: 1; min-width: 0; }
   .nb-chips { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
@@ -122,6 +122,8 @@
   .nb-studio-icon { color: var(--accent); display: flex; align-items: center; justify-content: center; margin-bottom: 4px; }
   .nb-studio-label { font-weight: 700; font-size: 1rem; }
   .nb-studio-desc { font-size: .85rem; color: var(--muted); line-height: 1.4; }
+  .nb-export-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .nb-export-label { font-weight: 700; }
   .nb-soon-badge { font-size: .75rem; font-weight: 700; color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 2px 8px; margin-top: auto; }
   .nb-kind { font-size: .8rem; font-weight: 600; color: var(--sidebar-muted); margin-bottom: 4px; }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -145,8 +147,8 @@
   input[type="file"] { font-size: .95rem; }
   textarea { min-height: 110px; resize: vertical; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
-  button.primary { background: var(--accent); color: var(--accent-text); border: none; padding: 10px 18px; border-radius: 10px; cursor: pointer; font-size: 1rem; font-weight: 700; }
-  button.primary:hover { background: var(--accent-hover); opacity: 0.95; }
+  .primary { background: var(--accent); color: var(--accent-text); border: none; padding: 10px 18px; border-radius: 10px; cursor: pointer; font-size: 1rem; font-weight: 700; }
+  .primary:hover { background: var(--accent-hover); opacity: 0.95; }
   button.primary:disabled { opacity: .55; cursor: default; }
   button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 9px 14px; border-radius: 10px; cursor: pointer; font-size: .95rem; }
   button.secondary:hover { border-color: var(--text); }
@@ -193,6 +195,14 @@
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
   .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding: 8px 8px 8px 12px; }
+  .composer-pills { display: flex; gap: 8px; margin: 0 4px 8px; }
+  .composer-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; }
+  .composer-pill svg { flex-shrink: 0; }
+  .composer-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  .thinking { margin: 6px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar-bg); }
+  .thinking summary { cursor: pointer; padding: 6px 10px; font-size: .85rem; color: var(--muted); font-weight: 600; list-style: none; }
+  .thinking summary::-webkit-details-marker { display: none; }
+  .thinking-body { padding: 0 10px 8px; font-size: .9rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
   .composer input[type="text"] { flex: 1; min-width: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; }
   .composer input[type="text"]:focus { outline: none; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
@@ -211,9 +221,9 @@
   .msg .sources a { color: var(--accent); }
   button.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
   .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; flex-shrink: 0; }
-  .account-sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: flex; justify-content: flex-start; }
+  .account-sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: flex; justify-content: flex-start; overflow: hidden; }
   .account-sheet[hidden] { display: none; }
-  .account-sheet-card { position: relative; width: min(360px, 92vw); height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; border-inline-end: 1px solid var(--border); }
+  .account-sheet-card { position: relative; width: min(360px, 100vw); max-width: 100vw; min-width: 0; height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; overflow-x: hidden; border-inline-end: 1px solid var(--border); }
   .account-sheet-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
   .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; }
   .account-avatar-big { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: 1.7rem; flex-shrink: 0; }
@@ -224,9 +234,9 @@
   .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; flex-wrap: wrap; }
   .account-row + .account-row { border-top: 1px solid var(--border); }
   .account-row-label { font-weight: 600; }
-  .account-row-value { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; }
+  .account-row-value { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; min-width: 0; }
   #account-email { direction: ltr; unicode-bidi: isolate; overflow-wrap: break-word; word-break: normal; }
-  .account-lang, .account-theme { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; }
+  .account-lang, .account-theme { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; min-width: 0; flex-wrap: wrap; }
   .account-lang button, .account-theme button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
   .account-lang button.active, .account-theme button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .account-memory-row { display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
@@ -235,6 +245,29 @@
   .account-memory-del { border: none; background: transparent; color: var(--muted); font-size: 1.25rem; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; flex-shrink: 0; }
   .account-memory-del:hover { background: rgba(179,38,30,.12); color: #b3261e; }
   .account-memory-empty { padding: 10px 14px; font-size: .9rem; color: var(--muted); }
+  .account-memory-manage { width: 100%; border: none; background: transparent; color: var(--accent); font-size: .95rem; font-weight: 600; cursor: pointer; padding: 12px 14px; text-align: start; }
+  .account-memory-manage:hover { background: var(--accent-soft); }
+  @media (max-width: 400px) {
+    .account-sheet-card { padding: 16px 12px; }
+    .account-row { padding: 10px 10px; gap: 8px; }
+  }
+  .memory-screen-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .memory-screen-head h2 { margin: 0; flex: 1; min-width: 0; }
+  .memory-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; }
+  .memory-toggle-row .memory-toggle-label { font-weight: 600; }
+  .memory-toggle-row .memory-toggle-desc { font-size: .85rem; color: var(--muted); }
+  .memory-toggle { position: relative; width: 48px; height: 28px; border-radius: 999px; border: 1px solid var(--border); background: var(--sidebar-bg); cursor: pointer; flex-shrink: 0; padding: 0; }
+  .memory-toggle::after { content: ""; position: absolute; top: 3px; inset-inline-start: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: transform .15s ease, background .15s ease; }
+  .memory-toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+  .memory-toggle[aria-pressed="true"]::after { transform: translateX(20px); background: #fff; }
+  [dir="rtl"] .memory-toggle[aria-pressed="true"]::after { transform: translateX(-20px); }
+  .memory-field { margin-bottom: 12px; }
+  .memory-field label { display: block; font-weight: 600; font-size: .9rem; margin-bottom: 4px; }
+  .memory-field input, .memory-field textarea { width: 100%; }
+  .memory-summary-section { margin-bottom: 14px; }
+  .memory-summary-section h3 { margin: 0 0 4px; font-size: 1rem; }
+  .memory-summary-section p { margin: 0; }
+  .memory-updated { font-size: .85rem; color: var(--muted); margin-bottom: 12px; }
   .account-signout { margin-top: auto; width: 100%; background: #b3261e; color: #fff; border: none; border-radius: 10px; padding: 12px; font-size: .95rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; }
   .account-signout:hover { background: #8f1d18; }
   .auth-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -304,6 +337,7 @@
     <button data-tool="audio"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10v4"/><path d="M6 7v10"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 10v4"/><path d="M22 7v10"/></svg><span data-i18n="nav_audio">Audio Meeting Notes</span></button>
     <button data-tool="tutor"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_tutor">Study Tutor</span></button>
     <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.2 6.2L21 10l-6.8 1.8L12 18l-2.2-6.2L3 10l6.8-1.8L12 2z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
+    <button data-tool="memory"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 1.9-1.4 3.4H9c0-1.5-.5-2.5-1.4-3.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg><span data-i18n="nav_memory">Memory</span></button>
   </nav>
   <div class="notebooks" id="notebooks" hidden>
     <h3 data-i18n="nb_title">Notebooks</h3>
@@ -337,6 +371,10 @@
       <span class="file-chip" id="chat-attach-name"></span>
       <button type="button" class="secondary" id="chat-attach-remove" data-i18n="chat_remove">Remove</button>
     </div>
+    <div class="composer-pills" id="chat-pills">
+      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span data-i18n="pill_deepthink">DeepThink</span></button>
+      <button type="button" class="composer-pill" id="pill-search" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg><span data-i18n="pill_search">Search</span></button>
+    </div>
     <div class="composer">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
       <input type="text" id="chat-input" data-i18n-ph="chat_ph" placeholder="Type a message…">
@@ -363,7 +401,7 @@
         <p class="nb-empty-title" data-i18n="nb_sources_empty_title">إضافة مصدر للبدء</p>
         <p class="muted" data-i18n="nb_sources_empty_text">أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.</p>
       </div>
-      <button type="button" class="primary nb-add-source" id="nb-add-source-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
+      <label class="primary nb-add-source" id="nb-add-source-btn" for="nb-quick-files" data-i18n="nb_add_source">+ إضافة مصدر</label>
       <input type="file" id="nb-quick-files" accept=".pdf,.txt,.wav,.mp3" multiple hidden>
       <div class="nb-link-row">
         <input type="url" id="nb-quick-link" data-i18n-ph="nb_link_ph" placeholder="Paste a link…">
@@ -414,19 +452,26 @@
           <span class="nb-studio-label" data-i18n="nb_quiz">Quiz</span>
           <span class="nb-studio-desc" data-i18n="nb_studio_quiz_desc">5 multiple-choice questions from your sources.</span>
         </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
+        <button type="button" class="nb-studio-card" id="nb-audio-btn">
           <span class="nb-studio-icon">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
           </span>
           <span class="nb-studio-label" data-i18n="nb_studio_audio">Audio overview</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_audio_desc">A 2–4 minute spoken overview of your sources.</span>
         </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
+        <button type="button" class="nb-studio-card" id="nb-flashcards-btn">
           <span class="nb-studio-icon">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
           </span>
           <span class="nb-studio-label" data-i18n="nb_studio_flashcards">Flashcards</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_flashcards_desc">Question cards from your sources, exportable to Anki.</span>
+        </button>
+        <button type="button" class="nb-studio-card" id="nb-research-btn">
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+          </span>
+          <span class="nb-studio-label" data-i18n="nb_studio_research">Deep research</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_research_desc">A researched report on any topic, with sources, saved to this notebook.</span>
         </button>
         <button type="button" class="nb-studio-card nb-soon" disabled>
           <span class="nb-studio-icon">
@@ -436,6 +481,15 @@
           <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
         </button>
       </div>
+      <div class="nb-export-row" id="nb-export-row">
+        <span class="nb-export-label" data-i18n="nb_export">Export</span>
+        <button type="button" class="secondary" id="nb-export-pdf-btn">PDF</button>
+        <button type="button" class="secondary" id="nb-export-docx-btn">Word</button>
+        <button type="button" class="secondary" id="nb-flashcards-export-btn" data-i18n="nb_export_anki" hidden>Anki (.apkg)</button>
+        <button type="button" class="secondary" id="nb-share-btn" data-i18n="nb_share">Share link</button>
+        <button type="button" class="secondary" id="nb-share-revoke-btn" data-i18n="nb_share_revoke" hidden>Revoke share</button>
+      </div>
+      <div id="nb-share-status" class="muted"></div>
       <p class="muted" style="margin-top: 16px;" data-i18n="nb_studio_note">سيتم حفظ نواتج الاستوديو هنا.</p>
     </div>
   </section>
@@ -525,6 +579,39 @@
     </div>
     <div id="simple-result"></div>
   </section>
+
+  <section class="tool" id="tool-memory">
+    <div class="memory-screen-head">
+      <button type="button" class="icon-btn" id="memory-back-btn" aria-label="Back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg></button>
+      <h2 data-i18n="memory_title">Memory</h2>
+    </div>
+    <p class="desc" data-i18n="memory_desc">What DocuMind remembers about you. Turn memory off and nothing is saved or used.</p>
+    <div class="account-group">
+      <div class="memory-toggle-row">
+        <span><span class="memory-toggle-label" data-i18n="memory_enable">Enable memory</span><br><span class="memory-toggle-desc" data-i18n="memory_enable_desc">Save and use what you ask me to remember.</span></span>
+        <button type="button" class="memory-toggle" id="memory-toggle" aria-pressed="true" aria-label="Enable memory"></button>
+      </div>
+    </div>
+    <div class="account-group-label" data-i18n="memory_summary">Memory summary</div>
+    <div id="memory-summary">
+      <div class="memory-updated" id="memory-updated" hidden></div>
+      <div id="memory-summary-sections"></div>
+      <p class="muted" id="memory-summary-empty" data-i18n="memory_summary_empty">Nothing saved yet — ask me to remember something in the chat.</p>
+    </div>
+    <div class="account-group-label" data-i18n="memory_about_you">About you</div>
+    <div class="account-group" style="padding: 14px;">
+      <div class="memory-field"><label for="memory-name" data-i18n="memory_name">Preferred name</label><input type="text" id="memory-name" autocomplete="off"></div>
+      <div class="memory-field"><label for="memory-profession" data-i18n="memory_profession">Profession</label><input type="text" id="memory-profession" autocomplete="off"></div>
+      <div class="memory-field"><label for="memory-about" data-i18n="memory_about">More about you</label><textarea id="memory-about" rows="3"></textarea></div>
+      <button type="button" class="primary" id="memory-profile-save" data-i18n="memory_save">Save</button>
+      <span class="muted" id="memory-profile-status"></span>
+    </div>
+    <div class="account-group-label" data-i18n="memory_saved_list">Saved memories</div>
+    <div class="account-group" id="memory-list-group">
+      <div class="account-memory-empty" id="memory-list-empty" data-i18n="account_memory_empty">Nothing saved yet — ask me to remember something in the chat.</div>
+      <div id="memory-list"></div>
+    </div>
+  </section>
 </main>
 </div>
 
@@ -613,6 +700,7 @@
     <div class="account-group" id="account-memory-group">
       <div class="account-memory-empty" id="account-memory-empty" data-i18n="account_memory_empty">Nothing saved yet — ask me to remember something in the chat.</div>
       <div id="account-memory-list"></div>
+      <button type="button" class="account-memory-manage" id="account-memory-manage" data-i18n="account_memory_manage">Manage memory</button>
     </div>
     <button type="button" class="account-signout" id="account-signout-btn">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -728,6 +816,10 @@ const I18N = {
     nb_kind_summary: "Summary",
     nb_kind_plan: "Study plan",
     nb_kind_quiz: "Quiz",
+    nb_kind_flashcards: "Flashcards",
+    nb_kind_research: "Deep research",
+    nb_kind_audio: "Audio overview",
+    nb_audio_listen: "Listen (browser voice)",
     nb_need_sign_in: "Sign in to use notebooks.",
     nb_link_ph: "Paste a link…",
     nb_add_link: "Add link",
@@ -762,8 +854,20 @@ const I18N = {
     nb_studio_plan_desc: "An ordered plan for what to learn from your sources.",
     nb_studio_quiz_desc: "5 multiple-choice questions from your sources.",
     nb_studio_audio: "Audio overview",
+    nb_studio_audio_desc: "A 2–4 minute spoken overview of your sources.",
     nb_studio_flashcards: "Flashcards",
+    nb_studio_flashcards_desc: "Question cards from your sources, exportable to Anki.",
+    nb_studio_research: "Deep research",
+    nb_studio_research_desc: "A researched report on any topic, with sources, saved to this notebook.",
+    nb_research_topic_prompt: "What should I research?",
+    nb_research_sources: "Sources:",
     nb_studio_mindmap: "Mind map",
+    nb_export: "Export",
+    nb_export_anki: "Anki (.apkg)",
+    nb_share: "Share link",
+    nb_share_revoke: "Revoke share",
+    nb_share_copied: "Link copied.",
+    nb_share_revoked: "Share link revoked.",
     nb_soon: "Soon",
     nb_studio_note: "Studio outputs will be saved here.",
     chat_chip_explain: "Explain a topic",
@@ -957,10 +1061,30 @@ const I18N = {
     account_memory: "Memory",
     account_memory_empty: "Nothing saved yet — ask me to remember something in the chat.",
     account_memory_delete: "Delete this memory",
+    account_memory_manage: "Manage memory",
     memory_saved: "Saved to memory: “{content}”",
     memory_nothing: "There was nothing to remember in that message.",
     memory_secret: "I can't save passwords, keys, or other secrets — please don't share them here.",
-    memory_need_sign_in: "Memory needs an account — sign in first, then ask me to remember it."
+    memory_need_sign_in: "Memory needs an account — sign in first, then ask me to remember it.",
+    nav_memory: "Memory",
+    memory_title: "Memory",
+    memory_desc: "What DocuMind remembers about you. Turn memory off and nothing is saved or used.",
+    memory_enable: "Enable memory",
+    memory_enable_desc: "Save and use what you ask me to remember.",
+    memory_summary: "Memory summary",
+    memory_summary_empty: "Nothing saved yet — ask me to remember something in the chat.",
+    memory_updated: "Updated {when}",
+    memory_about_you: "About you",
+    memory_name: "Preferred name",
+    memory_profession: "Profession",
+    memory_about: "More about you",
+    memory_save: "Save",
+    memory_profile_saved: "Saved.",
+    memory_saved_list: "Saved memories",
+    memory_disabled_note: "Memory is off — turn it on to save or use memories.",
+    chat_thinking: "Thinking",
+    pill_deepthink: "DeepThink",
+    pill_search: "Search"
   },
   ar: {
         theme_horror: "رعب",
@@ -1039,6 +1163,10 @@ const I18N = {
     nb_kind_summary: "ملخص",
     nb_kind_plan: "خطة مذاكرة",
     nb_kind_quiz: "اختبار",
+    nb_kind_flashcards: "بطاقات تعليمية",
+    nb_kind_research: "بحث معمّق",
+    nb_kind_audio: "ملف صوتي",
+    nb_audio_listen: "استمع (صوت المتصفح)",
     nb_need_sign_in: "سجّل الدخول لاستخدام الدفاتر.",
     nb_link_ph: "الصق رابطًا…",
     nb_add_link: "أضف الرابط",
@@ -1073,8 +1201,20 @@ const I18N = {
     nb_studio_plan_desc: "خطة مرتبة لما تتعلمه من مصادرك.",
     nb_studio_quiz_desc: "5 أسئلة اختيار من متعدد من مصادرك.",
     nb_studio_audio: "ملف صوتي",
+    nb_studio_audio_desc: "عرض صوتي من ٢–٤ دقائق لمصادرك.",
     nb_studio_flashcards: "البطاقات التعليمية",
+    nb_studio_flashcards_desc: "بطاقات أسئلة من مصادرك، قابلة للتصدير إلى Anki.",
+    nb_studio_research: "بحث معمّق",
+    nb_studio_research_desc: "تقرير بحثي عن أي موضوع، بالمصادر، يُحفظ في هذا الدفتر.",
+    nb_research_topic_prompt: "عن ماذا أبحث؟",
+    nb_research_sources: "المصادر:",
     nb_studio_mindmap: "خريطة ذهنية",
+    nb_export: "تصدير",
+    nb_export_anki: "Anki (.apkg)",
+    nb_share: "مشاركة الرابط",
+    nb_share_revoke: "إلغاء المشاركة",
+    nb_share_copied: "تم نسخ الرابط.",
+    nb_share_revoked: "تم إلغاء رابط المشاركة.",
     nb_soon: "قريباً",
     nb_studio_note: "سيتم حفظ نواتج الاستوديو هنا.",
     chat_chip_explain: "اشرح لي موضوعاً",
@@ -1289,10 +1429,30 @@ const I18N = {
     account_memory: "الذاكرة",
     account_memory_empty: "لا يوجد شيء محفوظ بعد — اطلب مني أن أتذكر شيئًا في المحادثة.",
     account_memory_delete: "احذف هذه الذكرى",
+    account_memory_manage: "إدارة الذاكرة",
     memory_saved: "تم الحفظ في الذاكرة: «{content}»",
     memory_nothing: "لا يوجد شيء يمكن تذكره في هذه الرسالة.",
     memory_secret: "I can't save passwords, keys, or other secrets — من فضلك لا تشاركها هنا.",
-    memory_need_sign_in: "الذاكرة تحتاج حساب — سجّل الدخول أولًا ثم اطلب مني أن أتذكرها."
+    memory_need_sign_in: "الذاكرة تحتاج حساب — سجّل الدخول أولًا ثم اطلب مني أن أتذكرها.",
+    nav_memory: "الذاكرة",
+    memory_title: "الذاكرة",
+    memory_desc: "ما يتذكره DocuMind عنك. عند إيقاف الذاكرة لا يُحفظ شيء ولا يُستخدم شيء.",
+    memory_enable: "تفعيل الذاكرة",
+    memory_enable_desc: "احفظ واستخدم ما تطلب مني تذكره.",
+    memory_summary: "ملخص الذاكرة",
+    memory_summary_empty: "لا يوجد شيء محفوظ بعد — اطلب مني أن أتذكر شيئًا في المحادثة.",
+    memory_updated: "تم التحديث {when}",
+    memory_about_you: "عني",
+    memory_name: "الاسم المفضل",
+    memory_profession: "المهنة",
+    memory_about: "عني أكثر",
+    memory_save: "حفظ",
+    memory_profile_saved: "تم الحفظ.",
+    memory_saved_list: "ذكريات محفوظة",
+    memory_disabled_note: "الذاكرة متوقفة — فعّلها لحفظ الذكريات أو استخدامها.",
+    chat_thinking: "التفكير",
+    pill_deepthink: "DeepThink",
+    pill_search: "Search"
   }
 };
 
@@ -1392,37 +1552,113 @@ function applySound(sound) {
   const btnOff = $("account-sound-off");
   if (btnOn) btnOn.classList.toggle("active", uiSound === "on");
   if (btnOff) btnOff.classList.toggle("active", uiSound === "off");
+  // Immediate feedback: a short effect the moment Sound is turned
+  // on, so the user hears at once that it works. This runs inside
+  // the tap handler, which is also what lets the AudioContext
+  // resume on mobile (a context created outside a gesture stays
+  // suspended).
+  if (uiSound === "on") playTestWhoosh();
 }
 
-function horrorTone(freq, dur, vol) {
-  if (uiSound !== "on" || document.documentElement.dataset.theme !== "horror") return;
-  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+// Decision 74-memory-UI, item A (corrected 2026-12-06 ~01:49 EET):
+// the horror sound is EFFECTS, not music — no pitched musical
+// tones. Everything is synthesized with Web Audio from white
+// noise and pitch-drop thumps, no audio files: the whisper is a
+// band-passed noise burst, the heartbeat is a low thump (a sine
+// pitch-drop plus a short noise transient), the test sound is a
+// brief whoosh. One shared AudioContext, resumed inside the tap
+// gesture. Horror-only (whisper/heartbeat), toggle persisted,
+// reduced-motion respected.
+let horrorCtx = null;
+function horrorAudioCtx() {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = new AC();
-    if (ctx.resume) ctx.resume();
-    const osc = ctx.createOscillator();
+    if (!AC) return null;
+    if (!horrorCtx) horrorCtx = new AC();
+    if (horrorCtx.state === "suspended" && horrorCtx.resume) horrorCtx.resume();
+    return horrorCtx;
+  } catch (e) { return null; }
+}
+function horrorSoundOn() {
+  if (uiSound !== "on") return false;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  return true;
+}
+function noiseBuffer(ctx, seconds) {
+  const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  return buf;
+}
+function playWhisper() {
+  if (!horrorSoundOn() || document.documentElement.dataset.theme !== "horror") return;
+  const ctx = horrorAudioCtx();
+  if (!ctx) return;
+  try {
+    const dur = 1.2;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer(ctx, dur);
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass"; bp.frequency.value = 1400; bp.Q.value = 0.8;
     const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(freq || 120, ctx.currentTime);
-    gain.gain.setValueAtTime(vol || 0.05, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + (dur || 0.8));
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + (dur || 0.8));
-    setTimeout(() => { try { ctx.close(); } catch(e){} }, (dur || 0.8) * 1000 + 100);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.5);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+    src.connect(bp); bp.connect(gain); gain.connect(ctx.destination);
+    src.start(); src.stop(ctx.currentTime + dur);
   } catch (e) {}
 }
-
-function playWhisper() {
-  horrorTone(180, 0.6, 0.04);
+function playThump(ctx, when) {
+  const osc = ctx.createOscillator();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(120, when);
+  osc.frequency.exponentialRampToValueAtTime(45, when + 0.16);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.exponentialRampToValueAtTime(0.5, when + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + 0.22);
+  osc.connect(g); g.connect(ctx.destination);
+  osc.start(when); osc.stop(when + 0.25);
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuffer(ctx, 0.06);
+  const bp = ctx.createBiquadFilter();
+  bp.type = "bandpass"; bp.frequency.value = 300; bp.Q.value = 1;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.25, when);
+  ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.06);
+  src.connect(bp); bp.connect(ng); ng.connect(ctx.destination);
+  src.start(when); src.stop(when + 0.07);
 }
-
 function playHeartbeat() {
-  horrorTone(65, 0.25, 0.08);
-  setTimeout(() => horrorTone(55, 0.35, 0.06), 250);
+  if (!horrorSoundOn() || document.documentElement.dataset.theme !== "horror") return;
+  const ctx = horrorAudioCtx();
+  if (!ctx) return;
+  try {
+    const t = ctx.currentTime + 0.05;
+    playThump(ctx, t);
+    playThump(ctx, t + 0.3);
+  } catch (e) {}
+}
+function playTestWhoosh() {
+  if (!horrorSoundOn()) return;
+  const ctx = horrorAudioCtx();
+  if (!ctx) return;
+  try {
+    const dur = 0.4;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer(ctx, dur);
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass"; bp.Q.value = 1.2;
+    bp.frequency.setValueAtTime(400, ctx.currentTime);
+    bp.frequency.exponentialRampToValueAtTime(2400, ctx.currentTime + dur);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + 0.15);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+    src.connect(bp); bp.connect(gain); gain.connect(ctx.destination);
+    src.start(); src.stop(ctx.currentTime + dur);
+  } catch (e) {}
 }
 
 // MutationObserver for bot messages and typing
@@ -1776,6 +2012,47 @@ $("sidebar-signin-btn").addEventListener("click", () => openAuthModal("signin"))
 $("sidebar-avatar-btn").addEventListener("click", openAccountSheet);
 $("account-sheet-close-btn").addEventListener("click", closeAccountSheet);
 $("account-signout-btn").addEventListener("click", signOut);
+const memManageBtn = $("account-memory-manage");
+if (memManageBtn) memManageBtn.addEventListener("click", openMemoryScreen);
+const memBackBtn = $("memory-back-btn");
+if (memBackBtn) memBackBtn.addEventListener("click", closeMemoryScreen);
+const memToggle = $("memory-toggle");
+if (memToggle) memToggle.addEventListener("click", async () => {
+  const next = !memoryEnabled;
+  try {
+    const d = await api("/memory/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) });
+    memoryEnabled = d.enabled !== false;
+  } catch (e) { return; }
+  renderMemories();
+  renderMemoryScreen();
+  loadMemorySummary();
+});
+const memSaveBtn = $("memory-profile-save");
+if (memSaveBtn) memSaveBtn.addEventListener("click", async () => {
+  const status = $("memory-profile-status");
+  const body = {
+    preferred_name: ($("memory-name") && $("memory-name").value || "").trim(),
+    profession: ($("memory-profession") && $("memory-profession").value || "").trim(),
+    about: ($("memory-about") && $("memory-about").value || "").trim(),
+  };
+  try {
+    const d = await api("/memory/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (d.saved) {
+      memoryProfile = d.profile || body;
+      await loadMemories();
+      loadMemoryProfile();
+      renderMemoryScreen();
+      loadMemorySummary();
+      if (status) status.textContent = t("memory_profile_saved");
+    } else if (d.reason === "secret") {
+      if (status) status.textContent = t("memory_secret");
+    } else if (d.reason === "disabled") {
+      if (status) status.textContent = t("memory_disabled_note");
+    }
+  } catch (e) {
+    if (status) status.textContent = t("tut_error") + (e.message || String(e));
+  }
+});
 $("account-sheet").addEventListener("click", (e) => { if (e.target === $("account-sheet")) closeAccountSheet(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountSheet(); });
 $("rag-signin-btn").addEventListener("click", () => openAuthModal("signin"));
@@ -2426,7 +2703,17 @@ async function pullChatsFromServer() {
 }
 
 let userMemories = [];
+let memoryEnabled = true;
+let memoryProfile = { preferred_name: "", profession: "", about: "" };
+async function loadMemorySettings() {
+  if (!isSignedIn()) { memoryEnabled = true; return; }
+  try {
+    const d = await api("/memory/settings");
+    memoryEnabled = d.enabled !== false;
+  } catch (e) { memoryEnabled = true; }
+}
 async function loadMemories() {
+  loadMemorySettings();
   if (!isSignedIn()) { userMemories = []; renderMemories(); return; }
   try {
     const d = await api("/memory");
@@ -2435,6 +2722,7 @@ async function loadMemories() {
   renderMemories();
 }
 function formatMemories() {
+  if (memoryEnabled === false) return "";
   return userMemories.slice(0, 20).map((m) => "- " + m.content).join("\n");
 }
 const REMEMBER_RE = /^\s*(please\s+)?(remember|افتكر|احفظ|تذكر|اتذكر)(?=$|[\s.,!؟،:;])/i;
@@ -2449,6 +2737,8 @@ async function handleRememberAsk(text) {
       addChatMsg("bot", t("memory_saved", { content: d.content || "" }));
     } else if (d.reason === "secret") {
       addChatMsg("bot", t("memory_secret"));
+    } else if (d.reason === "disabled") {
+      addChatMsg("bot", t("memory_disabled_note"));
     } else {
       addChatMsg("bot", t("memory_nothing"));
     }
@@ -2482,6 +2772,164 @@ function renderMemories() {
     row.appendChild(del);
     list.appendChild(row);
   });
+}
+
+// --- Decision 74-memory-UI: Memory screen ---------------------------
+// The screen reads the caller's profile values from the saved
+// profile memories (memory_value is the raw field value) and
+// renders the server-composed summary. When the toggle is off
+// the fields are disabled and nothing is saved or used.
+function loadMemoryProfile() {
+  memoryProfile = { preferred_name: "", profession: "", about: "" };
+  userMemories.forEach((m) => {
+    if (m.memory_type !== "profile") return;
+    if (m.memory_key === "name") memoryProfile.preferred_name = m.memory_value || "";
+    if (m.memory_key === "profession") memoryProfile.profession = m.memory_value || "";
+    if (m.memory_key === "about") memoryProfile.about = m.memory_value || "";
+  });
+}
+function renderMemoryScreen() {
+  const toggle = $("memory-toggle");
+  if (toggle) toggle.setAttribute("aria-pressed", memoryEnabled ? "true" : "false");
+  const off = !memoryEnabled;
+  ["memory-name", "memory-profession", "memory-about"].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = off;
+  });
+  const save = $("memory-profile-save");
+  if (save) save.disabled = off;
+  const name = $("memory-name");
+  if (name) name.value = memoryProfile.preferred_name || "";
+  const prof = $("memory-profession");
+  if (prof) prof.value = memoryProfile.profession || "";
+  const about = $("memory-about");
+  if (about) about.value = memoryProfile.about || "";
+  renderMemoryList();
+}
+async function loadMemorySummary() {
+  const sectionsBox = $("memory-summary-sections");
+  const empty = $("memory-summary-empty");
+  const updated = $("memory-updated");
+  if (!sectionsBox) return;
+  sectionsBox.innerHTML = "";
+  if (updated) updated.hidden = true;
+  if (!isSignedIn()) {
+    if (empty) { empty.hidden = false; empty.textContent = t("memory_need_sign_in"); }
+    return;
+  }
+  if (!memoryEnabled) {
+    if (empty) { empty.hidden = false; empty.textContent = t("memory_disabled_note"); }
+    return;
+  }
+  try {
+    const d = await api("/memory/summary?lang=" + encodeURIComponent(uiLang === "ar" ? "ar" : "en"));
+    if (!d.sections || !d.sections.length) {
+      if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_empty"); }
+      return;
+    }
+    if (empty) empty.hidden = true;
+    d.sections.forEach((s) => {
+      const div = document.createElement("div");
+      div.className = "memory-summary-section";
+      const h = document.createElement("h3");
+      h.textContent = s.title;
+      const p = document.createElement("p");
+      p.textContent = s.text;
+      div.appendChild(h);
+      div.appendChild(p);
+      sectionsBox.appendChild(div);
+    });
+    if (updated && d.updated_at) {
+      updated.hidden = false;
+      updated.textContent = t("memory_updated", { when: new Date(d.updated_at).toLocaleString() });
+    }
+  } catch (e) {
+    if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_empty"); }
+  }
+}
+function renderMemoryList() {
+  const list = $("memory-list"), empty = $("memory-list-empty");
+  if (!list || !empty) return;
+  empty.hidden = userMemories.length !== 0;
+  list.innerHTML = "";
+  userMemories.forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "account-memory-row";
+    const span = document.createElement("span");
+    span.className = "account-memory-text";
+    span.textContent = m.content;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "account-memory-del";
+    del.textContent = "×";
+    del.setAttribute("aria-label", t("account_memory_delete"));
+    del.addEventListener("click", async () => {
+      try { await api("/memory/" + encodeURIComponent(m.id), { method: "DELETE" }); }
+      catch (e) { return; }
+      userMemories = userMemories.filter((x) => x.id !== m.id);
+      loadMemoryProfile();
+      renderMemories();
+      renderMemoryList();
+      loadMemorySummary();
+    });
+    row.appendChild(span);
+    row.appendChild(del);
+    list.appendChild(row);
+  });
+}
+function openMemoryScreen() {
+  closeAccountSheet();
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "memory"));
+  document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-memory"));
+  document.body.classList.remove("nav-open");
+  syncTopbar();
+  loadMemorySettings().then(() => {
+    loadMemoryProfile();
+    renderMemoryScreen();
+    loadMemorySummary();
+  });
+}
+function closeMemoryScreen() {
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
+  document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
+  syncTopbar();
+}
+async function maybeExtractMemories(text) {
+  // Phase 2 extraction (decision 74-fix): after a free-chat
+  // message, the server extracts saveable facts. Fire-and-
+  // forget — it never blocks the reply. The server enforces
+  // the toggle; the client skips the call entirely when off.
+  if (!isSignedIn() || memoryEnabled === false) return;
+  try {
+    const d = await api("/memory/extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    if (d && d.extracted) await loadMemories();
+  } catch (e) {}
+}
+
+// --- Decision 74-memory-UI, item B: composer pills ------------------
+// DeepThink + Search, persisted per user in localStorage. The
+// flags ride on the next /agent/chat request only; the global
+// defaults never change.
+let pillDeepthink = false;
+let pillSearch = false;
+try {
+  pillDeepthink = localStorage.getItem("documind-deepthink") === "on";
+  pillSearch = localStorage.getItem("documind-search") === "on";
+} catch (e) {}
+function applyPills() {
+  const dt = $("pill-deepthink"), s = $("pill-search");
+  if (dt) dt.setAttribute("aria-pressed", pillDeepthink ? "true" : "false");
+  if (s) s.setAttribute("aria-pressed", pillSearch ? "true" : "false");
+}
+function togglePill(which) {
+  if (which === "deepthink") {
+    pillDeepthink = !pillDeepthink;
+    try { localStorage.setItem("documind-deepthink", pillDeepthink ? "on" : "off"); } catch (e) {}
+  } else {
+    pillSearch = !pillSearch;
+    try { localStorage.setItem("documind-search", pillSearch ? "on" : "off"); } catch (e) {}
+  }
+  applyPills();
 }
 
 let notebooks = [];
@@ -2660,6 +3108,14 @@ function showNotebookTab(tab) {
     $("nb-panel-" + t).hidden = t !== tab;
   }
   if (tab === "chat") $("notebook-input").focus();
+  // Decision 78: the Anki export button must stay available
+  // for cards generated earlier — check the server when the
+  // Studio tab opens (a reload starts with it hidden).
+  if (tab === "studio" && currentNotebook) {
+    api("/notebooks/" + encodeURIComponent(currentNotebook) + "/flashcards")
+      .then((d) => { const exp = $("nb-flashcards-export-btn"); if (exp) exp.hidden = !(d.cards && d.cards.length); })
+      .catch(() => {});
+  }
 }
 ["sources", "chat", "studio"].forEach((t) => {
   $("nb-tab-" + t).addEventListener("click", () => showNotebookTab(t));
@@ -2677,6 +3133,47 @@ document.querySelectorAll(".nb-studio-card[data-action]").forEach((card) => {
     await runNotebookAction(card.dataset.action);
     showNotebookTab("chat");
   });
+});
+$("nb-flashcards-btn").addEventListener("click", async () => {
+  await runNotebookFlashcards();
+  showNotebookTab("chat");
+});
+$("nb-audio-btn").addEventListener("click", async () => {
+  await runNotebookAudio();
+  showNotebookTab("chat");
+});
+$("nb-research-btn").addEventListener("click", async () => {
+  await runNotebookResearch();
+  showNotebookTab("chat");
+});
+$("nb-export-pdf-btn").addEventListener("click", () => downloadNotebookExport("pdf"));
+$("nb-export-docx-btn").addEventListener("click", () => downloadNotebookExport("docx"));
+$("nb-flashcards-export-btn").addEventListener("click", () => downloadFlashcardsApkg());
+$("nb-share-btn").addEventListener("click", async () => {
+  if (!currentNotebook) return;
+  const status = $("nb-share-status");
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/share", { method: "POST" });
+    const url = location.origin + (d.share_url || ("/share/" + d.token));
+    if (status) status.textContent = url;
+    try { await navigator.clipboard.writeText(url); if (status) status.textContent = url + " — " + t("nb_share_copied"); } catch (e) {}
+    const revoke = $("nb-share-revoke-btn");
+    if (revoke) revoke.hidden = false;
+  } catch (e) {
+    if (status) status.textContent = t("tut_error") + (e.message || String(e));
+  }
+});
+$("nb-share-revoke-btn").addEventListener("click", async () => {
+  if (!currentNotebook) return;
+  const status = $("nb-share-status");
+  try {
+    await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/share", { method: "DELETE" });
+    if (status) status.textContent = t("nb_share_revoked");
+    const revoke = $("nb-share-revoke-btn");
+    if (revoke) revoke.hidden = true;
+  } catch (e) {
+    if (status) status.textContent = t("tut_error") + (e.message || String(e));
+  }
 });
 function renderNotebookWelcome() {
   $("nb-welcome").hidden = chatMsgs.length > 0;
@@ -2703,6 +3200,21 @@ function renderNotebookLog() {
     if (m.citations && m.citations.length)
       html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
     div.innerHTML = html;
+    // Decision 76: an audio-overview message carries the player
+    // (server audio) or a Listen button (browser voice fallback).
+    if (m.who === "bot" && m.audio) {
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.src = "data:" + (m.audio.mime || "audio/mpeg") + ";base64," + m.audio.base64;
+      div.appendChild(audio);
+    } else if (m.who === "bot" && m.speak) {
+      const listen = document.createElement("button");
+      listen.type = "button";
+      listen.className = "secondary";
+      listen.textContent = t("nb_audio_listen");
+      listen.addEventListener("click", () => speakText(text, m.lang));
+      div.appendChild(listen);
+    }
     log.appendChild(div);
   });
   log.scrollTop = log.scrollHeight;
@@ -2724,7 +3236,8 @@ function addNotebookTyping() {
 }
 function setNotebookActionsEnabled() {
   const empty = notebookDocs.length === 0;
-  ["nb-summary-btn", "nb-plan-btn", "nb-quiz-btn"].forEach((id) => { $(id).disabled = empty || nbBusy; });
+  ["nb-summary-btn", "nb-plan-btn", "nb-quiz-btn", "nb-flashcards-btn", "nb-research-btn", "nb-audio-btn"].forEach((id) => { const el = $(id); if (el) el.disabled = empty || nbBusy; });
+  ["nb-export-pdf-btn", "nb-export-docx-btn", "nb-flashcards-export-btn", "nb-share-btn"].forEach((id) => { const el = $(id); if (el) el.disabled = empty || nbBusy; });
   document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((c) => { c.disabled = empty; });
   $("nb-chips-hint").hidden = !empty;
   $("notebook-input").disabled = empty;
@@ -2782,7 +3295,6 @@ async function renderNotebookDocs() {
   });
   setNotebookActionsEnabled();
 }
-$("nb-add-source-btn").addEventListener("click", () => { $("nb-quick-files").click(); });
 $("nb-quick-files").addEventListener("change", async () => {
   const files = [...$("nb-quick-files").files];
   $("nb-quick-files").value = "";
@@ -2892,6 +3404,152 @@ async function runNotebookAction(kind) {
     setNotebookActionsEnabled();
   }
 }
+// Decision 78: Flashcards — one LLM call generates the deck,
+// rendered as a kind-labelled message; the Anki export button
+// appears once cards exist.
+async function runNotebookFlashcards() {
+  if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
+  nbBusy = true;
+  setNotebookActionsEnabled();
+  const btn = $("nb-flashcards-btn");
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
+  const typing = addNotebookTyping();
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/flashcards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count: 10 }) });
+    typing.remove();
+    const cards = (d.cards || []);
+    const text = cards.length
+      ? cards.map((c, i) => (i + 1) + ". " + c.question + "\n" + c.answer).join("\n\n")
+      : t("tut_no_reply");
+    addNotebookMsg("bot", text, { kind: "flashcards" });
+    const exp = $("nb-flashcards-export-btn");
+    if (exp) exp.hidden = cards.length === 0;
+  } catch (e) {
+    typing.remove();
+    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
+    nbBusy = false;
+    label.textContent = t("nb_studio_flashcards");
+    setNotebookActionsEnabled();
+  }
+}
+// Decision 77: Deep research — the topic comes from the same
+// in-page dialog as a notebook name; the report renders as a
+// kind-labelled message and is saved as a document in the
+// notebook, so the Sources list refreshes.
+async function runNotebookResearch() {
+  if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
+  const topic = await askNotebookName(t("nb_research_topic_prompt"), "");
+  if (topic === null) return;
+  const clean = (topic || "").trim();
+  if (!clean) return;
+  nbBusy = true;
+  setNotebookActionsEnabled();
+  const btn = $("nb-research-btn");
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
+  const typing = addNotebookTyping();
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic: clean }) });
+    typing.remove();
+    const r = d.report || {};
+    let text = (r.title ? "# " + r.title + "\n\n" : "");
+    (r.sections || []).forEach((s) => { text += "## " + s.title + "\n" + s.text + "\n\n"; });
+    if ((r.sources || []).length) {
+      text += t("nb_research_sources") + "\n" + r.sources.map((s) => "- " + (s.title || s.url) + " — " + (s.url || "")).join("\n");
+    }
+    addNotebookMsg("bot", text || t("tut_no_reply"), { kind: "research" });
+    // The report is a new library document: refresh the
+    // library snapshot first (75-add-fix pattern), or the
+    // picker would not list it.
+    await loadDocs();
+    await renderNotebookDocs();
+  } catch (e) {
+    typing.remove();
+    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
+    nbBusy = false;
+    label.textContent = t("nb_studio_research");
+    setNotebookActionsEnabled();
+  }
+}
+// Decision 76: Audio Overview — one POST returns the spoken
+// script plus server audio when synthesis worked; when it did
+// not, the message carries a "Listen" button that speaks the
+// script with the browser's SpeechSynthesis instead.
+function speakText(text, lang) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth || !text) return;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === "ar" ? "ar-EG" : "en-US";
+    synth.speak(u);
+  } catch (e) {}
+}
+async function runNotebookAudio() {
+  if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
+  nbBusy = true;
+  setNotebookActionsEnabled();
+  const btn = $("nb-audio-btn");
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
+  const typing = addNotebookTyping();
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/audio-overview", { method: "POST" });
+    typing.remove();
+    const opts = { kind: "audio", lang: d.language || "en" };
+    if (d.audio_available && d.audio_base64) {
+      opts.audio = { mime: d.audio_mime || "audio/mpeg", base64: d.audio_base64 };
+    } else {
+      opts.speak = true;
+    }
+    addNotebookMsg("bot", d.script || t("tut_no_reply"), opts);
+  } catch (e) {
+    typing.remove();
+    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
+    nbBusy = false;
+    label.textContent = t("nb_studio_audio");
+    setNotebookActionsEnabled();
+  }
+}
+// Decision 80: export + share. Downloads use the raw response
+// (api() parses JSON); the filename comes from
+// Content-Disposition when the server sends one.
+async function downloadBlob(res, fallbackName) {
+  if (!res.ok) throw new Error("Export failed (" + res.status + ")");
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const m = disp.match(/filename="([^"]+)"/) || disp.match(/filename=([^;]+)/);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = (m && m[1]) ? m[1] : fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+async function downloadNotebookExport(format) {
+  if (!currentNotebook || notebookDocs.length === 0) return;
+  try {
+    const res = await fetchWithAuth("/notebooks/" + encodeURIComponent(currentNotebook) + "/export?format=" + format);
+    await downloadBlob(res, "notebook." + format);
+  } catch (e) {
+    addNotebookMsg("bot", t("tut_error") + (e.message || String(e)));
+  }
+}
+async function downloadFlashcardsApkg() {
+  if (!currentNotebook || notebookDocs.length === 0) return;
+  try {
+    const res = await fetchWithAuth("/notebooks/" + encodeURIComponent(currentNotebook) + "/flashcards/export.apkg");
+    await downloadBlob(res, "flashcards.apkg");
+  } catch (e) {
+    addNotebookMsg("bot", t("tut_error") + (e.message || String(e)));
+  }
+}
 
 function startNewChat() {
   saveCurrentChat();
@@ -2951,6 +3609,9 @@ function renderChatLog() {
     const text = m.greeting ? t("chat_greeting") : m.text;
     div.dir = isArabicText(text) ? "rtl" : "ltr";
     let html = m.who === "bot" ? md(text) : esc(text);
+    if (m.who === "bot" && m.thinking) {
+      html += '<details class="thinking"><summary>' + esc(t("chat_thinking")) + '</summary><div class="thinking-body">' + esc(m.thinking) + '</div></details>';
+    }
     const src = chatSourceLabel(m.source);
     const g = m.grounding;
     if (src || g || (m.citations && m.citations.length) || m.meta) {
@@ -3188,6 +3849,8 @@ async function askTutorChat(text, context) {
   const body = { session_id: chatTutorSession, message: text, free: true };
   const mems = formatMemories();
   if (mems) body.memories = mems;
+  if (pillSearch) body.force_search = true;
+  if (pillDeepthink) body.deepthink = true;
   if (context) {
     body.context = context.text;
     if (context.source) body.context_source = context.source;
@@ -3197,12 +3860,15 @@ async function askTutorChat(text, context) {
   const g = d.grounding || (d.data && d.data.grounding) || {};
   const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
+  const thinking = d.thinking || (d.data && d.data.free_chat && d.data.free_chat.thinking) || null;
   addChatMsg("bot", d.reply || t("tut_no_reply"), {
     source: (search && search.used) ? "web" : "free",
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     sources: searchSources,
+    thinking: thinking,
     meta: null,
   });
+  maybeExtractMemories(text);
 }
 async function routeText(text) {
   if (isSimplifyAsk(text)) {
@@ -3215,6 +3881,13 @@ async function routeText(text) {
     await askTutorChat(text);
     return;
   }
+  // Search pill ON: force a web search for this message — skip
+  // the RAG attempt and go straight to the free chat, which
+  // carries force_search. Pill OFF keeps the current behaviour.
+  if (pillSearch) {
+    await askTutorChat(text);
+    return;
+  }
   let docs = null;
   try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
   if (docs && docs.total_documents) {
@@ -3223,6 +3896,7 @@ async function routeText(text) {
         body: JSON.stringify({ question: text }) });
       if (!isRagAbstention(d)) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+        maybeExtractMemories(text);
         return;
       }
       await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
@@ -3314,6 +3988,11 @@ async function sendChat() {
 }
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
 $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send-btn").click(); });
+const pillDt = $("pill-deepthink");
+if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
+const pillS = $("pill-search");
+if (pillS) pillS.addEventListener("click", () => togglePill("search"));
+applyPills();
 
 $("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });
 $("simple-sample-btn").addEventListener("click", async () => {

@@ -129,6 +129,17 @@ class AgentState(TypedDict, total=False):
     # (which fetches them from /memory). Read ONLY by _node_free
     # — the tutor never sees them, by design.
     memories: str | None
+    # Decision 74-memory-UI, item B: per-request composer pills.
+    # force_search adds a web search for this message; deepthink
+    # routes this message through the reasoning model. Both are
+    # transient, supplied fresh each turn; the global defaults
+    # never change.
+    force_search: bool
+    deepthink: bool
+    # Decision 74-memory-UI, thinking trace: the reasoning for
+    # this turn (DeepThink only), surfaced to the UI in a
+    # collapsible block; None otherwise.
+    thinking: str | None
     trace_id: str
     trace: list
     intent: str
@@ -1198,6 +1209,41 @@ def _strip_citation_markers(text: str) -> str:
     return re.sub(r" {2,}", " ", text).strip()
 
 
+# Decision 74-memory-UI, items B + thinking trace: DeepThink asks
+# the model to reason step by step inside <think>...</think>
+# tags, and the trace is shown in a collapsible block in the
+# chat — the tags themselves must never leak into the answer.
+_THINK_INSTRUCTION = (
+    "Think step by step before answering. Put your step-by-step "
+    "reasoning inside <think>...</think> tags, then give your "
+    "final answer after the closing tag. The reasoning is shown "
+    "separately and never appears in the answer itself.")
+_THINK_RE = re.compile(r"<think>(.*?)</think>",
+                       re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_RE = re.compile(r"<think>(.*)$",
+                            re.IGNORECASE | re.DOTALL)
+
+
+def _split_thinking(text: str) -> tuple[str, str | None]:
+    """Split <think>...</think> reasoning out of a reply. Returns
+    (clean_answer, thinking_or_None). An unclosed tag takes the
+    rest of the text as thinking. Applied to every free reply as
+    a defence — a model that emits think tags unasked still never
+    leaks them into the answer; the thinking is only surfaced to
+    the UI when DeepThink is on."""
+    if not text:
+        return text, None
+    thinking = _THINK_RE.findall(text)
+    clean = _THINK_RE.sub("", text)
+    open_match = _THINK_OPEN_RE.search(clean)
+    if open_match:
+        thinking.append(open_match.group(1))
+        clean = clean[:open_match.start()]
+    thinking_text = "\n\n".join(
+        t.strip() for t in thinking if t.strip()) or None
+    return clean.strip(), thinking_text
+
+
 # Decision 68: script-ratio language detection for the one-retry
 # rule in _node_free. Arabic-script letters vs Latin letters is
 # enough: a reply that is mostly Latin script to a mostly Arabic
@@ -1334,6 +1380,21 @@ def _node_free(state: dict) -> dict:
         trace.add("free_router",
                   f"intent={free_route['intent']}: "
                   f"{free_route['reason']} ({free_route['by']})")
+    # Decision 74-memory-UI, item B: the Search pill forces a web
+    # search for this message — it ADDS search, never removes the
+    # router's auto behaviour. The one exception is the memory
+    # intents: a personal question is answered from the saved
+    # memories and the conversation only, never searched (decision
+    # 74-fix) — forcing a search there would repeat the exact bug
+    # the smart router was built to fix.
+    force_search = bool(state.get("force_search"))
+    deepthink = bool(state.get("deepthink"))
+    need_search = free_route["need_web_search"] or (
+        force_search and free_route["intent"] not in (
+            "profile_lookup", "conversation_recall", "memory_update"))
+    if force_search and need_search and not free_route["need_web_search"]:
+        trace.add("search_forced",
+                  "the Search pill forced a web search for this message")
     # Explicit document context (the chat's free fallback after a
     # RAG abstention on an attached document) wins over the note
     # lookup: the student asked about a document they just
@@ -1439,7 +1500,7 @@ def _node_free(state: dict) -> dict:
     # with the main model instead, as if grounding never happened.
     grounded = None
     gemini_key = gemini_config()
-    if gemini_key is not None and free_route["need_web_search"]:
+    if gemini_key is not None and need_search and not deepthink:
         grounded_system = (
             "You are a friendly, helpful general assistant "
             "chatting with the user. " + _LANGUAGE_RULE + " "
@@ -1538,7 +1599,7 @@ def _node_free(state: dict) -> dict:
     # and the like. The message itself is the query.
     search_info = None
     fetched_text = None
-    if grounded is None and free_route["need_web_search"]:
+    if grounded is None and need_search:
         fallback = fallback_search(clean)
         for name in fallback["failed"]:
             trace.add("search_failed",
@@ -1626,10 +1687,46 @@ def _node_free(state: dict) -> dict:
                    "data": {"free_chat": free_data},
                    "reply": _strip_citation_markers(grounded["text"]),
                    "router": free_route["by"],
+                   "thinking": None,
                    "trace": trace.steps}
         if note is not None:
             updates["last_topic"] = canonical_topic(note["key"])
         return updates
+    # Decision 74-memory-UI, thinking trace: DeepThink routes
+    # this message through the reasoning model (chat_with_reasoning
+    # falls back to the default chain when it is unavailable, and
+    # the <think> instruction still fills the trace there). The
+    # reasoning — API reasoning_content, or <think> tags in the
+    # reply — is split out of the answer and returned as
+    # `thinking`; the answer itself never carries think tags.
+    # _generate returns (answer, thinking_for_this_answer) so a
+    # discarded language-retry never overwrites the kept reply's
+    # thinking.
+    thinking: str | None = None
+
+    def _generate(msgs: list[dict]) -> tuple[str, str | None]:
+        if deepthink:
+            try:
+                content, reasoning, used = llm.chat_with_reasoning(
+                    msgs, temperature=0.0)
+                trace.add("deepthink_reasoning" if used
+                          else "deepthink_fallback",
+                          "reasoning model answered" if used else
+                          "reasoning model unavailable; default chain "
+                          "answered with the think instruction")
+            except Exception:  # noqa: BLE001 - plain default call
+                content = llm.chat(msgs, temperature=0.0)
+                reasoning = None
+            clean, extracted = _split_thinking(content)
+            thinking_here = "\n\n".join(
+                t for t in (reasoning, extracted) if t) or None
+            return _strip_citation_markers(clean), thinking_here
+        clean, _extracted = _split_thinking(
+            llm.chat(msgs, temperature=0.0))
+        return _strip_citation_markers(clean), None
+
+    if deepthink:
+        system += "\n" + _THINK_INSTRUCTION
     messages = ([{"role": "system", "content": system}]
                 + [{"role": h.get("role", "user"),
                     "content": h.get("content", "")}
@@ -1638,7 +1735,7 @@ def _node_free(state: dict) -> dict:
     try:
         trace.add("free_chat",
                   "one direct LLM call, no verification")
-        reply = llm.chat(messages, temperature=0.0)
+        reply, thinking = _generate(messages)
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
                   f"the free LLM call failed ({exc}); saying so "
@@ -1648,6 +1745,7 @@ def _node_free(state: dict) -> dict:
         return {"tool": "free_chat", "mode": "rule-based-fallback",
                 "data": {"free_chat": free_data}, "reply": reply,
                 "router": free_route["by"],
+                "thinking": None,
                 "trace": trace.steps}
     # Decision 68: the same one-retry rule as the Gemini branch,
     # for the fallback-search / main-model answer. The retry
@@ -1666,14 +1764,16 @@ def _node_free(state: dict) -> dict:
                              for h in history]
                           + [{"role": "user", "content": clean}])
         retry_reply = None
+        retry_thinking = None
         try:
-            retry_reply = llm.chat(retry_messages, temperature=0.0)
+            retry_reply, retry_thinking = _generate(retry_messages)
         except Exception as exc:  # noqa: BLE001 - keep first reply
             trace.add("language_retry_failed",
                       f"free reply came back in the wrong language; "
                       f"retry failed ({exc}); keeping the first reply")
         if retry_reply and not _language_mismatch(clean, retry_reply):
             reply = retry_reply
+            thinking = retry_thinking
             trace.add("language_retry_used",
                       "free reply came back in the wrong language; "
                       "retry answered in the right language")
@@ -1685,9 +1785,12 @@ def _node_free(state: dict) -> dict:
     updates = {"tool": "free_chat", "mode": "free",
                "data": {"free_chat": free_data},
                # Decision 65: strip any [n] citation markers the
-               # model slipped into the free reply.
+               # model slipped into the free reply (_generate
+               # already cleaned it; this is idempotent).
                "reply": _strip_citation_markers(reply),
                "router": free_route["by"],
+               # Thinking trace: only DeepThink surfaces it.
+               "thinking": thinking if deepthink else None,
                "trace": trace.steps}
     if note is not None:
         updates["last_topic"] = canonical_topic(note["key"])
@@ -2238,7 +2341,9 @@ _GRAPH = _build_graph()
 def handle_message(session_id: str, message: str, free: bool = False,
                    context: str | None = None,
                    context_source: str | None = None,
-                   memories: str | None = None) -> dict:
+                   memories: str | None = None,
+                   force_search: bool = False,
+                   deepthink: bool = False) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -2266,6 +2371,9 @@ def handle_message(session_id: str, message: str, free: bool = False,
              "context": context,
              "context_source": context_source,
              "memories": memories,
+             "force_search": force_search,
+             "deepthink": deepthink,
+             "thinking": None,
              "trace_id": trace_id,
              "trace": [],
              "intent": "",
@@ -2302,6 +2410,7 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "mode": final.get("mode", "rule-based-fallback"),
         "reply": final.get("reply", ""),
         "message": final.get("reply", ""),
+        "thinking": final.get("thinking"),
         "trace": final.get("trace", []),
         "steps": len(final.get("trace", [])),
         "max_steps": MAX_STEPS,

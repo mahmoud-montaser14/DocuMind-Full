@@ -8,6 +8,7 @@ ingest_document RPC, Storage objects).
 import json
 import re
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote
@@ -89,11 +90,18 @@ class FakeSupabase:
         self.chat_sessions: dict = {}
         self.memories: dict = {}
         self._memory_seq = 0
+        # Decision 74-memory-UI: per-user memory toggle.
+        self.user_settings: dict = {}
         # Decision 75: notebooks keyed by id, membership rows
         # keyed by (notebook_id, doc_id).
         self.notebooks: dict = {}
         self.notebook_documents: dict = {}
         self._notebook_seq = 0
+        # Decision 78: flashcards keyed by id.
+        self.flashcards: dict = {}
+        self._flashcard_seq = 0
+        # Decision 80: share links keyed by token.
+        self.share_links: dict = {}
         self.calls: list[tuple[str, str]] = []
         self.fail = False  # when True, every request is a 500
         self.fail_connect = False  # when True, requests raise ConnectError
@@ -148,8 +156,20 @@ class FakeSupabase:
             return self._user_memories(method, params, request)
         if path == "/rest/v1/rpc/add_memory":
             return self._add_memory(request)
+        if path == "/rest/v1/rpc/add_memory_typed":
+            return self._add_memory_typed(request)
         if path == "/rest/v1/rpc/delete_memory":
             return self._delete_memory(request)
+        if path == "/rest/v1/flashcards":
+            return self._flashcards(method, params, request)
+        if path == "/rest/v1/rpc/add_flashcards":
+            return self._add_flashcards(request)
+        if path == "/rest/v1/rpc/delete_flashcard":
+            return self._delete_flashcard(request)
+        if path == "/rest/v1/user_settings":
+            return self._user_settings(method, params, request)
+        if path == "/rest/v1/rpc/set_memory_enabled":
+            return self._set_memory_enabled(request)
         if path == "/rest/v1/rpc/create_notebook":
             return self._create_notebook(request)
         if path == "/rest/v1/rpc/rename_notebook":
@@ -164,6 +184,14 @@ class FakeSupabase:
             return self._list_notebooks(request)
         if path == "/rest/v1/rpc/list_notebook_documents":
             return self._list_notebook_documents(request)
+        if path == "/rest/v1/rpc/create_share_link":
+            return self._create_share_link(request)
+        if path == "/rest/v1/rpc/get_share_link_by_notebook":
+            return self._get_share_link_by_notebook(request)
+        if path == "/rest/v1/rpc/get_share_link":
+            return self._get_share_link(request)
+        if path == "/rest/v1/rpc/delete_share_link":
+            return self._delete_share_link(request)
         if path.startswith("/storage/v1/object/documind-uploads/"):
             name = unquote(path[len("/storage/v1/object/documind-uploads/"):])
             user, _service = self._caller(request)
@@ -441,10 +469,89 @@ class FakeSupabase:
         self.memories[mem_id] = {
             "id": mem_id, "user_id": p_user_id,
             "content": body["p_content"], "created_at": now,
-            "updated_at": now}
+            "updated_at": now,
+            "memory_type": "general", "memory_key": None,
+            "memory_value": None, "confidence": None,
+            "is_active": True}
         return httpx.Response(200, json=[{
             "id": mem_id, "content": body["p_content"],
             "created_at": now}])
+
+    # -- Decision 74-memory-UI: typed memories + toggle -----------
+    def _add_memory_typed(self, request):
+        """The add_memory_typed RPC: like add_memory, plus the
+        type/key/value/confidence columns — and a profile-key
+        save supersedes the older active rows for that key
+        (their is_active flips to false), so a name change never
+        leaves two active names."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "add_memory_typed: user mismatch"})
+        key = body.get("p_memory_key")
+        mtype = body.get("p_memory_type")
+        if mtype == "profile" and key:
+            for row in self.memories.values():
+                if (row.get("user_id") == p_user_id
+                        and row.get("memory_type") == "profile"
+                        and row.get("memory_key") == key
+                        and row.get("is_active", True)):
+                    row["is_active"] = False
+                    row["updated_at"] = self._tick()
+        count = sum(1 for r in self.memories.values()
+                    if r.get("user_id") == p_user_id
+                    and r.get("is_active", True))
+        if count >= 100:
+            return httpx.Response(
+                500, json={"message": "add_memory_typed: memory limit "
+                          "reached (100)"})
+        self._memory_seq += 1
+        mem_id = f"mem-{self._memory_seq:04d}"
+        now = self._tick()
+        row = {
+            "id": mem_id, "user_id": p_user_id,
+            "content": body["p_content"], "created_at": now,
+            "updated_at": now, "memory_type": mtype,
+            "memory_key": key,
+            "memory_value": body.get("p_memory_value"),
+            "confidence": body.get("p_confidence"),
+            "is_active": True}
+        self.memories[mem_id] = row
+        return httpx.Response(200, json=[dict(row)])
+
+    def _user_settings(self, method, params, request):
+        """The user_settings table (decision 74-memory-UI): GET
+        only, scoped like the RLS policy — a caller reads only
+        their own row; empty list when there is no row."""
+        if method != "GET":
+            return httpx.Response(405, json={"message": "method not allowed"})
+        user, _service = self._caller(request)
+        rows = [dict(r) for r in self.user_settings.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
+        rows = self._project(rows, params.get("select", "*"))
+        return httpx.Response(200, json=rows)
+
+    def _set_memory_enabled(self, request):
+        """The set_memory_enabled RPC: upserts the caller's
+        user_settings row; 403 on a user mismatch."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "set_memory_enabled: user mismatch"})
+        now = self._tick()
+        row = {"user_id": p_user_id,
+               "memory_enabled": bool(body.get("p_enabled", True)),
+               "updated_at": now}
+        self.user_settings[p_user_id] = row
+        return httpx.Response(200, json=[dict(row)])
 
     def _delete_memory(self, request):
         """The delete_memory RPC (decision 74): mirrors
@@ -470,6 +577,88 @@ class FakeSupabase:
         if p_user_id is not None and row.get("user_id") != p_user_id:
             return httpx.Response(200, json=[])
         del self.memories[p_id]
+        return httpx.Response(200, json=[{
+            "id": row["id"], "user_id": row["user_id"]}])
+
+    # -- Decision 78: flashcards ------------------------------------
+    def _flashcards(self, method, params, request):
+        """The flashcards table (decision 78): GET only, scoped
+        like the RLS policy — a caller reads only their own
+        cards for one notebook, newest first; empty list when
+        there are none (or the notebook is not theirs)."""
+        if method != "GET":
+            return httpx.Response(405, json={"message": "method not allowed"})
+        user, _service = self._caller(request)
+        rows = [dict(r) for r in self.flashcards.values()]
+        if user is not None:
+            rows = [r for r in rows if r.get("user_id") == user]
+        if params.get("user_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("user_id") == params["user_id"][3:]]
+        if params.get("notebook_id", "").startswith("eq."):
+            rows = [r for r in rows
+                    if r.get("notebook_id") == params["notebook_id"][3:]]
+        rows.sort(key=lambda r: r["created_at"], reverse=True)
+        rows = self._project(rows, params.get("select", "*"))
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 1000))
+        return httpx.Response(200, json=rows[offset:offset + limit])
+
+    def _add_flashcards(self, request):
+        """The add_flashcards RPC (decision 78): 403 on a user
+        mismatch; 500 'unknown notebook' when the notebook is
+        not the caller's (the real RPC raises); inserts one row
+        per card with a uuid id, like gen_random_uuid(), and
+        returns the inserted rows."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_user_id = body.get("p_user_id")
+        if user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "add_flashcards: user mismatch"})
+        p_notebook_id = body.get("p_notebook_id")
+        nb = self.notebooks.get(p_notebook_id)
+        if nb is None or nb.get("user_id") != p_user_id:
+            return httpx.Response(
+                500, json={"message": "add_flashcards: unknown notebook"})
+        out = []
+        for card in body.get("p_cards", []):
+            self._flashcard_seq += 1
+            card_id = str(uuid.uuid4())
+            now = self._tick()
+            row = {"id": card_id, "user_id": p_user_id,
+                   "notebook_id": p_notebook_id,
+                   "question": card.get("question"),
+                   "answer": card.get("answer"),
+                   "created_at": now}
+            self.flashcards[card_id] = row
+            out.append(dict(row))
+        return httpx.Response(200, json=out)
+
+    def _delete_flashcard(self, request):
+        """The delete_flashcard RPC (decision 78): mirrors
+        _delete_memory — 403 on a user mismatch, a real DELETE
+        of only the caller's row, returning it; empty list when
+        the caller does not own the card."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_id = body.get("p_id")
+        p_user_id = body.get("p_user_id")
+        if p_user_id is None:
+            if user is not None:
+                return httpx.Response(
+                    403, json={"message": "delete_flashcard: user mismatch"})
+        elif user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "delete_flashcard: user mismatch"})
+        # Mirrors the SQL: with no p_user_id (service role) the
+        # id alone matches; with one, only that user's row.
+        row = self.flashcards.get(p_id)
+        if row is None:
+            return httpx.Response(200, json=[])
+        if p_user_id is not None and row.get("user_id") != p_user_id:
+            return httpx.Response(200, json=[])
+        del self.flashcards[p_id]
         return httpx.Response(200, json=[{
             "id": row["id"], "user_id": row["user_id"]}])
 
@@ -639,6 +828,91 @@ class FakeSupabase:
             key=lambda v: v["added_at"])
         return httpx.Response(200, json=[{"doc_id": v["doc_id"]}
                                          for v in docs])
+
+    # -- Decision 80: share links -----------------------------------
+    def _share_row(self, row):
+        """The public shape of a share_links row (the same keys
+        the real RPCs return)."""
+        return {"token": row["token"], "user_id": row["user_id"],
+                "notebook_id": row["notebook_id"],
+                "created_at": row["created_at"]}
+
+    def _create_share_link(self, request):
+        """The create_share_link RPC: 403 on a user mismatch;
+        500 'unknown notebook' when the notebook is not the
+        caller's; one link per notebook — creating twice
+        returns the existing row (the SQL's ON CONFLICT DO
+        NOTHING + select)."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(
+                500, json={"message": "create_share_link: "
+                          "unknown notebook"})
+        nb_id = row["id"]
+        existing = next(
+            (r for r in self.share_links.values()
+             if r["notebook_id"] == nb_id
+             and r["user_id"] == p_user_id), None)
+        if existing is not None:
+            return httpx.Response(200, json=[self._share_row(existing)])
+        now = self._tick()
+        link = {"token": body["p_token"], "user_id": p_user_id,
+                "notebook_id": nb_id, "created_at": now}
+        self.share_links[link["token"]] = link
+        return httpx.Response(200, json=[self._share_row(link)])
+
+    def _get_share_link_by_notebook(self, request):
+        """The get_share_link_by_notebook RPC: 403 on a user
+        mismatch; the row, or an empty list when there is no
+        link (or the notebook is not the caller's)."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        link = next(
+            (r for r in self.share_links.values()
+             if r["notebook_id"] == row["id"]
+             and r["user_id"] == p_user_id), None)
+        if link is None:
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[self._share_row(link)])
+
+    def _get_share_link(self, request):
+        """The get_share_link RPC (PUBLIC): no auth check — the
+        token is the credential. The row it names, or an empty
+        list for an unknown / revoked token."""
+        body = json.loads(request.content or b"{}")
+        link = self.share_links.get(body.get("p_token"))
+        if link is None:
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[self._share_row(link)])
+
+    def _delete_share_link(self, request):
+        """The delete_share_link RPC: 403 on a user mismatch;
+        the deleted row, or an empty list when there is no link
+        (or the notebook is not the caller's)."""
+        body = json.loads(request.content or b"{}")
+        (owner_row, err) = self._notebook_owner(request, body)
+        if err is not None:
+            return err
+        p_user_id, row = owner_row
+        if row is None:
+            return httpx.Response(200, json=[])
+        link = next(
+            (r for r in self.share_links.values()
+             if r["notebook_id"] == row["id"]
+             and r["user_id"] == p_user_id), None)
+        if link is None:
+            return httpx.Response(200, json=[])
+        del self.share_links[link["token"]]
+        return httpx.Response(200, json=[self._share_row(link)])
 
     def _ingest(self, request):
         user, _service = self._caller(request)

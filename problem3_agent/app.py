@@ -33,6 +33,13 @@ class ChatRequest(BaseModel):
     # the browser as "- fact" lines (fetched from /memory). The
     # free chat uses them; the tutor never sees them.
     memories: str | None = None
+    # Decision 74-memory-UI, item B: per-request composer pills.
+    # force_search adds a web search for this message (except for
+    # memory intents, which are never searched); deepthink routes
+    # this message through the reasoning model. Both default off;
+    # the global defaults never change.
+    force_search: bool = False
+    deepthink: bool = False
 
 
 @router.post("/chat")
@@ -48,7 +55,9 @@ def chat(req: ChatRequest):
         return handle_message(req.session_id.strip(), req.message,
                               free=req.free, context=req.context,
                               context_source=req.context_source,
-                              memories=req.memories)
+                              memories=req.memories,
+                              force_search=req.force_search,
+                              deepthink=req.deepthink)
 
 
 @router.post("/upload")

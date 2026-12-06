@@ -1,0 +1,294 @@
+"""Decision 74-memory-UI, items B + thinking trace — DeepThink and
+Search composer pills (per-request flags on /agent/chat).
+
+Search ON forces a web search for that message (never for memory
+intents — a personal question is answered from saved memories
+only, decision 74-fix). DeepThink ON routes the message through
+the reasoning model already in the failover chain, with the
+reasoning shown in a collapsible trace block; <think> content
+never leaks into the main answer. Flags off = unchanged
+behaviour. No LLM key needed: the model and the search are
+stubbed.
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from problem3_agent import agent as agent_module
+from problem3_agent import llm as llm_module
+from problem3_agent.agent import (
+    _split_thinking,
+    clear_sessions,
+)
+from problem3_agent.app import router as agent_router
+
+app = FastAPI()
+app.include_router(agent_router)
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _clean_sessions():
+    clear_sessions()
+    yield
+    clear_sessions()
+
+
+def _chat(session_id, message, free=True, memories=None,
+          force_search=None, deepthink=None):
+    body = {"session_id": session_id, "message": message, "free": free}
+    if memories is not None:
+        body["memories"] = memories
+    if force_search is not None:
+        body["force_search"] = force_search
+    if deepthink is not None:
+        body["deepthink"] = deepthink
+    r = client.post("/agent/chat", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _no_search(monkeypatch):
+    """No search keys: the Gemini branch stays off and the
+    fallback search returns nothing unless a test overrides it."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {"provider": None, "results": [],
+                                   "failed": []})
+
+
+# --- _split_thinking --------------------------------------------------
+
+
+def test_split_thinking_basic():
+    clean, thinking = _split_thinking(
+        "<think>Paris is the capital.</think>The capital is Paris.")
+    assert clean == "The capital is Paris."
+    assert thinking == "Paris is the capital."
+
+
+def test_split_thinking_multiple_blocks_and_case():
+    clean, thinking = _split_thinking(
+        "<THINK>first</THINK> middle <think>second</think> end")
+    assert clean == "middle  end"
+    assert thinking == "first\n\nsecond"
+
+
+def test_split_thinking_unclosed_tag_takes_the_rest():
+    clean, thinking = _split_thinking(
+        "Answer here <think>trailing thought")
+    assert clean == "Answer here"
+    assert thinking == "trailing thought"
+
+
+def test_split_thinking_no_tags():
+    assert _split_thinking("Plain answer.") == ("Plain answer.", None)
+    assert _split_thinking("") == ("", None)
+
+
+# --- Search pill ------------------------------------------------------
+
+
+def test_force_search_runs_search_router_would_skip(monkeypatch):
+    """A general-knowledge question (router: no search) with the
+    Search pill ON gets a web search anyway — the pill ADDS
+    search."""
+    _no_search(monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda q: calls.append(q) or {
+            "provider": "tavily",
+            "results": [{"title": "Paris", "link": "https://example.com/paris",
+                         "snippet": "Paris is the capital.",
+                         "content": "Paris is the capital of France."}],
+            "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "The capital is Paris.")
+    body = _chat("force-1", "what is the capital of France?",
+                 force_search=True)
+    assert calls == ["what is the capital of France?"]
+    assert body["data"]["free_chat"]["search"]["used"] is True, body
+    assert body["data"]["free_chat"]["search"]["provider"] == "tavily"
+    # (The "search_forced" trace step is not asserted: the trace
+    # caps at MAX_STEPS and later steps push early ones out —
+    # decision 68. The search itself is the proof.)
+    assert "Paris" in body["reply"]
+
+
+def test_force_search_off_router_decides(monkeypatch):
+    """Same question, pill OFF: the router says no search, so no
+    search runs — unchanged behaviour."""
+    _no_search(monkeypatch)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "The capital is Paris.")
+    body = _chat("force-2", "what is the capital of France?")
+    assert body["data"]["free_chat"].get("search") is None, body
+    assert not any("search_forced" in s for s in body["trace"]), body
+
+
+def test_force_search_never_searches_memory_intents(monkeypatch):
+    """The Search pill must NOT override the memory rule: 'what is
+    my name?' is answered from the saved memory, never searched —
+    forcing a search there would repeat the exact bug the smart
+    router was built to fix."""
+    _no_search(monkeypatch)
+
+    def _must_not_search(q):
+        raise AssertionError("fallback_search must not run for a "
+                             "memory intent")
+
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        _must_not_search)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "Your name is Mahmoud.")
+    body = _chat("force-3", "what is my name?",
+                 memories="- Name: Mahmoud", force_search=True)
+    assert body["data"]["free_chat"].get("search") is None, body
+    assert "Mahmoud" in body["reply"]
+
+
+# --- DeepThink pill ---------------------------------------------------
+
+
+def test_deepthink_reasoning_model_and_trace(monkeypatch):
+    """DeepThink ON: the reasoning model answers, its API
+    reasoning AND its <think> block both land in `thinking`,
+    and the answer itself carries no think tags."""
+    _no_search(monkeypatch)
+    seen = {}
+
+    def _fake_reasoning(messages, temperature=0.0, max_tokens=None,
+                        min_interval=None):
+        seen["system"] = "\n".join(
+            m["content"] for m in messages if m["role"] == "system")
+        return ("<think>Paris is the capital.</think>"
+                "The capital is Paris.",
+                "api reasoning: checked the question", True)
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _fake_reasoning)
+    body = _chat("deep-1", "what is the capital of France?",
+                 deepthink=True)
+    assert body["reply"] == "The capital is Paris.", body
+    assert "<think>" not in body["reply"]
+    assert body["thinking"] is not None, body
+    assert "api reasoning: checked the question" in body["thinking"]
+    assert "Paris is the capital." in body["thinking"]
+    assert "Think step by step" in seen["system"]
+    # (The "deepthink_reasoning" trace step is not asserted: the
+    # trace caps at MAX_STEPS and later steps push early ones out
+    # — decision 68. The thinking field is the proof.)
+
+
+def test_deepthink_falls_back_when_reasoning_model_fails(monkeypatch):
+    """Reasoning model down: the default chain answers with the
+    same think-step-by-step instruction, and its <think> block
+    still fills the trace."""
+    _no_search(monkeypatch)
+    seen = {}
+
+    def _boom(messages, temperature=0.0, max_tokens=None,
+              min_interval=None):
+        raise RuntimeError("reasoning model down")
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None):
+        seen["system"] = "\n".join(
+            m["content"] for m in messages if m["role"] == "system")
+        return "<think>step one</think>The answer is 4."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _boom)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
+    body = _chat("deep-2", "what is 2+2?", deepthink=True)
+    assert body["reply"] == "The answer is 4.", body
+    assert body["thinking"] == "step one", body
+    assert "Think step by step" in seen["system"]
+    # (The "deepthink_fallback" trace step is not asserted: the
+    # trace caps at MAX_STEPS — decision 68. The thinking field
+    # from the fallback call is the proof.)
+
+
+def test_deepthink_off_never_calls_reasoning_model(monkeypatch):
+    """Flags off: the reasoning path is never touched, and a
+    stray <think> block in a plain reply is still stripped from
+    the answer (never surfaced as thinking)."""
+    _no_search(monkeypatch)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("chat_with_reasoning must not run")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _must_not_run)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat",
+        lambda messages, temperature=0.0, max_tokens=None,
+        min_interval=None: "<think>secret plan</think>Visible answer.")
+    body = _chat("deep-3", "what is the capital of France?")
+    assert body["reply"] == "Visible answer.", body
+    assert body["thinking"] is None, body
+
+
+# --- llm.chat_with_reasoning ------------------------------------------
+
+
+def test_chat_with_reasoning_prefers_nvidia(monkeypatch):
+    chain = [
+        {"name": "primary", "base_url": "https://primary.example/v1",
+         "model": "qwen/qwen3.8-27b", "api_key": "key-1"},
+        {"name": "nvidia", "base_url": "https://integrate.api.nvidia.com/v1",
+         "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+         "api_key": "key-2"},
+    ]
+    monkeypatch.setattr("problem3_agent.llm.resolve_llm_chain",
+                        lambda: chain)
+    seen = {}
+
+    def _fake_full(provider, messages, temperature, max_tokens,
+                   min_interval):
+        seen["provider"] = provider["name"]
+        return ("reasoned answer", "some reasoning")
+
+    monkeypatch.setattr("problem3_agent.llm._call_provider_full",
+                        _fake_full)
+    content, reasoning, used = llm_module.chat_with_reasoning(
+        [{"role": "user", "content": "hi"}])
+    assert (content, reasoning, used) == (
+        "reasoned answer", "some reasoning", True)
+    assert seen["provider"] == "nvidia"
+
+
+def test_chat_with_reasoning_falls_back_to_default_chain(monkeypatch):
+    chain = [
+        {"name": "nvidia", "base_url": "https://integrate.api.nvidia.com/v1",
+         "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+         "api_key": "key-2"},
+    ]
+    monkeypatch.setattr("problem3_agent.llm.resolve_llm_chain",
+                        lambda: chain)
+    monkeypatch.setattr(
+        "problem3_agent.llm._call_provider_full",
+        lambda *a, **k: (_ for _ in ()).throw(
+            RuntimeError("nvidia down")))
+    monkeypatch.setattr("problem3_agent.llm.chat",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None: "default answer")
+    content, reasoning, used = llm_module.chat_with_reasoning(
+        [{"role": "user", "content": "hi"}])
+    assert (content, reasoning, used) == ("default answer", None, False)
