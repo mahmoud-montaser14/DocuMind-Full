@@ -213,6 +213,28 @@
   .composer-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; }
   .composer-pill svg { flex-shrink: 0; }
   .composer-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  /* Unified modes: quick chips + all-modes sheet + scope picker.
+     The mode bar sits above the chat log; chips wrap at 360px. */
+  .mode-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .mode-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 7px 13px; font-size: .88rem; font-weight: 600; cursor: pointer; }
+  .mode-chip:hover { border-color: var(--text); color: var(--text); }
+  .mode-chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .mode-scope-badge { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--accent-soft); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mode-scope-badge[hidden] { display: none; }
+  .mode-scope-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+  .mode-scope-row[hidden] { display: none; }
+  .mode-scope-row label { margin: 0; font-size: .9rem; }
+  .mode-scope-row select { width: auto; flex: 1; min-width: 0; }
+  .mode-sheet-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; }
+  .mode-sheet-item.active { background: var(--accent-soft); }
+  .mode-sheet-item.active .account-row-label { font-weight: 700; }
+  .mode-badge { font-size: .72rem; font-weight: 700; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
+  .recent-filter-row { padding: 0 10px 6px; }
+  .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
+  .mode-empty { text-align: center; padding: 28px 12px; }
+  .mode-empty-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 14px; }
+  .tutor-upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; font-size: .9rem; }
+  .tutor-upload-row[hidden] { display: none; }
   .thinking { margin: 6px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar-bg); }
   .thinking summary { cursor: pointer; padding: 6px 10px; font-size: .85rem; color: var(--muted); font-weight: 600; list-style: none; }
   .thinking summary::-webkit-details-marker { display: none; }
@@ -359,7 +381,6 @@
     <button data-tool="chat" class="active"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span data-i18n="nav_chat">Chat</span></button>
     <button data-tool="rag"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-i18n="nav_rag">Document Q&amp;A</span></button>
     <button data-tool="audio"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10v4"/><path d="M6 7v10"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 10v4"/><path d="M22 7v10"/></svg><span data-i18n="nav_audio">Audio Meeting Notes</span></button>
-    <button data-tool="tutor"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_tutor">Study Tutor</span></button>
     <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.2 6.2L21 10l-6.8 1.8L12 18l-2.2-6.2L3 10l6.8-1.8L12 2z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
   </nav>
   <div class="notebooks" id="notebooks" hidden>
@@ -369,6 +390,7 @@
   </div>
   <div class="recent-chats" id="recent-chats" hidden>
     <h3 data-i18n="recent_chats">Recent chats</h3>
+    <div class="recent-filter-row"><select id="recent-mode-filter" aria-label="Filter by mode"></select></div>
     <div class="recent-list" id="recent-list"></div>
   </div>
   <div class="sidebar-foot">
@@ -389,10 +411,28 @@
 
 <main>
   <section class="tool active" id="tool-chat">
+    <div class="mode-bar" id="mode-bar" role="group" aria-label="Modes">
+      <button type="button" class="mode-chip" id="mode-chip-free" data-mode="free">شات حر</button>
+      <button type="button" class="mode-chip" id="mode-chip-documents" data-mode="documents">المستندات</button>
+      <button type="button" class="mode-chip" id="mode-chip-tutor" data-mode="tutor">المدرس</button>
+      <button type="button" class="mode-chip" id="mode-all-btn"><span data-i18n="mode_all">All modes</span> ▾</button>
+      <span class="mode-scope-badge" id="mode-scope-badge" hidden></span>
+    </div>
+    <div class="mode-scope-row" id="doc-scope-row" hidden>
+      <label for="doc-scope-select" data-i18n="mode_scope_label">Scope</label>
+      <select id="doc-scope-select"></select>
+    </div>
     <div class="chat" id="chat-log"></div>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
       <button type="button" class="secondary" id="chat-attach-remove" data-i18n="chat_remove">Remove</button>
+    </div>
+    <div class="tutor-upload-row" id="tutor-upload-row" hidden>
+      <button class="secondary" id="tutor-upload-btn" type="button" data-i18n="tut_upload">Upload a PDF to study from</button>
+      <input type="file" id="tutor-file" accept=".pdf" hidden>
+      <span id="tutor-doc" class="muted"></span>
+      <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
+      <span id="tutor-session" class="muted" hidden></span>
     </div>
     <div class="composer composer-main">
       <div class="composer-row">
@@ -404,7 +444,6 @@
     <div class="composer-pills" id="chat-pills">
       <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span data-i18n="pill_deepthink">DeepThink</span></button>
       <button type="button" class="composer-pill" id="pill-search" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg><span data-i18n="pill_search">Search</span></button>
-      <button type="button" class="composer-pill" id="pill-documents" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-i18n="pill_documents">Documents</span></button>
     </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
@@ -565,27 +604,6 @@
     <div id="voice-result"></div>
   </section>
 
-  <section class="tool" id="tool-tutor">
-    <p class="desc" data-i18n="tut_desc">A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Sessions are kept on the server, so a quiz continues across messages.</p>
-    <div class="row" style="margin-top:0">
-      <span class="muted"><span data-i18n="tut_session">Session:</span> <code id="tutor-session"></code></span>
-      <button class="secondary" id="tutor-new-btn" data-i18n="tut_new">New session</button>
-    </div>
-    <div class="row" style="margin-top:8px">
-      <button class="secondary" id="tutor-upload-btn" type="button" data-i18n="tut_upload">Upload a PDF to study from</button>
-      <input type="file" id="tutor-file" accept=".pdf" hidden>
-      <span id="tutor-doc" class="muted"></span>
-      <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
-    </div>
-    <div class="chat" id="tutor-log" style="margin-top:12px"></div>
-    <label for="tutor-input" data-i18n="tut_label_msg">Your message</label>
-    <div class="composer">
-      <input type="text" id="tutor-input" data-i18n-ph="tut_ph" placeholder="e.g. Explain mitosis — or: اشرح الجاذبية">
-      <button type="button" class="icon-btn send" id="tutor-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="tut_send">Send</span></button>
-    </div>
-    <div class="hint" data-i18n="tut_hint">Try: “Explain photosynthesis”, “Quiz me on mitosis”, “اشرح التمثيل الضوئي”. Answers carry a badge: grounded in a source note, or not verified.</div>
-  </section>
-
   <section class="tool" id="tool-simplify">
     <p class="desc" data-i18n="sim_desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
     <label for="simple-text" data-i18n="sim_label">Passage (max 2000 characters)</label>
@@ -737,6 +755,14 @@
   </div>
 </div>
 
+<div id="mode-sheet" class="account-sheet" hidden role="dialog" aria-label="All modes">
+  <div class="account-sheet-card">
+    <button type="button" class="account-sheet-close" id="mode-sheet-close-btn" aria-label="Close">×</button>
+    <div class="account-group-label" data-i18n="mode_all">All modes</div>
+    <div id="mode-sheet-groups"></div>
+  </div>
+</div>
+
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -771,35 +797,46 @@ function md(text) {
     return '<a href="' + url + '" target="_blank" rel="noopener">' + url + "</a>" + tail;
   });
   const lines = s.split("\n");
-  let out = "", list = null, para = [], olNum = 0;
+  let out = "", list = null, para = [], olNum = 0, inCode = false, codeBuf = [];
   const closeList = function () { if (list) { out += "</" + list + ">"; list = null; } };
   const flushPara = function () { if (para.length) { out += "<p>" + para.join("<br>") + "</p>"; para = []; } };
+  const flushCode = function () { out += "<pre><code>" + codeBuf.join("\n") + "</code></pre>"; codeBuf = []; };
   lines.forEach(function (line) {
+    // Unified modes: fenced code blocks render as <pre> — a
+    // "1. ..." line inside a fence is code, never a list item
+    // (the deep-learning answer's Python example was mangled
+    // into list items and prose before this).
+    if (/^\s*```/.test(line)) {
+      closeList(); flushPara();
+      if (inCode) { inCode = false; flushCode(); } else { inCode = true; codeBuf = []; }
+      return;
+    }
+    if (inCode) { codeBuf.push(line); return; }
     const h = line.match(/^(#{1,3})\s+(.*)$/);
     const ul = line.match(/^\s*[-•]\s+(.*)$/);
     const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (h) { closeList(); flushPara(); olNum = 0; out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">"; }
-    else if (ul) { flushPara(); olNum = 0; if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
-    // Fix round 11 (continued): a numbered sequence keeps its
-    // number across the paragraph lines between its items — the
-    // model writes numbered sections as "1. Title" + paragraph
-    // + "2. Title", and the paragraph closes the list, so the
-    // next item opened a fresh <ol> at 1. The counter carries
-    // the number across (a heading or a bulleted list resets
-    // it), and a new <ol> opens with start= so the browser
-    // numbers it 1, 2, 3 even when the source numbers are all
-    // "1." (a reasoning-model quirk).
+    // Unified modes (md diagnosis, proven with a test — see the
+    // harness checks 102-105/118): the model's literal numbers
+    // are UNRELIABLE (it emits "1." for every item), so the
+    // renderer ignores them and auto-numbers sequentially with
+    // its own counter. The round-11 counter was still reset by
+    // headings ("1. A\n## H\n2. B" rendered [1,1]) and by
+    // bulleted sub-lists ("1. Intro\n- point\n2. Next" rendered
+    // [1,1]) — exactly the live YOLO shape (every section "1.")
+    // and the deep-learning "1, 2, 1". The counter now NEVER
+    // resets inside one message: not at headings, not at
+    // bullets, not at paragraphs or blank lines. A new <ol>
+    // reopens with start= so the browser keeps numbering
+    // 1, 2, 3 across the whole answer. (Trade-off, accepted by
+    // the task: two genuinely separate lists in one message
+    // number continuously instead of restarting at 1.)
+    if (h) { closeList(); flushPara(); out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">"; }
+    else if (ul) { flushPara(); if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
     else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; out += "<li>" + ol[1] + "</li>"; }
-    // Fix round 11: a blank line must NOT close a list. It did,
-    // so numbered sections separated by blank lines (how the
-    // model writes long answers) each started a new <ol> at 1 —
-    // every section rendered as "1." live (db1a606). A paragraph,
-    // heading or different list type still closes the list in
-    // its own branch, so only a list continuing after the blank
-    // line is affected: it now stays one <ol>, numbered 1, 2, 3.
     else if (line.trim() === "") { flushPara(); }
     else { closeList(); para.push(line); }
   });
+  if (inCode) flushCode();
   closeList(); flushPara();
   return out.replace(/\u0001(\d+)\u0001/g, function (_, i) { return "<code>" + codes[+i] + "</code>"; });
 }
@@ -1154,7 +1191,11 @@ const I18N = {
     chat_thinking: "Thinking",
     pill_deepthink: "DeepThink",
     pill_search: "Search",
-    pill_documents: "Documents"
+    pill_documents: "Documents",
+    mode_all: "All modes",
+    mode_scope_label: "Scope",
+    mode_scope_library: "Entire library",
+    mode_filter_all: "All modes",
   },
   ar: {
         theme_horror: "رعب",
@@ -1526,12 +1567,22 @@ const I18N = {
     chat_thinking: "التفكير",
     pill_deepthink: "DeepThink",
     pill_search: "Search",
-    pill_documents: "المستندات"
+    pill_documents: "المستندات",
+    mode_all: "كل الأوضاع",
+    mode_scope_label: "النطاق",
+    mode_scope_library: "كل المكتبة",
+    mode_filter_all: "كل الأوضاع",
   }
 };
 
 let uiLang = "en";
 let uiTheme = "light";
+// Unified modes: the current mode + document scope are declared
+// EARLY (not in the modes block below) because loadConfig() runs
+// during initial load, before that block executes.
+let currentMode = "free";
+let currentScope = { type: "library", notebookId: null };
+let modesReady = false;
 
 function t(key, vars) {
   let s = (I18N[uiLang] && I18N[uiLang][key]) || I18N.en[key] || key;
@@ -1540,7 +1591,6 @@ function t(key, vars) {
 }
 
 let lastHealth = null, lastRag = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
-let greetingEl = null;
 
 function applyTheme(mode) {
   uiTheme = mode === "horror" ? "horror" : (mode === "dark" ? "dark" : "light");
@@ -1586,10 +1636,7 @@ function applyLang(lang) {
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
   renderHealth();
-  refreshTutorBadges();
   renderTutorDoc();
-  refreshTypingLabels();
-  refreshGreeting();
   renderChatLog();
   renderRecentChats();
   renderNotebooks();
@@ -1612,6 +1659,8 @@ function applyLang(lang) {
     const se = $("memory-summary-empty");
     if (se) { se.hidden = false; se.textContent = t("memory_summary_error"); }
   }
+  applyModeUI();
+  renderModeSheet();
 }
 
 $("account-lang-en").addEventListener("click", () => applyLang("en"));
@@ -1765,7 +1814,7 @@ const observer = new MutationObserver((mutations) => {
   }
 });
 
-["chat-log", "rag-answer", "tutor-log", "notebook-log"].forEach((id) => {
+["chat-log", "rag-answer", "notebook-log"].forEach((id) => {
   const el = $(id);
   if (el) observer.observe(el, { childList: true, subtree: true });
 });
@@ -2167,6 +2216,7 @@ document.querySelectorAll("#tabs button").forEach((btn) => {
     $("tool-" + btn.dataset.tool).classList.add("active");
     document.body.classList.remove("nav-open");
     syncTopbar();
+    applyModeUI();
   });
 });
 $("nav-toggle").addEventListener("click", () => document.body.classList.toggle("nav-open"));
@@ -2462,16 +2512,22 @@ $("voice-enroll-btn").addEventListener("click", async () => {
 
 const isArabicText = (s) => /[\u0600-\u06FF]/.test(s || "");
 function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36); }
+// --- Tutor, merged into the unified chat ------------------------
+// The separate #tool-tutor screen is retired: the tutor is now a
+// MODE of the main composer (mode "tutor"), strict as before —
+// no pills, no memories, no free-chat fallback. Its document
+// upload lives in the main chat (shown only in tutor mode) and
+// is keyed by the chat thread's session (chatTutorSession, via
+// syncTutorSession), not by a standalone session. Tutor messages
+// render through the unified chat log.
 let sessionId = newSessionId();
 $("tutor-session").textContent = sessionId;
-$("tutor-new-btn").addEventListener("click", () => {
-  sessionId = newSessionId();
-  $("tutor-session").textContent = sessionId;
-  $("tutor-log").innerHTML = "";
-  tutorDoc = null;
-  renderTutorDoc();
-  greetingEl = addMsg("bot", t("tut_new_session_msg"));
-});
+function syncTutorSession() {
+  sessionId = chatTutorSession;
+  const el = $("tutor-session");
+  if (el) el.textContent = sessionId;
+  if (currentMode === "tutor") refreshTutorDoc();
+}
 
 let tutorDoc = null;
 function renderTutorDoc() {
@@ -2500,7 +2556,7 @@ $("tutor-file").addEventListener("change", async () => {
   const MAX_TUTOR_PDF_BYTES = 50 * 1024 * 1024;
   const TUTOR_CHUNK_BYTES = 4 * 1024 * 1024;
   if (f.size > MAX_TUTOR_PDF_BYTES) {
-    addMsg("bot", t("tut_doc_too_big", { size: (f.size / 1024 / 1024).toFixed(1) }));
+    addChatMsg("bot", t("tut_doc_too_big", { size: (f.size / 1024 / 1024).toFixed(1) }));
     $("tutor-file").value = "";
     return;
   }
@@ -2535,7 +2591,7 @@ $("tutor-file").addEventListener("change", async () => {
     renderTutorDoc();
   } catch (e) {
     renderTutorDoc();
-    addMsg("bot", e.name === "AbortError" ? t("tut_doc_timeout") : t("tut_doc_err") + (e.message || String(e)));
+    addChatMsg("bot", e.name === "AbortError" ? t("tut_doc_timeout") : t("tut_doc_err") + (e.message || String(e)));
   } finally {
     $("tutor-file").value = "";
   }
@@ -2544,80 +2600,13 @@ $("tutor-doc-remove").addEventListener("click", async () => {
   try { await api("/agent/doc?session_id=" + encodeURIComponent(sessionId), { method: "DELETE" }); } catch (e) {}
   tutorDoc = null;
   renderTutorDoc();
-  addMsg("bot", t("tut_doc_removed"));
+  addChatMsg("bot", t("tut_doc_removed"));
 });
 refreshTutorDoc();
 function badgeText(kind, source) {
   if (kind === "grounded") return t("tut_badge_grounded") + (source ? " · " + source : "");
   return t("tut_badge_ungrounded");
 }
-function addMsg(who, text, meta, badge) {
-  const log = $("tutor-log");
-  const div = document.createElement("div");
-  div.className = "msg " + who;
-  div.dir = isArabicText(text) ? "rtl" : "ltr";
-  let html = who === "bot" ? md(text) : esc(text);
-  if (badge) html += '<div><span class="g-badge ' + badge.kind + '" data-g-kind="' + esc(badge.kind) + '" data-g-source="' + esc(badge.source || "") + '">' + esc(badgeText(badge.kind, badge.source)) + '</span></div>';
-  if (meta) html += '<div class="meta">' + esc(meta) + '</div>';
-  div.innerHTML = html;
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
-  return div;
-}
-function refreshTutorBadges() {
-  document.querySelectorAll("#tutor-log .g-badge").forEach((el) => {
-    el.textContent = badgeText(el.dataset.gKind, el.dataset.gSource || "");
-  });
-}
-function refreshGreeting() {
-  const log = $("tutor-log");
-  if (greetingEl && log.children.length === 1 && log.children[0] === greetingEl) {
-    greetingEl.innerHTML = esc(t("tut_greeting"));
-    greetingEl.dir = isArabicText(t("tut_greeting")) ? "rtl" : "ltr";
-  }
-}
-function addTyping() {
-  const log = $("tutor-log");
-  const div = document.createElement("div");
-  div.className = "msg bot typing";
-  div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="typing-label">' + esc(t("tut_typing")) + '</span>';
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
-  return div;
-}
-function refreshTypingLabels() {
-  document.querySelectorAll("#tutor-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
-}
-greetingEl = addMsg("bot", t("tut_greeting"));
-async function sendTutor(msg) {
-  msg = (msg || "").trim();
-  if (!msg) return;
-  addMsg("user", msg);
-  const typing = addTyping();
-  try {
-    const d = await api("/agent/chat", { method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ session_id: sessionId, message: msg }) });
-    typing.remove();
-    const meta = [d.intent ? t("tut_meta_intent") + ": " + d.intent : "", d.router ? t("tut_meta_router") + ": " + d.router : "",
-      d.mode ? t("tut_meta_mode") + ": " + d.mode : "", d.tool ? t("tut_meta_tool") + ": " + d.tool : ""].filter(Boolean).join(" · ");
-    const g = d.grounding || (d.data && d.data.grounding) || {};
-    let badge = null;
-    if (g.grounded === true) badge = { kind: "grounded", source: g.source || "" };
-    else if (g.grounded === false) badge = { kind: "ungrounded", source: "" };
-    addMsg("bot", d.reply || t("tut_no_reply"), meta, badge);
-  } catch (e) {
-    typing.remove();
-    addMsg("bot", t("tut_error") + (e.message || String(e)));
-  }
-}
-$("tutor-send-btn").addEventListener("click", () => {
-  const input = $("tutor-input");
-  const msg = input.value.trim();
-  if (!msg) return;
-  input.value = "";
-  sendTutor(msg);
-});
-$("tutor-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tutor-send-btn").click(); });
 
 let chatMsgs = [];
 let chatFile = null;
@@ -2672,9 +2661,9 @@ function saveCurrentChat() {
   const nbTitle = nbId ? (notebooks.find((n) => n.id === nbId) || {}).title || null : null;
   const rec = data.chats.find((c) => c.id === chatId);
   if (rec) {
-    rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null;
+    rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null; rec.mode = currentMode; rec.scope = currentScope;
   } else {
-    data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null });
+    data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null, mode: currentMode, scope: currentScope });
   }
   data.chats.sort((a, b) => b.updated - a.updated);
   data.chats = data.chats.slice(0, CHATS_MAX);
@@ -2690,12 +2679,37 @@ function askDeleteChat(c) {
   recentMenuAt = now;
   if (confirm(t("recent_delete_q", { title: c.title || t("nav_new_chat") }))) deleteChat(c.id);
 }
+let _recentFilterWired = false;
+function renderRecentFilter() {
+  const sel = $("recent-mode-filter");
+  if (!sel) return;
+  const prev = sel.value || recentModeFilter;
+  sel.innerHTML = "";
+  const all = document.createElement("option");
+  all.value = "all";
+  all.textContent = t("mode_filter_all");
+  sel.appendChild(all);
+  allModes().forEach((m) => {
+    const o = document.createElement("option");
+    o.value = m.id;
+    o.textContent = modeLabel(m.id);
+    sel.appendChild(o);
+  });
+  sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "all";
+  recentModeFilter = sel.value;
+  if (!_recentFilterWired) {
+    _recentFilterWired = true;
+    sel.addEventListener("change", () => { recentModeFilter = sel.value; renderRecentChats(); });
+  }
+}
 function renderRecentChats() {
   const data = loadStoredChats();
   const box = $("recent-chats"), list = $("recent-list");
   box.hidden = data.chats.length === 0;
+  renderRecentFilter();
   list.innerHTML = "";
   data.chats.forEach((c) => {
+    if (recentModeFilter !== "all" && chatModeOf(c) !== recentModeFilter) return;
     const item = document.createElement("div");
     item.className = "recent-item" + (c.id === chatId ? " active" : "") + (c.notebook_id ? " notebook-chat" : "");
     const title = document.createElement("span");
@@ -2703,6 +2717,10 @@ function renderRecentChats() {
     title.textContent = (c.notebook_id ? "▤ " : "") + (c.title || t("nav_new_chat"));
     title.title = c.title || t("nav_new_chat");
     item.appendChild(title);
+    const badge = document.createElement("span");
+    badge.className = "mode-badge";
+    badge.textContent = modeLabel(chatModeOf(c));
+    item.appendChild(badge);
     let pressTimer = null;
     item.addEventListener("contextmenu", (ev) => { ev.preventDefault(); askDeleteChat(c); });
     item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => askDeleteChat(c), 600); }, { passive: true });
@@ -2720,6 +2738,8 @@ function openChat(id) {
   if (rec.notebook_id) { openNotebook(rec.notebook_id); return; }
   chatId = rec.id;
   chatTutorSession = rec.session || newSessionId();
+  currentMode = rec.mode || (rec.notebook_id ? "documents" : "free");
+  currentScope = rec.scope && rec.scope.type ? rec.scope : (rec.notebook_id ? { type: "notebook", notebookId: rec.notebook_id } : { type: "library", notebookId: null });
   chatMsgs = (rec.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, meta: null, greeting: false }, m));
   data.activeId = chatId;
   storeChats(data);
@@ -2729,6 +2749,8 @@ function openChat(id) {
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
   document.body.classList.remove("nav-open");
   syncTopbar();
+  syncTutorSession();
+  applyModeUI();
   $("chat-input").focus();
 }
 function deleteChat(id) {
@@ -2747,7 +2769,7 @@ function syncChatToServer() {
   if (!rec) return;
   api("/chat/sessions/" + encodeURIComponent(chatId), {
     method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null })
+    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null })
   }).then(() => {
     const d2 = loadStoredChats();
     const r2 = d2.chats.find((c) => c.id === chatId);
@@ -2769,7 +2791,7 @@ async function pullChatsFromServer() {
     try {
       await api("/chat/sessions/" + encodeURIComponent(c.id), {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: c.title || "", messages: c.msgs || [], notebook_id: c.notebook_id || null })
+        body: JSON.stringify({ title: c.title || "", messages: c.msgs || [], notebook_id: c.notebook_id || null, mode: c.mode || "free", scope: c.scope || null })
       });
       byId.set(c.id, { session_id: c.id, title: c.title || "", messages: c.msgs || [], updated_at: c.updated || 0, notebook_id: c.notebook_id || null });
     } catch (e) { failedUploads.push(c); }
@@ -2779,6 +2801,8 @@ async function pullChatsFromServer() {
     updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
     msgs: Array.isArray(s.messages) ? s.messages : [],
     notebook_id: s.notebook_id || null,
+    mode: s.mode || (s.notebook_id ? "documents" : "free"),
+    scope: s.scope || (s.notebook_id ? { type: "notebook", notebookId: s.notebook_id } : { type: "library", notebookId: null }),
     synced: true
   }));
   merged.push(...failedUploads);
@@ -3086,31 +3110,318 @@ async function maybeExtractMemories(text) {
   } catch (e) {}
 }
 
+// --- Unified modes (13) -----------------------------------------
+// One chat screen, 13 modes. The switcher renders from
+// GET /agent/modes when the server answers, with this hardcoded
+// list as the fallback (same 13 modes, same groups). Mode is a
+// property of the CONVERSATION: stored on the chat record and
+// synced to the server; the last-used mode persists per user.
+// Free <-> Documents keep the same thread (both are retrieval
+// scope); the tutor gets its own thread(s) because it carries
+// structured state (lesson plan, quiz progress) keyed by
+// session — switching away preserves it, switching back resumes
+// the same thread. Search + DeepThink are composable pills in
+// free, documents and deep_research only.
+const MODE_GROUPS = [
+  { id: "learn", label_ar: "تعلّم", label_en: "Learn", modes: ["tutor", "socratic", "quiz", "flashcards", "study_plan"] },
+  { id: "search", label_ar: "بحث", label_en: "Research", modes: ["documents", "deep_research"] },
+  { id: "create", label_ar: "إنشاء", label_en: "Create", modes: ["writing", "summarize", "translate", "audio_overview"] },
+  { id: "chat", label_ar: "محادثة", label_en: "Chat", modes: ["free", "voice"] },
+];
+const MODE_FALLBACK = [
+  { id: "free", label_ar: "شات حر", label_en: "Free chat", group: "chat", pills: ["deepthink", "search"],
+    placeholder_en: "Type a message…", placeholder_ar: "اكتب رسالة…",
+    greeting_en: null, greeting_ar: null,
+    chips_en: ["Explain photosynthesis", "What is deep learning?", "Simplify this text for me"],
+    chips_ar: ["اشرح لي التمثيل الضوئي", "ما هو التعلم العميق؟", "بسّط لي هذا النص"] },
+  { id: "documents", label_ar: "المستندات", label_en: "Documents", group: "search", pills: ["deepthink", "search"],
+    placeholder_en: "Ask about your documents…", placeholder_ar: "اسأل عن مستنداتك…",
+    greeting_en: "Ask me anything about your documents.", greeting_ar: "اسألني أي شيء عن مستنداتك.",
+    chips_en: ["How many days of annual leave?", "Summarize my documents", "What are the key points?"],
+    chips_ar: ["كم يوم إجازة سنوية؟", "لخّص لي مستنداتي", "ما النقاط الأساسية؟"] },
+  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: [],
+    placeholder_en: "Ask your tutor…", placeholder_ar: "اسأل المدرّس…",
+    greeting_en: null, greeting_ar: null,
+    chips_en: ["Explain mitosis", "Quiz me on photosynthesis", "Make a study plan for physics"],
+    chips_ar: ["اشرح لي الانقسام", "اختبرني في التمثيل الضوئي", "اعمل لي خطة مذاكرة للفيزياء"] },
+  { id: "deep_research", label_ar: "البحث العميق", label_en: "Deep research", group: "search", pills: ["deepthink", "search"],
+    placeholder_en: "What should I research in depth?", placeholder_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
+    greeting_en: "What should I research in depth?", greeting_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
+    chips_en: ["Research black holes", "The future of AI in medicine", "Compare YOLO and R-CNN"],
+    chips_ar: ["ابحث في الثقوب السوداء", "مستقبل الذكاء الاصطناعي في الطب", "قارن بين YOLO و R-CNN"] },
+  { id: "quiz", label_ar: "الاختبار", label_en: "Quiz", group: "learn", pills: [],
+    placeholder_en: "What should I quiz you on?", placeholder_ar: "في ماذا أختبرك؟",
+    greeting_en: "What should I quiz you on?", greeting_ar: "في ماذا أختبرك؟",
+    chips_en: ["Quiz me on mitosis", "5 questions on photosynthesis", "Test me on gravity"],
+    chips_ar: ["اختبرني في الانقسام", "5 أسئلة عن التمثيل الضوئي", "اختبرني في الجاذبية"] },
+  { id: "flashcards", label_ar: "البطاقات التعليمية", label_en: "Flashcards", group: "learn", pills: [],
+    placeholder_en: "What topic for flashcards?", placeholder_ar: "ما موضوع البطاقات التعليمية؟",
+    greeting_en: "What topic should the flashcards cover?", greeting_ar: "ما الموضوع الذي تصنع منه البطاقات؟",
+    chips_en: ["Flashcards for photosynthesis", "Cards: the stages of mitosis"],
+    chips_ar: ["بطاقات للتمثيل الضوئي", "بطاقات: مراحل الانقسام"] },
+  { id: "audio_overview", label_ar: "الملخص الصوتي", label_en: "Audio overview", group: "create", pills: [],
+    placeholder_en: "What should the audio overview cover?", placeholder_ar: "ما الذي يغطيه الملخص الصوتي؟",
+    greeting_en: "What should the audio overview cover?", greeting_ar: "ما الذي يغطيه الملخص الصوتي؟",
+    chips_en: ["Audio overview of my notes", "Summarize this aloud"],
+    chips_ar: ["ملخص صوتي لملاحظاتي", "لخّص هذا بصوت"] },
+  { id: "socratic", label_ar: "السقراطي", label_en: "Socratic", group: "learn", pills: [],
+    placeholder_en: "Let’s think it through together…", placeholder_ar: "لنفكر معاً…",
+    greeting_en: "Let’s think it through together — ask me anything.", greeting_ar: "لنفكر معاً — اسألني أي شيء.",
+    chips_en: ["Why is the sky blue?", "Help me reason about gravity"],
+    chips_ar: ["لماذا السماء زرقاء؟", "ساعدني أفكر في الجاذبية"] },
+  { id: "voice", label_ar: "محادثة صوتية", label_en: "Voice chat", group: "chat", pills: [],
+    placeholder_en: "Tap the mic and speak…", placeholder_ar: "اضغط الميكروفون وتحدث…",
+    greeting_en: "Tap the mic and speak — I’ll answer out loud.", greeting_ar: "اضغط الميكروفون وتحدث — سأجيبك صوتياً.",
+    chips_en: ["Hello, let’s talk", "Tell me something interesting"],
+    chips_ar: ["مرحباً، لنتحدث", "قل لي شيئاً ممتعاً"] },
+  { id: "study_plan", label_ar: "خطة المذاكرة", label_en: "Study plan", group: "learn", pills: [],
+    placeholder_en: "What do you want to learn?", placeholder_ar: "ماذا تريد أن تتعلم؟",
+    greeting_en: "What do you want to learn? I’ll build your plan.", greeting_ar: "ماذا تريد أن تتعلم؟ سأبني خطتك.",
+    chips_en: ["Plan to learn mitosis in a week", "Study plan for physics"],
+    chips_ar: ["خطة لتعلم الانقسام في أسبوع", "خطة مذاكرة للفيزياء"] },
+  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: [],
+    placeholder_en: "What should we write?", placeholder_ar: "ماذا نكتب؟",
+    greeting_en: "What should we write together?", greeting_ar: "ماذا نكتب معاً؟",
+    chips_en: ["Help me draft a cover letter", "Write an email about the meeting"],
+    chips_ar: ["ساعدني أكتب خطاب تقديم", "اكتب بريداً عن الاجتماع"] },
+  { id: "summarize", label_ar: "التلخيص", label_en: "Summarize", group: "create", pills: [],
+    placeholder_en: "Text to summarize…", placeholder_ar: "نص للتلخيص…",
+    greeting_en: "Paste text or point me at a document to summarize.", greeting_ar: "الصق نصاً أو حدد مستنداً لتلخيصه.",
+    chips_en: ["Summarize my documents", "Give me the key points"],
+    chips_ar: ["لخّص لي مستنداتي", "اعطني النقاط الأساسية"] },
+  { id: "translate", label_ar: "الترجمة", label_en: "Translate", group: "create", pills: [],
+    placeholder_en: "Text to translate…", placeholder_ar: "نص للترجمة…",
+    greeting_en: "What should I translate, and into which language?", greeting_ar: "ماذا أترجم، وإلى أي لغة؟",
+    chips_en: ["Translate this to Arabic", "Translate this to English"],
+    chips_ar: ["ترجم هذا إلى العربية", "ترجم هذا إلى الإنجليزية"] },
+];
+// A Studio kind label for the modes that render one (nb_kind_*).
+const KIND_FOR_MODE = { deep_research: "research", audio_overview: "audio", flashcards: "flashcards", quiz: "quiz", study_plan: "plan", summarize: "summary" };
+let serverModes = null;
+let serverGroups = null;
+let notebookContextCache = {};
+let recentModeFilter = "all";
+function modeDef(id) {
+  const list = serverModes || MODE_FALLBACK;
+  return list.find((m) => m.id === id) || MODE_FALLBACK.find((m) => m.id === id) || MODE_FALLBACK[0];
+}
+function allModes() { return serverModes || MODE_FALLBACK; }
+function modeLabel(id) { const d = modeDef(id); return uiLang === "ar" ? (d.label_ar || d.label_en || id) : (d.label_en || d.label_ar || id); }
+function modePlaceholder(id) { const d = modeDef(id); return uiLang === "ar" ? (d.placeholder_ar || d.placeholder || d.placeholder_en || "") : (d.placeholder_en || d.placeholder || d.placeholder_ar || ""); }
+function modeChips(id) {
+  const d = modeDef(id);
+  // Server shape (GET /agent/modes): suggestions:[{ar, en}] x3.
+  // Fallback list: chips_en / chips_ar.
+  if (Array.isArray(d.suggestions) && d.suggestions.length) {
+    return d.suggestions.map((s) => (typeof s === "string" ? s : (uiLang === "ar" ? (s.ar || s.en || "") : (s.en || s.ar || "")))).filter(Boolean);
+  }
+  const c = uiLang === "ar" ? (d.chips_ar || d.chips) : (d.chips_en || d.chips);
+  return Array.isArray(c) ? c : [];
+}
+function modeGreeting(id) {
+  const d = modeDef(id);
+  const g = uiLang === "ar" ? (d.greeting_ar || d.greeting) : (d.greeting_en || d.greeting);
+  if (g) return g;
+  return id === "tutor" ? t("tut_greeting") : t("chat_greeting");
+}
+function modePills(id) {
+  const d = modeDef(id);
+  // Server shape: pills:{search:bool, deepthink:bool}.
+  // Fallback list: pills:["deepthink", "search"].
+  if (d.pills && typeof d.pills === "object" && !Array.isArray(d.pills)) {
+    return ["search", "deepthink"].filter((p) => d.pills[p]);
+  }
+  return Array.isArray(d.pills) ? d.pills : [];
+}
+function pillsAllowed(id) { return ["free", "documents", "deep_research"].includes(id); }
+function pillEnabled(id, pill) { return pillsAllowed(id) && modePills(id).includes(pill); }
+function chatModeOf(c) { return (c && c.mode) || (c && c.notebook_id ? "documents" : "free"); }
+function getCurrentMode() { return currentMode; }
+function getModes() { return allModes().map((m) => m.id); }
+function getDocScope() { return currentScope; }
+try {
+  const last = localStorage.getItem("documind-last-mode");
+  // Documents-pill migration (decision 81 -> unified modes):
+  // the old pill is gone; a user who had it ON starts in
+  // Documents mode instead of losing the preference.
+  const docPillWasOn = localStorage.getItem("documind-documents") === "on";
+  if (last && MODE_FALLBACK.some((m) => m.id === last)) currentMode = last;
+  else if (docPillWasOn) currentMode = "documents";
+} catch (e) {}
+modesReady = true;
+async function loadModes() {
+  try {
+    const d = await api("/agent/modes");
+    if (d && Array.isArray(d.modes) && d.modes.length) {
+      serverModes = d.modes.map((m) => {
+        const fb = MODE_FALLBACK.find((x) => x.id === m.id) || {};
+        return Object.assign({}, fb, m);
+      });
+      if (d.groups && typeof d.groups === "object") serverGroups = d.groups;
+      renderModeSheet();
+      applyModeUI();
+    }
+  } catch (e) {}
+}
+function renderModeSheet() {
+  const box = $("mode-sheet-groups");
+  if (!box) return;
+  box.innerHTML = "";
+  MODE_GROUPS.forEach((g) => {
+    const label = document.createElement("div");
+    label.className = "mode-sheet-group-label";
+    const sg = serverGroups && serverGroups[g.id];
+    label.textContent = uiLang === "ar" ? ((sg && sg.label_ar) || g.label_ar) : ((sg && sg.label_en) || g.label_en);
+    box.appendChild(label);
+    const group = document.createElement("div");
+    group.className = "account-group";
+    g.modes.forEach((id) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "account-row account-row-link mode-sheet-item" + (id === currentMode ? " active" : "");
+      b.dataset.mode = id;
+      const lab = document.createElement("span");
+      lab.className = "account-row-label";
+      lab.textContent = modeLabel(id);
+      b.appendChild(lab);
+      if (id === currentMode) {
+        const mark = document.createElement("span");
+        mark.className = "mode-badge";
+        mark.textContent = "✓";
+        b.appendChild(mark);
+      }
+      b.addEventListener("click", () => { $("mode-sheet").hidden = true; setMode(id); });
+      group.appendChild(b);
+    });
+    box.appendChild(group);
+  });
+}
+function renderDocScopeOptions() {
+  const sel = $("doc-scope-select");
+  if (!sel) return;
+  const prev = sel.value || (currentScope.type === "notebook" ? "nb:" + currentScope.notebookId : "library");
+  sel.innerHTML = "";
+  const lib = document.createElement("option");
+  lib.value = "library";
+  lib.textContent = t("mode_scope_library");
+  sel.appendChild(lib);
+  notebooks.forEach((n) => {
+    const o = document.createElement("option");
+    o.value = "nb:" + n.id;
+    o.textContent = "▤ " + n.title;
+    sel.appendChild(o);
+  });
+  sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "library";
+}
+function setDocScope(type, notebookId) {
+  if (type === "notebook" && notebookId) currentScope = { type: "notebook", notebookId };
+  else currentScope = { type: "library", notebookId: null };
+  applyModeUI();
+  saveCurrentChat();
+}
+function applyModeUI() {
+  if (!modesReady) return;
+  document.querySelectorAll("#mode-bar .mode-chip[data-mode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === currentMode);
+  });
+  const input = $("chat-input");
+  if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
+  const pills = $("chat-pills");
+  const dt = $("pill-deepthink"), sp = $("pill-search");
+  if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
+  if (sp) sp.hidden = !pillEnabled(currentMode, "search");
+  if (pills) pills.hidden = !pillsAllowed(currentMode) || (!pillEnabled(currentMode, "deepthink") && !pillEnabled(currentMode, "search"));
+  const scopeRow = $("doc-scope-row");
+  if (scopeRow) scopeRow.hidden = currentMode !== "documents";
+  renderDocScopeOptions();
+  const badge = $("mode-scope-badge");
+  if (badge) {
+    const nb = currentScope.type === "notebook" ? notebooks.find((n) => n.id === currentScope.notebookId) : null;
+    badge.hidden = !nb;
+    if (nb) badge.textContent = "▤ " + nb.title;
+  }
+  const tutRow = $("tutor-upload-row");
+  if (tutRow) tutRow.hidden = currentMode !== "tutor";
+  const top = $("topbar-title");
+  const chatActive = $("tool-chat") && $("tool-chat").classList.contains("active");
+  if (top && chatActive) top.textContent = modeLabel(currentMode);
+  renderModeSheet();
+}
+function setMode(id, opts) {
+  opts = opts || {};
+  if (!allModes().some((m) => m.id === id)) return;
+  const fromTutor = currentMode === "tutor";
+  const toTutor = id === "tutor";
+  if (toTutor && !fromTutor && !opts.keepThread) {
+    saveCurrentChat();
+    const data = loadStoredChats();
+    const tutorRec = data.chats.find((c) => chatModeOf(c) === "tutor");
+    if (tutorRec) openChat(tutorRec.id);
+    else startNewChat({ mode: "tutor" });
+    currentMode = "tutor";
+  } else if (fromTutor && !toTutor && !opts.keepThread) {
+    saveCurrentChat();
+    const data = loadStoredChats();
+    const rec = data.chats.filter((c) => c.id !== chatId && chatModeOf(c) !== "tutor").sort((a, b) => b.updated - a.updated)[0];
+    if (rec) { openChat(rec.id); currentMode = id; }
+    else startNewChat({ mode: id });
+  } else {
+    currentMode = id;
+  }
+  try { localStorage.setItem("documind-last-mode", currentMode); } catch (e) {}
+  if (currentMode === "tutor") syncTutorSession();
+  applyModeUI();
+  renderChatLog();
+  saveCurrentChat();
+}
+async function notebookContext(id) {
+  if (notebookContextCache[id]) return notebookContextCache[id];
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(id) + "/context");
+    const text = d && d.text ? d.text : null;
+    if (text) notebookContextCache[id] = text;
+    return text;
+  } catch (e) { return null; }
+}
+document.querySelectorAll("#mode-bar .mode-chip[data-mode]").forEach((b) => {
+  b.addEventListener("click", () => setMode(b.dataset.mode));
+});
+const _modeAllBtn = $("mode-all-btn");
+if (_modeAllBtn) _modeAllBtn.addEventListener("click", () => { renderModeSheet(); $("mode-sheet").hidden = false; });
+const _modeCloseBtn = $("mode-sheet-close-btn");
+if (_modeCloseBtn) _modeCloseBtn.addEventListener("click", () => { $("mode-sheet").hidden = true; });
+const _modeSheet = $("mode-sheet");
+if (_modeSheet) _modeSheet.addEventListener("click", (e) => { if (e.target === _modeSheet) _modeSheet.hidden = true; });
+const _scopeSel = $("doc-scope-select");
+if (_scopeSel) _scopeSel.addEventListener("change", () => {
+  const v = _scopeSel.value;
+  if (v && v.indexOf("nb:") === 0) setDocScope("notebook", v.slice(3));
+  else setDocScope("library", null);
+});
+const _scopeBadge = $("mode-scope-badge");
+if (_scopeBadge) _scopeBadge.addEventListener("click", () => setMode("documents"));
+renderModeSheet();
+loadModes();
+
 // --- Decision 74-memory-UI, item B: composer pills ------------------
 // DeepThink + Search, persisted per user in localStorage. The
 // flags ride on the next /agent/chat request only; the global
 // defaults never change.
 let pillDeepthink = false;
 let pillSearch = false;
-let pillDocuments = false;
 try {
   pillDeepthink = localStorage.getItem("documind-deepthink") === "on";
   pillSearch = localStorage.getItem("documind-search") === "on";
-  pillDocuments = localStorage.getItem("documind-documents") === "on";
 } catch (e) {}
 function applyPills() {
-  const dt = $("pill-deepthink"), s = $("pill-search"), d = $("pill-documents");
+  const dt = $("pill-deepthink"), s = $("pill-search");
   if (dt) dt.setAttribute("aria-pressed", pillDeepthink ? "true" : "false");
   if (s) s.setAttribute("aria-pressed", pillSearch ? "true" : "false");
-  if (d) d.setAttribute("aria-pressed", pillDocuments ? "true" : "false");
 }
 function togglePill(which) {
   if (which === "deepthink") {
     pillDeepthink = !pillDeepthink;
     try { localStorage.setItem("documind-deepthink", pillDeepthink ? "on" : "off"); } catch (e) {}
-  } else if (which === "documents") {
-    pillDocuments = !pillDocuments;
-    try { localStorage.setItem("documind-documents", pillDocuments ? "on" : "off"); } catch (e) {}
   } else {
     pillSearch = !pillSearch;
     try { localStorage.setItem("documind-search", pillSearch ? "on" : "off"); } catch (e) {}
@@ -3133,6 +3444,7 @@ async function loadNotebooks() {
   } catch (e) { notebooks = []; }
   box.hidden = false;
   renderNotebooks();
+  renderDocScopeOptions();
 }
 function renderNotebooks() {
   const box = $("notebooks"), list = $("notebook-list");
@@ -3204,7 +3516,7 @@ async function deleteNotebook(id) {
   if (data.activeId === threadId) data.activeId = null;
   storeChats(data);
   if (isSignedIn()) api("/chat/sessions/" + encodeURIComponent(threadId), { method: "DELETE" }).catch(() => {});
-  if (currentNotebook === id) { currentNotebook = null; chatId = null; chatMsgs = []; startNewChat(); }
+  if (currentNotebook === id) { currentNotebook = null; chatId = null; chatMsgs = []; currentMode = "free"; currentScope = { type: "library", notebookId: null }; startNewChat(); }
   await loadNotebooks();
   renderRecentChats();
 }
@@ -3261,12 +3573,18 @@ function closeNotebookView() {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
   syncTopbar();
+  applyModeUI();
 }
 async function openNotebook(id) {
   saveCurrentChat();
   const nb = notebooks.find((n) => n.id === id);
   currentNotebook = id;
   chatId = "nb:" + id;
+  // The notebook chat IS the unified chat in Documents mode,
+  // scoped to this notebook — same thread record, same message
+  // pipeline as the main chat (no standalone implementation).
+  currentMode = "documents";
+  currentScope = { type: "notebook", notebookId: id };
   chatTutorSession = newSessionId();
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === chatId);
@@ -3284,6 +3602,7 @@ async function openNotebook(id) {
   renderRecentChats();
   document.body.classList.remove("nav-open");
   syncTopbar();
+  applyModeUI();
 }
 
 let nbTab = "chat";
@@ -3293,6 +3612,12 @@ function showNotebookTab(tab) {
     $("nb-tab-" + t).classList.toggle("active", t === tab);
     $("nb-panel-" + t).hidden = t !== tab;
   }
+  // The tab switch itself never re-asserts the mode: opening
+  // the notebook already set Documents mode + scope (in
+  // openNotebook, synchronously), and the thread's mode is
+  // authoritative after that — re-asserting here ran after a
+  // later mode switch (openNotebook's async tail) and clobbered
+  // it back to Documents.
   if (tab === "chat") $("notebook-input").focus();
   // Decision 78: the Anki export button must stay available
   // for cards generated earlier — check the server when the
@@ -3406,10 +3731,11 @@ function renderNotebookLog() {
   log.scrollTop = log.scrollHeight;
   renderNotebookWelcome();
 }
+// Studio actions and the notebook chat render through the same
+// unified message pipeline as the main chat (one thread, one
+// log-renderer pair) — this is an alias, not a second pipeline.
 function addNotebookMsg(who, text, opts) {
-  chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false, kind: null }, opts || {}));
-  renderNotebookLog();
-  saveCurrentChat();
+  addChatMsg(who, text, opts);
 }
 function addNotebookTyping() {
   const log = $("notebook-log");
@@ -3562,15 +3888,21 @@ async function sendNotebookMessage() {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
-  addNotebookMsg("user", text);
+  // The notebook Chat tab is the unified chat in Documents mode
+  // scoped to this notebook: same thread, same pipeline as the
+  // main chat. Scoped RAG never falls back to free chat on an
+  // abstention (check 28b) — the honest "not in the sources"
+  // answer stands.
+  currentMode = "documents";
+  currentScope = { type: "notebook", notebookId: currentNotebook };
+  addChatMsg("user", text);
   const typing = addNotebookTyping();
   try {
-    const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text, notebook_id: currentNotebook }) });
-    typing.remove();
-    addNotebookMsg("bot", d.answer, { source: d.abstained ? null : "rag", citations: d.citations || [], meta: d.mode || null });
+    await routeDocuments(text, { notebookId: currentNotebook, noFallback: true });
   } catch (e) {
+    addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
     typing.remove();
-    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
   }
 }
 $("notebook-send-btn").addEventListener("click", () => { sendNotebookMessage(); });
@@ -3596,6 +3928,76 @@ async function runNotebookAction(kind) {
     setNotebookActionsEnabled();
   }
 }
+// Shared Studio generators: the notebook Studio cards and the
+// unified modes (deep_research / flashcards / audio_overview
+// with a notebook scope) call the same endpoints and render
+// through the same unified message pipeline.
+function renderResearchText(d) {
+  const r = d.report || {};
+  let text = (r.title ? "# " + r.title + "\n\n" : "");
+  (r.sections || []).forEach((s) => { text += "## " + s.title + "\n" + s.text + "\n\n"; });
+  // The endpoint returns `sources` at the TOP level of the
+  // response ({"report", "sources", "doc_id"}), not inside
+  // `report` — reading r.sources rendered no sources list
+  // at all (live, 2026-12-06).
+  const sources = d.sources || [];
+  if (sources.length) {
+    text += t("nb_research_sources") + "\n" + sources.map((s) => "- " + (s.title || s.url) + " — " + (s.url || "")).join("\n");
+  }
+  return text || t("tut_no_reply");
+}
+async function postNotebookResearch(topic, notebookId) {
+  const body = { topic };
+  if (notebookId) body.notebook_id = notebookId;
+  return api("/notebooks/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+async function postNotebookFlashcards(topic, notebookId) {
+  const body = { count: 10 };
+  if (topic) body.topic = topic;
+  if (notebookId) body.notebook_id = notebookId;
+  return api("/notebooks/flashcards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+function flashcardsText(d) {
+  const cards = (d.cards || []);
+  return cards.length
+    ? cards.map((c, i) => (i + 1) + ". " + c.question + "\n" + c.answer).join("\n\n")
+    : t("tut_no_reply");
+}
+async function postNotebookAudio(notebookId, topic) {
+  const body = {};
+  if (topic) body.topic = topic;
+  if (notebookId) body.notebook_id = notebookId;
+  return api("/notebooks/audio-overview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+function audioMsgOpts(d) {
+  const opts = { kind: "audio", lang: d.language || "en" };
+  if (d.audio_available && d.audio_base64) {
+    opts.audio = { mime: d.audio_mime || "audio/mpeg", base64: d.audio_base64 };
+  } else {
+    opts.speak = true;
+  }
+  return opts;
+}
+// Unified-mode runners (notebook scope): the mode's message IS
+// the topic — no dialog, unlike the Studio buttons.
+async function runUnifiedResearch(topic) {
+  const d = await postNotebookResearch(topic, currentScope.notebookId);
+  addChatMsg("bot", renderResearchText(d), { kind: "research", source: "rag" });
+  await loadDocs();
+  await renderNotebookDocs();
+}
+async function runUnifiedFlashcards(topic) {
+  const d = await postNotebookFlashcards(topic, currentScope.notebookId);
+  addChatMsg("bot", flashcardsText(d), { kind: "flashcards", source: "rag" });
+  // Anki export needs a notebook (unstored library cards carry
+  // no id); only offer it for a notebook scope.
+  const exp = $("nb-flashcards-export-btn");
+  if (exp) exp.hidden = !(currentScope.type === "notebook" && d.cards && d.cards.length);
+}
+async function runUnifiedAudio(topic) {
+  const d = await postNotebookAudio(currentScope.notebookId, topic);
+  addChatMsg("bot", d.script || t("tut_no_reply"), audioMsgOpts(d));
+}
 // Decision 78: Flashcards — one LLM call generates the deck,
 // rendered as a kind-labelled message; the Anki export button
 // appears once cards exist.
@@ -3608,15 +4010,11 @@ async function runNotebookFlashcards() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/flashcards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count: 10 }) });
+    const d = await postNotebookFlashcards(null, currentNotebook);
     typing.remove();
-    const cards = (d.cards || []);
-    const text = cards.length
-      ? cards.map((c, i) => (i + 1) + ". " + c.question + "\n" + c.answer).join("\n\n")
-      : t("tut_no_reply");
-    addNotebookMsg("bot", text, { kind: "flashcards" });
+    addNotebookMsg("bot", flashcardsText(d), { kind: "flashcards" });
     const exp = $("nb-flashcards-export-btn");
-    if (exp) exp.hidden = cards.length === 0;
+    if (exp) exp.hidden = !(d.cards && d.cards.length);
   } catch (e) {
     typing.remove();
     addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
@@ -3643,21 +4041,9 @@ async function runNotebookResearch() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic: clean }) });
+    const d = await postNotebookResearch(clean, currentNotebook);
     typing.remove();
-    const r = d.report || {};
-    let text = (r.title ? "# " + r.title + "\n\n" : "");
-    (r.sections || []).forEach((s) => { text += "## " + s.title + "\n" + s.text + "\n\n"; });
-    // The endpoint returns `sources` at the TOP level of the
-    // response ({"report", "sources", "doc_id"}), not inside
-    // `report` — reading r.sources rendered no sources list
-    // at all (live, 2026-12-06), even though the report cited
-    // [n] numbers that pointed at it.
-    const sources = d.sources || [];
-    if (sources.length) {
-      text += t("nb_research_sources") + "\n" + sources.map((s) => "- " + (s.title || s.url) + " — " + (s.url || "")).join("\n");
-    }
-    addNotebookMsg("bot", text || t("tut_no_reply"), { kind: "research" });
+    addNotebookMsg("bot", renderResearchText(d), { kind: "research" });
     // The report is a new library document: refresh the
     // library snapshot first (75-add-fix pattern), or the
     // picker would not list it.
@@ -3695,15 +4081,9 @@ async function runNotebookAudio() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/audio-overview", { method: "POST" });
+    const d = await postNotebookAudio(currentNotebook, null);
     typing.remove();
-    const opts = { kind: "audio", lang: d.language || "en" };
-    if (d.audio_available && d.audio_base64) {
-      opts.audio = { mime: d.audio_mime || "audio/mpeg", base64: d.audio_base64 };
-    } else {
-      opts.speak = true;
-    }
-    addNotebookMsg("bot", d.script || t("tut_no_reply"), opts);
+    addNotebookMsg("bot", d.script || t("tut_no_reply"), audioMsgOpts(d));
   } catch (e) {
     typing.remove();
     addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
@@ -3749,13 +4129,16 @@ async function downloadFlashcardsApkg() {
   }
 }
 
-function startNewChat() {
+function startNewChat(opts) {
   saveCurrentChat();
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
   chatTutorSession = newSessionId();
+  if (opts && opts.mode) currentMode = opts.mode;
+  syncTutorSession();
   addChatMsg("bot", "", { greeting: true });
   renderRecentChats();
+  applyModeUI();
   $("chat-input").focus();
 }
 function resetChatForUser() {
@@ -3763,8 +4146,10 @@ function resetChatForUser() {
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
   chatTutorSession = newSessionId();
+  syncTutorSession();
   addChatMsg("bot", "", { greeting: true });
   renderRecentChats();
+  applyModeUI();
 }
 function restoreChats() {
   const data = loadStoredChats();
@@ -3772,8 +4157,10 @@ function restoreChats() {
   if (rec && rec.msgs && rec.msgs.length) { openChat(rec.id); return; }
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatTutorSession = newSessionId();
+  syncTutorSession();
   addChatMsg("bot", "", { greeting: true });
   renderRecentChats();
+  applyModeUI();
 }
 
 $("chat-new-btn").addEventListener("click", () => { startNewChat(); });
@@ -3804,7 +4191,7 @@ function renderChatLog() {
   chatMsgs.forEach((m) => {
     const div = document.createElement("div");
     div.className = "msg " + m.who;
-    const text = m.greeting ? t("chat_greeting") : m.text;
+    const text = m.greeting ? modeGreeting(currentMode) : m.text;
     div.dir = isArabicText(text) ? "rtl" : "ltr";
     let html = m.who === "bot" ? md(text) : esc(text);
     if (m.who === "bot" && m.thinking) {
@@ -3827,29 +4214,52 @@ function renderChatLog() {
           const title = ((s.title || "").trim()) || domainOf(s.link) || (s.link || "");
           return '<li><a href="' + esc(s.link || "") + '" target="_blank" rel="noopener">' + esc(title) + '</a></li>';
         }).join("") + '</ul></details>';
+    if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
     if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
     div.innerHTML = html;
+    // Decision 76: an audio-overview message carries the player
+    // (server audio) or a Listen button (browser voice fallback)
+    // — the same rendering the notebook log uses.
+    if (m.who === "bot" && m.audio) {
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.src = "data:" + (m.audio.mime || "audio/mpeg") + ";base64," + m.audio.base64;
+      div.appendChild(audio);
+    } else if (m.who === "bot" && m.speak) {
+      const listen = document.createElement("button");
+      listen.type = "button";
+      listen.className = "secondary";
+      listen.textContent = t("nb_audio_listen");
+      listen.addEventListener("click", () => speakText(text, m.lang));
+      div.appendChild(listen);
+    }
     log.appendChild(div);
   });
+  // Per-mode empty state: the mode's suggestion chips. Clicking
+  // a chip SENDS it — it is a real prompt, not a label.
   if (!chatMsgs.some((m) => m.who === "user")) {
-    const svgAttach = ($("chat-attach-btn").querySelector("svg") || { outerHTML: "" }).outerHTML;
-    const svgMic = ($("chat-mic-btn").querySelector("svg") || { outerHTML: "" }).outerHTML;
-    const svgBook = (document.querySelector('#tabs button[data-tool="tutor"] svg') || { outerHTML: "" }).outerHTML;
     const chips = document.createElement("div");
     chips.className = "chat-chips";
-    chips.innerHTML = '<button type="button" class="chip-btn" data-chip="doc">' + svgAttach + '<span>' + esc(t("chat_chip_doc")) + '</span></button>'
-      + '<button type="button" class="chip-btn" data-chip="mic">' + svgMic + '<span>' + esc(t("chat_chip_mic")) + '</span></button>'
-      + '<button type="button" class="chip-btn" data-chip="explain">' + svgBook + '<span>' + esc(t("chat_chip_explain")) + '</span></button>';
+    modeChips(currentMode).forEach((c) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn";
+      b.textContent = c;
+      b.addEventListener("click", () => {
+        $("chat-input").value = c;
+        sendChat();
+      });
+      chips.appendChild(b);
+    });
     log.appendChild(chips);
-    chips.querySelector('[data-chip="doc"]').addEventListener("click", () => $("chat-attach-btn").click());
-    chips.querySelector('[data-chip="mic"]').addEventListener("click", () => $("chat-mic-btn").click());
-    chips.querySelector('[data-chip="explain"]').addEventListener("click", () => { $("chat-input").value = t("chat_chip_explain_text"); $("chat-input").focus(); });
   }
   log.scrollTop = log.scrollHeight;
 }
 function addChatMsg(who, text, opts) {
   chatMsgs.push(Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
   renderChatLog();
+  // The notebook Chat tab shows the same unified thread.
+  if (currentNotebook) renderNotebookLog();
   saveCurrentChat();
 }
 function addChatTyping() {
@@ -4045,16 +4455,61 @@ function ragContext(d) {
     (r.doc_id || "").replace(/^\d+_/, "")).filter(Boolean))].join(", ");
   return { text, source: source || null };
 }
-async function askTutorChat(text, context, opts) {
-  const body = { session_id: chatTutorSession, message: text, free: true };
-  const mems = formatMemories();
-  if (mems) body.memories = mems;
-  if (pillSearch) body.force_search = true;
-  if (pillDeepthink) body.deepthink = true;
-  if (opts && opts.checkDocuments) body.check_documents = true;
-  if (context) {
-    body.context = context.text;
-    if (context.source) body.context_source = context.source;
+function quizQuestionText(q) {
+  if (!q) return "";
+  if (typeof q === "string") return q;
+  return q.question || q.text || q.prompt || "";
+}
+function formatQuizQuestion(q, i) {
+  const text = quizQuestionText(q);
+  if (!text) return "";
+  let out = (i + 1) + ". " + text;
+  const opts = (q && (q.options || q.choices)) || null;
+  if (Array.isArray(opts) && opts.length) {
+    const letters = ["a", "b", "c", "d", "e", "f"];
+    out += "\n" + opts.map((o, j) => {
+      const t = typeof o === "string" ? o : (o.text || o.label || o.option || "");
+      const letter = (typeof o === "object" && o !== null && (o.label || o.key)) ? String(o.label || o.key) : letters[j];
+      return letter + ") " + t;
+    }).join("\n");
+  }
+  return out;
+}
+// Unified send pipeline: every mode goes through here with
+// `mode` as the primary signal (the old pill flags ride along
+// only as aliases where the mode allows them). askTutorChat is
+// kept as a thin wrapper for the old call shape.
+async function askAgentChat(text, opts) {
+  opts = opts || {};
+  const mode = opts.mode || currentMode || "free";
+  // Documents never goes to /agent/chat — the server answers
+  // documents-mode messages there with needs_documents and an
+  // empty reply. Search the library / notebook instead.
+  if (mode === "documents") {
+    await routeDocuments(text, {});
+    return { needsDocuments: false };
+  }
+  const body = { session_id: chatTutorSession, message: text, mode };
+  body.free = mode === "free";
+  if (mode === "free" || mode === "documents" || mode === "voice") {
+    const mems = formatMemories();
+    if (mems) body.memories = mems;
+  }
+  // Search + DeepThink are composable pills in free, documents
+  // and deep_research ONLY — never in the tutor (strictness)
+  // or the other modes.
+  if (pillSearch && pillEnabled(mode, "search")) body.force_search = true;
+  if (pillDeepthink && pillEnabled(mode, "deepthink")) body.deepthink = true;
+  if (opts.checkDocuments) body.check_documents = true;
+  if (opts.context) {
+    body.context = opts.context.text;
+    if (opts.context.source) body.context_source = opts.context.source;
+  } else if (!["free", "tutor", "documents", "voice"].includes(mode) && currentScope.type === "notebook" && currentScope.notebookId) {
+    // Prompt modes needing notebook context (quiz, study plan,
+    // writing, ...) fetch it from the notebook and send it
+    // with the message.
+    const ctx = await notebookContext(currentScope.notebookId);
+    if (ctx) body.context = ctx;
   }
   const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body) });
@@ -4065,73 +4520,170 @@ async function askTutorChat(text, context, opts) {
   if (d && d.data && d.data.free_chat && d.data.free_chat.needs_documents) {
     return { needsDocuments: true };
   }
+  // mode_marker: the server cannot do this mode here (deep_research
+  // and audio_overview redirect to the notebook endpoints). Follow
+  // it by running the real endpoint directly instead of showing
+  // the redirect text.
+  if (d && d.tool === "mode_marker" && d.data && d.data.mode_marker) {
+    const mm = d.data.mode_marker.mode;
+    if (mm === "deep_research") { await runUnifiedResearch(text); return { needsDocuments: false }; }
+    if (mm === "audio_overview") { await runUnifiedAudio(text); return { needsDocuments: false }; }
+    addChatMsg("bot", d.reply || t("tut_no_reply"), { kind: KIND_FOR_MODE[mm] || null });
+    return { needsDocuments: false };
+  }
   const g = d.grounding || (d.data && d.data.grounding) || {};
   const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
   const thinking = d.thinking || (d.data && d.data.free_chat && d.data.free_chat.thinking) || null;
-  addChatMsg("bot", d.reply || t("tut_no_reply"), {
-    source: (search && search.used) ? "web" : "free",
+  const msgOpts = {
+    source: (search && search.used) ? "web" : (mode === "tutor" ? "tutor" : (mode === "documents" ? "rag" : "free")),
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     sources: searchSources,
     thinking: thinking,
     meta: null,
-  });
-  maybeExtractMemories(text);
+    kind: KIND_FOR_MODE[mode] || null,
+  };
+  // Badge the conversation on `chat_mode`. The response's `mode`
+  // keeps its OLD meaning (the tool mode: "llm" /
+  // "rule-based-fallback" / "free") and must never be used here.
+  msgOpts.mode = mode;
+  if (d.chat_mode && allModes().some((m) => m.id === d.chat_mode)) {
+    msgOpts.mode = d.chat_mode;
+    if (d.chat_mode !== mode) { currentMode = d.chat_mode; applyModeUI(); }
+  }
+  if (d.scope) msgOpts.scope = d.scope;
+  if (mode === "voice") msgOpts.speak = true;
+  let replyText = d.reply || t("tut_no_reply");
+  // Quiz flow: the generate step returns data.quiz, each grade
+  // returns data.evaluation + data.quiz.
+  const quiz = d.data && d.data.quiz;
+  const ev = d.data && d.data.evaluation;
+  if (ev) {
+    const fb = ev.feedback ? String(ev.feedback) : "";
+    const sc = (typeof ev.score === "number" && typeof ev.total === "number") ? (" (" + ev.score + "/" + ev.total + ")") : "";
+    const mark = ev.correct === true ? "✓ " : (ev.correct === false ? "✗ " : "");
+    if (fb || sc) replyText += "\n\n" + mark + fb + sc;
+    if (ev.summary) replyText += "\n" + ev.summary;
+  }
+  if (quiz && Array.isArray(quiz.questions) && quiz.questions.length) {
+    const firstQ = quizQuestionText(quiz.questions[0]);
+    if (firstQ && replyText.indexOf(firstQ) === -1) {
+      replyText += "\n\n" + quiz.questions.map((q, i) => formatQuizQuestion(q, i)).filter(Boolean).join("\n\n");
+    }
+  }
+  addChatMsg("bot", replyText, msgOpts);
+  if (mode === "voice" && d.reply) speakText(d.reply, null);
+  if (mode === "free" || mode === "documents" || mode === "voice") maybeExtractMemories(text);
   return { needsDocuments: false };
 }
-async function routeText(text) {
-  if (isSimplifyAsk(text)) {
-    const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, age_group: "7-9", highlight_keywords: false }) });
-    addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null });
-    return;
-  }
-  if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
-    await askTutorChat(text);
-    return;
-  }
-  // Search pill ON: force a web search for this message — skip
-  // the RAG attempt and go straight to the free chat, which
-  // carries force_search. Pill OFF keeps the current behaviour.
-  if (pillSearch) {
-    await askTutorChat(text);
-    return;
-  }
-  // Decision 81: the main chat is free by default — the
-  // library is searched only when the Documents pill is on,
-  // or when the message itself is about the user's documents
-  // (the server's smart router decides; askTutorChat sends
-  // check_documents and reports needsDocuments).
-  if (pillDocuments) {
-    await askRag(text);
-    return;
-  }
-  const checked = await askTutorChat(text, null, { checkDocuments: true });
-  if (checked && checked.needsDocuments) {
-    await askRag(text);
-  }
+async function askTutorChat(text, context, opts) {
+  return askAgentChat(text, Object.assign({}, opts || {}, { mode: currentMode, context: context || null }));
 }
-// Decision 81: the library search, run only when the user
-// asked for it (Documents pill, a document question, or an
-// attached file). A RAG abstention falls back to the free chat
-// with the retrieved context when it is relevant.
-async function askRag(text) {
+async function routeText(text) {
+  const mode = currentMode;
+  if (mode === "free") {
+    if (isSimplifyAsk(text)) {
+      const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, age_group: "7-9", highlight_keywords: false }) });
+      addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null });
+      return;
+    }
+    if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
+      await askAgentChat(text, { mode: "free" });
+      return;
+    }
+    // Search pill ON: force a web search for this message — skip
+    // the RAG attempt and go straight to the free chat, which
+    // carries force_search. Pill OFF keeps the current behaviour.
+    if (pillSearch) {
+      await askAgentChat(text, { mode: "free" });
+      return;
+    }
+    // Decision 81: the main chat is free by default — the
+    // library is searched only when the mode is Documents, or
+    // when the message itself is about the user's documents
+    // (the server's smart router decides; askAgentChat sends
+    // check_documents and reports needsDocuments).
+    const checked = await askAgentChat(text, { mode: "free", checkDocuments: true });
+    if (checked && checked.needsDocuments) {
+      await routeDocuments(text, {});
+    }
+    return;
+  }
+  if (mode === "tutor") {
+    // Strict tutor: no pills, no memories, no free fallback.
+    await askAgentChat(text, { mode: "tutor" });
+    return;
+  }
+  if (mode === "documents") {
+    await routeDocuments(text, {});
+    return;
+  }
+  // Deep research, flashcards and audio overview NEVER go to
+  // /agent/chat — the server answers those with a mode_marker
+  // redirect there. The real endpoints take the topic directly
+  // (notebook_id only when a notebook is scoped).
+  if (mode === "deep_research") {
+    await runUnifiedResearch(text);
+    return;
+  }
+  if (mode === "flashcards") {
+    await runUnifiedFlashcards(text);
+    return;
+  }
+  if (mode === "audio_overview") {
+    await runUnifiedAudio(text);
+    return;
+  }
+  // Prompt modes (quiz, study_plan, writing, summarize,
+  // translate, socratic, voice, deep_research on the library):
+  // one /agent/chat call with the mode; notebook context is
+  // attached by askAgentChat when a notebook is scoped.
+  await askAgentChat(text, { mode });
+}
+// Documents mode (and the notebook chat): the library search,
+// run only when the user asked for it. A RAG abstention falls
+// back to the free chat with the retrieved context when it is
+// relevant — except in a notebook scope, where the abstention
+// IS the honest answer and never falls back (check 28b).
+async function routeDocuments(text, opts) {
+  opts = opts || {};
+  const nbId = opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null);
+  const noFallback = !!opts.noFallback || !!nbId;
   let docs = null;
   try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
   if (docs && docs.total_documents) {
     try {
+      const body = { question: text };
+      if (nbId) { body.notebook_id = nbId; body.scope = { type: "notebook", notebook_id: nbId }; }
+      else body.scope = { type: "library" };
       const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: text }) });
+        body: JSON.stringify(body) });
       if (!isRagAbstention(d)) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
         maybeExtractMemories(text);
         return;
       }
-      await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
+      if (noFallback) {
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
+        return;
+      }
+      await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
       return;
-    } catch (e) {}
+    } catch (e) {
+      if (noFallback) {
+        addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+        return;
+      }
+    }
+  } else if (noFallback) {
+    addChatMsg("bot", t("nb_no_docs"));
+    return;
   }
-  await askTutorChat(text);
+  await askAgentChat(text, { mode: "free" });
+}
+async function askRag(text, opts) {
+  return routeDocuments(text, opts || {});
 }
 async function sendChat() {
   if (chatBusy) return;
@@ -4199,7 +4751,7 @@ async function sendChat() {
         if (!isRagAbstention(d)) {
           addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null });
         } else {
-          await askTutorChat(text, docContextRelevant(text, d) ? ragContext(d) : null);
+          await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
         }
       } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e))); }
       finally { t2.remove(); }
@@ -4220,8 +4772,6 @@ const pillDt = $("pill-deepthink");
 if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
 const pillS = $("pill-search");
 if (pillS) pillS.addEventListener("click", () => togglePill("search"));
-const pillD = $("pill-documents");
-if (pillD) pillD.addEventListener("click", () => togglePill("documents"));
 applyPills();
 
 $("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });

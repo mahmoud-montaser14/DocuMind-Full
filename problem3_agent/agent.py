@@ -44,6 +44,7 @@ from langgraph.graph import END, START, StateGraph
 from . import llm
 from .free_router import route_free_chat, select_memories
 from .logging_config import Timer, logger, new_trace_id
+from .modes import MODE_MARKERS, normalize_mode, pills_allowed
 from .retrieval import retrieve_note
 from .search import (SNIPPET_ONLY_PROVIDERS, fallback_search,
                      fetch_page_text, format_results, gemini_config,
@@ -118,6 +119,19 @@ class AgentState(TypedDict, total=False):
     message: str
     force_error: bool
     free: bool
+    # Unified modes (server P3 build): the chat mode for this
+    # turn ("free", "tutor", "quiz", "socratic", ... — see
+    # modes.py), supplied fresh each turn by POST /agent/chat.
+    # The tutor router and the free node branch on it; the
+    # checkpointer persists the tutor/quiz state (history,
+    # current_plan, current_quiz) across a switch-away and
+    # switch-back, because those live under the same session_id.
+    chat_mode: str
+    # Documents-mode scope ({type: "library"} or {type:
+    # "notebook", notebook_id}), supplied fresh each turn. The
+    # server only echoes it back — the library search itself
+    # runs through /qa/ask on the client.
+    scope: dict | None
     # Optional document context for the free chat (the unified
     # chat's fallback after a RAG abstention on an attached
     # document): the document text the free answer is grounded in,
@@ -1040,7 +1054,61 @@ def _node_route(state: dict) -> dict:
     trace = _new_trace(state)
     clean = state["message"]
     session = state  # the graph state IS the session
-    if state.get("free"):
+    chat_mode = state.get("chat_mode") or "free"
+    if chat_mode == "quiz":
+        # Unified quiz mode: the same quiz engine as the tutor
+        # (_node_quiz / _node_grade, current_quiz in the session
+        # state), but the mode itself decides the intent — no
+        # keyword router needed. While a quiz is active, any
+        # message that is not a fresh quiz request on a new topic
+        # is an answer attempt; otherwise the message (or the
+        # session's last topic, or the uploaded document) starts
+        # a quiz; with no topic at all, clarify asks for one.
+        # A pending clarification (topic supplied after the
+        # ask) completes exactly like the tutor's.
+        pending = state.get("pending_clarification")
+        if pending and not _has_strong_intent(clean):
+            pending_topic = extract_topic(clean)
+            if pending_topic:
+                trace.add("router",
+                          "pending clarification completed: the "
+                          f"student supplied the quiz topic "
+                          f"'{pending_topic}' (deterministic rule, "
+                          "not the LLM)")
+                return {"intent": "generate_quiz",
+                        "topic": pending_topic, "router": "keyword",
+                        "pending_clarification": None,
+                        "trace": trace.steps}
+        norm = _norm_ar(clean.lower())
+        quiz_topic = extract_topic(clean) or ""
+        current = state.get("current_quiz") or {}
+        fresh_request = (
+            any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
+            and bool(quiz_topic)
+            and quiz_topic != (current.get("topic") or ""))
+        if _quiz_active(state) and not fresh_request:
+            trace.add("router",
+                      "quiz mode: a quiz is active and the message "
+                      "is not a fresh quiz request, so it is graded "
+                      "as an answer (deterministic rule, not the LLM)")
+            return {"intent": "evaluate_answer",
+                    "topic": state.get("last_topic") or "",
+                    "router": "keyword", "trace": trace.steps}
+        topic = (quiz_topic or state.get("last_topic") or "")
+        if topic or has_session_doc(state.get("session_id") or ""):
+            label = topic or "the uploaded document"
+            trace.add("router",
+                      f"quiz mode: starting a quiz on '{label}' "
+                      "(deterministic rule, not the LLM)")
+            return {"intent": "generate_quiz", "topic": topic,
+                    "router": "keyword", "trace": trace.steps}
+        trace.add("router",
+                  "quiz mode: no topic to quiz on, so I ask for "
+                  "one instead of guessing (deterministic rule, "
+                  "not the LLM)")
+        return {"intent": "clarify", "topic": "",
+                "router": "keyword", "trace": trace.steps}
+    if state.get("free") and chat_mode != "tutor":
         # Free chat: no TUTOR router — no greeting trap, no
         # clarification, no "unknown". The message is answered
         # directly by the free node (the unified chat screen's
@@ -2486,6 +2554,18 @@ def _rewrite_deepthink_answer(question: str, draft: str,
                 "\n\nThe reasoning that led to the draft answer (context "
                 "only — do not quote it, and do not put any of it in the "
                 "answer):\n" + shown)
+        # Code-emission guarantee (round 11 follow-up): the draft
+        # had no code example to preserve, so the rewrite must ADD
+        # one when the topic is technical — otherwise the gap (an
+        # explanation with no example) survives the rewrite. A
+        # draft that already has a block needs no addition; the
+        # verbatim rule below covers it.
+        code_rule = (
+            "- If the draft explains a technical or programming "
+            "topic but contains no code example, add one short, "
+            "correct fenced code example (with the language tag) "
+            "that illustrates the main concept.\n"
+            if not _FENCE_RE.search(draft) else "")
         return (
             f"Rewrite the draft answer below in clean, natural {lang_name}. "
             f"The draft was written by another model whose {lang_name} is "
@@ -2515,6 +2595,7 @@ def _rewrite_deepthink_answer(question: str, draft: str,
             "- Reproduce every code block byte-for-byte: never "
             "translate identifiers inside code, and never drop "
             "a block.\n"
+            + code_rule +
             "- Return ONLY the rewritten answer, nothing else.\n"
             f"Question:\n{question}\n\nDraft answer:\n{draft}"
             + thinking_part)
@@ -2625,17 +2706,133 @@ _PERSONAL_MEMORY_RULES = (
     "name or any personal detail.")
 
 
+# Unified modes (server P3 build): the free chain answers every
+# prompt mode with a constrained system instruction on top of
+# the base free-chat prompt — socratic asks guiding questions
+# instead of answering, writing drafts and revises, summarize
+# summarises the topic or the supplied context, translate
+# translates, study_plan builds a plan, voice answers in a
+# concise speakable style, flashcards generates question/answer
+# cards. Tutor and quiz never reach this node (the router sends
+# them to the tutor/quiz nodes); documents, deep_research and
+# audio_overview are handled by the branches at the top of
+# _node_free, not by a prompt.
+_MODE_SYSTEM_PROMPTS = {
+    "socratic": (
+        "Socratic mode: do NOT give the answer directly. Ask one "
+        "guiding question at a time that leads the user to "
+        "discover the answer themselves; acknowledge each reply "
+        "and ask the next question. Only summarise the answer "
+        "once the user has reasoned it out."),
+    "writing": (
+        "Writing mode: help the user write and revise. When they "
+        "provide text, return an improved version plus a short "
+        "note on what changed and why. When they ask for a draft, "
+        "write it in the requested language and style."),
+    "summarize": (
+        "Summarise mode: summarise the topic or the provided "
+        "context at the length and level the user asks for "
+        "(default: a short paragraph plus the key points). When "
+        "context is provided, summarise ONLY that context — do "
+        "not add facts from outside it."),
+    "translate": (
+        "Translation mode: translate the user's text into the "
+        "other language — Arabic text into English, English text "
+        "into Arabic — unless the user names a target language, "
+        "in which case use it. Preserve meaning, tone and "
+        "technical terms; keep proper names as they are. Return "
+        "the translation only, plus a one-line note only when a "
+        "phrase has no direct equivalent."),
+    "study_plan": (
+        "Study-plan mode: build a structured study plan for the "
+        "topic (or the provided context): a day-by-day breakdown "
+        "with a goal per day, the key ideas to cover, and a short "
+        "review or quiz at the end. If the user gives no duration "
+        "or level, assume 3 days, beginner level."),
+    "voice": (
+        "Voice mode: the user is listening, not reading. Answer "
+        "concisely, in short speakable sentences that read well "
+        "aloud. No markdown tables, no long lists, no code "
+        "blocks — explain in plain words."),
+    "flashcards": (
+        "Flashcards mode: generate study flashcards from the "
+        "topic or the provided context: a numbered list of cards, "
+        "each with a front (a short question) and a back (a short "
+        "answer), one card per two lines ('Front:' / 'Back:'). "
+        "Keep each side to one or two sentences. When context is "
+        "provided, base every card on it."),
+}
+
+# Code-emission guarantee (live-verified gap, round 11
+# follow-up): the deep-learning DeepThink answer contained NO
+# Python code example, so code integrity could not be verified.
+# The gap is emission, not preservation — the acceptance check
+# (code blocks verbatim) already holds, so the free system
+# prompt and the DeepThink rewrite instruction now ask for a
+# short code example whenever the topic is technical.
+_CODE_EXAMPLE_RULE = (
+    "If the question is about a technical or programming topic, "
+    "include one short, correct code example in a fenced code "
+    "block (with the language tag) that illustrates the main "
+    "concept — in addition to the explanation, not instead of it.")
+
+
+def _mode_marker_reply(state: dict, trace: "_Trace",
+                       chat_mode: str) -> dict:
+    """A mode whose real work lives in another endpoint (see
+    modes.MODE_MARKERS): return a short redirect-style reply in
+    the user's language and never hallucinate the report or the
+    audio. The `mode_marker` data tells the client where to go."""
+    ar = is_arabic(state.get("message") or "")
+    redirect = MODE_MARKERS[chat_mode]
+    if chat_mode == "deep_research":
+        reply = ("البحث المعمّق بيتعمل من تبويب «بحث معمّق» — هناك "
+                 "بجهّز لك تقرير كامل من مصادرك وبحث الويب، بدل "
+                 "إجابة سريعة هنا.") if ar else \
+            ("Deep Research runs from the Deep Research tab — it "
+             "builds you a full report from your sources and web "
+             "search there, instead of a quick answer here.")
+    else:  # audio_overview
+        reply = ("النظرة الصوتية بتتولد من تبويب الاستوديو — اختار "
+                 "مصدر أو موضوع وهيتم تحويله لملخص صوتي تقدر "
+                 "تسمعه.") if ar else \
+            ("The Audio Overview is generated from the Studio tab "
+             "— pick a source or topic and it becomes a spoken "
+             "summary you can listen to.")
+    trace.add("mode_marker",
+              f"{chat_mode} has no /agent/chat answer: the client "
+              f"runs it at {redirect}")
+    return {"tool": "mode_marker", "mode": "rule-based-fallback",
+            "data": {"mode_marker": {"mode": chat_mode,
+                                     "redirect": redirect},
+                     "free_chat": {"grounded": False,
+                                   "verified": False,
+                                   "needs_documents": False}},
+            "reply": reply,
+            "router": "keyword",
+            "thinking": None,
+            "trace": trace.steps}
+
+
 def _node_free(state: dict) -> dict:
-    """Free chat: answer the message directly with one LLM call —
-    no verification, no clarification, no topic restriction. The
-    free chat is a GENERAL assistant, not a study tutor: it
-    answers whatever the user asks, in a normal conversational
-    way. The free-chat router (decision 74-fix) decides the tool
-    policy first: personal questions are answered from the
-    user's saved memories and the conversation only — never
-    searched; external questions may use the grounded search;
-    greetings, creative writing, and code/calculation never
-    search. The router's contract is the screenshot-4 one:
+    """Free chat and the unified prompt modes: answer the message
+    directly with one LLM call — no verification, no
+    clarification, no topic restriction. The free chat is a
+    GENERAL assistant, not a study tutor: it answers whatever
+    the user asks, in a normal conversational way. The prompt
+    modes (socratic, writing, summarize, translate, study_plan,
+    voice, flashcards) run the same chain with a constrained
+    system instruction; documents mode routes to the RAG path
+    (needs_documents) unless an attached document was supplied;
+    deep_research and audio_overview are markers that return a
+    redirect reply. Tutor and quiz never reach this node (the
+    router sends them to the tutor/quiz nodes). The free-chat
+    router (decision 74-fix) decides the tool policy first:
+    personal questions are answered from the user's saved
+    memories and the conversation only — never searched;
+    external questions may use the grounded search; greetings,
+    creative writing, and code/calculation never search. The
+    router's contract is the screenshot-4 one:
     profile_lookup / conversation_recall / memory_update /
     general_question / current_information / external_search,
     with memory_keys naming which saved facts to load. If the
@@ -2656,6 +2853,16 @@ def _node_free(state: dict) -> dict:
     trace = _new_trace(state)
     clean = state["message"]
     ar = is_arabic(clean)
+    chat_mode = state.get("chat_mode") or "free"
+    if chat_mode in MODE_MARKERS:
+        # Marker mode (deep_research / audio_overview): no LLM
+        # call, no hallucinated report — a redirect reply.
+        return _mode_marker_reply(state, trace, chat_mode)
+    # Explicit document context (the chat's free fallback after a
+    # RAG abstention on an attached document), read early: the
+    # documents-mode branch below needs it before anything runs.
+    context = (state.get("context") or "").strip() or None
+    context_source = (state.get("context_source") or "").strip() or None
     # Decision 74-fix: the free-chat router decides the tool
     # policy before anything runs — personal questions are
     # answered from memory and the conversation only (never
@@ -2683,8 +2890,32 @@ def _node_free(state: dict) -> dict:
     # about the user's documents, return early with
     # needs_documents — no answer, no search, no retrieval —
     # and the caller runs the RAG path instead. The reply is
-    # empty on purpose: nothing was answered yet.
-    if state.get("check_documents") and free_route.get("needs_documents"):
+    # empty on purpose: nothing was answered yet. The prompt
+    # modes never take this branch: they are not library modes
+    # and the client never sends check_documents for them.
+    # Documents mode takes it unconditionally (no context
+    # supplied): the client calls /qa/ask for documents mode,
+    # so a documents-mode message that reaches /agent/chat is
+    # routed to the RAG path, never free-answered from library
+    # docs. An attached document (explicit context) is the one
+    # exception — the free chain may answer from it, exactly
+    # like the free-chat fallback after a RAG abstention — so
+    # the router check below is free mode only.
+    if chat_mode == "documents" and context is None:
+        trace.add("needs_documents",
+                  "documents mode: the caller runs the library "
+                  "search (/qa/ask) instead of a free answer")
+        return {"tool": "free_chat", "mode": "free",
+                "data": {"free_chat": {"needs_documents": True,
+                                       "grounded": False,
+                                       "verified": False}},
+                "reply": "",
+                "router": free_route["by"],
+                "thinking": None,
+                "trace": trace.steps}
+    if (chat_mode == "free"
+            and state.get("check_documents")
+            and free_route.get("needs_documents")):
         trace.add("needs_documents",
                   "the message asks about the user's documents, "
                   "so the caller runs the library search instead "
@@ -2704,24 +2935,30 @@ def _node_free(state: dict) -> dict:
     # memories and the conversation only, never searched (decision
     # 74-fix) — forcing a search there would repeat the exact bug
     # the smart router was built to fix.
-    force_search = bool(state.get("force_search"))
-    deepthink = bool(state.get("deepthink"))
+    # Unified modes: the pills are honoured ONLY in free,
+    # documents and deep_research (modes.pills_allowed) — a
+    # pill flag sent with any other mode is ignored, so
+    # DeepThink can never reach the tutor (strictness) or a
+    # prompt mode, and Search can never change their behaviour.
+    pills = pills_allowed(chat_mode)
+    force_search = bool(state.get("force_search")) and pills
+    deepthink = bool(state.get("deepthink")) and pills
     need_search = free_route["need_web_search"] or (
         force_search and free_route["intent"] not in (
             "profile_lookup", "conversation_recall", "memory_update"))
     if force_search and need_search and not free_route["need_web_search"]:
         trace.add("search_forced",
                   "the Search pill forced a web search for this message")
-    # Explicit document context (the chat's free fallback after a
-    # RAG abstention on an attached document) wins over the note
-    # lookup: the student asked about a document they just
-    # attached, so the free chat can finally SEE it. Decision 62:
-    # the document is offered as context, not a cage — the model
-    # uses it when it covers the question and ignores it (answering
-    # normally, searching the web when needed) when it does not.
-    context = (state.get("context") or "").strip() or None
-    context_source = (state.get("context_source") or "").strip() or None
-    note = None if context is not None else retrieve_note(clean)
+    # Explicit document context wins over the note lookup (see
+    # above). Decision 62: the document is offered as context,
+    # not a cage — the model uses it when it covers the question
+    # and ignores it (answering normally, searching the web when
+    # needed) when it does not. Documents mode never reads a
+    # source note: with no context it already returned above,
+    # and with context the attached document is the ground.
+    note = None if (context is not None
+                    or chat_mode == "documents") \
+        else retrieve_note(clean)
     # Decision 74: the browser passes the caller's saved
     # memories (fetched from /memory) as one "- fact" string.
     # They are offered as context to the free chat ONLY — the
@@ -2777,6 +3014,14 @@ def _node_free(state: dict) -> dict:
         "provided below, you may use it when it is relevant, but "
         "you are not limited to it. Give a complete, detailed "
         "answer.")
+    # Unified prompt mode: a constrained instruction on top of
+    # the base free-chat prompt (socratic, writing, summarize,
+    # translate, study_plan, voice, flashcards). Free and
+    # documents modes carry no extra instruction.
+    mode_instruction = _MODE_SYSTEM_PROMPTS.get(chat_mode)
+    if mode_instruction:
+        system += "\n" + mode_instruction
+    system += "\n" + _CODE_EXAMPLE_RULE
     system += "\n" + _PERSONAL_MEMORY_RULES
     if context is not None:
         system += (
@@ -2817,7 +3062,13 @@ def _node_free(state: dict) -> dict:
     # with the main model instead, as if grounding never happened.
     grounded = None
     gemini_key = gemini_config()
-    if gemini_key is not None and need_search and not deepthink:
+    # The grounded branch uses its own system prompt (no mode
+    # instruction), so it runs only for free and documents
+    # modes — a prompt mode keeps its instruction and uses the
+    # fallback-search path, which appends results to the mode's
+    # own system prompt instead.
+    if (gemini_key is not None and need_search and not deepthink
+            and chat_mode in ("free", "documents")):
         grounded_system = (
             "You are a friendly, helpful general assistant "
             "chatting with the user. " + _LANGUAGE_RULE + " "
@@ -3744,18 +3995,34 @@ def handle_message(session_id: str, message: str, free: bool = False,
                    memories: str | None = None,
                    force_search: bool = False,
                    deepthink: bool = False,
-                   check_documents: bool = False) -> dict:
+                   check_documents: bool = False,
+                   mode: str | None = None,
+                   scope: dict | None = None) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
     tool, finalize appends the turn to history — and the
     checkpointer saves it all. An expired session (no turn for
     SESSION_TTL_SECONDS) is deleted first, so the turn starts
-    fresh."""
+    fresh.
+
+    Unified modes: `mode` is the chat mode for this turn (see
+    modes.py); without it the legacy `free` flag decides (free
+    chat vs tutor). The tutor and the quiz share this session's
+    checkpoint, so switching away from a tutor/quiz conversation
+    and back resumes it. The response carries `chat_mode` (the
+    conversation mode, for the client badge) alongside `mode`
+    (unchanged: the tool mode, "llm" / "rule-based-fallback" /
+    "free"), plus the `scope` echo."""
     trace_id = new_trace_id()
     raw = message or ""
     force_error = FORCE_ERROR_TOKEN in raw
     clean = raw.replace(FORCE_ERROR_TOKEN, "").strip()
+    chat_mode = normalize_mode(mode, free)
+    # The tutor is the only mode that does NOT take the free
+    # shortcut in the router: `free` is derived from the mode,
+    # so a caller cannot ask for tutor + free at once.
+    free = chat_mode != "tutor"
     config = {"configurable": {"thread_id": session_id}}
 
     with Timer("agent", trace_id):
@@ -3769,6 +4036,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
              "message": clean,
              "force_error": force_error,
              "free": free,
+             "chat_mode": chat_mode,
+             "scope": scope,
              "context": context,
              "context_source": context_source,
              "memories": memories,
@@ -3834,6 +4103,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "router": final.get("router", "keyword"),
         "tool": final.get("tool"),
         "mode": final.get("mode", "rule-based-fallback"),
+        "chat_mode": chat_mode,
+        "scope": scope,
         "reply": reply,
         "message": reply,
         "thinking": final.get("thinking"),

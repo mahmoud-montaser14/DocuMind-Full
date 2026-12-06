@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from .agent import handle_message
 from .logging_config import Timer, new_trace_id
+from .modes import get_mode, list_modes, validate_scope
 from .session_docs import (MAX_DOC_BYTES, assemble_doc_parts,
                            clear_session_doc, extract_pdf_text,
                            get_session_doc, store_doc_part,
@@ -46,6 +47,27 @@ class ChatRequest(BaseModel):
     # reply) and the caller runs the library search instead —
     # the main chat never searches the library unasked.
     check_documents: bool = False
+    # Unified modes (server P3 build): the chat mode for this
+    # turn — one of the 13 ids in GET /agent/modes. When given
+    # it wins over the legacy `free` flag (tutor is the only
+    # mode that does not take the free shortcut); without it
+    # `free` decides as before (free chat vs tutor). An unknown
+    # id is a 400 — the client codes against the registry.
+    mode: str | None = None
+    # Documents-mode scope: {"type": "library"} or {"type":
+    # "notebook", "notebook_id": "<id>"}. The server echoes it
+    # back in the response; the library search itself runs
+    # through /qa/ask on the client.
+    scope: dict | None = None
+
+
+@router.get("/modes")
+def modes():
+    """The unified-modes registry the client renders its mode
+    picker from: all 13 modes with labels, groups, placeholders,
+    suggestion chips and which pills each mode allows."""
+    from .modes import MODE_GROUPS
+    return {"modes": list_modes(), "groups": MODE_GROUPS}
 
 
 @router.post("/chat")
@@ -56,6 +78,15 @@ def chat(req: ChatRequest):
     if not req.session_id or not req.session_id.strip():
         raise HTTPException(status_code=400,
                             detail="session_id must not be empty.")
+    mode = (req.mode or "").strip().lower() or None
+    if mode is not None and get_mode(mode) is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown mode {req.mode!r}; see GET /agent/modes.")
+    try:
+        scope = validate_scope(req.scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     trace_id = new_trace_id()
     with Timer("chat", trace_id):
         return handle_message(req.session_id.strip(), req.message,
@@ -64,7 +95,8 @@ def chat(req: ChatRequest):
                               memories=req.memories,
                               force_search=req.force_search,
                               deepthink=req.deepthink,
-                              check_documents=req.check_documents)
+                              check_documents=req.check_documents,
+                              mode=mode, scope=scope)
 
 
 @router.post("/upload")

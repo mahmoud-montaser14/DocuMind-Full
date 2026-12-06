@@ -45,7 +45,7 @@ from . import llm
 from .auth import Principal, require_account_user
 from .notebooks import (
     EMPTY_NOTEBOOK_DETAIL, NO_LLM_DETAIL, _TRUNCATED_NOTE,
-    _notebook_context, _notebook_or_404)
+    _library_context_for_topic, _notebook_context, _notebook_or_404)
 from .supabase_store import SupabaseError, supabase as _sb
 
 router = APIRouter(tags=["flashcards"])
@@ -68,7 +68,7 @@ _MODEL = genanki.Model(
 
 _GENERATE_SYSTEM = (
     "You write flashcards from the documents below in {lang}. "
-    "Write exactly {count} flashcards as JSON only: "
+    "Write exactly {count} flashcards{topic} as JSON only: "
     "{{\"cards\": [{{\"question\": ..., \"answer\": ...}}]}}. "
     "Each question tests one fact from the documents; each "
     "answer is short — one sentence or a short phrase — and "
@@ -79,6 +79,138 @@ _GENERATE_SYSTEM = (
 
 class GenerateRequest(BaseModel):
     count: int = 10
+
+
+class TopicGenerateRequest(BaseModel):
+    """{"topic": ..., "notebook_id"?: ..., "count"?: ...} —
+    decision 84: flashcards about a topic, optionally from
+    one notebook. Without a notebook the cards are grounded
+    in the library documents that cover the topic, and are
+    NOT stored (there is no notebook to attach them to)."""
+    topic: str = ""
+    notebook_id: str | None = None
+    count: int = 10
+
+
+def _generate_cards_from_text(text: str, truncated: bool,
+                              count: int, topic: str | None = None,
+                              source: str = "the notebook") \
+        -> list[dict]:
+    """One LLM call -> [{question, answer}], grounded only
+    in `text`. The shared core of both generation endpoints:
+    the notebook-bound one (Studio tab) and the topic one
+    (unified modes). `topic` narrows the cards to that topic
+    ("" when the whole context is the subject); `source`
+    names where the text came from, for the prompt. 502 when
+    the model returns nothing usable; 503 (RuntimeError)
+    when the LLM call itself fails."""
+    lang = "ar" if _is_arabic(text) else "en"
+    lang_name = "Arabic" if lang == "ar" else "English"
+    topic_clause = (f" about {topic}" if (topic or "").strip()
+                    else "")
+    system = _GENERATE_SYSTEM.format(lang=lang_name, count=count,
+                                     topic=topic_clause)
+    user_prompt = f"Documents (from {source}):\n\n{text}"
+    if truncated:
+        user_prompt += f"\n\n{_TRUNCATED_NOTE}"
+    try:
+        reply = llm.chat(
+            [{"role": "system", "content": system},
+             {"role": "user", "content": user_prompt}],
+            temperature=0.0, max_tokens=4096)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    cards = _parse_cards(reply)
+    if not cards:
+        raise HTTPException(
+            status_code=502,
+            detail="The model did not return usable flashcards.")
+    return cards
+
+
+@router.post("/notebooks/flashcards")
+def generate_topic_flashcards(req: TopicGenerateRequest,
+                              user: Principal = Depends(
+                                  require_account_user)):
+    """Generate cards about a topic: from one notebook's
+    documents when notebook_id is given (stored, like the
+    notebook-bound endpoint), otherwise from the library
+    documents that cover the topic (returned only, stored
+    false — there is no notebook to attach them to). 400
+    when count is not 1–20, the topic is empty, or (without
+    a notebook) nothing in the library covers the topic;
+    404 when the notebook is not the caller's; 503 with no
+    LLM; 502 when the model returns nothing usable or
+    Supabase fails. Returns {"cards": [{question, answer,
+    id?}], "stored": bool, "notebook_id": str | null} — the
+    unstored cards carry no id."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    topic = (req.topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    if not 1 <= req.count <= MAX_COUNT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"count must be 1–{MAX_COUNT}.")
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    notebook_id = (req.notebook_id or "").strip() or None
+    if notebook_id is not None:
+        text, truncated = _notebook_context(user, notebook_id)
+        source = "the notebook"
+    else:
+        text, truncated = _library_context_for_topic(user, topic)
+        source = "the library"
+    cards = _generate_cards_from_text(text, truncated, req.count,
+                                      topic=topic, source=source)
+    if notebook_id is None:
+        return {"cards": cards, "stored": False,
+                "notebook_id": None}
+    try:
+        rows = _sb.add_flashcards(cards, notebook_id,
+                                  user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    return {"cards": [_card_shape(r) for r in rows], "stored": True,
+            "notebook_id": notebook_id}
+
+
+@router.post("/notebooks/{notebook_id}/flashcards")
+def generate_flashcards(notebook_id: str, req: GenerateRequest,
+                        user: Principal = Depends(require_account_user)):
+    """Generate cards from the notebook's documents: one LLM
+    call, grounded only in those documents, then saved. 400
+    when count is not 1–20 or the notebook is empty; 404 when
+    the notebook is not the caller's; 503 with no LLM; 502
+    when the model returns nothing usable or Supabase fails."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    if not 1 <= req.count <= MAX_COUNT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"count must be 1–{MAX_COUNT}.")
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    text, truncated = _notebook_context(user, notebook_id)
+    cards = _generate_cards_from_text(text, truncated, req.count)
+    try:
+        rows = _sb.add_flashcards(cards, notebook_id,
+                                  user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    return {"cards": [_card_shape(r) for r in rows]}
 
 
 def _is_arabic(text: str) -> bool:
@@ -165,54 +297,6 @@ def _apkg_filename(title: str) -> str:
     safe = safe.replace(" ", "_").strip("_")
     safe = safe.encode("ascii", "ignore").decode("ascii")
     return f"{safe or 'flashcards'}.apkg"
-
-
-@router.post("/notebooks/{notebook_id}/flashcards")
-def generate_flashcards(notebook_id: str, req: GenerateRequest,
-                        user: Principal = Depends(require_account_user)):
-    """Generate cards from the notebook's documents: one LLM
-    call, grounded only in those documents, then saved. 400
-    when count is not 1–20 or the notebook is empty; 404 when
-    the notebook is not the caller's; 503 with no LLM; 502
-    when the model returns nothing usable or Supabase fails."""
-    if not isinstance(user, Principal):
-        user = Principal()
-    if user.anonymous:
-        raise HTTPException(status_code=503,
-                            detail="Flashcards are not configured.")
-    if not 1 <= req.count <= MAX_COUNT:
-        raise HTTPException(
-            status_code=400,
-            detail=f"count must be 1–{MAX_COUNT}.")
-    if not llm.available():
-        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
-    text, truncated = _notebook_context(user, notebook_id)
-    lang = "ar" if _is_arabic(text) else "en"
-    lang_name = "Arabic" if lang == "ar" else "English"
-    system = _GENERATE_SYSTEM.format(lang=lang_name, count=req.count)
-    user_prompt = f"Documents (from the notebook):\n\n{text}"
-    if truncated:
-        user_prompt += f"\n\n{_TRUNCATED_NOTE}"
-    try:
-        reply = llm.chat(
-            [{"role": "system", "content": system},
-             {"role": "user", "content": user_prompt}],
-            temperature=0.0, max_tokens=4096)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    cards = _parse_cards(reply)
-    if not cards:
-        raise HTTPException(
-            status_code=502,
-            detail="The model did not return usable flashcards.")
-    try:
-        rows = _sb.add_flashcards(cards, notebook_id,
-                                  user.user_id, user.token)
-    except SupabaseError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Supabase unavailable: {exc}") from exc
-    return {"cards": [_card_shape(r) for r in rows]}
 
 
 @router.get("/notebooks/{notebook_id}/flashcards")

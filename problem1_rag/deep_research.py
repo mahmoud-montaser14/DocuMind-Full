@@ -324,13 +324,56 @@ def _save_report(user: Principal, notebook_id: str, topic: str,
     return doc_id
 
 
-@router.post("/{notebook_id}/research")
-def deep_research(notebook_id: str, req: ResearchRequest,
-                  user: Principal = Depends(require_account_user)):
-    """Research a topic for a notebook: plan -> search ->
-    synthesize -> save. Returns {"report": {"title", "sections":
-    [{"title", "text"}]}, "sources": [{"title", "url"}],
-    "doc_id": str | null}."""
+class TopicResearchRequest(BaseModel):
+    """{"topic": ..., "notebook_id"?: ...} — decision 84:
+    research a topic with an OPTIONAL notebook. Without one
+    the report is grounded in web search alone and is NOT
+    saved; with one it also uses the notebook's documents
+    and is saved into it, like the notebook-bound endpoint."""
+    topic: str = ""
+    notebook_id: str | None = None
+
+
+def _research_core(user: Principal, topic: str,
+                   notebook_id: str | None) -> dict:
+    """Plan -> search -> synthesize -> save-when-notebook.
+    The shared core of both research endpoints: the
+    notebook-bound one (Studio tab) and the topic one
+    (unified modes). Ownership is checked when a notebook
+    is given; without one there is nothing to save and the
+    report is grounded in web search alone."""
+    if notebook_id is not None:
+        _notebook_or_404(user, notebook_id)
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    questions = _plan_questions(topic)
+    per_question = _run_searches(questions)
+    notebook_text = (_notebook_context_best_effort(user, notebook_id)
+                     if notebook_id is not None else "")
+    if not any(results for _q, results in per_question) \
+            and not notebook_text:
+        raise HTTPException(
+            status_code=502,
+            detail=(NO_EVIDENCE_DETAIL if notebook_id is not None
+                    else "Web search returned no results for "
+                         "this topic."))
+    sources = _sources_from(per_question)
+    report = _synthesize(topic, per_question, notebook_text)
+    doc_id = (_save_report(user, notebook_id, topic, report, sources)
+              if notebook_id is not None else None)
+    return {"report": report, "sources": sources, "doc_id": doc_id,
+            "notebook_id": notebook_id}
+
+
+@router.post("/research")
+def research_topic(req: TopicResearchRequest,
+                   user: Principal = Depends(require_account_user)):
+    """Research a topic, optionally in a notebook: plan ->
+    search -> synthesize, saved into the notebook only when
+    notebook_id is given (doc_id null otherwise). Returns
+    {"report": {"title", "sections": [{"title", "text"}]},
+    "sources": [{"title", "url"}], "doc_id": str | null,
+    "notebook_id": str | null}."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -343,17 +386,27 @@ def deep_research(notebook_id: str, req: ResearchRequest,
     if len(topic) > MAX_TOPIC_CHARS:
         raise HTTPException(status_code=400,
                             detail="topic is too long.")
-    _notebook_or_404(user, notebook_id)
-    if not llm.available():
-        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
-    questions = _plan_questions(topic)
-    per_question = _run_searches(questions)
-    notebook_text = _notebook_context_best_effort(user, notebook_id)
-    if not any(results for _q, results in per_question) \
-            and not notebook_text:
-        raise HTTPException(status_code=502,
-                            detail=NO_EVIDENCE_DETAIL)
-    sources = _sources_from(per_question)
-    report = _synthesize(topic, per_question, notebook_text)
-    doc_id = _save_report(user, notebook_id, topic, report, sources)
-    return {"report": report, "sources": sources, "doc_id": doc_id}
+    notebook_id = (req.notebook_id or "").strip() or None
+    return _research_core(user, topic, notebook_id)
+
+
+@router.post("/{notebook_id}/research")
+def deep_research(notebook_id: str, req: ResearchRequest,
+                  user: Principal = Depends(require_account_user)):
+    """Research a topic for a notebook: plan -> search ->
+    synthesize -> save. Returns {"report": {"title", "sections":
+    [{"title", "text"}]}, "sources": [{"title", "url"}],
+    "doc_id": str | null, "notebook_id": str}."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Deep Research is not configured.")
+    topic = (req.topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    if len(topic) > MAX_TOPIC_CHARS:
+        raise HTTPException(status_code=400,
+                            detail="topic is too long.")
+    return _research_core(user, topic, notebook_id)

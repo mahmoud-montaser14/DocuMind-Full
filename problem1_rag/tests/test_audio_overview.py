@@ -317,3 +317,102 @@ def test_anonymous_overview(anon_env):
     _fake, _sb = anon_env
     r = client.post("/notebooks/whatever/audio-overview")
     assert r.status_code == 503, r.text
+
+
+# --- 6. Decision 84: topic endpoint (notebook optional) ----------------
+
+
+def _overview_topic(headers, topic, notebook_id=None):
+    body = {"topic": topic}
+    if notebook_id is not None:
+        body["notebook_id"] = notebook_id
+    return client.post("/notebooks/audio-overview", headers=headers,
+                       json=body)
+
+
+def test_topic_overview_with_notebook(llm_env, monkeypatch):
+    """With a notebook_id the overview is grounded in that
+    notebook's documents, like the Studio-tab endpoint."""
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = _overview_topic(A, "annual leave", notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["script"] == SCRIPT_EN
+    assert body["language"] == "en"
+    assert body["audio_available"] is False
+    assert body["topic"] == "annual leave"
+    assert body["notebook_id"] == nb_id
+    assert len(calls) == 1
+    messages, _kwargs = calls[0]
+    assert "Focus on the topic: annual leave." in \
+        messages[-1]["content"]
+    assert "Annual leave is 21 days" in messages[-1]["content"]
+    assert "cake" not in messages[-1]["content"].lower()
+
+
+def test_topic_overview_without_notebook_grounded_in_library(
+        llm_env, monkeypatch):
+    """Without a notebook_id the script is grounded in the
+    library documents that cover the topic — and nothing is
+    stored (the overview never stores)."""
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    assert _upload(A, "leave.txt", LEAVE_TEXT).status_code == 200
+    r = _overview_topic(A, "annual leave")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["script"] == SCRIPT_EN
+    assert body["language"] == "en"
+    assert body["audio_available"] is False
+    assert body["topic"] == "annual leave"
+    assert body["notebook_id"] is None
+    assert len(calls) == 1
+    messages, _kwargs = calls[0]
+    assert "Focus on the topic: annual leave." in \
+        messages[-1]["content"]
+    assert "Annual leave is 21 days" in messages[-1]["content"]
+
+
+def test_topic_overview_library_without_coverage_400(
+        llm_env, monkeypatch):
+    """A topic nothing in the library covers is a 400, not a
+    script invented from the model's own knowledge."""
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    assert _upload(A, "leave.txt", LEAVE_TEXT).status_code == 200
+    r = _overview_topic(A, "quantum entanglement")
+    assert r.status_code == 400, r.text
+    assert "cover this topic" in r.json()["detail"]
+    assert calls == []
+
+
+def test_topic_overview_unknown_and_cross_user_404(
+        llm_env, monkeypatch):
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = _overview_topic(A, "annual leave", notebook_id="nb-9999")
+    assert r.status_code == 404, r.text
+    r = _overview_topic(B, "annual leave", notebook_id=nb_id)
+    assert r.status_code == 404, r.text
+    assert calls == []
+
+
+def test_topic_overview_empty_topic_400(llm_env, monkeypatch):
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    for bad in ("", "   "):
+        r = _overview_topic(A, bad, notebook_id=nb_id)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == "topic must not be empty."
+    assert calls == []
+
+
+def test_topic_overview_anonymous_503(anon_env):
+    _fake, _sb = anon_env
+    r = _overview_topic(None, "annual leave")
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"] == "Audio Overview is not configured."

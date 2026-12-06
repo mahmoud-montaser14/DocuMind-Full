@@ -37,10 +37,13 @@ import re
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
 from . import llm
 from .auth import Principal, require_account_user
-from .notebooks import _LANG_NAMES, _notebook_context, NO_LLM_DETAIL
+from .notebooks import (
+    _LANG_NAMES, _library_context_for_topic, _notebook_context,
+    NO_LLM_DETAIL)
 
 router = APIRouter(prefix="/notebooks", tags=["audio-overview"])
 
@@ -74,15 +77,103 @@ _SCRIPT_SYSTEM = (
 )
 
 
-def _script(text: str, lang: str) -> str:
-    """One LLM call for the spoken script."""
+def _script(text: str, lang: str, topic: str | None = None) -> str:
+    """One LLM call for the spoken script. `topic` narrows
+    the overview to that topic ("" when the whole context is
+    the subject) — the grounding rule is unchanged: only the
+    documents below, never outside facts."""
+    user_content = "Documents:\n\n" + text
+    if (topic or "").strip():
+        user_content = (f"Focus on the topic: {topic.strip()}.\n\n"
+                        + user_content)
     reply = llm.chat([
         {"role": "system",
          "content": _SCRIPT_SYSTEM.format(lang=_LANG_NAMES[lang])},
-        {"role": "user",
-         "content": "Documents:\n\n" + text},
+        {"role": "user", "content": user_content},
     ], temperature=0.3, max_tokens=1200)
     return (reply or "").strip()
+
+
+def _overview_response(text: str, lang: str,
+                       topic: str | None = None) -> dict:
+    """Script + best-effort audio for one context text — the
+    shared core of both overview endpoints. 502 when the
+    script comes back empty; audio failure never fails the
+    request (audio_available=false, browser TTS fallback)."""
+    script = _script(text, lang, topic)
+    if not script:
+        raise HTTPException(
+            status_code=502, detail="The overview came back empty.")
+    audio = _synthesize(script, lang)
+    return {
+        "script": script,
+        "language": lang,
+        "audio_base64": (
+            base64.b64encode(audio[0]).decode("ascii")
+            if audio else None),
+        "audio_mime": audio[1] if audio else None,
+        "audio_available": audio is not None,
+    }
+
+
+class TopicOverviewRequest(BaseModel):
+    """{"topic": ..., "notebook_id"?: ...} — decision 84:
+    an overview about a topic, optionally from one
+    notebook. Without a notebook the script is grounded in
+    the library documents that cover the topic."""
+    topic: str = ""
+    notebook_id: str | None = None
+
+
+@router.post("/audio-overview")
+def audio_overview_topic(req: TopicOverviewRequest,
+                         user: Principal = Depends(
+                             require_account_user)):
+    """The spoken overview of a topic: from one notebook's
+    documents when notebook_id is given, otherwise from the
+    library documents that cover the topic. Script + audio
+    when synthesis worked, script alone
+    (audio_available=false) when it did not. 400 when the
+    topic is empty, the notebook is empty, or (without a
+    notebook) nothing in the library covers the topic; 404
+    when the notebook is not the caller's; 503 with no LLM.
+    Returns {"script", "language", "audio_base64" | null,
+    "audio_mime" | null, "audio_available", "topic",
+    "notebook_id": str | null}."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Audio Overview is not configured.")
+    topic = (req.topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    notebook_id = (req.notebook_id or "").strip() or None
+    if notebook_id is not None:
+        text, _truncated = _notebook_context(user, notebook_id)
+    else:
+        text, _truncated = _library_context_for_topic(user, topic)
+    lang = "ar" if _is_arabic(text) else "en"
+    body = _overview_response(text, lang, topic)
+    body["topic"] = topic
+    body["notebook_id"] = notebook_id
+    return body
+
+
+@router.post("/{notebook_id}/audio-overview")
+def audio_overview(notebook_id: str,
+                   user: Principal = Depends(require_account_user)):
+    """The spoken overview of a notebook: script + audio when
+    synthesis worked, script alone (audio_available=false)
+    when it did not."""
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    text, _truncated = _notebook_context(user, notebook_id)
+    lang = "ar" if _is_arabic(text) else "en"
+    return _overview_response(text, lang)
 
 
 def _synthesize_gtts(script: str, lang: str) -> tuple[bytes, str] | None:
@@ -118,29 +209,3 @@ def _synthesize(script: str, lang: str) -> tuple[bytes, str] | None:
     if result and result[0]:
         return result[0]
     return None
-
-
-@router.post("/{notebook_id}/audio-overview")
-def audio_overview(notebook_id: str,
-                   user: Principal = Depends(require_account_user)):
-    """The spoken overview of a notebook: script + audio when
-    synthesis worked, script alone (audio_available=false)
-    when it did not."""
-    if not llm.available():
-        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
-    text, _truncated = _notebook_context(user, notebook_id)
-    lang = "ar" if _is_arabic(text) else "en"
-    script = _script(text, lang)
-    if not script:
-        raise HTTPException(
-            status_code=502, detail="The overview came back empty.")
-    audio = _synthesize(script, lang)
-    return {
-        "script": script,
-        "language": lang,
-        "audio_base64": (
-            base64.b64encode(audio[0]).decode("ascii")
-            if audio else None),
-        "audio_mime": audio[1] if audio else None,
-        "audio_available": audio is not None,
-    }

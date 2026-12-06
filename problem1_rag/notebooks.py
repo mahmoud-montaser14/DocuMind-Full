@@ -34,11 +34,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from . import llm
-from .app import ingest_text_document
+from .app import _context_for, _sync_supabase, ingest_text_document
 from .auth import Principal, require_account_user
 from .links import (
     _clean_link_url, _fetch_link_content, _fetch_link_text,
     _link_doc_id, _transcript_header)
+from .retrieval import is_answerable, retrieve
 from .supabase_store import SupabaseError, supabase as _sb
 
 router = APIRouter(prefix="/notebooks", tags=["notebooks"])
@@ -156,6 +157,39 @@ def _notebook_context(user: Principal,
     total = 0
     truncated = False
     for row in rows:
+        piece = f"--- {row['doc_id']} ---\n{row['text']}"
+        if total + len(piece) + 2 > MAX_CONTEXT_CHARS:
+            truncated = True
+            break
+        parts.append(piece)
+        total += len(piece) + 2
+    return "\n\n".join(parts), truncated
+
+
+def _library_context_for_topic(user: Principal,
+                               topic: str) -> tuple[str, bool]:
+    """The library chunks relevant to `topic` as one text
+    (top-5 retrieval, the same relevance gate as /qa/ask),
+    capped at MAX_CONTEXT_CHARS, plus whether it was cut.
+
+    Decision 84 (unified modes): the topic-based flashcards
+    and audio-overview endpoints need grounded context when
+    no notebook is given — the library is the grounding, not
+    the model's own knowledge. A 400 when nothing in the
+    library covers the topic: the caller must not invent
+    cards or a script from nothing. The sync runs first, so
+    a document added on another device counts."""
+    _sync_supabase(user)
+    user_store, _h, _loaded = _context_for(user)
+    results = retrieve(user_store, topic, top_k=5)
+    if not is_answerable(results):
+        raise HTTPException(
+            status_code=400,
+            detail="No documents in the library cover this topic.")
+    parts: list[str] = []
+    total = 0
+    truncated = False
+    for row in results:
         piece = f"--- {row['doc_id']} ---\n{row['text']}"
         if total + len(piece) + 2 > MAX_CONTEXT_CHARS:
             truncated = True
@@ -455,6 +489,27 @@ def remove_notebook_document(
             detail=f"Unknown notebook '{notebook_id}' or document "
                    f"'{doc_id}'.")
     return {"doc_id": doc_id}
+
+
+@router.get("/{notebook_id}/context")
+def notebook_context(notebook_id: str,
+                     user: Principal = Depends(require_account_user)):
+    """The notebook's chunks as one capped text (decision 84,
+    unified modes): the unified chat passes this to prompt
+    modes that cannot read the store themselves. Ownership-
+    checked (404 for another user's notebook), 400 when the
+    notebook is empty, 502 when Supabase is down — the same
+    errors as _notebook_context's other callers. Anonymous
+    answers empty (no account, no notebook), like the other
+    notebook GETs."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        return {"notebook_id": notebook_id, "text": "",
+                "truncated": False}
+    text, truncated = _notebook_context(user, notebook_id)
+    return {"notebook_id": notebook_id, "text": text,
+            "truncated": truncated}
 
 
 @router.post("/{notebook_id}/summary")

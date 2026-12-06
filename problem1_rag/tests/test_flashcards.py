@@ -531,3 +531,110 @@ def test_flashcards_sql_has_no_bare_column_refs():
     for col in ("user_id", "id"):
         bare = re.findall(r"(?<![\w.])" + col + r"\s*=\s*p_", body)
         assert bare == [], (col, bare)
+
+
+# --- 6. Decision 84: topic endpoint (notebook optional) ----------------
+
+
+def _generate_topic(headers, topic, notebook_id=None, count=2):
+    body = {"topic": topic, "count": count}
+    if notebook_id is not None:
+        body["notebook_id"] = notebook_id
+    return client.post("/notebooks/flashcards", headers=headers,
+                       json=body)
+
+
+def test_topic_flashcards_with_notebook_stores(llm_env):
+    """With a notebook_id the topic endpoint stores the cards
+    in that notebook, like the Studio-tab endpoint — and the
+    topic narrows the prompt."""
+    _fake, _sb, calls = llm_env
+    nb_id = _seed_notebook(A)
+    r = _generate_topic(A, "annual leave", notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stored"] is True
+    assert body["notebook_id"] == nb_id
+    assert len(body["cards"]) == 2
+    assert all(c["id"] for c in body["cards"])
+    assert body["cards"][0]["question"] == \
+        "How many days of annual leave do employees get?"
+    assert len(calls) == 1
+    messages, kwargs = calls[0]
+    assert "about annual leave" in messages[0]["content"]
+    assert LEAVE_TEXT in messages[1]["content"]
+    assert "cake" not in messages[1]["content"].lower()
+    # The cards are SAVED: the list endpoint shows them
+    # (newest first, so the order is reversed).
+    listed = client.get(f"/notebooks/{nb_id}/flashcards",
+                        headers=A).json()["cards"]
+    assert {c["id"] for c in listed} == \
+        {c["id"] for c in body["cards"]}
+    assert {c["question"] for c in listed} == {
+        "How many days of annual leave do employees get?",
+        "How many days of leave can be carried over?"}
+
+
+def test_topic_flashcards_without_notebook_not_stored(llm_env):
+    """Without a notebook_id the cards are grounded in the
+    library documents that cover the topic and returned only
+    (stored false, no ids) — there is no notebook to attach
+    them to."""
+    _fake, _sb, calls = llm_env
+    assert _upload(A, "leave.txt", LEAVE_TEXT).status_code == 200
+    r = _generate_topic(A, "annual leave")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stored"] is False
+    assert body["notebook_id"] is None
+    assert len(body["cards"]) == 2
+    assert all("id" not in c for c in body["cards"])
+    assert body["cards"][0]["answer"] == "21 days."
+    assert len(calls) == 1
+    messages, _kwargs = calls[0]
+    assert "about annual leave" in messages[0]["content"]
+    assert "from the library" in messages[1]["content"]
+    assert LEAVE_TEXT in messages[1]["content"]
+
+
+def test_topic_flashcards_library_without_coverage_400(llm_env):
+    """A topic nothing in the library covers is a 400, not
+    invented cards from the model's own knowledge."""
+    _fake, _sb, calls = llm_env
+    assert _upload(A, "leave.txt", LEAVE_TEXT).status_code == 200
+    r = _generate_topic(A, "quantum entanglement")
+    assert r.status_code == 400, r.text
+    assert "cover this topic" in r.json()["detail"]
+    assert calls == []
+
+
+def test_topic_flashcards_unknown_and_cross_user_404(llm_env):
+    _fake, _sb, calls = llm_env
+    nb_id = _seed_notebook(A)
+    r = _generate_topic(A, "annual leave", notebook_id="nb-9999")
+    assert r.status_code == 404, r.text
+    r = _generate_topic(B, "annual leave", notebook_id=nb_id)
+    assert r.status_code == 404, r.text
+    assert calls == []
+
+
+def test_topic_flashcards_validation(llm_env):
+    _fake, _sb, calls = llm_env
+    nb_id = _seed_notebook(A)
+    for bad in ("", "   "):
+        r = _generate_topic(A, bad, notebook_id=nb_id)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == "topic must not be empty."
+    for bad_count in (0, 21):
+        r = _generate_topic(A, "annual leave", notebook_id=nb_id,
+                            count=bad_count)
+        assert r.status_code == 400, r.text
+        assert "count must be 1" in r.json()["detail"]
+    assert calls == []
+
+
+def test_topic_flashcards_anonymous_503(anon_env):
+    _fake, _sb = anon_env
+    r = _generate_topic(None, "annual leave")
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"] == "Flashcards are not configured."

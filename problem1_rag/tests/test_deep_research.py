@@ -581,3 +581,109 @@ def test_anonymous_research_503(anon_env):
                     json={"topic": TOPIC})
     assert r.status_code == 503, r.text
     assert r.json()["detail"] == "Deep Research is not configured."
+
+
+# --- 6. Decision 84: topic endpoint (notebook optional) ----------------
+
+
+def _research_topic(headers, topic=TOPIC, notebook_id=None):
+    body = {"topic": topic}
+    if notebook_id is not None:
+        body["notebook_id"] = notebook_id
+    return client.post("/notebooks/research", headers=headers,
+                       json=body)
+
+
+def test_topic_research_with_notebook_saves_like_the_studio_tab(
+        research_env):
+    """With a notebook_id the topic endpoint behaves exactly
+    like POST /notebooks/{id}/research: same report, same
+    sources, saved into the notebook."""
+    _fake, _sb, llm_calls, search_calls = research_env
+    nb_id = _seed_notebook(A)
+    r = _research_topic(A, notebook_id=nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["report"]["title"] == f"Report: {TOPIC}"
+    assert body["notebook_id"] == nb_id
+    assert len(body["sources"]) == 6
+    doc_id = body["doc_id"]
+    assert doc_id is not None
+    assert doc_id.startswith("research-quantum-batteries-for-grid-st")
+    r = client.get(f"/notebooks/{nb_id}/documents", headers=A)
+    assert doc_id in r.json()["documents"]
+    assert len(llm_calls) == 2 and len(search_calls) == 3
+
+
+def test_topic_research_without_notebook_is_not_saved(research_env):
+    """Without a notebook_id the report is grounded in web
+    search alone and is NOT saved anywhere: doc_id null, and
+    no research- document appears in the library."""
+    _fake, _sb, llm_calls, search_calls = research_env
+    r = _research_topic(A)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["report"]["title"] == f"Report: {TOPIC}"
+    assert body["doc_id"] is None
+    assert body["notebook_id"] is None
+    assert len(body["sources"]) == 6
+    assert len(llm_calls) == 2 and len(search_calls) == 3
+    docs = client.get("/qa/documents", headers=A).json()["documents"]
+    assert not any(d["doc_id"].startswith("research-")
+                   for d in docs)
+
+
+def test_topic_research_unlisted_topic_without_notebook(research_env):
+    _fake, _sb, _llm, search_calls = research_env
+    topic = "perovskite solar cells for desert grids"
+    r = _research_topic(A, topic)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["report"]["title"] == f"Report: {topic}"
+    assert body["doc_id"] is None
+    assert len(search_calls) == 3
+    assert all(topic in q for q in search_calls)
+
+
+def test_topic_research_unknown_notebook_404(research_env):
+    _fake, _sb, llm_calls, search_calls = research_env
+    r = _research_topic(A, notebook_id="nb-9999")
+    assert r.status_code == 404, r.text
+    assert llm_calls == [] and search_calls == []
+
+
+def test_topic_research_cross_user_notebook_404(research_env):
+    _fake, _sb, llm_calls, search_calls = research_env
+    nb_id = _seed_notebook(A)
+    r = _research_topic(B, notebook_id=nb_id)
+    assert r.status_code == 404, r.text
+    assert llm_calls == [] and search_calls == []
+
+
+def test_topic_research_empty_topic_400(research_env):
+    _fake, _sb, llm_calls, search_calls = research_env
+    for bad in ("", "   "):
+        r = _research_topic(A, bad)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == "topic must not be empty."
+    assert llm_calls == [] and search_calls == []
+
+
+def test_topic_research_no_evidence_502(research_env, monkeypatch):
+    """No notebook and a search that returns nothing: 502,
+    not an invented report."""
+    _fake, _sb, llm_calls, _search = research_env
+    monkeypatch.setattr(
+        dr, "fallback_search",
+        lambda query, **kwargs: {"provider": "serper",
+                                 "results": [], "failed": []})
+    r = _research_topic(A)
+    assert r.status_code == 502, r.text
+    assert "no results" in r.json()["detail"]
+
+
+def test_topic_research_anonymous_503(anon_env):
+    _fake, _sb = anon_env
+    r = _research_topic(None, TOPIC)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"] == "Deep Research is not configured."

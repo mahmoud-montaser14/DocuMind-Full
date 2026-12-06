@@ -1,0 +1,328 @@
+"""Unified-modes registry (server P3 build).
+
+The 13 modes of the unified chat, shared contract with the
+client: GET /agent/modes returns this registry, and POST
+/agent/chat accepts `mode` (plus an optional `scope`) and
+answers in that mode. The client renders the mode picker from
+the registry — the server never hardcodes the UI.
+
+Groups: learn (تعلّم), search (بحث), create (إنشاء), chat
+(محادثة). Pills (Search + DeepThink) are allowed only in free,
+documents and deep_research — DeepThink is NOT allowed in
+tutor (strictness) and in no other mode.
+"""
+from __future__ import annotations
+
+MODE_GROUPS = {
+    "learn": {"label_ar": "تعلّم", "label_en": "Learn"},
+    "search": {"label_ar": "بحث", "label_en": "Research"},
+    "create": {"label_ar": "إنشاء", "label_en": "Create"},
+    "chat": {"label_ar": "محادثة", "label_en": "Chat"},
+}
+
+# Pills allowed per mode: Search + DeepThink only in free,
+# documents and deep_research. Every other mode: no pills.
+_PILLS_FULL = {"search": True, "deepthink": True}
+_PILLS_NONE = {"search": False, "deepthink": False}
+
+
+def _s(ar: str, en: str) -> dict:
+    return {"ar": ar, "en": en}
+
+
+MODES = [
+    {
+        "id": "free",
+        "label_ar": "محادثة حرة",
+        "label_en": "Free chat",
+        "group": "chat",
+        "icon": "chat",
+        "placeholder_ar": "اسأل أي سؤال…",
+        "placeholder_en": "Ask anything…",
+        "suggestions": [
+            _s("اشرح لي التعلم العميق", "Explain deep learning to me"),
+            _s("ما هي عاصمة فرنسا؟", "What is the capital of France?"),
+            _s("اكتب لي قصة قصيرة", "Write me a short story"),
+        ],
+        "pills": dict(_PILLS_FULL),
+    },
+    {
+        "id": "documents",
+        "label_ar": "المستندات",
+        "label_en": "Documents",
+        "group": "search",
+        "icon": "folder",
+        "placeholder_ar": "اسأل عن مستنداتك…",
+        "placeholder_en": "Ask about your documents…",
+        "suggestions": [
+            _s("لخّص لي الملف المرفوع", "Summarise the uploaded file"),
+            _s("ما أهم النقاط في مستنداتي؟",
+               "What are the key points in my documents?"),
+            _s("ابحث في مكتبتي عن الذكاء الاصطناعي",
+               "Search my library for artificial intelligence"),
+        ],
+        "pills": dict(_PILLS_FULL),
+    },
+    {
+        "id": "tutor",
+        "label_ar": "المدرّس",
+        "label_en": "Tutor",
+        "group": "learn",
+        "icon": "teacher",
+        "placeholder_ar": "اطلب شرحاً أو خطة أو اختباراً…",
+        "placeholder_en": "Ask for an explanation, plan or quiz…",
+        "suggestions": [
+            _s("اشرح التمثيل الضوئي", "Explain photosynthesis"),
+            _s("اعمل خطة دراسة للجبر 3 أيام",
+               "Make a study plan for algebra over 3 days"),
+            _s("اختبرني في الكسور", "Quiz me on fractions"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "deep_research",
+        "label_ar": "بحث معمّق",
+        "label_en": "Deep Research",
+        "group": "search",
+        "icon": "search",
+        "placeholder_ar": "موضوع البحث المعمّق…",
+        "placeholder_en": "Deep research topic…",
+        "suggestions": [
+            _s("بحث معمّق عن الذكاء الاصطناعي في التعليم",
+               "Deep research on AI in education"),
+            _s("بحث معمّق عن الطاقة المتجددة",
+               "Deep research on renewable energy"),
+            _s("بحث معمّق عن تاريخ الحوسبة",
+               "Deep research on the history of computing"),
+        ],
+        "pills": dict(_PILLS_FULL),
+    },
+    {
+        "id": "quiz",
+        "label_ar": "اختبار",
+        "label_en": "Quiz",
+        "group": "learn",
+        "icon": "quiz",
+        "placeholder_ar": "اختبرني في…",
+        "placeholder_en": "Quiz me on…",
+        "suggestions": [
+            _s("اختبرني في الجبر", "Quiz me on algebra"),
+            _s("أسئلة عن التمثيل الضوئي",
+               "Questions about photosynthesis"),
+            _s("امتحنني في التاريخ", "Test me on history"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "flashcards",
+        "label_ar": "بطاقات تعليمية",
+        "label_en": "Flashcards",
+        "group": "learn",
+        "icon": "cards",
+        "placeholder_ar": "اعمل بطاقات عن…",
+        "placeholder_en": "Make flashcards about…",
+        "suggestions": [
+            _s("بطاقات عن الجهاز الدوري",
+               "Flashcards about the circulatory system"),
+            _s("بطاقات مراجعة للكيمياء",
+               "Revision flashcards for chemistry"),
+            _s("بطاقات عن قواعد اللغة",
+               "Flashcards about grammar rules"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "audio_overview",
+        "label_ar": "نظرة صوتية",
+        "label_en": "Audio Overview",
+        "group": "create",
+        "icon": "audio",
+        "placeholder_ar": "موضوع النظرة الصوتية…",
+        "placeholder_en": "Audio overview topic…",
+        "suggestions": [
+            _s("نظرة صوتية عن التمثيل الضوئي",
+               "Audio overview of photosynthesis"),
+            _s("نظرة صوتية عن ملخص الكتاب",
+               "Audio overview of the book summary"),
+            _s("نظرة صوتية عن الثورة الصناعية",
+               "Audio overview of the Industrial Revolution"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "socratic",
+        "label_ar": "سقراطي",
+        "label_en": "Socratic",
+        "group": "learn",
+        "icon": "question",
+        "placeholder_ar": "ناقشني في…",
+        "placeholder_en": "Discuss with me…",
+        "suggestions": [
+            _s("لماذا السماء زرقاء؟", "Why is the sky blue?"),
+            _s("ساعدني أفهم الجاذبية بالأسئلة",
+               "Help me understand gravity through questions"),
+            _s("ناقشني في الاحتباس الحراري",
+               "Discuss global warming with me"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "voice",
+        "label_ar": "محادثة صوتية",
+        "label_en": "Voice",
+        "group": "chat",
+        "icon": "mic",
+        "placeholder_ar": "تحدث بصوتك…",
+        "placeholder_en": "Speak…",
+        "suggestions": [
+            _s("احكِ لي عن الفضاء", "Tell me about space"),
+            _s("اشرح لي باختصار التعلم الآلي",
+               "Briefly explain machine learning"),
+            _s("ما أخبار اليوم؟", "What is the news today?"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "study_plan",
+        "label_ar": "خطة دراسة",
+        "label_en": "Study Plan",
+        "group": "learn",
+        "icon": "calendar",
+        "placeholder_ar": "خطة دراسة لـ…",
+        "placeholder_en": "Study plan for…",
+        "suggestions": [
+            _s("خطة دراسة للفيزياء 5 أيام",
+               "Study plan for physics over 5 days"),
+            _s("خطة مراجعة قبل الامتحان",
+               "Revision plan before the exam"),
+            _s("خطة مذاكرة للكيمياء",
+               "Study plan for chemistry"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "writing",
+        "label_ar": "كتابة",
+        "label_en": "Writing",
+        "group": "create",
+        "icon": "pen",
+        "placeholder_ar": "اكتب أو حسّن نصاً…",
+        "placeholder_en": "Write or improve a text…",
+        "suggestions": [
+            _s("اكتب مقدمة عن الذكاء الاصطناعي",
+               "Write an introduction about AI"),
+            _s("حسّن هذا النص", "Improve this text"),
+            _s("اكتب إيميل رسمي", "Write a formal email"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "summarize",
+        "label_ar": "تلخيص",
+        "label_en": "Summarize",
+        "group": "create",
+        "icon": "summary",
+        "placeholder_ar": "لخّص هذا النص أو الموضوع…",
+        "placeholder_en": "Summarize this text or topic…",
+        "suggestions": [
+            _s("لخّص هذا المقال", "Summarise this article"),
+            _s("ملخص سريع للتمثيل الضوئي",
+               "A quick summary of photosynthesis"),
+            _s("لخّص في 5 نقاط", "Summarise in 5 points"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+    {
+        "id": "translate",
+        "label_ar": "ترجمة",
+        "label_en": "Translate",
+        "group": "create",
+        "icon": "translate",
+        "placeholder_ar": "اكتب النص للترجمة…",
+        "placeholder_en": "Write text to translate…",
+        "suggestions": [
+            _s("ترجم إلى الإنجليزية", "Translate into English"),
+            _s("ترجم إلى العربية", "Translate into Arabic"),
+            _s("ترجم هذا المقطع", "Translate this passage"),
+        ],
+        "pills": dict(_PILLS_NONE),
+    },
+]
+
+MODE_IDS = frozenset(m["id"] for m in MODES)
+_BY_ID = {m["id"]: m for m in MODES}
+
+# Modes whose /agent/chat turn is a routing marker, not an answer:
+# the client calls another endpoint for the real work (deep
+# research: /notebooks/research; audio overview: the Studio tab).
+# If a message in one of these modes reaches /agent/chat, the
+# server returns a short redirect-style reply and never
+# hallucinates the report/audio. The value is the client
+# destination the marker reply points at.
+MODE_MARKERS = {
+    "deep_research": "/notebooks/research",
+    "audio_overview": "studio",
+}
+
+# Modes that may use the Search / DeepThink pills.
+PILL_MODES = frozenset(
+    m["id"] for m in MODES if m["pills"]["search"] or m["pills"]["deepthink"])
+
+
+def get_mode(mode_id: str | None) -> dict | None:
+    """The registry entry for a mode id, or None when unknown."""
+    if not mode_id:
+        return None
+    return _BY_ID.get(str(mode_id).strip().lower())
+
+
+def list_modes() -> list[dict]:
+    """The full registry (copies — callers must not mutate it)."""
+    return [dict(m, pills=dict(m["pills"]),
+                 suggestions=[dict(s) for s in m["suggestions"]])
+            for m in MODES]
+
+
+def pills_allowed(mode_id: str | None) -> bool:
+    """Whether the Search / DeepThink pills apply in this mode."""
+    return (str(mode_id or "").strip().lower() in PILL_MODES)
+
+
+def normalize_mode(mode: str | None, free: bool = False) -> str:
+    """Resolve the chat mode for a turn.
+
+    An explicit, known `mode` wins. An unknown `mode` falls back
+    to free (the app layer rejects it with 400 first — this is
+    defence only). Without `mode`, the legacy `free` flag decides:
+    free chat, or the tutor — so old clients keep working."""
+    entry = get_mode(mode)
+    if entry is not None:
+        return entry["id"]
+    if mode:
+        return "free"
+    return "free" if free else "tutor"
+
+
+def validate_scope(scope: dict | None) -> dict | None:
+    """Validate a Documents-mode scope, or raise ValueError.
+
+    {"type": "library"} searches the whole library;
+    {"type": "notebook", "notebook_id": "<id>"} scopes it to one
+    notebook. Anything else is rejected — the client codes
+    against this contract."""
+    if scope is None:
+        return None
+    if not isinstance(scope, dict):
+        raise ValueError("scope must be an object.")
+    scope_type = scope.get("type")
+    if scope_type == "library":
+        return {"type": "library"}
+    if scope_type == "notebook":
+        notebook_id = scope.get("notebook_id")
+        if not notebook_id or not str(notebook_id).strip():
+            raise ValueError(
+                "scope of type 'notebook' needs a notebook_id.")
+        return {"type": "notebook",
+                "notebook_id": str(notebook_id).strip()}
+    raise ValueError(
+        "scope.type must be 'library' or 'notebook'.")

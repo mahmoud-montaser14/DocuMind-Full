@@ -6352,6 +6352,123 @@
     returns to the profile sheet with the chat active
     underneath). NOT pushed, NOT live-verified.
 
+### 84. Unified modes — one chat screen, 13 modes (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    His request 2026-12-06 ~11:07 EET ("نفذ كله"): merge
+    the regular chat, document questions and the tutor
+    into ONE screen with free switching, merge the
+    notebook chat in too, and add ALL the new modes
+    proposed. Quality bar, his words: "مستوي مرعب وقوي
+    جداً وجميل وسلس". Built by three parallel agents
+    under one coordinator, working tree only.
+    Design decisions: mode is a property of the
+    CONVERSATION (stored on the chat record, last-used
+    mode persisted per user as documind-last-mode,
+    synced to the server); switching between حر and
+    مستندات keeps the same thread (both are retrieval
+    scope); switching TO المدرس starts a tutor
+    conversation (structured state: lesson plan, quiz
+    progress — must not mix into a free thread);
+    switching AWAY preserves tutor state (SqliteSaver
+    checkpoint keyed by session_id) so it resumes. The
+    Documents composer pill is REMOVED — it IS the
+    المستندات mode now (one-time migration: a user who
+    had the old pill ON starts in Documents mode). The
+    mode switcher is 3 core quick chips (شات حر /
+    المستندات / المدرس) + a "كل الأوضاع" picker sheet
+    with all 13 modes in 4 groups (تعلّم: المدرس،
+    السقراطي، الاختبار، البطاقات، خطة المذاكرة؛ بحث:
+    المستندات، البحث العميق؛ إنشاء: الكتابة، التلخيص،
+    الترجمة، الملخص الصوتي؛ محادثة: شات حر، صوتي).
+    Search + DeepThink pills stay composable only in
+    حر / مستندات / بحث عميق — never in tutor
+    (strictness) or the other modes. History is one
+    unified list with a mode badge per conversation
+    and a mode filter. The notebook view keeps Sources
+    + Studio; its Chat tab opens the unified chat in
+    Documents mode scoped to that notebook (deep link);
+    the old standalone notebook-chat code is removed.
+    Mode routing (13): شات حر = free chain (decision
+    81 intact); المستندات = POST /qa/ask with scope
+    {type:"library"|"notebook", notebook_id?} + scope
+    picker (كل المكتبة / دفتر معين); المدرس = tutor
+    nodes via POST /agent/chat mode:"tutor" (main-chat
+    session_id, upload keyed by thread); البحث العميق =
+    POST /notebooks/research (topic, notebook optional,
+    reuses deep_research.py); الاختبار = tutor quiz
+    engine via mode:"quiz" (ask→answer→score, state in
+    AgentState.current_quiz); البطاقات = POST
+    /notebooks/flashcards (reuses flashcards.py; Anki
+    export stays notebook-bound); الملخص الصوتي = POST
+    /notebooks/audio-overview (reuses audio_overview.py);
+    السقراطي / الكتابة / التلخيص / الترجمة / خطة
+    المذاكرة / صوتي = constrained prompts on the free
+    chain (voice = concise speakable style; mic/TTS is
+    client-side, existing chain). Reused, not rebuilt:
+    deep_research.py, flashcards.py, audio_overview.py,
+    the tutor nodes, the quiz engine, the Studio
+    summary/plan/quiz actions, the DeepThink rewrite
+    path (rounds 10/11). API contract: GET /agent/modes
+    returns the registry (client renders from it with a
+    hardcoded fallback); POST /agent/chat takes mode /
+    scope / context (old pill flags kept as deprecated
+    aliases) and answers with `chat_mode` — NOTE:
+    `mode` in the response keeps its OLD meaning (tool
+    mode "llm"/"rule-based-fallback"/"free", ~20 tests
+    assert it), the client badges on `chat_mode`;
+    deep_research/audio_overview reaching /agent/chat
+    return a mode_marker redirect, never a hallucinated
+    report; documents reaching /agent/chat returns
+    needs_documents + empty reply. Chat sync:
+    SessionUpsert + _MESSAGE_KEYS now keep `mode` and
+    stop dropping `thinking`/`audio`/`speak` (old
+    cross-device loss fixed). SQL: new file
+    problem1_rag/supabase_schema_84_unified_modes.sql
+    (idempotent; adds chat_sessions.mode, drops both
+    old upsert_chat_session overloads, creates the
+    6-arg version with p_mode default null; grants to
+    authenticated + service_role) — WRITTEN, NOT
+    APPLIED; must be hand-run in the Supabase SQL
+    editor before the client sends `mode`, or the RPC
+    404s (old clients keep working after it).
+    md() list numbering (round-11 live defect, folded
+    in here): live on 0c98047 YOLO try 1 had all 7
+    sections "1." while tries 2-3 were correct, and
+    deep learning went 1, 2, 1. Proven by test to be
+    cause (b) on two reset paths — items split by
+    headings and items split by bulleted sub-lists both
+    rendered [1,1,1]; all-"1." literals with paragraphs
+    between already rendered [1,2,3] (round-11 fix
+    handled literals). Fix: the olNum counter never
+    resets inside one message (not at headings, bullets,
+    paragraphs or blank lines); the renderer ignores
+    literal numbers and auto-numbers sequentially,
+    reopening <ol start=N>; fenced code renders as
+    <pre><code> and is never listified. Accepted
+    trade-off: two genuinely separate lists in one
+    message now number continuously instead of
+    restarting at 1. Code-emission guarantee (round-11
+    gap — the deep-learning answer had no code example
+    at all): _CODE_EXAMPLE_RULE in the free system
+    prompt + the DeepThink rewrite prompt adds one
+    short fenced code example when the draft has none;
+    tests assert a code block is present and intact for
+    technical topics. Deliberate limits (not gaps):
+    no-notebook flashcards/audio-overview ground in the
+    library via retrieval (400 when uncovered) rather
+    than inventing from model knowledge; the rewrite
+    cannot fix code already broken in the draft
+    (reasoning-model quality); the citation strip still
+    collapses code indentation to one space
+    (pre-existing, all replies). Tests: full suite 1066
+    passed, 10 skipped (integration run); jsdom harness
+    158 passed, 0 failed (baseline 124 → 158; checks
+    125-129 cover flashcards/audio library scope, quiz
+    grading + chat_mode badging, mode_marker fallback,
+    documents guard; 116a-e cover list numbering).
+    NOT pushed, NOT live-verified — parent pushes and
+    live-verifies every mode.
+
 ## Limitations
 
 - A similarity threshold is a heuristic: set too high it abstains on good

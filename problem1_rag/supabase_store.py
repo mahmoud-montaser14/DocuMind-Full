@@ -313,9 +313,11 @@ class SupabaseStore:
         """All of the caller's chat sessions, newest first
         (whole message arrays included — the browser merges them
         into its local cache). Decision 75: notebook_id rides
-        along when the session is a notebook thread."""
+        along when the session is a notebook thread. Decision
+        84: mode rides along when the session belongs to a
+        unified mode (None for pre-mode threads)."""
         params = {"select": "session_id,title,messages,updated_at,"
-                            "user_id,notebook_id",
+                            "user_id,notebook_id,mode",
                   "order": "updated_at.desc"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
@@ -327,18 +329,23 @@ class SupabaseStore:
 
     def upsert_chat_session(self, session_id: str, title: str,
                             messages: list, user_id=None,
-                            token=None, notebook_id=None) -> None:
+                            token=None, notebook_id=None,
+                            mode=None) -> None:
         """Save one session (whole message array) via the
         upsert_chat_session RPC. Decision 75: notebook_id is
         passed through when the session is a notebook thread
         (session id "nb:<notebook-id>"); omitted otherwise, so
-        plain sessions are unchanged."""
+        plain sessions are unchanged. Decision 84: mode is
+        passed through the same way (p_mode) when the session
+        belongs to a unified mode; omitted otherwise."""
         body = {"p_session_id": session_id, "p_title": title,
                 "p_messages": messages}
         if user_id is not None:
             body["p_user_id"] = user_id
         if notebook_id is not None:
             body["p_notebook_id"] = notebook_id
+        if mode is not None:
+            body["p_mode"] = mode
         self._request("POST", "/rest/v1/rpc/upsert_chat_session",
                       json=body, token=token)
 

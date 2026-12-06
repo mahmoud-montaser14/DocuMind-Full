@@ -213,7 +213,8 @@ def test_endpoint_put_get_delete_flow(sync_env):
                    json={"title": "hello from A", "messages": MSGS_A})
     assert r.status_code == 200, r.text
     assert r.json() == {"session_id": "chat-1",
-                        "title": "hello from A", "messages": 2}
+                        "title": "hello from A", "messages": 2,
+                        "mode": None}
     body = client.get("/chat/sessions", headers=A).json()
     assert len(body["sessions"]) == 1
     assert body["sessions"][0]["messages"] == MSGS_A
@@ -358,3 +359,105 @@ def test_message_kind_key_survives_sync(sync_env):
     rows = sb.list_chat_sessions("user-a", "user-a")
     assert rows[0]["messages"][1] == {
         "who": "bot", "text": "generated text", "kind": "summary"}
+
+
+# --- 8. Decision 84: mode field + thinking/audio/speak keys ------
+
+
+def test_mode_round_trips_through_store(sync_env):
+    fake, sb = sync_env
+    sb.upsert_chat_session("chat-1", "research", MSGS_A,
+                           "user-a", "user-a", mode="research")
+    sb.upsert_chat_session("chat-2", "plain", MSGS_B,
+                           "user-a", "user-a")
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    by_id = {r["session_id"]: r for r in rows}
+    assert by_id["chat-1"]["mode"] == "research"
+    # No mode sent = NULL, exactly like a notebook_id-less
+    # upsert.
+    assert by_id["chat-2"]["mode"] is None
+    # An upsert that drops the mode overwrites it with NULL
+    # (same rule as notebook_id) — the client always sends
+    # the mode, so a later save restores it.
+    sb.upsert_chat_session("chat-1", "research", MSGS_A,
+                           "user-a", "user-a")
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    by_id = {r["session_id"]: r for r in rows}
+    assert by_id["chat-1"]["mode"] is None
+
+
+def test_mode_round_trips_through_the_endpoint(sync_env):
+    fake, sb = sync_env
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "research", "messages": MSGS_A,
+        "mode": "research"})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "research"
+    body = client.get("/chat/sessions", headers=A).json()
+    assert len(body["sessions"]) == 1
+    assert body["sessions"][0]["mode"] == "research"
+    # A thread saved without a mode lists mode null.
+    r = client.put("/chat/sessions/chat-2", headers=A, json={
+        "title": "plain", "messages": MSGS_B})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] is None
+    body = client.get("/chat/sessions", headers=A).json()
+    by_id = {s["session_id"]: s for s in body["sessions"]}
+    assert by_id["chat-2"]["mode"] is None
+    # B still sees nothing.
+    assert client.get("/chat/sessions", headers=B).json() == {
+        "sessions": []}
+
+
+def test_mode_is_trimmed_and_capped(sync_env):
+    fake, sb = sync_env
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t", "messages": MSGS_A,
+        "mode": "  research  "})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "research"
+    long_mode = "x" * 100
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "t", "messages": MSGS_A, "mode": long_mode})
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "x" * 64
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert rows[0]["mode"] == "x" * 64
+
+
+def test_thinking_audio_speak_keys_survive_sync(sync_env):
+    """Decision 84: a DeepThink reasoning block, an
+    audio-overview attachment and a voice turn used to be
+    dropped on save — the synced thread lost them on the
+    other device. They must round-trip, while junk still
+    drops."""
+    fake, sb = sync_env
+    msgs = [
+        {"who": "user", "text": "explain YOLO",
+         "thinking": None},
+        {"who": "bot", "text": "YOLO is ...",
+         "thinking": "The user asks about YOLO; answer in "
+                     "Arabic, grounded.",
+         "audio": {"script": "spoken overview",
+                   "audio_base64": "AAA="},
+         "speak": {"voice": "ar-EG", "rate": 1.0},
+         "junk": "drop me"},
+    ]
+    r = client.put("/chat/sessions/chat-1", headers=A, json={
+        "title": "deepthink", "messages": msgs,
+        "mode": "free"})
+    assert r.status_code == 200, r.text
+    rows = sb.list_chat_sessions("user-a", "user-a")
+    assert rows[0]["mode"] == "free"
+    assert rows[0]["messages"] == [
+        {"who": "user", "text": "explain YOLO",
+         "thinking": None},
+        {"who": "bot", "text": "YOLO is ...",
+         "thinking": "The user asks about YOLO; answer in "
+                     "Arabic, grounded.",
+         "audio": {"script": "spoken overview",
+                   "audio_base64": "AAA="},
+         "speak": {"voice": "ar-EG", "rate": 1.0}}]
+    # The GET round-trip keeps them too.
+    body = client.get("/chat/sessions", headers=A).json()
+    assert body["sessions"][0]["messages"] == rows[0]["messages"]

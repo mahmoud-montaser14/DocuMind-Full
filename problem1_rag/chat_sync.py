@@ -40,8 +40,15 @@ MAX_TITLE_CHARS = 200
 # "kind": a notebook's generated summary/plan/quiz renders as
 # a bot message with a kind label, and the label must survive
 # the sync or the thread loses it on another device.
+# Decision 84 adds "thinking" (a DeepThink reasoning block),
+# "audio" (an audio-overview attachment) and "speak" (a
+# voice-conversation turn): all three used to be dropped on
+# save, so a synced thread lost them on the other device.
 _MESSAGE_KEYS = ("source", "grounding", "citations", "sources",
-                 "meta", "greeting", "kind")
+                 "meta", "greeting", "kind", "thinking", "audio",
+                 "speak")
+
+MAX_MODE_CHARS = 64
 
 
 class SessionUpsert(BaseModel):
@@ -51,6 +58,12 @@ class SessionUpsert(BaseModel):
     # carries its notebook_id, so the client can open the
     # notebook view instead of the main chat log for it.
     notebook_id: str | None = None
+    # Decision 84 (unified modes): which mode this thread
+    # belongs to ("free", "documents", "tutor", "research",
+    # "quiz", "flashcards", "audio", "voice", "plan",
+    # "writing", "summarize", "translate", "socratic", ...).
+    # None = a thread from before modes existed.
+    mode: str | None = None
 
 
 def _validate_messages(messages) -> list[dict]:
@@ -104,6 +117,7 @@ def list_sessions(user: Principal = Depends(require_account_user)):
         {"session_id": r["session_id"], "title": r.get("title", ""),
          "messages": r.get("messages") or [],
          "notebook_id": r.get("notebook_id"),
+         "mode": r.get("mode"),
          "updated_at": r.get("updated_at")} for r in rows]}
 
 
@@ -121,16 +135,23 @@ def save_session(session_id: str, req: SessionUpsert,
                             detail="Invalid session id.")
     title = (req.title or "")[:MAX_TITLE_CHARS]
     messages = _validate_messages(req.messages)
+    # Decision 84: the mode rides along (trimmed, capped like
+    # the title); None stays None — an upsert without a mode
+    # stores NULL, exactly like a notebook_id-less upsert.
+    mode = (req.mode or "").strip() or None
+    if mode is not None:
+        mode = mode[:MAX_MODE_CHARS]
     try:
         _sb.upsert_chat_session(session_id, title, messages,
                                 user.user_id, user.token,
-                                notebook_id=req.notebook_id)
+                                notebook_id=req.notebook_id,
+                                mode=mode)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
     return {"session_id": session_id, "title": title,
-            "messages": len(messages)}
+            "messages": len(messages), "mode": mode}
 
 
 @router.delete("/sessions/{session_id}")

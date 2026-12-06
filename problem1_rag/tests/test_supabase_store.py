@@ -430,6 +430,9 @@ class FakeSupabase:
             # a plain chat) so the client can open the notebook
             # view for a notebook thread.
             "notebook_id": body.get("p_notebook_id"),
+            # Decision 84: the unified-mode label round-trips
+            # (None for a pre-mode thread).
+            "mode": body.get("p_mode"),
             "created_at": old.get("created_at", now),
             "updated_at": now}
         return httpx.Response(204)

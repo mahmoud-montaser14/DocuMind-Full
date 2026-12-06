@@ -685,11 +685,24 @@ def _generation_retry_question(translated: str, original: str,
             f"{original}; answer in {lang_name})")
 
 
+class AskScope(BaseModel):
+    """Documents scope for one ask (decision 84, unified
+    modes): "library" = the whole library (today's default),
+    "notebook" = one notebook's documents only. The legacy
+    top-level notebook_id still works when no scope is given;
+    an explicit scope wins over it (scope library + a legacy
+    notebook_id still asks the whole library)."""
+    type: str = "library"
+    notebook_id: str | None = None
+
+
 class AskRequest(BaseModel):
     question: str
     # Decision 75: optional notebook scope — the question is
     # answered from that notebook's documents only.
     notebook_id: str | None = None
+    # Decision 84: explicit scope object (see AskScope).
+    scope: AskScope | None = None
 
 
 @router.post("/upload")
@@ -890,6 +903,30 @@ async def ask(req: AskRequest,
     question = req.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is empty.")
+    # Decision 84: resolve the scope before anything else —
+    # an unknown scope type or a notebook scope without an id
+    # is a 400 of its own, before the sync or any retrieval.
+    # A legacy notebook_id (no scope object) means notebook
+    # scope, exactly as before.
+    if req.scope is not None:
+        scope_type = (req.scope.type or "").strip().lower()
+        if scope_type not in {"library", "notebook"}:
+            raise HTTPException(
+                status_code=400,
+                detail="scope.type must be 'library' or 'notebook'.")
+        if scope_type == "notebook":
+            notebook_id = ((req.scope.notebook_id or req.notebook_id
+                            or "").strip() or None)
+            if notebook_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="scope 'notebook' needs a notebook_id.")
+        else:
+            notebook_id = None
+    else:
+        scope_type = ("notebook" if (req.notebook_id or "").strip()
+                      else "library")
+        notebook_id = (req.notebook_id or "").strip() or None
     # Decision 69: pull any documents other instances uploaded or
     # deleted before answering — the sync is fail-open, so a
     # Supabase outage never turns an answer into a 500.
@@ -901,7 +938,6 @@ async def ask(req: AskRequest,
     # notebook is a 400 of its own (distinct from "No documents
     # uploaded yet."). Without a notebook the whole library is
     # the scope, as before.
-    notebook_id = (req.notebook_id or "").strip() or None
     doc_ids = None
     if notebook_id is not None:
         # A notebook belongs to an account — an anonymous caller
@@ -996,6 +1032,8 @@ async def ask(req: AskRequest,
                 "abstained": True, "best_score": round(best, 3),
                 "citations": [], "mode": "abstention",
                 "notebook_id": notebook_id,
+                "scope": {"type": scope_type,
+                          "notebook_id": notebook_id},
                 "retrieved": [{"doc_id": r["doc_id"],
                                "chunk_id": r["chunk_id"],
                                "score": round(r["combined_score"], 3),
@@ -1063,6 +1101,7 @@ async def ask(req: AskRequest,
     return {"trace_id": trace_id, "answer": answer, "abstained": False,
             "best_score": round(best, 3), "citations": citations, "mode": mode,
             "notebook_id": notebook_id,
+            "scope": {"type": scope_type, "notebook_id": notebook_id},
             "question": question,
             "rewritten_question": rewritten_question,
             "translated_question": translated_question,
