@@ -195,7 +195,13 @@
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
   .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding: 8px 8px 8px 12px; }
-  .composer-pills { display: flex; gap: 8px; margin: 0 4px 8px; }
+  /* Pills inside the composer (Gemini-style): the main chat
+     composer is a column — input row on top, pill row below,
+     both inside the same rounded box. The notebook/tutor
+     composers keep the plain row layout. */
+  .composer-main { flex-direction: column; align-items: stretch; gap: 6px; }
+  .composer-row { display: flex; gap: 6px; align-items: center; }
+  .composer-pills { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: wrap; }
   .composer-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; }
   .composer-pill svg { flex-shrink: 0; }
   .composer-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
@@ -245,11 +251,21 @@
   .account-memory-del { border: none; background: transparent; color: var(--muted); font-size: 1.25rem; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; flex-shrink: 0; }
   .account-memory-del:hover { background: rgba(179,38,30,.12); color: #b3261e; }
   .account-memory-empty { padding: 10px 14px; font-size: .9rem; color: var(--muted); }
-  .account-memory-manage { width: 100%; border: none; background: transparent; color: var(--accent); font-size: .95rem; font-weight: 600; cursor: pointer; padding: 12px 14px; text-align: start; }
-  .account-memory-manage:hover { background: var(--accent-soft); }
+  /* Decision 83: the Memory screen is reached from a row in the
+     profile sheet (ChatGPT-style), not from the sidebar. The row
+     is a button in the same .account-row style, with the memory
+     icon, a label, and a chevron that points forward — flipped
+     in RTL so it still points forward. */
+  .account-row-link { width: 100%; border: none; background: transparent; cursor: pointer; font: inherit; color: inherit; text-align: start; flex-wrap: nowrap; }
+  .account-row-link:hover { background: var(--accent-soft); }
+  .account-row-icon { display: inline-flex; color: var(--muted); flex-shrink: 0; }
+  .account-row-link .account-row-label { flex: 1; min-width: 0; text-align: start; }
+  .account-row-chevron { display: inline-flex; color: var(--muted); flex-shrink: 0; }
+  [dir="rtl"] .account-row-chevron svg { transform: scaleX(-1); }
   @media (max-width: 400px) {
     .account-sheet-card { padding: 16px 12px; }
     .account-row { padding: 10px 10px; gap: 8px; }
+    .composer-pill { padding: 5px 9px; font-size: .8rem; }
   }
   .memory-screen-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .memory-screen-head h2 { margin: 0; flex: 1; min-width: 0; }
@@ -337,7 +353,6 @@
     <button data-tool="audio"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10v4"/><path d="M6 7v10"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 10v4"/><path d="M22 7v10"/></svg><span data-i18n="nav_audio">Audio Meeting Notes</span></button>
     <button data-tool="tutor"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_tutor">Study Tutor</span></button>
     <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.2 6.2L21 10l-6.8 1.8L12 18l-2.2-6.2L3 10l6.8-1.8L12 2z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
-    <button data-tool="memory"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 1.9-1.4 3.4H9c0-1.5-.5-2.5-1.4-3.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg><span data-i18n="nav_memory">Memory</span></button>
   </nav>
   <div class="notebooks" id="notebooks" hidden>
     <h3 data-i18n="nb_title">Notebooks</h3>
@@ -371,15 +386,18 @@
       <span class="file-chip" id="chat-attach-name"></span>
       <button type="button" class="secondary" id="chat-attach-remove" data-i18n="chat_remove">Remove</button>
     </div>
-    <div class="composer-pills" id="chat-pills">
-      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span data-i18n="pill_deepthink">DeepThink</span></button>
-      <button type="button" class="composer-pill" id="pill-search" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg><span data-i18n="pill_search">Search</span></button>
-    </div>
-    <div class="composer">
+    <div class="composer composer-main">
+      <div class="composer-row">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
       <input type="text" id="chat-input" data-i18n-ph="chat_ph" placeholder="Type a message…">
       <button type="button" class="icon-btn" id="chat-mic-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg><span class="visually-hidden" data-i18n="chat_mic">Mic</span></button>
       <button type="button" class="icon-btn send" id="chat-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
+      </div>
+    <div class="composer-pills" id="chat-pills">
+      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span data-i18n="pill_deepthink">DeepThink</span></button>
+      <button type="button" class="composer-pill" id="pill-search" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg><span data-i18n="pill_search">Search</span></button>
+      <button type="button" class="composer-pill" id="pill-documents" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-i18n="pill_documents">Documents</span></button>
+    </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
   </section>
@@ -698,9 +716,9 @@
     </div>
     <div class="account-group-label" data-i18n="account_memory">Memory</div>
     <div class="account-group" id="account-memory-group">
+      <button type="button" class="account-row account-row-link" id="account-memory-open-row"><span class="account-row-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 1.9-1.4 3.4H9c0-1.5-.5-2.5-1.4-3.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg></span><span class="account-row-label" data-i18n="nav_memory">Memory</span><span class="account-row-chevron" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span></button>
       <div class="account-memory-empty" id="account-memory-empty" data-i18n="account_memory_empty">Nothing saved yet — ask me to remember something in the chat.</div>
       <div id="account-memory-list"></div>
-      <button type="button" class="account-memory-manage" id="account-memory-manage" data-i18n="account_memory_manage">Manage memory</button>
     </div>
     <button type="button" class="account-signout" id="account-signout-btn">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -1095,6 +1113,8 @@ const I18N = {
     memory_enable_desc: "Save and use what you ask me to remember.",
     memory_summary: "Memory summary",
     memory_summary_empty: "Nothing saved yet — ask me to remember something in the chat.",
+    memory_summary_error: "Couldn't load the memory summary — please try again.",
+    memory_load_error: "Couldn't load your memories — please try again.",
     memory_updated: "Updated {when}",
     memory_about_you: "About you",
     memory_name: "Preferred name",
@@ -1106,7 +1126,8 @@ const I18N = {
     memory_disabled_note: "Memory is off — turn it on to save or use memories.",
     chat_thinking: "Thinking",
     pill_deepthink: "DeepThink",
-    pill_search: "Search"
+    pill_search: "Search",
+    pill_documents: "Documents"
   },
   ar: {
         theme_horror: "رعب",
@@ -1463,6 +1484,8 @@ const I18N = {
     memory_enable_desc: "احفظ واستخدم ما تطلب مني تذكره.",
     memory_summary: "ملخص الذاكرة",
     memory_summary_empty: "لا يوجد شيء محفوظ بعد — اطلب مني أن أتذكر شيئًا في المحادثة.",
+    memory_summary_error: "تعذّر تحميل ملخص الذاكرة — حاول مرة أخرى.",
+    memory_load_error: "تعذّر تحميل الذكريات — حاول مرة أخرى.",
     memory_updated: "تم التحديث {when}",
     memory_about_you: "عني",
     memory_name: "الاسم المفضل",
@@ -1474,7 +1497,8 @@ const I18N = {
     memory_disabled_note: "الذاكرة متوقفة — فعّلها لحفظ الذكريات أو استخدامها.",
     chat_thinking: "التفكير",
     pill_deepthink: "DeepThink",
-    pill_search: "Search"
+    pill_search: "Search",
+    pill_documents: "المستندات"
   }
 };
 
@@ -1551,6 +1575,15 @@ function applyLang(lang) {
   loadDocs();
   loadVoices();
   syncTopbar();
+  // Fix round 5: the memory lists render their status text
+  // from t() on every render, so a language switch re-applies
+  // the error text (not the empty text) when a fetch failed.
+  renderMemories();
+  renderMemoryList();
+  if (memorySummaryError) {
+    const se = $("memory-summary-empty");
+    if (se) { se.hidden = false; se.textContent = t("memory_summary_error"); }
+  }
 }
 
 $("account-lang-en").addEventListener("click", () => applyLang("en"));
@@ -2034,8 +2067,8 @@ $("sidebar-signin-btn").addEventListener("click", () => openAuthModal("signin"))
 $("sidebar-avatar-btn").addEventListener("click", openAccountSheet);
 $("account-sheet-close-btn").addEventListener("click", closeAccountSheet);
 $("account-signout-btn").addEventListener("click", signOut);
-const memManageBtn = $("account-memory-manage");
-if (memManageBtn) memManageBtn.addEventListener("click", openMemoryScreen);
+const memRowBtn = $("account-memory-open-row");
+if (memRowBtn) memRowBtn.addEventListener("click", openMemoryScreen);
 const memBackBtn = $("memory-back-btn");
 if (memBackBtn) memBackBtn.addEventListener("click", closeMemoryScreen);
 const memToggle = $("memory-toggle");
@@ -2730,6 +2763,18 @@ async function pullChatsFromServer() {
 
 let userMemories = [];
 let memoryEnabled = true;
+// Decision 83: the Memory screen opens from the profile sheet,
+// not from the sidebar — remember the tool it was opened over,
+// so Back returns there (with the sheet on top).
+let memoryReturnTool = "chat";
+// Fix round 5 (live, 2026-12-06): a failed memories/summary
+// fetch used to render as the honest empty state ("nothing
+// saved yet") — the exact false empty the live screen showed
+// over a saved memory. The flags below keep a fetch failure
+// visible as an error instead, and loadMemories keeps the
+// previously loaded list rather than blanking it.
+let memoryLoadError = false;
+let memorySummaryError = false;
 let memoryProfile = { preferred_name: "", profession: "", about: "" };
 async function loadMemorySettings() {
   if (!isSignedIn()) { memoryEnabled = true; return; }
@@ -2740,11 +2785,12 @@ async function loadMemorySettings() {
 }
 async function loadMemories() {
   loadMemorySettings();
-  if (!isSignedIn()) { userMemories = []; renderMemories(); return; }
+  if (!isSignedIn()) { userMemories = []; memoryLoadError = false; renderMemories(); return; }
   try {
     const d = await api("/memory");
     userMemories = Array.isArray(d.memories) ? d.memories : [];
-  } catch (e) { userMemories = []; }
+    memoryLoadError = false;
+  } catch (e) { memoryLoadError = true; }
   renderMemories();
 }
 function formatMemories() {
@@ -2775,7 +2821,8 @@ async function handleRememberAsk(text) {
 function renderMemories() {
   const list = $("account-memory-list"), empty = $("account-memory-empty");
   if (!list || !empty) return;
-  empty.hidden = userMemories.length !== 0;
+  empty.hidden = userMemories.length !== 0 && !memoryLoadError;
+  empty.textContent = memoryLoadError ? t("memory_load_error") : t("account_memory_empty");
   list.innerHTML = "";
   userMemories.forEach((m) => {
     const row = document.createElement("div");
@@ -2850,9 +2897,11 @@ async function loadMemorySummary() {
   try {
     const d = await api("/memory/summary?lang=" + encodeURIComponent(uiLang === "ar" ? "ar" : "en"));
     if (!d.sections || !d.sections.length) {
+      memorySummaryError = false;
       if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_empty"); }
       return;
     }
+    memorySummaryError = false;
     if (empty) empty.hidden = true;
     d.sections.forEach((s) => {
       const div = document.createElement("div");
@@ -2870,13 +2919,18 @@ async function loadMemorySummary() {
       updated.textContent = t("memory_updated", { when: new Date(d.updated_at).toLocaleString() });
     }
   } catch (e) {
-    if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_empty"); }
+    // Fix round 5: a failed summary fetch is an error, never
+    // the honest empty state — the live screen showed "nothing
+    // saved yet" over a saved memory because the fetch failed.
+    memorySummaryError = true;
+    if (empty) { empty.hidden = false; empty.textContent = t("memory_summary_error"); }
   }
 }
 function renderMemoryList() {
   const list = $("memory-list"), empty = $("memory-list-empty");
   if (!list || !empty) return;
-  empty.hidden = userMemories.length !== 0;
+  empty.hidden = userMemories.length !== 0 && !memoryLoadError;
+  empty.textContent = memoryLoadError ? t("memory_load_error") : t("account_memory_empty");
   list.innerHTML = "";
   userMemories.forEach((m) => {
     const row = document.createElement("div");
@@ -2905,7 +2959,15 @@ function renderMemoryList() {
 }
 async function openMemoryScreen() {
   closeAccountSheet();
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "memory"));
+  // Decision 83: the Memory screen is no longer a sidebar tool —
+  // it opens from the profile sheet. Remember the tool it was
+  // opened over, so Back returns there (with the sheet) — but
+  // never clobber it when the screen is re-opened while already
+  // showing (a re-fetch), or Back would return to itself.
+  const activeSection = document.querySelector("section.tool.active");
+  const activeTool = activeSection
+    ? activeSection.id.replace(/^tool-/, "") : "chat";
+  if (activeTool !== "memory") memoryReturnTool = activeTool;
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-memory"));
   document.body.classList.remove("nav-open");
   syncTopbar();
@@ -2921,9 +2983,13 @@ async function openMemoryScreen() {
   loadMemorySummary();
 }
 function closeMemoryScreen() {
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
-  document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
+  // Decision 83: Back returns to the profile sheet, over the
+  // tool the Memory screen was opened from — never a dead end.
+  const tool = memoryReturnTool || "chat";
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
+  document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-" + tool));
   syncTopbar();
+  openAccountSheet();
 }
 async function maybeExtractMemories(text) {
   // Phase 2 extraction (decision 74-fix): after a free-chat
@@ -2943,19 +3009,25 @@ async function maybeExtractMemories(text) {
 // defaults never change.
 let pillDeepthink = false;
 let pillSearch = false;
+let pillDocuments = false;
 try {
   pillDeepthink = localStorage.getItem("documind-deepthink") === "on";
   pillSearch = localStorage.getItem("documind-search") === "on";
+  pillDocuments = localStorage.getItem("documind-documents") === "on";
 } catch (e) {}
 function applyPills() {
-  const dt = $("pill-deepthink"), s = $("pill-search");
+  const dt = $("pill-deepthink"), s = $("pill-search"), d = $("pill-documents");
   if (dt) dt.setAttribute("aria-pressed", pillDeepthink ? "true" : "false");
   if (s) s.setAttribute("aria-pressed", pillSearch ? "true" : "false");
+  if (d) d.setAttribute("aria-pressed", pillDocuments ? "true" : "false");
 }
 function togglePill(which) {
   if (which === "deepthink") {
     pillDeepthink = !pillDeepthink;
     try { localStorage.setItem("documind-deepthink", pillDeepthink ? "on" : "off"); } catch (e) {}
+  } else if (which === "documents") {
+    pillDocuments = !pillDocuments;
+    try { localStorage.setItem("documind-documents", pillDocuments ? "on" : "off"); } catch (e) {}
   } else {
     pillSearch = !pillSearch;
     try { localStorage.setItem("documind-search", pillSearch ? "on" : "off"); } catch (e) {}
@@ -3867,17 +3939,19 @@ function isRagAbstention(d) {
   return !!d && (d.abstained === true ||
     (typeof d.answer === "string" && d.answer.trim() === RAG_ABSTENTION_TEXT));
 }
-const DOC_WORDS = ["summarize", "summary", "document", "this file",
-  "the file", "لخص", "ملخص", "المستند", "الملف", "الوثيقة", "الكتاب"];
+// Decision 81: the retrieved context is offered to the free
+// chat after a RAG abstention only when the retrieval was
+// actually relevant (best chunk score). No word list: by the
+// time this runs the question is already known to be about
+// the user's documents (Documents pill, document intent, or
+// an attached file), so the score alone decides relevance.
 function docContextRelevant(text, d) {
   let best = (d && typeof d.best_score === "number") ? d.best_score : NaN;
   if (Number.isNaN(best)) {
     const scores = ((d && d.retrieved) || []).map((r) => r.score).filter((s) => typeof s === "number");
     best = scores.length ? Math.max.apply(null, scores) : 0;
   }
-  if (best >= RAG_RELEVANCE_THRESHOLD) return true;
-  const lower = (text || "").toLowerCase();
-  return DOC_WORDS.some((w) => lower.indexOf(w) !== -1);
+  return best >= RAG_RELEVANCE_THRESHOLD;
 }
 function ragContext(d) {
   const chunks = (d && d.retrieved) || [];
@@ -3888,18 +3962,26 @@ function ragContext(d) {
     (r.doc_id || "").replace(/^\d+_/, "")).filter(Boolean))].join(", ");
   return { text, source: source || null };
 }
-async function askTutorChat(text, context) {
+async function askTutorChat(text, context, opts) {
   const body = { session_id: chatTutorSession, message: text, free: true };
   const mems = formatMemories();
   if (mems) body.memories = mems;
   if (pillSearch) body.force_search = true;
   if (pillDeepthink) body.deepthink = true;
+  if (opts && opts.checkDocuments) body.check_documents = true;
   if (context) {
     body.context = context.text;
     if (context.source) body.context_source = context.source;
   }
   const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body) });
+  // Decision 81: the server says this message is about the
+  // user's documents — no reply was generated; the caller
+  // runs the library search instead. Nothing is rendered or
+  // extracted here; the RAG path does both.
+  if (d && d.data && d.data.free_chat && d.data.free_chat.needs_documents) {
+    return { needsDocuments: true };
+  }
   const g = d.grounding || (d.data && d.data.grounding) || {};
   const search = (d.data && d.data.free_chat && d.data.free_chat.search) || null;
   const searchSources = (search && search.used && Array.isArray(search.sources)) ? search.sources : null;
@@ -3912,6 +3994,7 @@ async function askTutorChat(text, context) {
     meta: null,
   });
   maybeExtractMemories(text);
+  return { needsDocuments: false };
 }
 async function routeText(text) {
   if (isSimplifyAsk(text)) {
@@ -3931,6 +4014,25 @@ async function routeText(text) {
     await askTutorChat(text);
     return;
   }
+  // Decision 81: the main chat is free by default — the
+  // library is searched only when the Documents pill is on,
+  // or when the message itself is about the user's documents
+  // (the server's smart router decides; askTutorChat sends
+  // check_documents and reports needsDocuments).
+  if (pillDocuments) {
+    await askRag(text);
+    return;
+  }
+  const checked = await askTutorChat(text, null, { checkDocuments: true });
+  if (checked && checked.needsDocuments) {
+    await askRag(text);
+  }
+}
+// Decision 81: the library search, run only when the user
+// asked for it (Documents pill, a document question, or an
+// attached file). A RAG abstention falls back to the free chat
+// with the retrieved context when it is relevant.
+async function askRag(text) {
   let docs = null;
   try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
   if (docs && docs.total_documents) {
@@ -4035,6 +4137,8 @@ const pillDt = $("pill-deepthink");
 if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
 const pillS = $("pill-search");
 if (pillS) pillS.addEventListener("click", () => togglePill("search"));
+const pillD = $("pill-documents");
+if (pillD) pillD.addEventListener("click", () => togglePill("documents"));
 applyPills();
 
 $("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });

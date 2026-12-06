@@ -38,16 +38,20 @@ client = TestClient(app)
 def _clean_sessions():
     clear_sessions()
     free_router._LLM_CACHE.clear()
+    free_router._DOC_CACHE.clear()
     yield
     clear_sessions()
     free_router._LLM_CACHE.clear()
+    free_router._DOC_CACHE.clear()
 
 
-def _chat(session_id, message, memories=None):
+def _chat(session_id, message, memories=None, check_documents=None):
     payload = {"session_id": session_id, "message": message,
                "free": True}
     if memories is not None:
         payload["memories"] = memories
+    if check_documents is not None:
+        payload["check_documents"] = check_documents
     r = client.post("/agent/chat", json=payload)
     assert r.status_code == 200, r.text
     return r.json()
@@ -468,3 +472,224 @@ def test_free_chat_llm_fallback_router_field_says_llm(monkeypatch):
     assert body["reply"].startswith("Photosynthesis")
     # One router JSON call + one answer call.
     assert len(calls) == 2
+
+
+# --- Decision 81: document intent ------------------------------------
+# Fresh phrasings, none of which appears in the implementation's
+# few-shot examples — the router must judge by meaning, not by
+# matching a written-down list. The stub decides the verdict;
+# the test proves the phrasing REACHES the document classifier
+# (not short-circuited to False by a rule) and that the verdict
+# is honoured — including fail-closed to the free answer.
+
+
+def _fake_llm_doc(monkeypatch, needs, calls=None):
+    """Fake llm.chat answering ONLY the document question with
+    `needs` (a bool); an intent-classification call gets a
+    general_question payload. Branches on the user prompt: the
+    doc call asks about the user's OWN uploaded documents."""
+    def fake(messages, temperature=0.0, max_tokens=1024,
+             min_interval=None):
+        system = messages[0]["content"]
+        assert system.startswith("Answer with valid JSON only")
+        user = messages[-1]["content"]
+        is_doc = "OWN uploaded documents" in user
+        if calls is not None:
+            calls.append("doc" if is_doc else "intent")
+        if is_doc:
+            return json.dumps({"needs_documents": needs,
+                               "confidence": 0.9,
+                               "reason": "stubbed doc decision"})
+        return json.dumps({"intent": "general_question",
+                           "memory_keys": [],
+                           "need_conversation_history": False,
+                           "need_web_search": False,
+                           "confidence": 0.85})
+
+    monkeypatch.setattr("problem3_agent.free_router.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.free_router.llm.chat", fake)
+
+
+def test_doc_general_question_covered_by_library_is_free(monkeypatch):
+    """The live case (2026-12-06): 'اشرح لي التعلم العميق' — the
+    library HAS a roadmap covering deep learning, but the
+    question is general knowledge, so it stays a free answer."""
+    calls = []
+    _fake_llm_doc(monkeypatch, False, calls)
+    result = route_free_chat("اشرح لي التعلم العميق",
+                             check_documents=True)
+    assert result["needs_documents"] is False, result
+    assert result["intent"] == "general_question", result
+    assert "doc" in calls, calls
+
+
+@pytest.mark.parametrize("message", [
+    "لخص لي الورق اللي رفعته امبارح",
+    "الملف بتاع الرودماب بيقول ايه عن البايثون؟",
+    "دور في مستنداتي على حاجة عن التعلم العميق",
+    "ايه اللي مكتوب في الـ PDF بتاعي؟",
+])
+def test_doc_unlisted_document_phrasings_reach_classifier(monkeypatch,
+                                                          message):
+    """Unlisted fresh phrasings about the user's files reach the
+    document classifier and a True verdict is honoured — no rule
+    answers False for them first."""
+    calls = []
+    seen = {}
+
+    def fake(messages, temperature=0.0, max_tokens=1024,
+             min_interval=None):
+        user = messages[-1]["content"]
+        if "OWN uploaded documents" in user:
+            calls.append("doc")
+            seen["prompt"] = user
+            return json.dumps({"needs_documents": True,
+                               "confidence": 0.9,
+                               "reason": "stubbed doc decision"})
+        calls.append("intent")
+        return json.dumps({"intent": "general_question",
+                           "memory_keys": [],
+                           "need_conversation_history": False,
+                           "need_web_search": False,
+                           "confidence": 0.85})
+
+    monkeypatch.setattr("problem3_agent.free_router.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.free_router.llm.chat", fake)
+    result = route_free_chat(message, check_documents=True)
+    assert result["needs_documents"] is True, result
+    assert "doc" in calls, calls
+    assert message in seen["prompt"], seen
+
+
+def test_doc_personal_question_is_not_a_document_question(monkeypatch):
+    """A personal question is about the user, never the files —
+    the classifier judges it False (its prompt says so), so it
+    is answered from memory as before. The classifier IS
+    consulted: a possessive document question ('الـ PDF بتاعي')
+    reads as personal to the keyword signals, so no intent may
+    be short-circuited to False first."""
+    calls = []
+    _fake_llm_doc(monkeypatch, False, calls)
+    result = route_free_chat("أنا اسمي إيه؟", check_documents=True)
+    assert result["needs_documents"] is False, result
+    assert result["intent"] == "profile_lookup", result
+    assert "doc" in calls, calls
+
+
+def test_doc_llm_failure_fails_closed_to_free(monkeypatch):
+    """The doc classifier raising must not break the chat — the
+    message is answered free, not RAG."""
+    monkeypatch.setattr("problem3_agent.free_router.llm.available",
+                        lambda: True)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("doc classifier down")
+
+    monkeypatch.setattr("problem3_agent.free_router.llm.chat", boom)
+    result = route_free_chat("لخص لي الورق اللي رفعته امبارح",
+                             check_documents=True)
+    assert result["needs_documents"] is False, result
+
+
+def test_doc_llm_unavailable_fails_closed(monkeypatch):
+    monkeypatch.setattr("problem3_agent.free_router.llm.available",
+                        lambda: False)
+    result = route_free_chat("لخص لي الورق اللي رفعته امبارح",
+                             check_documents=True)
+    assert result["needs_documents"] is False, result
+
+
+def test_doc_check_off_makes_no_doc_call(monkeypatch):
+    """Without check_documents the doc classifier never runs —
+    existing callers are untouched."""
+    calls = []
+    _fake_llm_doc(monkeypatch, True, calls)
+    result = route_free_chat("لخص لي الورق اللي رفعته امبارح")
+    assert result["needs_documents"] is False, result
+    assert "doc" not in calls, calls
+
+
+def test_doc_decision_cached_per_message(monkeypatch):
+    calls = []
+    _fake_llm_doc(monkeypatch, True, calls)
+    first = route_free_chat("لخص لي الورق اللي رفعته امبارح",
+                            check_documents=True)
+    second = route_free_chat("لخص لي الورق اللي رفعته امبارح",
+                             check_documents=True)
+    assert first["needs_documents"] is True
+    assert second["needs_documents"] is True
+    assert calls.count("doc") == 1, calls
+
+
+# --- Decision 81: server behaviour (/agent/chat) ----------------------
+
+
+def test_agent_chat_check_documents_returns_needs_documents(monkeypatch):
+    """A document question with check_documents=True returns
+    needs_documents with an EMPTY reply and no generated answer
+    — the client runs the RAG path instead."""
+    def fake(messages, temperature=0.0, max_tokens=1024,
+             min_interval=None):
+        system = messages[0]["content"]
+        if system.startswith("Answer with valid JSON only"):
+            user = messages[-1]["content"]
+            if "OWN uploaded documents" in user:
+                return json.dumps({"needs_documents": True,
+                                   "confidence": 0.9,
+                                   "reason": "stubbed"})
+            return json.dumps({"intent": "general_question",
+                               "memory_keys": [],
+                               "need_conversation_history": False,
+                               "need_web_search": False,
+                               "confidence": 0.85})
+        raise AssertionError("the free answer must not be generated")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {"provider": None, "results": [],
+                                   "failed": []})
+    body = _chat("doc-srv-1", "لخص لي الورق اللي رفعته امبارح",
+                 check_documents=True)
+    assert body["data"]["free_chat"]["needs_documents"] is True, body
+    assert body["reply"] == "", body
+
+
+def test_agent_chat_general_question_with_library_is_free(monkeypatch):
+    """The live case at the server: 'اشرح لي التعلم العميق' with
+    check_documents=True and the doc classifier saying False —
+    a normal free reply, no needs_documents, no RAG."""
+    def fake(messages, temperature=0.0, max_tokens=1024,
+             min_interval=None):
+        system = messages[0]["content"]
+        if system.startswith("Answer with valid JSON only"):
+            user = messages[-1]["content"]
+            if "OWN uploaded documents" in user:
+                return json.dumps({"needs_documents": False,
+                                   "confidence": 0.9,
+                                   "reason": "general knowledge"})
+            return json.dumps({"intent": "general_question",
+                               "memory_keys": [],
+                               "need_conversation_history": False,
+                               "need_web_search": False,
+                               "confidence": 0.85})
+        assert "friendly, helpful general assistant" in system
+        return "التعلم العميق هو فرع من تعلم الآلة."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        lambda q: {"provider": None, "results": [],
+                                   "failed": []})
+    body = _chat("doc-srv-2", "اشرح لي التعلم العميق",
+                 check_documents=True)
+    assert body["data"]["free_chat"]["needs_documents"] is False, body
+    assert "التعلم العميق" in body["reply"], body

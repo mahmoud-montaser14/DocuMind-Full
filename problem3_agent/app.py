@@ -40,6 +40,12 @@ class ChatRequest(BaseModel):
     # the global defaults never change.
     force_search: bool = False
     deepthink: bool = False
+    # Decision 81: check_documents asks the free-chat router
+    # whether the message is about the user's documents. When
+    # it is, /agent/chat answers with needs_documents (no
+    # reply) and the caller runs the library search instead —
+    # the main chat never searches the library unasked.
+    check_documents: bool = False
 
 
 @router.post("/chat")
@@ -57,7 +63,8 @@ def chat(req: ChatRequest):
                               context_source=req.context_source,
                               memories=req.memories,
                               force_search=req.force_search,
-                              deepthink=req.deepthink)
+                              deepthink=req.deepthink,
+                              check_documents=req.check_documents)
 
 
 @router.post("/upload")

@@ -57,6 +57,19 @@ def _real_url(name: str) -> str | None:
     return value.rstrip("/")
 
 
+def _is_missing_column_error(exc: SupabaseError) -> bool:
+    """True when PostgREST reports a column that does not exist
+    (42703) or is missing from its schema cache (PGRST204) —
+    the live table predates the migration that added the
+    column. Any other failure (a 403 grant, a 500, a missing
+    table) is not a missing column and must not be retried."""
+    text = str(exc)
+    if "42703" in text or "PGRST204" in text:
+        return True
+    return "column" in text and (
+        "does not exist" in text or "schema cache" in text)
+
+
 def _parse_ts(value: str) -> datetime:
     """Parse a PostgREST timestamptz string (ISO 8601, maybe 'Z')."""
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -359,8 +372,34 @@ class SupabaseStore:
                   "order": "created_at.desc"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
-        rows = self._paged_get("/rest/v1/user_memories", params,
-                               token=token)
+        try:
+            rows = self._paged_get("/rest/v1/user_memories", params,
+                                   token=token)
+        except SupabaseError as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            # Fix round 5 (live, 2026-12-06): the live
+            # user_memories table predates the 74-memory-UI
+            # migration — its typed columns were never added
+            # (the migration run's §4 failed with 42P13 and the
+            # columns were never verified), so the typed SELECT
+            # 42703s and the Memory screen rendered the failure
+            # as "nothing saved yet". Retry with the legacy
+            # columns so the saved facts still list; the typed
+            # fields synthesize to their legacy defaults
+            # (untyped facts group under "general", all active).
+            # A permissions failure never retries — it is not a
+            # missing column, and masking it would hide a real
+            # grant problem.
+            params = {"select": "id,content,created_at,user_id",
+                      "order": "created_at.desc"}
+            if user_id is not None:
+                params["user_id"] = f"eq.{user_id}"
+            rows = self._paged_get("/rest/v1/user_memories", params,
+                                   token=token)
+            rows = [dict(r, memory_type="general", memory_key=None,
+                         memory_value=None, confidence=None,
+                         is_active=True) for r in rows]
         if user_id is not None:
             rows = [r for r in rows if r.get("user_id") == user_id]
         return rows

@@ -230,6 +230,13 @@ _KEY_SIGNALS = (
 _LLM_CACHE: dict = {}
 _LLM_CACHE_MAX = 200
 
+# Decision 81: the document-question decisions, keyed on the
+# normalised message like _LLM_CACHE — a repeated message
+# reuses the decision instead of calling again. Kept separate
+# from _LLM_CACHE because the cached shape differs (a single
+# boolean, not an intent tuple).
+_DOC_CACHE: dict = {}
+
 
 def _norm(text: str) -> str:
     """Normalise Arabic spelling for signal matching (same five
@@ -474,20 +481,38 @@ def _llm_classify_free(message: str) -> tuple:
     return intent, keys_out, need_history, need_web
 
 
-def route_free_chat(message: str) -> dict:
+def route_free_chat(message: str, check_documents: bool = False) -> dict:
     """Route one free-chat message. Returns {"intent",
     "memory_keys", "need_conversation_history",
-    "need_web_search", "by", "reason"}: `by` is "keyword" when
-    the stage-1 signals decided, "llm" when the fallback did.
-    The LLM runs only when the signals cannot decide, and any
-    failure keeps the keyword result — it never overrides a
-    signal that already decided."""
+    "need_web_search", "needs_documents", "by", "reason"}: `by`
+    is "keyword" when the stage-1 signals decided, "llm" when
+    the fallback did. The LLM runs only when the signals cannot
+    decide, and any failure keeps the keyword result — it never
+    overrides a signal that already decided.
+
+    Decision 81: with check_documents=True the result also
+    carries needs_documents — whether the message asks about
+    the user's own uploaded documents. The constrained LLM
+    classifier judges every message (no intent is short-
+    circuited first — a possessive document question such as
+    'ايه اللي مكتوب في الـ PDF بتاعي؟' reads as a personal
+    question to the keyword signals, yet it IS about a file);
+    the classifier's prompt says questions about the user are
+    NOT document questions, so personal questions still come
+    back False. Any failure — or no LLM at all — fails closed
+    to False: the main chat's default is the free answer, and
+    the library is searched only when the user asks. With
+    check_documents=False (the default) the field is False and
+    no extra call is made, so existing callers are untouched."""
     (intent, keys, need_history, need_web,
      reason) = _keyword_classify(message)
+    needs_documents = (_needs_documents(message)
+                       if check_documents else False)
     if intent != "unknown" or not llm.available():
         return {"intent": intent, "memory_keys": keys,
                 "need_conversation_history": need_history,
-                "need_web_search": need_web, "by": "keyword",
+                "need_web_search": need_web,
+                "needs_documents": needs_documents, "by": "keyword",
                 "reason": reason}
     cache_key = _norm((message or "").strip().lower())
     cached = _LLM_CACHE.get(cache_key)
@@ -495,7 +520,8 @@ def route_free_chat(message: str) -> dict:
         c_intent, c_keys, c_history, c_web = cached
         return {"intent": c_intent, "memory_keys": c_keys,
                 "need_conversation_history": c_history,
-                "need_web_search": c_web, "by": "llm",
+                "need_web_search": c_web,
+                "needs_documents": needs_documents, "by": "llm",
                 "reason": "same message as before, so the cached "
                           "LLM decision is reused (no LLM call)"}
     try:
@@ -504,7 +530,8 @@ def route_free_chat(message: str) -> dict:
     except Exception:  # noqa: BLE001 - keep the keyword result
         return {"intent": intent, "memory_keys": keys,
                 "need_conversation_history": need_history,
-                "need_web_search": need_web, "by": "keyword",
+                "need_web_search": need_web,
+                "needs_documents": needs_documents, "by": "keyword",
                 "reason": reason + "; the LLM fallback failed, so "
                           "the keyword result stands"}
     if len(_LLM_CACHE) >= _LLM_CACHE_MAX:
@@ -513,9 +540,88 @@ def route_free_chat(message: str) -> dict:
                              llm_web)
     return {"intent": llm_intent, "memory_keys": llm_keys,
             "need_conversation_history": llm_history,
-            "need_web_search": llm_web, "by": "llm",
+            "need_web_search": llm_web,
+            "needs_documents": needs_documents, "by": "llm",
             "reason": "keyword signals could not decide, so the "
                       "LLM classified it"}
+
+
+def _llm_needs_documents(message: str) -> bool:
+    """One constrained LLM call (temperature 0, JSON only)
+    deciding the document question (decision 81): does the
+    message ask about the user's OWN uploaded documents or
+    files? No phrase list is consulted anywhere — the model
+    judges the reference semantically, so unlisted phrasings
+    classify by meaning, not by matching a written-down list.
+    Raises on an invalid reply or an LLM failure; the caller
+    fails closed to False."""
+    prompt = (
+        "You decide one thing about a chat message: does the "
+        "user ask about their OWN uploaded documents or files? "
+        "Return JSON only: {\"needs_documents\": ..., "
+        "\"confidence\": ..., \"reason\": ...}. "
+        "needs_documents is true only when the message asks to "
+        "use, summarize, explain, quote, or find something IN a "
+        "document or file the user uploaded — or asks what their "
+        "files say. It is FALSE for a general knowledge question, "
+        "even when its topic overlaps with their files: the user "
+        "did not ask about their files, so the answer comes from "
+        "general knowledge. It is FALSE for questions about the "
+        "user themselves (their name, job, preferences) and for "
+        "questions about the conversation itself. confidence is "
+        "0-1; reason is one short sentence. "
+        "Examples (different messages, same patterns):\n"
+        "- \"Summarize the report I uploaded\" -> "
+        "{\"needs_documents\": true, \"confidence\": 0.95, "
+        "\"reason\": \"asks to summarize a file the user uploaded\"}\n"
+        "- \"What does the file say about the budget?\" -> "
+        "{\"needs_documents\": true, \"confidence\": 0.9, "
+        "\"reason\": \"asks what an uploaded file says\"}\n"
+        "- \"Explain how rain forms\" -> "
+        "{\"needs_documents\": false, \"confidence\": 0.9, "
+        "\"reason\": \"a general knowledge question, not about "
+        "their files\"}\n"
+        "- \"What is my name?\" -> {\"needs_documents\": false, "
+        "\"confidence\": 0.95, \"reason\": \"asks about the user, "
+        "not about their files\"}\n"
+        f"\nMessage: {message}")
+    data = _llm_json(prompt)
+    needs = data.get("needs_documents")
+    if not isinstance(needs, bool):
+        raise ValueError(
+            "LLM router returned no needs_documents boolean")
+    return needs
+
+
+def _needs_documents(message: str) -> bool:
+    """The document question (decision 81): True only when the
+    message asks about the user's uploaded documents. The LLM
+    classifier is the only judge — no intent is short-circuited
+    to False first. (The first version skipped memory intents
+    outright, which broke a natural phrasing class: 'ايه اللي
+    مكتوب في الـ PDF بتاعي؟' reads as profile_lookup to the
+    keyword signals — the possessive 'بتاعي' — yet it IS a
+    document question, and it never reached the classifier.
+    Personal questions are still safe: the classifier's prompt
+    says explicitly that questions about the user are NOT
+    document questions, so they come back False and are answered
+    from memory as before, decision 74-fix intact.) Any failure
+    — or no LLM at all — fails closed to False, the main chat's
+    default. Cached per message."""
+    if not llm.available():
+        return False
+    cache_key = _norm((message or "").strip().lower())
+    cached = _DOC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        needs = _llm_needs_documents(message)
+    except Exception:  # noqa: BLE001 - fail closed to free chat
+        return False
+    if len(_DOC_CACHE) >= _LLM_CACHE_MAX:
+        _DOC_CACHE.pop(next(iter(_DOC_CACHE)))
+    _DOC_CACHE[cache_key] = needs
+    return needs
 
 
 def select_memories(memories: str | None, keys: list) -> str | None:

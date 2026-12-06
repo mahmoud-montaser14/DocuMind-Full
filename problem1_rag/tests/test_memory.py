@@ -675,3 +675,52 @@ def test_live_sequence_save_then_list_and_summary(
     assert body["empty"] is False
     assert body["sections"], body
     assert "محمود" in body["sections"][0]["text"]
+
+
+def test_summary_llm_empty_dict_sections_fall_back(
+        memory_env, monkeypatch):
+    # Same fallback when the model returns sections that are
+    # empty objects or stray strings — the composition carries
+    # no renderable content, so the template renders the facts.
+    fake, sb = memory_env
+    sb.add_memory_typed("Name: Mahmoud", "profile", "name",
+                        "Mahmoud", 1.0, "user-a", "user-a")
+    _llm_says(monkeypatch, json.dumps({"sections": [
+        {}, {"title": "", "text": ""}, "a stray string"]}))
+    r = client.get("/memory/summary?lang=en", headers=A)
+    body = r.json()
+    assert body["generated"] == "template"
+    assert body["sections"][0]["title"] == "Overview"
+    assert "Mahmoud" in body["sections"][0]["text"]
+
+
+def test_live_sequence_save_list_summary_legacy_table(
+        memory_env, monkeypatch):
+    # Fix round 5 (live, 2026-12-06): the Memory screen stayed
+    # empty on c97bc64 even though the chat save succeeded and
+    # the row existed in user_memories. The live table predates
+    # the 74-memory-UI migration: its typed columns were never
+    # added (the migration run's §4 failed with 42P13 and the
+    # columns were never verified), so the typed SELECT in
+    # list_memories 42703s — and both the list and the summary
+    # endpoints turn that into a 502 the UI renders as "nothing
+    # saved yet". With the legacy table the same live sequence
+    # must still list the fact and summarize it from the
+    # template.
+    fake, sb = memory_env
+    fake.legacy_memories = True
+    _llm_says(monkeypatch, "اسم المستخدم هو محمود.")
+    r = client.post("/memory", headers=A,
+                    json={"text": "تذكر أن اسمي محمود"})
+    assert r.json()["saved"] is True, r.json()
+    listed = client.get("/memory", headers=A)
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()["memories"]) == 1
+    assert listed.json()["memories"][0]["content"] == \
+        "اسم المستخدم هو محمود."
+    summary = client.get("/memory/summary?lang=en", headers=A)
+    assert summary.status_code == 200, summary.text
+    body = summary.json()
+    assert body["empty"] is False
+    assert body["generated"] == "template"
+    assert "محمود" in body["sections"][0]["text"]

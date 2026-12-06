@@ -5150,6 +5150,80 @@
     spies on the input's click and asserts the button
     triggers it. Full suite 902 passed, 10 skipped
     (12:24); harness 104 passed, 0 failed.
+    FIX ROUND 5 2026-12-06 (live re-verification of
+    c97bc64: DeepThink PASS both clean, share + Deep
+    Research PASS, library 4 docs / 61 chunks). The
+    memory screen STILL showed nothing live, although the
+    chat save succeeded and the round-4 fix was deployed
+    — viewed twice, once after a full page reload, always
+    "لا يوجد شيء محفوظ بعد" in both sections with empty
+    profile fields. Root cause (leading hypothesis, to be
+    confirmed by a live SQL query — the live schema state
+    can only be confirmed there): the live user_memories
+    table predates the 74-memory-UI migration §1, so the
+    typed SELECT (memory_type, memory_key, memory_value,
+    confidence, is_active) 42703s ("column
+    user_memories.memory_type does not exist"); the list,
+    summary, and profile fields ALL derive from the same
+    list_memories() call, so one failing SELECT empties
+    the whole screen — while the save works (the old
+    add_memory RPC touches only id/content/created_at)
+    and the toggle works (a different table). The 03:02
+    verification checked tables + functions only, never
+    columns, and the same run's §4 failure proves that
+    run did not apply the file as expected — so the
+    columns were NEVER verified live. Fixes:
+    (a) supabase_store.list_memories now retries with
+    the legacy column set (id, content, created_at,
+    user_id) when the typed SELECT fails with a
+    missing-column error (42703 / PGRST204 / "column …
+    does not exist"), synthesising typed fields
+    (memory_type="general", the rest None, is_active
+    True); a 403 never retries — it is not a missing
+    column and masking it would hide a real grant
+    problem. (b) The UI no longer renders an endpoint
+    error as the honest empty state: loadMemories keeps
+    the previously loaded list on error and sets a flag,
+    renderMemories/renderMemoryList show the error text
+    (new i18n keys memory_load_error /
+    memory_summary_error) instead of "nothing saved yet",
+    and loadMemorySummary's catch shows the summary error
+    text. (c) New live SQL file
+    problem1_rag/supabase_schema_fix_round5_2026-12-06.sql
+    (idempotent): re-applies the §1 typed columns +
+    index + re-grants authenticated SELECT on
+    user_memories, with verification queries in the
+    comments (information_schema.columns must return 5
+    rows). The code fallback covers reads; the columns
+    are needed for typed writes (extraction, profile
+    saves). Tests: FakeSupabase gains a legacy_memories
+    flag (a GET naming a typed column 42703s with the
+    exact live error shape) + grant enforcement on
+    user_memories; test_list_memories_legacy_table_falls_
+    back and test_list_memories_no_fallback_on_403 in
+    test_supabase_store.py; test_live_sequence_save_list_
+    summary_legacy_table and
+    test_summary_llm_empty_dict_sections_fall_back in
+    test_memory.py (the legacy-sequence and store
+    fallback tests FAILED on the old code with the exact
+    live error text and pass with the fix); harness
+    checks 74c (failed fetch shows the error text, not
+    the empty state, in both list and summary) and 74c
+    recovery. (d) "+ إضافة مصدر" re-checked: the button
+    exists exactly once, the hidden input exactly once,
+    the handler is bound at script load (the same pattern
+    as the chat attach button), nothing disables it, and
+    harness check 88 passes — the live non-confirmation
+    is a verification artefact (a native file dialog does
+    not render in cloud-browser screenshots), not a code
+    bug; no change. (e) Harness-caught regression in
+    this round: when the Documents pill binding was added
+    (decision 81) the Search pill's click listener was
+    duplicated, so every tap toggled Search twice and it
+    could never stay on — a live bug, caught by checks
+    78/79 before any push. Fixed by deleting the
+    duplicate line. Full suite and harness counts in the
+    round-5 final report (decision 81/82/83 same round).
 
 ### 77. Deep Research (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
@@ -5444,6 +5518,224 @@
     synthesis fails). Tests updated (11 tests: the
     edge-tts fallback test is now a gTTS-failure test).
     Feature unchanged; gTTS stays.
+
+### 81. Main chat must NOT search the library unless asked (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    Live report 2026-12-06 ~06:03 EET (screenshots): in the
+    MAIN chat he asked "اشرح لي التعلم العميق" with NO files
+    attached, and the app answered RAG-grounded from old
+    library documents (roadmap doc#c25, GeeksforGeeks
+    doc#c2/c3, TED doc#c4) with a "RAG" badge. His words:
+    "مش عايزه يدور في الفايلات القديمة غير لما انا اقوله".
+    Root cause: the auto-search lived in the CLIENT
+    (routeText in web/index.html) — when the library was
+    non-empty it called /qa/ask FIRST for every question
+    and showed the RAG answer whenever it was not an
+    abstention; only on abstention did it fall through to
+    the free chat. The server's free-chat node never called
+    P1 retrieval itself. Behaviour now: the main chat
+    DEFAULTS to free chat (general knowledge, no retrieval,
+    no RAG badge, no library citations), even when the
+    library covers the topic. The library is searched only
+    when (a) the message asks about his documents — a smart
+    intent decided by the existing free router
+    (problem3_agent/free_router.py: route_free_chat with
+    check_documents=True returns needs_documents, via one
+    constrained LLM call _llm_needs_documents; the prompt
+    says a general knowledge question is NOT a document
+    question even when its topic overlaps with their files,
+    and questions about the user or the conversation are
+    NOT document questions; few-shot examples use different
+    messages than the tests; any failure — or no LLM at
+    all — fails closed to False, the free default), or
+    (b) a file is attached (that file is searched, as
+    before), or (c) a new "المستندات" (Documents) composer
+    pill is ON (parallel to Search/DeepThink, persisted
+    per user in localStorage "documind-documents"). When
+    the pill is ON or the intent is a document question,
+    the answer is RAG-grounded with citations as today;
+    when off and the question is general, NO retrieval
+    call happens at all. Notebook chat is UNCHANGED
+    (scoped RAG is its purpose). Server:
+    _node_free returns early when check_documents and
+    needs_documents ({tool: "free_chat", data:
+    {free_chat: {needs_documents: True, grounded: False,
+    verified: False}}, reply: ""}) — no answer, no search,
+    no retrieval; handle_message gains check_documents
+    (passed into the graph state); ChatRequest gains
+    check_documents; the normal free path now also
+    carries needs_documents: False explicitly in
+    free_data. Client: routeText defaults to
+    askTutorChat(text, null, {checkDocuments: true}); a
+    needs_documents response runs the RAG path (askRag,
+    extracted from the old routeText body); Documents pill
+    ON runs askRag directly; Search pill ON keeps its
+    precedence (free chat with force_search, skips RAG).
+    askTutorChat gains an opts param, sets
+    body.check_documents, and returns {needsDocuments:
+    true} without rendering or extracting when the server
+    says so. docContextRelevant is score-only (best >=
+    0.12); the DOC_WORDS list is deleted (it was only
+    used in the two RAG-abstention fallbacks, both
+    known-document cases). Two real bugs the tests caught
+    before any push: (1) AgentState had NO
+    check_documents field — LangGraph drops unknown keys
+    from the graph input, so state.get("check_documents")
+    was always falsy, needs_documents was always False,
+    and the whole server path was dead (the debug run
+    showed one JSON call — the intent fallback — then the
+    answer call, and a failure reply). Fix: the field in
+    AgentState (transient, next to force_search /
+    deepthink). (2) The first _needs_documents skipped
+    memory intents outright — which broke a natural
+    phrasing class: "ايه اللي مكتوب في الـ PDF بتاعي؟"
+    reads as profile_lookup to the keyword signals (the
+    possessive "بتاعي") yet IS a document question, and
+    it never reached the classifier (the probe showed
+    calls: [] for it). Fix: the LLM classifier is the
+    only judge — no intent is short-circuited first (the
+    prompt already says personal questions are NOT
+    document questions, so they still come back False and
+    decision 74-fix is intact); _needs_documents(message)
+    no longer takes an intent. Layout (his request +
+    screenshot 2026-12-06 ~06:10 EET, Gemini-style): the
+    three pills sit INSIDE the composer input box, not
+    outside it — the main composer is a column
+    (.composer-main: input row on top, pill row below,
+    both inside the same rounded box); the notebook/tutor
+    composers keep the plain row layout. Same toggle
+    behaviour, same persisted states, same icons and
+    active styling (theme variables throughout, so all
+    three themes work); the pill row wraps and the pills
+    shrink under 400px so a 360px RTL viewport fits.
+    Tests: problem3_agent/tests/test_free_router.py —
+    router tests (the live "اشرح لي التعلم العميق" case
+    stays free; four unlisted fresh document phrasings
+    reach the classifier and a True verdict is honoured;
+    a personal question is judged False by the
+    classifier, not by a rule; LLM failure / unavailable
+    / check-off all fail closed; the doc decision is
+    cached per message) and server tests (POST
+    /agent/chat with check_documents=true: a document
+    question returns needs_documents with an empty reply
+    and no generated answer — the fake raises if the free
+    answer is attempted; the general question returns a
+    normal free reply with needs_documents False).
+    Harness: checks 54–56 reworked (general question →
+    free, no /qa/ask; Documents pill ON → RAG answer,
+    abstention-text and error still fall back to free
+    chat) and 99–101 (server needs_documents → /qa/ask;
+    Documents pill persists on/off; an attached document
+    file still searches that file); check 76/76b assert
+    the pills are inside the same .composer box as the
+    input. NOT pushed, NOT live-verified.
+
+### 82. DeepThink reasoning leak — the reasoning TEXT in the answer body (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    Live on his phone 2026-12-06 ~06:08 EET: the same
+    question "اشرح لي YOLO" in three modes — no pills: a
+    long detailed free answer (correct); Search: web-
+    grounded with Sources (5) (correct); DeepThink: the
+    answer body STARTED with the model's raw English
+    reasoning paragraph ("The user asks in Arabic to
+    'explain YOLO'. YOLO stands for 'You Only Look Once'
+    … I need to give a concise explanation in Arabic …
+    Keep it short and clear") before the Arabic answer,
+    with a "التفكير" block ALSO present. A reasoning leak,
+    NOT a tag leak — no <...> markers anywhere. Root
+    cause, proven by running the exact live text through
+    _split_thinking: the NVIDIA reasoning model returns
+    its thinking in a separate reasoning_content field
+    AND echoes the same planning as raw untagged text at
+    the start of content — the tag-only split cannot see
+    the echo, so the planning leaked into the answer
+    while the thinking block (built from the field) was
+    also present. Suspect 1 (the round-4 stripper keeping
+    inner text) is DISPROVEN for paired think tags:
+    <think>…</think> content goes to the thinking block,
+    never the answer — the keep-inner-text sweep runs
+    only on what remains after the think blocks are
+    removed. Fix (problem3_agent/agent.py): the reasoning
+    field is the authority on what is thinking —
+    _strip_reasoning_overlap(content, reasoning) strips
+    any LEADING paragraph (or leading sentences) of the
+    content that duplicates it, matched by containment
+    on normalised text (a whole leading paragraph inside
+    the reasoning, or its opening 150 characters inside
+    it, or the reasoning's opening at the paragraph's
+    start), so small wording differences in the tail do
+    not matter — but a paragraph that merely shares topic
+    words is never stripped (it must appear verbatim,
+    normalised, in the reasoning); at most three
+    paragraphs, and an empty result keeps the original
+    text. Wired into _generate's deepthink branch before
+    _split_thinking. Defence in depth:
+    _strip_leading_foreign_paragraph strips a leading
+    substantial paragraph (150+ chars, 2+ sentences)
+    whose dominant script differs from the rest of the
+    reply when the field is absent or the echo is
+    paraphrased; a short foreign opening (a quoted term,
+    one line) is never touched. Shortness: the leaked
+    planning says "Keep it short and clear" — the model
+    echoing OUR prompt: the free-chat system prompt ended
+    "Keep the answer clear and reasonably short." (the
+    two "keep it short" hits in _llm_explain are the
+    TUTOR's JSON prompts, which the free chat never
+    reaches — free=true routes straight to _node_free).
+    Removed from the shared free prompt (now "Give a
+    complete, detailed answer.") and _THINK_INSTRUCTION
+    now adds "Give a complete, detailed final answer —
+    thinking step by step does not mean answering
+    briefly; do not shorten the answer." Tests:
+    problem3_agent/tests/test_deepthink_search.py — 9
+    new (the exact live YOLO paragraph: dedup, preamble
+    + <think> block, a paraphrase that must survive, a
+    short/missing reasoning field, the foreign-paragraph
+    backstop with and without the field, a short intro
+    and same-script text that must survive, the end-to-
+    end stubbed DeepThink call asserting no planning in
+    the reply and the reasoning in the thinking block,
+    and the instruction asking for a complete/detailed
+    answer with no brevity wording). The unit tests
+    fail-first: the repro showed the untagged live shape
+    leaking through _split_thinking alone (cases B/C)
+    and clean after the fix. NOT pushed, NOT
+    live-verified.
+
+### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
+
+    His request + ChatGPT profile screenshots 2026-12-06
+    ~06:15 EET: "عايز صفحة الذاكرة تكون داخل بروفايل
+    المستخدم مش برا جنب سجل المحادثات زي كدا". The
+    Memory screen is now reached from INSIDE the account
+    sheet, not as a standalone entry next to the chat
+    history. Changes (web/index.html only): the sidebar
+    <button data-tool="memory"> is REMOVED (the generic
+    tabs handler needs no change); the sheet's Memory
+    group gains a "الذاكرة" row — a <button class=
+    "account-row account-row-link" id=
+    "account-memory-open-row"> with the memory icon, the
+    nav_memory label ("Memory" / "الذاكرة"), and a
+    chevron that points forward (flipped in RTL via
+    [dir="rtl"] scaleX(-1)) — replacing the old
+    "Manage memory" text button, so there is exactly ONE
+    way in, through the profile; the memory preview list
+    stays below the row. The screen itself (toggle,
+    summary, list, delete, profile fields) is unchanged.
+    Back navigation: closeMemoryScreen() now returns to
+    the profile sheet (openAccountSheet(), over the tool
+    the screen was opened from, remembered in
+    memoryReturnTool) instead of dropping to the chat —
+    and openMemoryScreen() does not clobber the return
+    tool when the screen is re-opened while already
+    showing (a re-fetch), or Back would return to itself
+    (caught by the harness: the 74b/74c checks re-open
+    the screen while it is active). The old
+    .account-memory-manage CSS is removed. Tests:
+    harness checks 65/66 rewritten (no sidebar memory
+    tab; the sheet row opens the screen) and 83b (Back
+    returns to the profile sheet with the chat active
+    underneath). NOT pushed, NOT live-verified.
 
 ## Limitations
 

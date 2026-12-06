@@ -24,6 +24,9 @@ from problem3_agent import agent as agent_module
 from problem3_agent import llm as llm_module
 from problem3_agent.agent import (
     _split_thinking,
+    _strip_leading_foreign_paragraph,
+    _strip_reasoning_overlap,
+    _THINK_INSTRUCTION,
     clear_sessions,
 )
 from problem3_agent.app import router as agent_router
@@ -480,6 +483,133 @@ def test_deepthink_trains_live_shape_no_leak(monkeypatch):
     assert "2 hours" in body["reply"], body
     assert body["thinking"] is not None, body
     assert "relative speed" in body["thinking"], body
+
+
+# --- Decision 82: untagged reasoning leak (live YOLO case) -----------
+
+# Live 2026-12-06 ~06:08 EET: DeepThink ON, "اشرح لي YOLO". The
+# answer body STARTED with this raw English reasoning paragraph
+# (verbatim), then the Arabic answer, with a "التفكير" block also
+# present — no <...> markers anywhere. The reasoning model returns
+# its thinking in a separate `reasoning_content` field AND echoes
+# the same planning as untagged text at the start of `content`;
+# the tag-only split cannot see the echo.
+_LIVE82_REASONING = (
+    "The user asks in Arabic to 'explain YOLO'. YOLO stands for "
+    "'You Only Look Once' and is a family of deep learning models "
+    "for real-time object detection. I need to give a concise "
+    "explanation in Arabic, covering what it is, how it works "
+    "(single-stage detection, grid-based predictions), its "
+    "advantages (speed, accuracy), and maybe mention some versions "
+    "(YOLOv1, v2, v3, v4, v5, v7). Keep it short and clear")
+
+_LIVE82_ARABIC = (
+    "YOLO هو اختصار لـ You Only Look Once، وهو عائلة من نماذج "
+    "التعلم العميق للكشف عن الأجسام في الوقت الحقيقي.\n\n"
+    "يعمل النموذج عن طريق تقسيم الصورة إلى شبكة وتوقع المربعات "
+    "المحيطة والفئات دفعة واحدة.")
+
+
+def _82_no_leak(answer):
+    """None of the live planning sentences may appear in an answer
+    (the acronym expansion itself is legitimate answer text)."""
+    return ("The user asks in Arabic" not in answer
+            and "I need to give" not in answer
+            and "Keep it short" not in answer)
+
+
+def test_strip_reasoning_overlap_live_yolo():
+    content = _LIVE82_REASONING + "\n\n" + _LIVE82_ARABIC
+    assert _strip_reasoning_overlap(content, _LIVE82_REASONING) \
+        == _LIVE82_ARABIC
+
+
+def test_strip_reasoning_overlap_preamble_plus_think():
+    content = (_LIVE82_REASONING + "\n\n<think>Plan the sections "
+               "first.</think>\n\n" + _LIVE82_ARABIC)
+    deduped = _strip_reasoning_overlap(content, _LIVE82_REASONING)
+    clean, thinking = _split_thinking(deduped)
+    assert _82_no_leak(clean), clean
+    assert clean == _LIVE82_ARABIC, clean
+    assert "Plan the sections first." in (thinking or ""), thinking
+
+
+def test_strip_reasoning_overlap_keeps_paraphrase():
+    """A paragraph that merely shares topic words with the
+    reasoning — different wording, no verbatim run — is an answer,
+    not a leak, and must survive."""
+    answer = ("YOLO detects objects in a single pass over the whole "
+              "image, which makes it very fast for video and live "
+              "cameras.")
+    assert _strip_reasoning_overlap(answer, _LIVE82_REASONING) == answer
+    assert _strip_reasoning_overlap(_LIVE82_ARABIC,
+                                    _LIVE82_REASONING) == _LIVE82_ARABIC
+
+
+def test_strip_reasoning_overlap_short_or_missing_reasoning():
+    content = _LIVE82_REASONING + "\n\n" + _LIVE82_ARABIC
+    assert _strip_reasoning_overlap(content, "ok") == content
+    assert _strip_reasoning_overlap(content, None) == content
+    assert _strip_reasoning_overlap(content, "") == content
+
+
+def test_strip_leading_foreign_paragraph_live_shape():
+    """Backstop, no reasoning field: the substantial English
+    planning paragraph before a substantial Arabic answer goes."""
+    content = _LIVE82_REASONING + "\n\n" + _LIVE82_ARABIC
+    assert _strip_leading_foreign_paragraph(content) == _LIVE82_ARABIC
+
+
+def test_strip_leading_foreign_paragraph_keeps_short_intro():
+    """A short English intro line before an Arabic answer is
+    legitimate and must survive."""
+    content = "YOLO stands for You Only Look Once.\n\n" + _LIVE82_ARABIC
+    assert _strip_leading_foreign_paragraph(content) == content
+
+
+def test_strip_leading_foreign_paragraph_keeps_same_script():
+    content = _LIVE82_ARABIC + "\n\n" + "وهذا سطر إضافي بالعربية."
+    assert _strip_leading_foreign_paragraph(content) == content
+
+
+def test_deepthink_live_yolo_no_leak(monkeypatch):
+    """End to end, the exact live case: the reasoning model echoes
+    its planning untagged at the start of the content and returns
+    the same text in the reasoning field. The answer must contain
+    no trace of the planning; the thinking block must contain it;
+    and the DeepThink prompt must carry no brevity cap (the live
+    answer was also noticeably shorter than the no-pill one)."""
+    _no_search(monkeypatch)
+    seen = {}
+
+    def _fake_reasoning(messages, temperature=0.0, max_tokens=None,
+                        min_interval=None):
+        seen["system"] = "\n".join(
+            m["content"] for m in messages if m["role"] == "system")
+        return (_LIVE82_REASONING + "\n\n" + _LIVE82_ARABIC,
+                _LIVE82_REASONING, True)
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _fake_reasoning)
+    body = _chat("deep-yolo", "اشرح لي YOLO", deepthink=True)
+    assert _82_no_leak(body["reply"]), body
+    assert "YOLO هو اختصار" in body["reply"], body
+    assert body["thinking"] is not None, body
+    assert "The user asks in Arabic" in body["thinking"], body
+    assert "reasonably short" not in seen["system"], seen
+    assert "complete, detailed" in seen["system"], seen
+
+
+def test_deepthink_instruction_asks_for_complete_answer():
+    """The DeepThink instruction must ask for a complete, detailed
+    answer — never for a short one. (The live model echoed our old
+    'reasonably short' wording as 'Keep it short and clear' in its
+    planning, then followed its own plan.)"""
+    assert "complete" in _THINK_INSTRUCTION
+    assert "detailed" in _THINK_INSTRUCTION
+    assert "keep it short" not in _THINK_INSTRUCTION.lower()
+    assert "reasonably short" not in _THINK_INSTRUCTION.lower()
+    assert "be concise" not in _THINK_INSTRUCTION.lower()
 
 
 # --- llm.chat_with_reasoning ------------------------------------------

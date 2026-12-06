@@ -136,6 +136,14 @@ class AgentState(TypedDict, total=False):
     # never change.
     force_search: bool
     deepthink: bool
+    # Decision 81: check_documents asks the free-chat router
+    # whether the message is about the user's documents. Also
+    # transient, supplied fresh each turn. (Without this field
+    # LangGraph drops the value from the graph input, so the
+    # router never sees it, needs_documents is always False, and
+    # no document question ever reaches the library — the client
+    # change alone cannot work.)
+    check_documents: bool
     # Decision 74-memory-UI, thinking trace: the reasoning for
     # this turn (DeepThink only), surfaced to the UI in a
     # collapsible block; None otherwise.
@@ -1217,7 +1225,9 @@ _THINK_INSTRUCTION = (
     "Think step by step before answering. Put your step-by-step "
     "reasoning inside <think>...</think> tags, then give your "
     "final answer after the closing tag. The reasoning is shown "
-    "separately and never appears in the answer itself.")
+    "separately and never appears in the answer itself. Give a "
+    "complete, detailed final answer — thinking step by step "
+    "does not mean answering briefly; do not shorten the answer.")
 # Fix round 2 (live, 2026-12-06): the first DeepThink try leaked
 # the reasoning markers into the answer. The old regexes matched
 # only the exact literal "<think>" / "</think>" at the start of
@@ -1353,6 +1363,70 @@ def _split_thinking(text: str) -> tuple[str, str | None]:
     return clean.strip(), thinking_text
 
 
+def _norm_text(s: str) -> str:
+    """One line, lower-cased, single spaces — for comparing a
+    reply against its reasoning (decision 82)."""
+    return re.sub(r"\s+", " ", s).lower().strip()
+
+
+def _strip_reasoning_overlap(text: str, reasoning: str | None) -> str:
+    """Decision 82 (live, 2026-12-06): a reasoning model returns
+    its thinking in a separate `reasoning_content` field AND may
+    ALSO echo the same planning as raw untagged text at the start
+    of `content` — the tag-only split cannot see it, so the
+    planning leaked into the answer while the thinking block
+    (built from the field) was also present. When the field is
+    available it is the authority on what is thinking: a leading
+    paragraph (or leading sentences) of the content that
+    duplicates it is thinking, not answer, and is removed. The
+    match is containment on normalised text — a whole leading
+    paragraph inside the reasoning, or its opening 150 characters
+    inside it, or the reasoning's opening at the paragraph's
+    start — so small wording differences in the tail do not
+    matter, but a paragraph that merely shares topic words with
+    the reasoning is never stripped: it must appear verbatim
+    (normalised) in the reasoning. Only LEADING text is ever
+    stripped, at most three paragraphs, and an empty result keeps
+    the original text."""
+    if not text or not reasoning:
+        return text
+    n_reasoning = _norm_text(reasoning)
+    if len(n_reasoning) < 40:
+        return text
+    parts = re.split(r"(\n\s*\n)", text)
+    stripped = 0
+    while stripped < 3 and parts:
+        para = parts[0]
+        n_para = _norm_text(para)
+        if len(n_para) < 40:
+            break
+        has_more = len(parts) > 1
+        whole = n_para in n_reasoning
+        opening = n_para[:150] in n_reasoning
+        rev_opening = n_para.startswith(n_reasoning[:150])
+        if has_more and (whole or opening or rev_opening):
+            # Drop the paragraph and its following separator.
+            parts = parts[2:]
+            stripped += 1
+            continue
+        # Sentence-level fallback: the paragraph mixes leaked
+        # planning with answer text in one block — drop leading
+        # sentences that appear verbatim in the reasoning.
+        sentences = re.split(r"(?<=[.!؟])\s+", para)
+        dropped = 0
+        while (dropped < len(sentences)
+               and len(_norm_text(sentences[dropped])) >= 30
+               and _norm_text(sentences[dropped]) in n_reasoning):
+            dropped += 1
+        if dropped:
+            parts[0] = " ".join(sentences[dropped:])
+            stripped += 1
+            continue
+        break
+    result = "".join(parts).strip()
+    return result if result else text
+
+
 # Decision 68: script-ratio language detection for the one-retry
 # rule in _node_free. Arabic-script letters vs Latin letters is
 # enough: a reply that is mostly Latin script to a mostly Arabic
@@ -1376,6 +1450,36 @@ def _dominant_script(text: str) -> str | None:
     if latin > arabic:
         return "latin"
     return None
+
+
+def _strip_leading_foreign_paragraph(text: str) -> str:
+    """Decision 82, defence in depth: when the reasoning field is
+    absent (the fallback chain) the dedup above cannot run, yet a
+    reasoning model may still open its reply with an untagged
+    planning paragraph in the OTHER script (English planning
+    before an Arabic answer, or the reverse). A leading paragraph
+    is stripped only when it is substantial (150+ chars, 2+
+    sentences), its dominant script differs from the dominant
+    script of the REST of the reply, and the rest is a real
+    answer fragment (50+ chars) in the other script. A short
+    foreign opening (a quoted term, one line) is never touched,
+    and a reply with no substantial rest is returned unchanged."""
+    if not text:
+        return text
+    parts = re.split(r"(\n\s*\n)", text, maxsplit=1)
+    if len(parts) < 3:
+        return text
+    first, rest = parts[0], "".join(parts[2:])
+    if len(first.strip()) < 150 or len(rest.strip()) < 50:
+        return text
+    if len(re.split(r"[.!؟]\s+", first.strip())) < 2:
+        return text
+    first_script = _dominant_script(first)
+    rest_script = _dominant_script(rest)
+    if (first_script is None or rest_script is None
+            or first_script == rest_script):
+        return text
+    return rest.strip()
 
 
 def _language_mismatch(question: str, reply: str) -> bool:
@@ -1481,7 +1585,8 @@ def _node_free(state: dict) -> dict:
     # fallback-search path is already five steps deep when a
     # language retry happens, so a routine step here would
     # push that outcome out (decision 68).
-    free_route = route_free_chat(clean)
+    free_route = route_free_chat(
+        clean, check_documents=bool(state.get("check_documents")))
     if (free_route["intent"] in ("profile_lookup",
                                  "conversation_recall",
                                  "memory_update")
@@ -1489,6 +1594,26 @@ def _node_free(state: dict) -> dict:
         trace.add("free_router",
                   f"intent={free_route['intent']}: "
                   f"{free_route['reason']} ({free_route['by']})")
+    # Decision 81: the main chat must not search the library
+    # unless the user asks. When the caller asked to check
+    # (check_documents) and the router says the message is
+    # about the user's documents, return early with
+    # needs_documents — no answer, no search, no retrieval —
+    # and the caller runs the RAG path instead. The reply is
+    # empty on purpose: nothing was answered yet.
+    if state.get("check_documents") and free_route.get("needs_documents"):
+        trace.add("needs_documents",
+                  "the message asks about the user's documents, "
+                  "so the caller runs the library search instead "
+                  "of a free answer")
+        return {"tool": "free_chat", "mode": "free",
+                "data": {"free_chat": {"needs_documents": True,
+                                       "grounded": False,
+                                       "verified": False}},
+                "reply": "",
+                "router": free_route["by"],
+                "thinking": None,
+                "trace": trace.steps}
     # Decision 74-memory-UI, item B: the Search pill forces a web
     # search for this message — it ADDS search, never removes the
     # router's auto behaviour. The one exception is the memory
@@ -1567,8 +1692,8 @@ def _node_free(state: dict) -> dict:
         "information. If the user asks for a quiz, include a few "
         "questions in your answer. If a background note is "
         "provided below, you may use it when it is relevant, but "
-        "you are not limited to it. Keep the answer clear and "
-        "reasonably short.")
+        "you are not limited to it. Give a complete, detailed "
+        "answer.")
     system += "\n" + _PERSONAL_MEMORY_RULES
     if context is not None:
         system += (
@@ -1788,6 +1913,11 @@ def _node_free(state: dict) -> dict:
                      "source": context_source if context is not None
                      else (note["key"] if note is not None else None),
                      "verified": False}
+    # Decision 81: the router already decided this message is NOT
+    # about the user's documents (the True case returned early
+    # above), so the field is False here — present explicitly so
+    # callers can rely on it instead of reading an absent key.
+    free_data["needs_documents"] = False
     if grounded is not None:
         # The answer is already in hand from Gemini — no call to
         # the main model at all. Decision 65: strip any [n]
@@ -1830,6 +1960,16 @@ def _node_free(state: dict) -> dict:
             except Exception:  # noqa: BLE001 - plain default call
                 content = llm.chat(msgs, temperature=0.0)
                 reasoning = None
+            # Decision 82: the reasoning model may echo its
+            # planning as raw untagged text at the start of the
+            # content (the tag-only split cannot see it). The
+            # reasoning field is the authority on what is
+            # thinking — strip any leading content that duplicates
+            # it, then the foreign-script backstop for the case
+            # where the field is absent or the echo is paraphrased.
+            if reasoning:
+                content = _strip_reasoning_overlap(content, reasoning)
+            content = _strip_leading_foreign_paragraph(content)
             clean, extracted = _split_thinking(content)
             thinking_here = "\n\n".join(
                 t for t in (reasoning, extracted) if t) or None
@@ -2456,7 +2596,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
                    context_source: str | None = None,
                    memories: str | None = None,
                    force_search: bool = False,
-                   deepthink: bool = False) -> dict:
+                   deepthink: bool = False,
+                   check_documents: bool = False) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -2486,6 +2627,7 @@ def handle_message(session_id: str, message: str, free: bool = False,
              "memories": memories,
              "force_search": force_search,
              "deepthink": deepthink,
+             "check_documents": check_documents,
              "thinking": None,
              "trace_id": trace_id,
              "trace": [],

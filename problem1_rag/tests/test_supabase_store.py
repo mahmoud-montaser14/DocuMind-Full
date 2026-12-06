@@ -115,7 +115,20 @@ class FakeSupabase:
         # missing-grant state (the round-3 memory 403).
         self.table_grants: dict[str, set[str]] = {
             "user_settings": {"authenticated", "service_role"},
+            # Fix round 5: user_memories carries the same
+            # grants (74 §3 for authenticated, fix-round-2 §1
+            # for service_role) — a test can flip one off to
+            # reproduce a live missing-grant state.
+            "user_memories": {"authenticated", "service_role"},
         }
+        # Fix round 5: the live user_memories table predates
+        # the 74-memory-UI migration — its typed columns were
+        # never added (the migration run's §4 failed and the
+        # columns were never verified). When True, a GET whose
+        # select names a typed column 42703s, like live
+        # PostgREST, so the store's legacy fallback can be
+        # proven against the exact live failure.
+        self.legacy_memories = False
         self.calls: list[tuple[str, str]] = []
         self.fail = False  # when True, every request is a 500
         self.fail_connect = False  # when True, requests raise ConnectError
@@ -453,7 +466,26 @@ class FakeSupabase:
     def _user_memories(self, method, params, request):
         if method != "GET":
             return httpx.Response(405, json={"message": "method not allowed"})
-        user, _service = self._caller(request)
+        user, service = self._caller(request)
+        role = ("service_role" if service else
+                "authenticated" if user is not None else "anon")
+        if role not in self.table_grants.get("user_memories", set()):
+            return httpx.Response(
+                403, json={"message": "permission denied for table "
+                           "user_memories"})
+        # Fix round 5: the live table predates the typed-column
+        # migration — a SELECT naming memory_type / memory_key /
+        # memory_value / confidence / is_active 42703s, exactly
+        # like live PostgREST. The legacy columns still read.
+        if self.legacy_memories:
+            select = params.get("select", "*")
+            if any(c in select for c in (
+                    "memory_type", "memory_key", "memory_value",
+                    "confidence", "is_active")):
+                return httpx.Response(
+                    400, json={"code": "42703",
+                               "message": "column user_memories."
+                                          "memory_type does not exist"})
         rows = [dict(r) for r in self.memories.values()]
         if user is not None:
             rows = [r for r in rows if r.get("user_id") == user]
@@ -1522,6 +1554,38 @@ def test_get_memory_enabled_service_key_unaffected_by_that_grant(sb_env):
     fake.table_grants["user_settings"].discard("authenticated")
     sb.set_memory_enabled(False, "user-a", None)
     assert sb.get_memory_enabled("user-a", None) is False
+
+
+# --- 15. Memory list: legacy user_memories table (fix round 5) -----
+# Live 2026-12-06, the Memory screen stayed empty on c97bc64
+# even though the chat save succeeded: the live user_memories
+# table predates the 74-memory-UI migration, so a typed SELECT
+# 42703s and the list/summary endpoints turn that into a 502
+# the UI renders as "nothing saved yet". list_memories retries
+# with the legacy columns, so the saved facts still list — and
+# a permissions failure must never be masked by that retry.
+
+
+def test_list_memories_legacy_table_falls_back(sb_env):
+    fake, sb = sb_env
+    fake.legacy_memories = True
+    sb.add_memory("A fact.", "user-a", "user-a")
+    rows = sb.list_memories("user-a", "user-a")
+    assert [r["content"] for r in rows] == ["A fact."]
+    assert rows[0]["memory_type"] == "general"
+    assert rows[0]["memory_key"] is None
+    assert rows[0]["is_active"] is True
+
+
+def test_list_memories_no_fallback_on_403(sb_env):
+    """A missing grant is a permissions failure, not a missing
+    column: the fallback must not mask it."""
+    fake, sb = sb_env
+    fake.table_grants["user_memories"].discard("authenticated")
+    with pytest.raises(SupabaseError) as exc:
+        sb.list_memories("user-a", "user-a")
+    assert exc.value.status_code == 403
+    assert "permission denied for table user_memories" in str(exc.value)
 
 
 # --- 14. Public share: owner RPCs refuse a service-key call
