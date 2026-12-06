@@ -5997,6 +5997,105 @@
     it. Full suite and harness counts in the round-8
     final report. NOT pushed, NOT live-verified.
 
+    FIX ROUND 9 2026-12-06 (live verification of 0f78c73:
+    the leak stays FIXED — 4/4 clean starts, thinking
+    blocks filled, free-chat clean — but the round-8 slip
+    repair FAILED LIVE: slips are still in ALL 4 DeepThink
+    answers, with wilder shapes than round 8 tested —
+    fused tokens ("صناديقBounding Box",
+    "تتوقعBounding Boxes", "كشفObjects", "عبرLayers",
+    "64×64grid"), Japanese ("スコア", "パターنات"),
+    Spanish ("característica" 3x, "revolucionized"),
+    Cyrillic ("скользя"), a FULL English sentence
+    ("Loss for Objectness: differentiating between..."),
+    garbled tokens ("’architecture*", "للتove"),
+    French ("neurones", "autre vehicles"), English
+    ("processing", "extraction", "consist of:",
+    "minimizes", "intrusion", "الOverfitting",
+    "الReasoning"). DIAGNOSIS (proven, not guessed):
+    (1) the detector's >12-slip cap tripped on slip-heavy
+    answers (YOLO try 2: 19 raw slips, deep learning: 14
+    raw) and reported "clean", so the repair never ran —
+    and the count was inflated by over-flagged legitimate
+    terms ("Single Shot", "Class Scores", "Region
+    Proposal", "Deep" in "Deep Neural Networks",
+    "Few‑Shot" with a non-breaking hyphen); (2) Japanese
+    kana was never detected (the detector only knew
+    Cyrillic); (3) the repair LLM's natural fix for a
+    fused token drops the Latin half and orphans the
+    other half ("صناديقBounding Box" -> "صناديق Box"),
+    so the single-pass acceptance check rejected the
+    whole repair and kept the original — proven with the
+    real repair call (Gemini flash-lite via the vault
+    key): YOLO-1's repair returned the original because
+    the fix created "Box"; (4) "architecture" (in the
+    vocabulary) and "64×64grid" (digit rule) were never
+    flagged at all. The live path DOES reach the
+    handle_message boundary (main.py mounts the agent
+    router), so the failure is in the detector/repair,
+    not the wiring. Fix (round 9): _separate_mixed_scripts
+    inserts a space at Arabic<->Latin script boundaries
+    outside code/URLs/HTML (a fused phrase word becomes
+    a legitimate phrase use; a fused stray word becomes
+    visible; "الOverfitting" becomes normal "ال + term"
+    style, which the live verifier does not count as a
+    slip); _script_of_char classifies every letter
+    (Arabic / Latin incl. accented é í ñ / other) so any
+    foreign script (kana, CJK, hangul, Greek, ...) is a
+    slip; _is_version_like replaces the blanket digit
+    rule (versions/dimensions allowed, a number fused to
+    a word is a slip); missing phrases added ("single
+    shot", "class scores", "region proposal", "deep
+    neural network(s)", "sliding window(s)") and
+    "objectness" to the vocabulary; non-breaking hyphens
+    normalised for lookup; a vocabulary word carrying
+    unpaired markdown debris ("architecture*") is a slip
+    and the repair swallows the * with the word; the cap
+    is 40 slips with a CONTENT-letter dominance guard
+    (only flagged tokens' foreign letters weigh against
+    the reply's target-script letters — a naive raw-count
+    guard wrongly called a short Arabic sentence
+    Latin-dominated and was fixed during development);
+    the repair iterates up to 3 passes (an orphaned
+    "Box" is a slip in the next pass) with at most 15
+    words per call, and the substitution treats a script
+    change as a word boundary (a kana word fused to
+    Arabic is replaced as a unit). The repair prompt also
+    asks the LLM to fix garbled fragments. Residual
+    risks: the repair LLM can mistranslate (flash-lite
+    gave "متزحلة" for "sliding" and "اتحام" for
+    "intrusion" in the live diagnosis runs — the
+    slip-count acceptance cannot catch wrong Arabic;
+    production uses Groq Qwen, which is stronger but
+    unproven here); a mangled fragment ("للتove") can
+    only be patched, not perfectly rewritten, by word
+    repair. ARCHITECTURAL OPTION (evaluated, NOT
+    implemented this round): have the clean default model
+    (Groq Qwen — proven live to answer Arabic with NO
+    slips in free chat) rewrite the reasoning model's
+    final answer from the question + thinking, keeping
+    the thinking block from the reasoning model. It
+    attacks the root cause (the reasoning model cannot
+    write clean Arabic) in one pass instead of three
+    layers of detection/repair, at the cost of one
+    full-length rewrite call per DeepThink answer and a
+    risk of losing detail in the rewrite. Recommended
+    if round 9 still fails live: the in-place repair is
+    now three layers deep and its remaining failure
+    modes are all in the repair LLM's translation
+    quality, which no detector can police. Tests:
+    problem3_agent/tests/test_deepthink_search.py — 10
+    new round-9 tests (all four exact 0f78c73 answers
+    detected and repaired to zero slips; separation
+    unit tests; kana + digit-rule tests; guard tests;
+    iteration and orphan tests; garbled-debris test;
+    separation-without-a-call test; end-to-end DeepThink
+    test with thinking untouched). Fail-check: 9 of the
+    10 new tests FAIL on the round-8 code (the orphan
+    test passes there too — it guards the new iteration
+    path). Full suite and harness counts in the round-9
+    final report. NOT pushed, NOT live-verified.
+
 ### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 
     His request + ChatGPT profile screenshots 2026-12-06

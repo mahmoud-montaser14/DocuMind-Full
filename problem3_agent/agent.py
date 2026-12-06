@@ -1846,7 +1846,7 @@ mistral mixup mlflow mlp mobilenet model-based model-compression
 model-selection momentum mongodb mosaic mse multi-head multi-modal
 multi-scale multi-task mysql naive-bayes neck neural-network nginx nlp nltk
 nms node nodejs non-maximum normalization numpy nvidia oauth
-object-detection on-device one-hot one-shot one-stage onnx open-source
+object-detection objectness on-device one-hot one-shot one-stage onnx open-source
 openai opencv openvino optimization optimizer optimizers overfitting owl-vit
 pandas pca perl php pipeline pipelines plotly policy pooling postgres
 postgresql pr-curve pre-trained precision preprocessing prometheus prompt
@@ -1877,8 +1877,10 @@ _TECH_PHRASES = frozenset((
     "object detection", "deep learning", "machine learning",
     "computer vision", "natural language processing",
     "bounding box", "bounding boxes", "class probabilities",
-    "class probability", "pose estimation", "image classification",
+    "class probability", "class scores", "class score",
+    "pose estimation", "image classification",
     "semantic segmentation", "instance segmentation",
+    "sliding window", "sliding windows",
     "panoptic segmentation", "transfer learning",
     "data augmentation", "feature extraction",
     "feature engineering", "state of the art", "real time",
@@ -1888,7 +1890,8 @@ _TECH_PHRASES = frozenset((
     "recurrent neural network", "large language model",
     "large language models", "generative ai",
     "artificial intelligence", "neural network",
-    "neural networks", "gradient descent",
+    "neural networks", "deep neural network",
+    "deep neural networks", "gradient descent",
     "stochastic gradient descent", "learning rate",
     "loss function", "activation function", "training data",
     "test data", "validation data", "training set", "test set",
@@ -1913,7 +1916,8 @@ _TECH_PHRASES = frozenset((
     "q learning", "policy gradient", "actor critic",
     "monte carlo", "markov decision process", "fast r-cnn",
     "faster r-cnn", "mask r-cnn", "one stage", "two stage",
-    "single stage", "anchor free", "anchor based",
+    "single stage", "single shot", "region proposal",
+    "region proposals", "anchor free", "anchor based",
     "grid based", "one hot", "bag of words", "long term",
     "short term", "high level", "low level",
     "cross validation", "semi supervised", "self supervised",
@@ -1923,14 +1927,114 @@ _TECH_PHRASES = frozenset((
 ))
 # A reply this foreign is not a slip case — it is a whole-reply
 # language mismatch, which _language_mismatch owns. The repair
-# only fires for a handful of slipped words in an otherwise
-# correct-language answer.
-_MAX_SLIP_TOKENS = 12
+# only fires for slipped words in an otherwise correct-language
+# answer. Fix round 9: the cap was 12, and the live 0f78c73
+# answers carry 13-19 distinct slips (YOLO try 2: 19 raw, deep
+# learning: 14 raw) — the detector reported "clean" and the
+# repair never ran. The cap is now 40: a reply that is still
+# dominantly the target language (checked in _find_foreign_slips)
+# is genuinely a slip-heavy answer, not a wrong-language reply,
+# and the fraction guard below still bounds it.
+_MAX_SLIP_TOKENS = 40
 _MAX_SLIP_FRACTION = 0.35
 # A repair that changes the length this much is not a word
 # repair — it is a rewrite. Reject it and keep the original.
 _REPAIR_MIN_LEN_RATIO = 0.5
 _REPAIR_MAX_LEN_RATIO = 1.6
+# Fix round 9: one repair pass cannot fix a slip-heavy answer —
+# the live model drops the Latin half of a fused token and
+# orphans the other half ("صناديقBounding Box" -> "صناديق Box"),
+# which the acceptance check then rejects outright. So the
+# repair iterates: each pass fixes what it can, the next pass
+# re-detects and fixes the leftovers (an orphaned "Box" is a
+# slip in the next pass). At most three passes, and at most
+# fifteen words per LLM call so the fixes JSON stays small.
+_REPAIR_MAX_PASSES = 3
+_REPAIR_MAX_WORDS_PER_CALL = 15
+
+
+def _script_of_char(ch: str) -> str | None:
+    """'arabic', 'latin', 'other', or None for a non-letter.
+    'latin' covers accented Latin letters too (é, í, ñ, ü):
+    they are Latin script, not a foreign script — a Spanish or
+    French slip word is Latin, and only the vocabulary decides
+    whether it belongs. 'other' is any other letter (Cyrillic,
+    CJK, kana, hangul, Greek, Hebrew, ...)."""
+    if _ARABIC_SCRIPT_RE.match(ch):
+        return "arabic"
+    if ("A" <= ch <= "Z" or "a" <= ch <= "z"
+            or "\u00c0" <= ch <= "\u00ff" and ch not in "×÷"
+            or "\u0100" <= ch <= "\u024f"
+            or "\u1e00" <= ch <= "\u1eff"):
+        return "latin"
+    if ch.isalpha():
+        return "other"
+    return None
+
+
+def _separate_mixed_scripts(text: str) -> str:
+    """Fix round 9: insert a space where the reasoning model
+    fused two scripts into one token ("صناديقBounding Box",
+    "كشفObjects", "الOverfitting", "نموذجين-phase"). The fusion
+    is the model's multilingual glitch, and a fused token defeats
+    both the detector (the phrase rule cannot see "Bounding Box"
+    inside "صناديقBounding Box") and the repair (a word-boundary
+    substitution cannot match inside it). Splitting at the script
+    boundary turns the fusion into ordinary text: "صناديق Bounding
+    Box" is a legitimate phrase use, "كشف Objects" leaves the
+    Latin word visible for the detector, and "ال Overfitting" is
+    the normal "ال + term" style. Only Arabic<->Latin boundaries
+    are split: a digit stays glued to its word (YOLOv8, v3,
+    64×64), a hyphen only splits when it joins an Arabic run to
+    a Latin run (R-CNN, single-stage untouched), and code spans,
+    URLs and HTML tags are never touched."""
+    def _separate_gap(s: str) -> str:
+        out: list[str] = []
+        for i, ch in enumerate(s):
+            if ch == "-" and out and i + 1 < len(s):
+                prev = _script_of_char(out[-1])
+                nxt = _script_of_char(s[i + 1])
+                if {prev, nxt} == {"arabic", "latin"}:
+                    out.append(" - ")
+                    continue
+            if out:
+                prev = _script_of_char(out[-1])
+                cur = _script_of_char(ch)
+                if (prev in ("arabic", "latin")
+                        and cur in ("arabic", "latin")
+                        and prev != cur):
+                    out.append(" ")
+            out.append(ch)
+        return "".join(out)
+
+    parts: list[str] = []
+    pos = 0
+    for m in _PROTECTED_SPAN_RE.finditer(text):
+        parts.append(_separate_gap(text[pos:m.start()]))
+        parts.append(m.group(0))
+        pos = m.end()
+    parts.append(_separate_gap(text[pos:]))
+    return "".join(parts)
+
+
+def _is_version_like(token: str) -> bool:
+    """A digit-bearing token that is a version, identifier or
+    number — not a slip. Pure numbers and dimensions ("3.5",
+    "64×64") have no letters at all; version-like identifiers
+    are letters-then-digits ("v3", "h264", "mAP50") or digits
+    then a single letter ("3d", "1080p", "8k"). A number fused
+    to a word ("64×64grid") matches none of these and is a slip.
+    The vocabulary check runs first, so YOLOv8 and ResNet50 are
+    already allowed before this is reached."""
+    if not any(ch.isdigit() for ch in token):
+        return False
+    if re.fullmatch(r"[\d.,×xX\-_]+", token):
+        return True
+    if re.fullmatch(r"[A-Za-z]+\d+", token):
+        return True
+    if re.fullmatch(r"\d+[A-Za-z]", token):
+        return True
+    return False
 
 
 def _mask_protected_spans(text: str) -> str:
@@ -1948,14 +2052,27 @@ def _find_foreign_slips(text: str, question: str) -> list[str]:
     _language_mismatch's job, not this detector's).
 
     Rules, by principle, not by slip list:
-    - Cyrillic inside a non-Russian answer is ALWAYS a slip.
-    - One token mixing Arabic and Latin letters ("الOverfitting")
-      is ALWAYS a slip.
+    - Any letter of a script foreign to the answer's language
+      is ALWAYS a slip: Cyrillic, Japanese kana, CJK, hangul,
+      Greek, ... — unless the question itself is in that script.
+      Fix round 9: the round-8 detector only knew Cyrillic, so
+      Japanese "スコア" and "パターنات" sailed through live.
+    - A token mixing Arabic and Latin letters ("الOverfitting")
+      is ALWAYS a slip — but the text is first passed through
+      _separate_mixed_scripts, so such a token only survives
+      when the fusion is not a script boundary (a hyphen or a
+      digit in between), and the separated form is what gets
+      judged: "صناديق Bounding Box" is a legitimate phrase use,
+      "ال Overfitting" is normal "ال + term" style.
     - In an Arabic answer, a Latin word is a slip unless it is
-      a recognised tech term (vocabulary / phrase), contains a
-      digit (YOLOv8, v3), is an all-caps acronym (GPU, FPS),
-      is a single letter (a math variable: x, y), or is a word
-      the user wrote in the question.
+      a recognised tech term (vocabulary / phrase, with
+      non-breaking hyphens normalised: "Few‑Shot" is "few-shot"),
+      a version-like identifier (YOLOv8, v3, 3d, 64×64 — but
+      not a number fused to a word, "64×64grid"), is an all-caps
+      acronym (GPU, FPS), is a single letter (a math variable:
+      x, y), or is a word the user wrote in the question.
+      A vocabulary word carrying unpaired markdown debris
+      ("architecture*") is a slip, not a clean term use.
     - In an English answer, an Arabic-script word is a slip.
       (French words inside an English answer are out of scope:
       there is no French wordlist to tell them from English.)"""
@@ -1964,7 +2081,25 @@ def _find_foreign_slips(text: str, question: str) -> list[str]:
     target = _dominant_script(question)
     if target is None:
         return []
+    # Fix round 9: slips are foreign words in an otherwise
+    # correct-language answer. When the reply itself is
+    # dominantly the OTHER script, that is a whole-reply
+    # mismatch, not a slip case — the detector stays out (this
+    # is what lets the slip cap be raised to 40 without the
+    # detector "repairing" a whole English reply word by word).
+    # The comparison is by CONTENT letters, not raw letters: a
+    # short Arabic sentence full of legitimate Latin terms
+    # ("يمثل القيم five: x, y, w, h, confidence") is
+    # Latin-dominated by raw count, yet it is plainly an Arabic
+    # sentence with one slip — so only the letters of FLAGGED
+    # (non-allowed) tokens count as foreign, and they are
+    # weighed against the reply's letters in the target script.
+    # Code, URLs and HTML are blanked first, so a reply that is
+    # mostly a code block does not count as Latin-dominated.
+    text = _separate_mixed_scripts(text)
     question_has_cyrillic = bool(_CYRILLIC_RE.search(question))
+    question_has_other = any(
+        _script_of_char(ch) == "other" for ch in question)
     masked = _mask_protected_spans(text)
     # Character spans covered by a tech phrase are allowed.
     phrase_spans: list[tuple[int, int]] = []
@@ -1977,38 +2112,69 @@ def _find_foreign_slips(text: str, question: str) -> list[str]:
             (m.start(), m.end()) for m in pattern.finditer(masked))
     question_words = {w.lower() for w in _WORD_RE.findall(question)}
     found: list[str] = []
+    foreign_letters = 0
     tokens = list(_WORD_RE.finditer(masked))
     for match in tokens:
-        token = match.group(0).strip("*_#`~^|/\\=<>")
+        raw = match.group(0)
+        token = raw.strip("*_#`~^|/\\=<>")
         if not token:
             continue
         start, end = match.start(), match.end()
         if any(s <= start and end <= e for s, e in phrase_spans):
             continue
         has_cyrillic = bool(_CYRILLIC_RE.search(token))
-        has_arabic = bool(_ARABIC_SCRIPT_RE.search(token))
-        has_latin = bool(_LATIN_SCRIPT_RE.search(token))
+        has_arabic = any(
+            _script_of_char(ch) == "arabic" for ch in token)
+        has_latin = any(
+            _script_of_char(ch) == "latin" for ch in token)
+        has_other = any(
+            _script_of_char(ch) == "other" for ch in token)
+        flagged = False
         if has_cyrillic:
-            if question_has_cyrillic:
-                continue
-            found.append(token)
+            if not question_has_cyrillic:
+                flagged = True
+        elif has_other:
+            if not question_has_other:
+                flagged = True
         elif has_arabic and has_latin:
-            found.append(token)
+            flagged = True
         elif target == "arabic" and has_latin and not has_arabic:
-            low = token.lower()
+            # Non-breaking hyphens (U+2010/U+2011) are the same
+            # hyphen as ASCII "-" for vocabulary lookup, so
+            # "Few‑Shot" matches "few-shot" instead of slipping.
+            low = (token.lower().replace("\u2011", "-")
+                   .replace("\u2010", "-"))
             if low in _TECH_VOCAB:
-                continue
-            if any(ch.isdigit() for ch in token):
-                continue
-            if len(token) >= 2 and token.isupper():
-                continue
-            if len(token) == 1:
-                continue
-            if low in question_words:
-                continue
-            found.append(token)
+                # Unpaired markdown debris ("architecture*") is a
+                # generation artifact, not a clean term use: a
+                # vocabulary word carrying it is still a slip.
+                # Paired emphasis ("**bold**") is untouched.
+                if raw.count("*") % 2 == 1:
+                    flagged = True
+            elif _is_version_like(token):
+                pass
+            elif len(token) >= 2 and token.isupper():
+                pass
+            elif len(token) == 1:
+                pass
+            elif low in question_words:
+                pass
+            else:
+                flagged = True
         elif target == "latin" and has_arabic and not has_latin:
+            flagged = True
+        if flagged:
             found.append(token)
+            foreign_letters += sum(
+                1 for ch in token
+                if _script_of_char(ch) != target
+                and _script_of_char(ch) is not None)
+    if target == "arabic":
+        target_letters = len(_ARABIC_SCRIPT_RE.findall(masked))
+    else:
+        target_letters = len(_LATIN_SCRIPT_RE.findall(masked))
+    if foreign_letters > target_letters:
+        return []
     if len(found) > _MAX_SLIP_TOKENS or (
             tokens and len(found) > _MAX_SLIP_FRACTION * len(tokens)):
         return []
@@ -2021,80 +2187,140 @@ def _find_foreign_slips(text: str, question: str) -> list[str]:
     return slips
 
 
+def _substitute_fix(text: str, key: str, value: str) -> tuple[str, int]:
+    """Replace `key` with `value` at word boundaries, where a
+    script change counts as a boundary — so a Latin word fused
+    to Arabic ("كشفObjects") or a kana word fused to Arabic
+    ("パターنات") is replaced as a unit, while a key that is
+    really part of a longer same-script word ("contain" inside
+    "contains", "object" inside "Objectness") is left alone.
+    Stray markdown debris attached to the key ("architecture*")
+    is swallowed with it, or the * survives the repair. Returns
+    the new text and how many replacements were made."""
+    pattern = re.compile(re.escape(key), re.IGNORECASE)
+    out: list[str] = []
+    pos = 0
+    count = 0
+    first_script = _script_of_char(key[0])
+    last_script = _script_of_char(key[-1])
+    for m in pattern.finditer(text):
+        start, end = m.start(), m.end()
+        while start > pos and text[start - 1] == "*":
+            start -= 1
+        while end < len(text) and text[end] == "*":
+            end += 1
+        before = text[start - 1] if start > 0 else ""
+        after = text[end] if end < len(text) else ""
+        before_script = _script_of_char(before) if before else None
+        after_script = _script_of_char(after) if after else None
+        # A non-letter neighbour is always a boundary. A letter
+        # neighbour blocks only when it is the SAME script as
+        # the key's edge — a digit edge has no script, so it
+        # never blocks ("64×64grid" must still be replaceable).
+        if (before_script is not None
+                and before_script == first_script):
+            continue
+        if (after_script is not None
+                and after_script == last_script):
+            continue
+        out.append(text[pos:start])
+        out.append(value)
+        pos = end
+        count += 1
+    out.append(text[pos:])
+    return "".join(out), count
+
+
 def _repair_foreign_slips(text: str, question: str) -> str:
-    """One constrained repair pass for foreign-word slips: the
-    detector names the slipped words, one small LLM JSON call
+    """Constrained repair passes for foreign-word slips: the
+    detector names the slipped words, a small LLM JSON call
     maps each to its correct replacement IN ITS SENTENCE, and
-    the replacements are applied deterministically. The repair
-    is accepted only when the detector finds strictly fewer
-    slips in the result and the length stays sane — otherwise
-    the original is kept, so a bad repair can never make the
+    the replacements are applied deterministically. A pass is
+    accepted only when the detector finds strictly fewer slips
+    in the result and the length stays sane — otherwise the
+    previous text is kept, so a bad repair can never make the
     answer worse. No slips means no LLM call at all. Any
     failure (bad JSON, no usable fixes, repair rejected) also
-    returns the original: the answer is never lost."""
-    slips = _find_foreign_slips(text, question)
-    if not slips:
-        return text
-    target = _dominant_script(question)
-    lang_name = "Arabic" if target == "arabic" else "English"
-    prompt = (
-        f"You fix foreign words that slipped into an otherwise "
-        f"{lang_name} answer.\n"
-        "The answer text is below. The following words do not "
-        "belong in it: " + ", ".join(slips) + ".\n"
-        "Return JSON only: {\"fixes\": {\"<word as it appears>\": "
-        f"\"<correct {lang_name} replacement>\"}}.\n"
-        "Rules:\n"
-        "- Replace ONLY the listed words. Change nothing else: "
-        "keep the structure, length, punctuation, numbers, code, "
-        "URLs, and all technical terms (YOLO, CNN, GPU, FPS, "
-        "R-CNN, Python, Object Detection, Deep Learning, ...) "
-        "exactly as they are.\n"
-        "- Each replacement must be the correct " + lang_name
-        + " for that word IN ITS SENTENCE — use the sentence "
-        "context, so a verb gets the right tense and form.\n"
-        "- If a listed word is actually a legitimate technical "
-        "term, map it to itself (keep it unchanged).\n"
-        "- If a listed word is a misspelled technical term, map "
-        "it to the correctly spelled term.\n"
-        "Text:\n" + text)
-    try:
-        data = _llm_json(prompt, min_interval=2.0)
-    except Exception:  # noqa: BLE001 - keep the original answer
-        return text
-    fixes = data.get("fixes") if isinstance(data, dict) else None
-    if not isinstance(fixes, dict) or not fixes:
-        return text
-    repaired = text
-    applied = 0
-    for key, value in fixes.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        key = key.strip()
-        value = value.strip()
-        if not key or not value or "\n" in value or len(value) > 80:
-            continue
-        if key not in repaired:
-            match = re.search(re.escape(key), repaired, re.IGNORECASE)
-            if not match:
+    returns the best text so far: the answer is never lost.
+
+    Fix round 9: the round-8 single pass could not fix a
+    slip-heavy answer, for two reasons proven live. First, the
+    repair LLM's natural fix for a fused token drops the Latin
+    half and orphans the other half ("صناديقBounding Box" ->
+    "صناديق Box"), so the strict acceptance check rejected the
+    whole repair and kept the original — the repair now
+    iterates, so an orphaned "Box" is itself a slip in the
+    next pass and gets fixed there. Second, the text is first
+    passed through _separate_mixed_scripts, so the detector
+    and the repair agree on the fused tokens (a fused phrase
+    word is already clean; a fused stray word is visible to
+    the repair). At most three passes, at most fifteen words
+    per call, so the fixes JSON stays small."""
+    text = _separate_mixed_scripts(text)
+    best = text
+    for _ in range(_REPAIR_MAX_PASSES):
+        slips = _find_foreign_slips(text, question)
+        if not slips:
+            return text
+        batch = slips[:_REPAIR_MAX_WORDS_PER_CALL]
+        target = _dominant_script(question)
+        lang_name = "Arabic" if target == "arabic" else "English"
+        prompt = (
+            f"You fix foreign words that slipped into an otherwise "
+            f"{lang_name} answer.\n"
+            "The answer text is below. The following words do not "
+            "belong in it: " + ", ".join(batch) + ".\n"
+            "Return JSON only: {\"fixes\": {\"<word as it appears>\": "
+            f"\"<correct {lang_name} replacement>\"}}.\n"
+            "Rules:\n"
+            "- Replace the listed words. Change nothing else: "
+            "keep the structure, length, punctuation, numbers, code, "
+            "URLs, and all technical terms (YOLO, CNN, GPU, FPS, "
+            "R-CNN, Python, Object Detection, Deep Learning, ...) "
+            "exactly as they are.\n"
+            "- Each replacement must be the correct " + lang_name
+            + " for that word IN ITS SENTENCE — use the sentence "
+            "context, so a verb gets the right tense and form.\n"
+            "- If a listed word is actually a legitimate technical "
+            "term, map it to itself (keep it unchanged).\n"
+            "- If a listed word is a misspelled technical term, map "
+            "it to the correctly spelled term.\n"
+            "- Also fix any obviously garbled word fragment in the "
+            "text (a word fused to stray punctuation such as * or "
+            "a quote mark, or a fragment of a word) — replace the "
+            "fragment with the correct " + lang_name + " word for "
+            "its sentence.\n"
+            "Text:\n" + text)
+        try:
+            data = _llm_json(prompt, min_interval=2.0)
+        except Exception:  # noqa: BLE001 - keep the best text
+            return best
+        fixes = data.get("fixes") if isinstance(data, dict) else None
+        if not isinstance(fixes, dict) or not fixes:
+            return best
+        repaired = text
+        applied = 0
+        for key, value in fixes.items():
+            if not isinstance(key, str) or not isinstance(value, str):
                 continue
-            key = match.group(0)
-        boundary = re.compile(
-            r"(?<![A-Za-z\u0400-\u04FF\u0621-\u06FF])"
-            + re.escape(key)
-            + r"(?![A-Za-z\u0400-\u04FF\u0621-\u06FF])")
-        repaired, n = boundary.subn(lambda _: value, repaired)
-        if n:
-            applied += 1
-    if not applied:
-        return text
-    if not (_REPAIR_MIN_LEN_RATIO * len(text)
-            <= len(repaired)
-            <= _REPAIR_MAX_LEN_RATIO * len(text)):
-        return text
-    if len(_find_foreign_slips(repaired, question)) >= len(slips):
-        return text
-    return repaired
+            key = key.strip()
+            value = value.strip()
+            if not key or not value or "\n" in value or len(value) > 80:
+                continue
+            repaired, n = _substitute_fix(repaired, key, value)
+            if n:
+                applied += 1
+        if not applied:
+            return best
+        if not (_REPAIR_MIN_LEN_RATIO * len(text)
+                <= len(repaired)
+                <= _REPAIR_MAX_LEN_RATIO * len(text)):
+            return best
+        if len(_find_foreign_slips(repaired, question)) >= len(slips):
+            return best
+        text = repaired
+        best = repaired
+    return best
 
 
 # Fix round 8: this only catches a WHOLE reply in the wrong

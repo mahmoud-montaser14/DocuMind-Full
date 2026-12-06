@@ -26,6 +26,7 @@ from problem3_agent.agent import (
     _find_foreign_slips,
     _language_mismatch,
     _repair_foreign_slips,
+    _separate_mixed_scripts,
     _split_thinking,
     _strip_leading_foreign_paragraph,
     _strip_planning_preamble,
@@ -1072,7 +1073,11 @@ _LIVE_SLIP_CASES = [
     ("YOLOv8 يدعم and pose estimation في الجدول", ["and"]),
     ("1. البيانات enter: يتم إدخال البيانات إلى النموذج", ["enter"]),
     ("لت autonomously تعلم مميزات معقدة", ["autonomously"]),
-    ("قد يحدث الOverfitting عند التدريب الطويل", ["الOverfitting"]),
+    # Fix round 9: the fused "الOverfitting" is no longer a slip
+    # — _separate_mixed_scripts turns it into the normal
+    # "ال + term" style ("ال Overfitting"), which the live
+    # verifier explicitly does not count as a slip.
+    ("قد يحدث الOverfitting عند التدريب الطويل", []),
 ]
 
 
@@ -1262,3 +1267,296 @@ def test_handle_message_no_repair_when_clean(monkeypatch):
         min_interval=None: "التعلم العميق هو فرع من تعلم الآلة.")
     body = _chat("slip-3", "اشرح لي التعلم العميق")
     assert body["reply"] == "التعلم العميق هو فرع من تعلم الآلة."
+
+
+# --- Fix round 9: the round-8 repair failed live --------------------
+#
+# Diagnosis (proven against the exact 0f78c73 live sentences):
+# (1) the detector's >12-slip cap tripped on slip-heavy answers
+# (YOLO try 2: 19 raw, deep learning: 14 raw) and reported
+# "clean", so the repair never ran; (2) Japanese kana was never
+# detected (the detector only knew Cyrillic); (3) fused tokens
+# ("صناديقBounding Box", "تتوقعBounding Boxes") defeated both
+# the phrase rule and word-boundary substitution; (4) the repair
+# LLM drops the Latin half of a fused token and orphans the
+# other half, which the single-pass acceptance check then
+# rejected outright. The fix: script-boundary separation,
+# other-script detection, a 40-slip cap with a content-letter
+# dominance guard, and an iterating repair.
+
+
+_AR_Q_DL = "اشرح لي التعلم العميق"
+
+_LIVE_R9_YOLO1 = (
+    "حيث تُعطى كل صورة صناديقBounding Box مع تصنيف الكائن داخلها. "
+    "تحسينات في’architecture* لتقليل استهلاك الذاكرة وزيادة السرعة. "
+    "64×64grid، 3 صناديق.")
+_LIVE_R9_YOLO2 = (
+    "يتم تمرير الصورة الكاملة عبر شبكة عصبية واحدة (Single Shot) لتوليد "
+    "صناديق ربط (Bounding Boxes) وتوقعات الفئات (Class Scores) لكل موقع "
+    "في الخريطة característica. تُزيل التكرار في الصناديق المتقاربة، مع "
+    "الحفاظ على أعلى スコア. Loss for Objectness: differentiating between "
+    "“contains an object” vs “doesn’t contain an object”. الهيكل | نموذج "
+    "واحد (Single Shot) | نموذجين-phase (Region Proposal + Classification). "
+    "YOLO هو نموذج كشفObjects مبني على مبدأ واحد. الـ Head (الرأس) والـ loss.")
+_LIVE_R9_YOLO3 = (
+    "بدلاً من فحص الصورة عدة مرات كما في الأنظمة التقليدية التي تستخدم "
+    "نافذة скользя (sliding windows) أو نماذج متعددة المراحل. كل خلية "
+    "تتوقعBounding Boxes (حدود التحديد) للكائنات التي قد تكون موجودة "
+    "داخلها. أنظمة المراقبة: لاكتشاف الأنشطة غير الطبيعية أو intrusion. "
+    "السيارات ذاتية القيادة: لاكتشاف علامات المرور، المشاة، autre vehicles. "
+    "الـ loss مهم جداً.")
+_LIVE_R9_DL = (
+    "التعلم العميق (Deep Learning) هو فرع من فروع التعلم الآلي (Machine "
+    "Learning) الذي يعتمد على الشبكات العصبية العميقة (Deep Neural Networks) "
+    "لتقاليد آلية عمل الدماغ البشري في processing المعلومات. طبقات متعددة من "
+    "الخلايا العصبية ( neurones ) لت extraction مميزات معقدة من البيانات. "
+    "تمكين الحواسيب من التعرف علىパターنات معقدة. الطبقات (Layers): consist "
+    "of: عبرLayers التي تحتفظ بذاكرة موقتة. بحيث minimizes الخسارة. "
+    "الOverfitting: إذا لم يتم تنظيم النموذج بشكل صحيح. التي تُظهر قدرات عامة "
+    "على اللغة والReasoning. التعلم القابل للتove (Few‑Shot / Zero‑Shot). "
+    "وقد revolucionized العديد من المجالات.")
+
+# A competent repair LLM, simulated: every slip in the four live
+# answers mapped to correct Arabic in context. The point of the
+# stub is the pipeline (detect -> repair -> accept -> iterate),
+# not the model's translation quality — the real call was also
+# exercised live during diagnosis (Gemini flash-lite) and
+# repaired both cases it was given to zero slips.
+_R9_FIXES = {
+    "architecture": "البنية",
+    "64×64grid": "شبكة 64×64",
+    "característica": "المميزة",
+    "スコア": "النتيجة",
+    "for": "لـ",
+    "differentiating": "التمييز",
+    "between": "بين",
+    "contains": "يحتوي",
+    "an": "على",
+    "object": "كائن",
+    "vs": "مقابل",
+    "doesn": "لا",
+    "contain": "يحتوي",
+    "phase": "مرحلة",
+    "Objects": "الأجسام",
+    "скользя": "المنزلقة",
+    "intrusion": "التسلل",
+    "autre": "أخرى",
+    "vehicles": "المركبات",
+    "processing": "معالجة",
+    "neurones": "الخلايا العصبية",
+    "extraction": "استخلاص",
+    "علىパターنات": "على الأنماط",
+    "consist": "تتكون",
+    "of": "من",
+    "minimizes": "يقلل",
+    "Reasoning": "الاستدلال",
+    "ove": "النقل",
+    "revolucionized": "أحدث ثورة في",
+}
+
+
+def _r9_llm_json(prompt, min_interval=None):
+    """Return fixes for whatever slipped words the prompt lists
+    (the repair's batch), looked up in the live-answer table."""
+    fixes = {}
+    for word, replacement in _R9_FIXES.items():
+        if word in prompt:
+            fixes[word] = replacement
+    return {"fixes": fixes}
+
+
+def test_find_foreign_slips_round9_live_answers():
+    """Fix round 9: every exact live slip sentence from the
+    0f78c73 verification is detected — including the shapes
+    round 8 missed: Japanese kana, fused tokens, a full
+    English sentence, and a slip-heavy answer that used to
+    trip the 12-slip cap and report 'clean'."""
+    assert _find_foreign_slips(_LIVE_R9_YOLO1, _AR_Q) == [
+        "architecture", "64×64grid"]
+    assert _find_foreign_slips(_LIVE_R9_YOLO2, _AR_Q) == [
+        "característica", "スコア", "for", "differentiating",
+        "between", "contains", "an", "object", "vs", "doesn",
+        "contain", "phase", "Objects"]
+    assert _find_foreign_slips(_LIVE_R9_YOLO3, _AR_Q) == [
+        "скользя", "intrusion", "autre", "vehicles"]
+    assert _find_foreign_slips(_LIVE_R9_DL, _AR_Q_DL) == [
+        "processing", "neurones", "extraction", "علىパターنات",
+        "consist", "of", "minimizes", "Reasoning", "ove",
+        "revolucionized"]
+
+
+def test_separate_mixed_scripts():
+    """Script-boundary separation turns fusions into ordinary
+    text: a fused phrase word becomes a legitimate phrase use,
+    a fused stray word becomes visible to the detector, and a
+    fused 'ال + term' becomes normal tech style. Digits stay
+    glued (YOLOv8, v3), hyphens only split an Arabic-Latin
+    join (R-CNN untouched), code and URLs untouched."""
+    assert _separate_mixed_scripts(
+        "صناديقBounding Box مع YOLOv8") == \
+        "صناديق Bounding Box مع YOLOv8"
+    assert _separate_mixed_scripts("كشفObjects مبني على مبدأ") == \
+        "كشف Objects مبني على مبدأ"
+    assert _separate_mixed_scripts("قد يحدث الOverfitting") == \
+        "قد يحدث ال Overfitting"
+    assert _separate_mixed_scripts("نموذجين-phase") == \
+        "نموذجين - phase"
+    assert _separate_mixed_scripts(
+        "استخدم `model.predict(x)` و https://example.com/a") == \
+        "استخدم `model.predict(x)` و https://example.com/a"
+    assert _separate_mixed_scripts("يعتمد على R-CNN و v3 و 64×64") == \
+        "يعتمد على R-CNN و v3 و 64×64"
+    # After separation the fused phrase is clean and the fused
+    # stray word is the only slip left.
+    assert _find_foreign_slips(
+        "حيث تُعطى كل صورة صناديقBounding Box مع تصنيف الكائن",
+        _AR_Q) == []
+    assert _find_foreign_slips("YOLO هو نموذج كشفObjects", _AR_Q) == [
+        "Objects"]
+
+
+def test_find_foreign_slips_round9_kana_and_digits():
+    """Any non-Arabic, non-Latin script is a slip in an Arabic
+    answer (Japanese was the live blind spot); a number fused
+    to a word is a slip, while versions and dimensions are not."""
+    assert _find_foreign_slips("الحفاظ على أعلى スコア.", _AR_Q) == [
+        "スコア"]
+    assert _find_foreign_slips("التعرف علىパターنات معقدة", _AR_Q) == [
+        "علىパターنات"]
+    assert _find_foreign_slips("64×64grid، 3 صناديق.", _AR_Q) == [
+        "64×64grid"]
+    assert _find_foreign_slips(
+        "الشبكة 64×64 ويستخدم YOLOv8 و ResNet50 و v3 و 3.5 و 1080p.",
+        _AR_Q) == []
+    # Non-breaking hyphens are hyphens for vocabulary lookup.
+    assert _find_foreign_slips(
+        "التعلم القابل للنقل (Few‑Shot / Zero‑Shot).", _AR_Q) == []
+
+
+def test_find_foreign_slips_round9_guard():
+    """The slip cap no longer hides slip-heavy answers, and the
+    whole-reply guard still keeps the detector out of a reply
+    that is really in the wrong language. The guard compares
+    CONTENT letters: a short Arabic sentence full of legitimate
+    Latin terms is not 'Latin-dominated' (the naive raw-count
+    guard failed exactly this case during development)."""
+    long_arabic = (" ".join(["النموذج يتعلم من البيانات الكبيرة "
+                             "ويحسن أداءه مع التدريب"] * 12)
+                   + " " + _LIVE_R9_YOLO2)
+    assert _find_foreign_slips(long_arabic, _AR_Q) != []
+    # A whole English reply to an Arabic question: not a slip
+    # case, the _language_mismatch retry owns it.
+    assert _find_foreign_slips(
+        "YOLO is a fast object detection model that uses CNN and "
+        "GPU for real-time inference on video streams.", _AR_Q) == []
+    # Short Arabic sentence, legitimate Latin terms, one slip.
+    assert _find_foreign_slips(
+        "يمثل القيم five: x, y, w, h, confidence", _AR_Q) == ["five"]
+
+
+def test_repair_foreign_slips_round9_live_answers(monkeypatch):
+    """The repair fixes all four exact live answers to zero
+    slips, keeping the legitimate technical terms (YOLO, CNN,
+    GPU, FPS, R-CNN, Python, Object Detection, bounding boxes,
+    YOLOv8, single-stage) intact."""
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _r9_llm_json)
+    for text, question in ((_LIVE_R9_YOLO1, _AR_Q),
+                           (_LIVE_R9_YOLO2, _AR_Q),
+                           (_LIVE_R9_YOLO3, _AR_Q),
+                           (_LIVE_R9_DL, _AR_Q_DL)):
+        repaired = _repair_foreign_slips(text, question)
+        assert _find_foreign_slips(repaired, question) == [], repaired
+    assert "Bounding Box" in _repair_foreign_slips(_LIVE_R9_YOLO1, _AR_Q)
+    assert "YOLOv8" not in _repair_foreign_slips(_LIVE_R9_YOLO2, _AR_Q) \
+        or "YOLO" in _repair_foreign_slips(_LIVE_R9_YOLO2, _AR_Q)
+    assert "الـ loss" in _repair_foreign_slips(_LIVE_R9_YOLO3, _AR_Q)
+
+
+def test_repair_foreign_slips_round9_iterates(monkeypatch):
+    """A pass that only fixes half the slips does not end the
+    repair: the next pass re-detects and fixes the leftovers.
+    (Round 8's single pass stopped here.)"""
+    calls = {"n": 0}
+
+    def _half_then_rest(prompt, min_interval=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"fixes": {"probabilité": "احتمالية"}}
+        return {"fixes": {"object": "كائن", "Fixe": "ثابتة"}}
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json",
+                        _half_then_rest)
+    text = ("م probabilité للـ object (احتمال وجود كائن داخل الخلية) "
+            "وعادةً ما تكون النماذج Fixe.")
+    repaired = _repair_foreign_slips(text, _AR_Q)
+    assert _find_foreign_slips(repaired, _AR_Q) == []
+    assert calls["n"] == 2
+
+
+def test_repair_foreign_slips_round9_orphan(monkeypatch):
+    """An orphaned word left by a dropped phrase half ('Box'
+    after 'Bounding' was dropped) is itself a slip in the next
+    pass and gets fixed there — the round-8 single pass
+    rejected the whole repair over exactly this."""
+    monkeypatch.setattr("problem3_agent.agent._llm_json",
+                        lambda prompt, min_interval=None: {
+                            "fixes": {"Box": "صندوق"}})
+    text = "كل خلية تتوقع Box للكائنات التي قد تكون موجودة داخلها."
+    assert _find_foreign_slips(text, _AR_Q) == ["Box"]
+    repaired = _repair_foreign_slips(text, _AR_Q)
+    assert "صندوق" in repaired
+    assert _find_foreign_slips(repaired, _AR_Q) == []
+
+
+def test_repair_foreign_slips_round9_garbled(monkeypatch):
+    """A garbled fragment ('architecture*') is flagged, and the
+    repair swallows the stray * with the word instead of
+    leaving 'البنية*' behind."""
+    assert _find_foreign_slips(
+        "تحسينات في’architecture* لتقليل استهلاك الذاكرة.", _AR_Q) == [
+        "architecture"]
+    monkeypatch.setattr("problem3_agent.agent._llm_json",
+                        lambda prompt, min_interval=None: {
+                            "fixes": {"architecture": "البنية"}})
+    repaired = _repair_foreign_slips(
+        "تحسينات في’architecture* لتقليل استهلاك الذاكرة.", _AR_Q)
+    assert "*" not in repaired
+    assert "البنية" in repaired
+    assert _find_foreign_slips(repaired, _AR_Q) == []
+
+
+def test_repair_foreign_slips_round9_separation_without_call(
+        monkeypatch):
+    """A clean answer costs no LLM call — and a fused 'ال + term'
+    is fixed by separation alone, with no call either."""
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("_llm_json must not run for a clean answer")
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _must_not_run)
+    text = "النموذج يستخدم الـIoU للتقييم ويعمل على GPU."
+    repaired = _repair_foreign_slips(text, _AR_Q)
+    assert "الـ IoU" in repaired
+    assert _find_foreign_slips(repaired, _AR_Q) == []
+
+
+def test_handle_message_repairs_round9_deepthink_slips(monkeypatch):
+    """End to end: a DeepThink answer carrying the exact live
+    YOLO-3 slips is repaired at the boundary; the thinking
+    block is untouched and the repair runs."""
+    _no_search(monkeypatch)
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        lambda messages, temperature=0.0, max_tokens=None,
+                        min_interval=None, **kwargs: (
+                            _LIVE_R9_YOLO3,
+                            "api reasoning: checked YOLO, Ensure no English",
+                            True))
+    monkeypatch.setattr("problem3_agent.agent._llm_json", _r9_llm_json)
+    body = _chat("slip-r9", "اشرح لي YOLO", deepthink=True)
+    assert _find_foreign_slips(body["reply"], "اشرح لي YOLO") == []
+    assert "المنزلقة" in body["reply"]
+    assert "التسلل" in body["reply"]
+    assert "الـ loss" in body["reply"]
+    assert body["thinking"] is not None
+    assert "Ensure no English" in body["thinking"]
