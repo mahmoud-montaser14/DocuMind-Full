@@ -77,13 +77,28 @@ _AR_TERMS_RULE = (
 
 _GENERATE_SYSTEM = (
     "You write flashcards from the documents below in {lang}. "
-    "Write exactly {count} flashcards{topic} as JSON only: "
+    "Write {count_word} flashcards{topic} as JSON only: "
     "{{\"cards\": [{{\"question\": ..., \"answer\": ...}}]}}. "
     "Each question tests one fact from the documents; each "
     "answer is short — one sentence or a short phrase — and "
     "comes only from the documents. Never invent a fact that "
     "is not in the documents. Write the questions and answers "
-    "in {lang}.{terms}")
+    "in {lang}.{terms}{topic_rule}")
+
+# §89 defect 1 (off-topic card 1 of 10): a topic deck grounded
+# in the whole library can pull in an unrelated document (the
+# live deck about "water cycle" opened with a card about a
+# TEDx talk) and the model padded the deck with a card about
+# it — "about {topic}" alone does not bind every card to the
+# topic. A topic deck is about the topic only, and fewer
+# on-topic cards beat a full deck with off-topic padding.
+_TOPIC_RULE = (
+    " Every card must be about {topic}: use only facts from "
+    "the documents that are about the topic, and never turn "
+    "a fact that is not about the topic into a card. If the "
+    "documents hold fewer than {count} facts about the "
+    "topic, write fewer cards rather than padding the deck "
+    "with off-topic cards.")
 
 
 class GenerateRequest(BaseModel):
@@ -124,11 +139,16 @@ def _generate_cards_from_text(text: str, truncated: bool,
     itself fails."""
     lang = _request_language(topic, text)
     lang_name = "Arabic" if lang == "ar" else "English"
-    topic_clause = (f" about {topic}" if (topic or "").strip()
-                    else "")
+    topic = (topic or "").strip()
+    topic_clause = (f" about {topic}" if topic else "")
     system = _GENERATE_SYSTEM.format(
-        lang=lang_name, count=count, topic=topic_clause,
-        terms=_AR_TERMS_RULE if lang == "ar" else "")
+        lang=lang_name,
+        count_word=(f"up to {count}" if topic
+                    else f"exactly {count}"),
+        topic=topic_clause,
+        terms=_AR_TERMS_RULE if lang == "ar" else "",
+        topic_rule=(_TOPIC_RULE.format(topic=topic, count=count)
+                    if topic else ""))
     user_prompt = f"Documents (from {source}):\n\n{text}"
     if truncated:
         user_prompt += f"\n\n{_TRUNCATED_NOTE}"

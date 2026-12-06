@@ -36,7 +36,7 @@
   }
   body { margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; display: flex; min-height: 100vh; min-height: 100dvh; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--border); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; }
+  .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--border); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; overflow-y: auto; }
   .brand { display: flex; align-items: flex-start; gap: 10px; padding: 4px 8px 0; }
   .brand .logo-mark { flex-shrink: 0; margin-top: 1px; }
   .brand h1 { margin: 0; font-family: inherit; font-size: 1.35rem; font-weight: 600; letter-spacing: .01em; color: var(--sidebar-text); line-height: 1.1; }
@@ -54,7 +54,7 @@
   html.dark nav#tabs button:hover { background: rgba(255,255,255,.05); }
   nav#tabs button.active { background: var(--nav-active); font-weight: 600; }
   nav#tabs button.active svg { color: var(--text); }
-  .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; font-size: .82rem; color: var(--sidebar-muted); margin-top: auto; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
   .sidebar-signin { width: 100%; }
   .sidebar-signin[hidden] { display: none; }
   .sidebar-avatar-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 4px; border-radius: 10px; cursor: pointer; align-self: flex-start; }
@@ -63,13 +63,17 @@
   .recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .recent-chats[hidden] { display: none; }
   .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
-  .recent-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+  /* §89 item 5: the list keeps a real minimum height (it
+     collapsed to a sliver on a 360px phone) and scrolls on
+     its own; the head/filter/bar above it never shrink, and
+     the notebooks section yields first (min-height: 0). */
+  .recent-list { flex: 1; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   .recent-item { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; }
   .recent-item:hover { background: rgba(13,13,13,.05); }
   html.dark .recent-item:hover { background: rgba(255,255,255,.05); }
   .recent-item.active { background: var(--nav-active); font-weight: 600; }
   .recent-item .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; }
+  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
   .notebooks[hidden] { display: none; }
   .notebooks h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
@@ -296,12 +300,13 @@
   .simplify-level-btn:hover { border-color: var(--text); color: var(--text); }
   .simplify-level-btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   .mode-badge { font-size: .72rem; font-weight: 700; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
-  .recent-filter-row { padding: 0 10px 6px; }
+  .recent-filter-row { padding: 0 10px 6px; flex-shrink: 0; }
   .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
-  .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px 4px; }
+  .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px 4px; flex-shrink: 0; }
   .recent-head h3 { margin: 0; padding: 0; }
   .recent-select-btn { flex-shrink: 0; font-size: .8rem; padding: 4px 10px; }
-  .recent-select-bar { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; flex-wrap: wrap; }
+  .recent-select-btn[hidden] { display: none; }
+  .recent-select-bar { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; flex-wrap: wrap; flex-shrink: 0; }
   .recent-select-bar[hidden] { display: none; }
   .recent-select-bar span { flex: 1; min-width: 0; font-size: .85rem; color: var(--sidebar-muted); overflow-wrap: anywhere; }
   .recent-item .recent-check { flex-shrink: 0; width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
@@ -433,6 +438,12 @@
     .nav-toggle { display: inline-flex; }
     section.tool { padding: 20px 16px 24px; }
     .msg.user { max-width: 92%; }
+    /* §89 item 5: compact the drawer's fixed chrome on a
+       phone so the history list keeps real room — hide the
+       brand tagline, tighten gaps, cap the notebooks list. */
+    .sidebar { gap: 10px; padding: 12px 10px; }
+    .brand p { display: none; }
+    .notebook-list { max-height: 132px; }
   }
 </style>
 </head>
@@ -2650,6 +2661,12 @@ function refreshSendButton() {
 // written when a text send starts and cleared when that send
 // completes. File sends are not persisted — the file cannot be
 // re-sent after a reload.
+// §89 (defect 2): PENDING_RESUME_MODES lives here, next to the other
+// pending helpers — it used to sit just above resumePendingSend,
+// which runs from restoreChats() at script bottom, so on a real
+// reload it was still in its temporal dead zone and the resume
+// threw ReferenceError before doing anything.
+const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview"];
 const PENDING_KEY_BASE = "documind-pending";
 function pendingKey() { return PENDING_KEY_BASE + ":" + chatUserId(); }
 function savePendingSend(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) {} }
@@ -2678,6 +2695,44 @@ function migrateLegacyChats() {
     localStorage.removeItem(CHATS_KEY_BASE);
   } catch (e) {}
 }
+// §89 defect 3: dedupe backstop. Live, one thread showed
+// twice in the history list and its first bubble twice on
+// open. A record can only be created once per id —
+// saveCurrentChat updates in place and the server upserts on
+// (user_id, session_id) — so a doubled row / doubled bubble
+// means the STORED data itself doubled: a re-send after a
+// reload (the in-memory §88 backstop does not survive one)
+// or a stale local copy merged back in. Collapse on READ, so
+// every consumer (history list, open, sync) sees one record
+// and one bubble per message, and on SAVE, so the cleaned
+// form is what persists. Two different threads that merely
+// share a first message stay two threads (check 196) — only
+// the SAME id, and only CONSECUTIVE identical messages,
+// collapse.
+function dedupeChatMsgs(msgs) {
+  if (!Array.isArray(msgs)) return [];
+  const out = [];
+  for (const m of msgs) {
+    if (!m || typeof m !== "object") continue;
+    const prev = out[out.length - 1];
+    if (prev && prev.who === m.who && (prev.text || "") === (m.text || "") && (prev.kind || null) === (m.kind || null)) continue;
+    out.push(m);
+  }
+  return out;
+}
+function normalizeStoredChats(data) {
+  if (!data || !Array.isArray(data.chats)) return { activeId: (data && data.activeId) || null, chats: [] };
+  const byId = new Map();
+  for (const c of data.chats) {
+    if (!c || typeof c.id !== "string" || !c.id) continue;
+    const clean = Object.assign({}, c, { msgs: dedupeChatMsgs(c.msgs) });
+    const prev = byId.get(c.id);
+    if (!prev) { byId.set(c.id, clean); continue; }
+    // Same id twice: keep the newer save (longer log breaks ties).
+    if ((clean.updated || 0) > (prev.updated || 0) || ((clean.updated || 0) === (prev.updated || 0) && clean.msgs.length > prev.msgs.length)) byId.set(c.id, clean);
+  }
+  return { activeId: data.activeId || null, chats: [...byId.values()] };
+}
 const CHATS_MAX = 20, CHAT_MSGS_MAX = 200;
 function loadStoredChats() {
   try {
@@ -2685,7 +2740,7 @@ function loadStoredChats() {
     if (!raw) return { activeId: null, chats: [] };
     const data = JSON.parse(raw);
     if (!data || !Array.isArray(data.chats)) return { activeId: null, chats: [] };
-    return data;
+    return normalizeStoredChats(data);
   } catch (e) { return { activeId: null, chats: [] }; }
 }
 function storeChats(data) {
@@ -2702,7 +2757,9 @@ function saveCurrentChat() {
   if (!nbId && !chatMsgs.some((m) => m.who === "user")) return;
   const data = loadStoredChats();
   const now = Date.now();
-  const msgs = chatMsgs.slice(-CHAT_MSGS_MAX);
+  // §89 defect 3: store the deduped messages — a re-send
+  // after a reload otherwise persists its doubled bubble.
+  const msgs = dedupeChatMsgs(chatMsgs.slice(-CHAT_MSGS_MAX));
   const nbTitle = nbId ? (notebooks.find((n) => n.id === nbId) || {}).title || null : null;
   // Change 2, history-badge rule (exact): ONE chat = ONE
   // history entry, and its `mode` is the LATEST mode USED in
@@ -2884,24 +2941,62 @@ async function pullChatsFromServer() {
   for (const c of local.chats) {
     if (byId.has(c.id)) continue;
     if (c.synced) continue;
+    // §89 defect 2: the chat may have gained messages (e.g. a
+    // resumed reply) while this pull was in flight — upload
+    // the fresh copy, never the snapshot taken at pull start,
+    // or the stale upload would overwrite the newer server
+    // copy that already carries the reply.
+    const freshUp = (loadStoredChats().chats || []).find((x) => x.id === c.id) || c;
     try {
       await api("/chat/sessions/" + encodeURIComponent(c.id), {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: c.title || "", messages: c.msgs || [], notebook_id: c.notebook_id || null, mode: c.mode || "free", scope: c.scope || null })
+        body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null })
       });
-      byId.set(c.id, { session_id: c.id, title: c.title || "", messages: c.msgs || [], updated_at: c.updated || 0, notebook_id: c.notebook_id || null });
-    } catch (e) { failedUploads.push(c); }
+      byId.set(c.id, { session_id: c.id, title: freshUp.title || "", messages: freshUp.msgs || [], updated_at: freshUp.updated || 0, notebook_id: freshUp.notebook_id || null });
+    } catch (e) { failedUploads.push(freshUp); }
   }
   const merged = [...byId.values()].map((s) => ({
     id: s.session_id, title: s.title || "", session: null,
     updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
-    msgs: Array.isArray(s.messages) ? s.messages : [],
+    // §89 defect 3: a server copy saved before this fix can
+    // already carry a doubled message — clean it on merge, or
+    // every pull re-infects the local store with the double.
+    msgs: dedupeChatMsgs(Array.isArray(s.messages) ? s.messages : []),
     notebook_id: s.notebook_id || null,
     mode: s.mode || (s.notebook_id ? "documents" : "free"),
     scope: s.scope || (s.notebook_id ? { type: "notebook", notebookId: s.notebook_id } : { type: "library", notebookId: null }),
     synced: true
   }));
   merged.push(...failedUploads);
+  // §89 defect 2: the pull's snapshot predates anything saved
+  // while it was in flight — a resumed reply that landed
+  // after the GET (or during the upload loop) was wiped by
+  // the wholesale storeChats below, and reopening the thread
+  // then showed only the user's message. Re-read local
+  // storage fresh and let the NEWER copy win per thread
+  // (last-writer-wins): a fresh local thread missing from
+  // the merge is kept, and one newer than the server copy
+  // replaces it. A newer server copy still wins.
+  const freshLocal = loadStoredChats();
+  for (const c of (freshLocal.chats || [])) {
+    const freshUpdated = c.updated || c.updated_at || 0;
+    const mi = merged.findIndex((m) => m.id === c.id);
+    if (mi < 0) { merged.push(Object.assign({}, c, { updated: freshUpdated })); continue; }
+    if (freshUpdated > (merged[mi].updated || merged[mi].updated_at || 0)) merged[mi] = Object.assign({}, c, { updated: freshUpdated });
+  }
+  // §89 defect 3: the merge mixes server rows, failed
+  // uploads and fresh local copies — one record per id,
+  // whatever the inputs carried (a local copy of an id twice,
+  // or a failed upload of an id the server already holds,
+  // must never render as two history rows).
+  const mergedById = new Map();
+  for (const m of merged) {
+    if (!m || !m.id) continue;
+    const prev = mergedById.get(m.id);
+    if (!prev || (m.updated || 0) > (prev.updated || 0) || ((m.updated || 0) === (prev.updated || 0) && (m.msgs || []).length > (prev.msgs || []).length)) mergedById.set(m.id, m);
+  }
+  merged.length = 0;
+  merged.push(...mergedById.values());
   merged.sort((a, b) => b.updated - a.updated);
   const activeId = merged.some((c) => c.id === chatId) ? chatId : (merged[0] ? merged[0].id : null);
   storeChats({ activeId, chats: merged.slice(0, CHATS_MAX) });
@@ -3339,7 +3434,11 @@ function setRecentSelecting(on) {
   recentSelecting = !!on;
   if (!recentSelecting) recentSelected.clear();
   const btn = $("recent-select-btn");
-  if (btn) btn.textContent = recentSelecting ? t("recent_cancel") : t("recent_select");
+  // §89 item 4: the header button only ENTERS selection
+  // mode — while selecting it hides, so the bar's Cancel is
+  // the single visible exit (it used to relabel to Cancel,
+  // showing two "إلغاء" buttons at once with the bar's).
+  if (btn) { btn.hidden = recentSelecting; if (!recentSelecting) btn.textContent = t("recent_select"); }
   updateRecentSelectBar();
   renderRecentChats();
 }
@@ -4042,6 +4141,10 @@ function renderNotebookLog() {
   const log = $("notebook-log");
   if (!log) return;
   log.querySelectorAll(".typing").forEach((n) => n.remove());
+  // §89 defect 1: same as renderChatLog — pause a playing
+  // overview before wiping the log, or the detached player
+  // can keep sounding under the next audio.
+  pauseLogAudio();
   log.innerHTML = "";
   chatMsgs.forEach((m) => {
     const div = document.createElement("div");
@@ -4633,6 +4736,11 @@ async function runNotebookResearch() {
 // script (or an Arabic voice-mode reply) used to be read aloud
 // in an English voice.
 function speakText(text, lang) {
+  // §89 defect 1: the overview fallback Listen button calls
+  // this directly — silence the log players first, same as
+  // speakReply(), so a still-playing overview never talks
+  // over the browser voice.
+  pauseLogAudio();
   try {
     const synth = window.speechSynthesis;
     if (!synth || !text) return;
@@ -4662,19 +4770,56 @@ function speakText(text, lang) {
 // scripts are 300-450 words, far over the cap, and already
 // carry server audio when synthesis worked.
 const ORPHEUS_TTS_MAX_CHARS = 200;
+// §89 defect 1: short speech is ONE player, and it silences
+// the log players first. The live 6f4f750 verification heard
+// the previous step's audio-overview script when pressing a
+// flashcard Listen: the overview's <audio controls> player
+// was still playing, and speakViaServer() created an
+// untracked Audio per click that nothing ever stopped — so
+// the overview kept sounding under (or instead of) the card.
+// A new Listen now pauses every in-page audio element and
+// any short-speech Audio still playing, then plays only the
+// text it was given. The /tts request itself was faithful
+// (the endpoint synthesises exactly the text it receives,
+// no cache) — the staleness was all on the playback side.
+let shortSpeechAudio = null;
+function pauseLogAudio() {
+  // Decision 76 players (<audio controls> in the chat and
+  // notebook logs) are separate elements from short speech:
+  // starting a Listen must silence a still-playing overview,
+  // or the user hears the overview, not the card.
+  document.querySelectorAll("#chat-log audio, #notebook-log audio").forEach((a) => {
+    try { if (typeof a.pause === "function") a.pause(); } catch (e) {}
+  });
+}
+function stopShortSpeech() {
+  try { if (shortSpeechAudio && typeof shortSpeechAudio.pause === "function") shortSpeechAudio.pause(); } catch (e) {}
+  shortSpeechAudio = null;
+}
 async function speakViaServer(text, lang) {
   try {
     const d = await api("/tts", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, lang: lang || null }) });
     if (!d || !d.audio_available || !d.audio_base64) return false;
+    // A second Listen while the first is still fetching must
+    // not let the first one's audio start afterwards: stop
+    // whatever is playing before this request's Audio starts.
+    stopShortSpeech();
     const a = new Audio("data:" + (d.audio_mime || "audio/wav") + ";base64," + d.audio_base64);
+    shortSpeechAudio = a;
     await a.play();
     return true;
   } catch (e) {
+    shortSpeechAudio = null;
     return false;
   }
 }
 async function speakReply(text, lang) {
+  // §89 defect 1: silence everything already sounding first
+  // — a still-playing overview in the log, and a previous
+  // short-speech Audio — so only this text is heard.
+  pauseLogAudio();
+  stopShortSpeech();
   // Cancel any browser speech in progress first, the same
   // way speakText() does — a new reply must never talk over
   // the previous one.
@@ -4843,6 +4988,11 @@ function domainOf(link) {
 function renderChatLog() {
   const log = $("chat-log");
   log.querySelectorAll(".typing").forEach((n) => n.remove());
+  // §89 defect 1: pause a playing overview BEFORE wiping
+  // the log — destroying a playing <audio> without pausing
+  // it can leave the detached element sounding while the
+  // next message's audio plays.
+  pauseLogAudio();
   log.innerHTML = "";
   chatMsgs.forEach((m) => {
     const div = document.createElement("div");
@@ -4928,7 +5078,6 @@ function renderChatLog() {
   // it disabled, opening any other thread leaves it enabled.
   refreshSendButton();
 }
-let _lastUserAdd = null;
 function addChatMsg(who, text, opts) {
   opts = opts || {};
   const msg = Object.assign({ who, text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts);
@@ -4941,14 +5090,17 @@ function addChatMsg(who, text, opts) {
     appendStoredMsg(opts.threadId, msg);
     return;
   }
-  // §88 (item 3) dedupe backstop: an identical user message
-  // added twice in a row with no bot reply between them (a
-  // double invocation slipping past the send guards) renders
-  // once. Per thread, inside a 2 s window.
+  // §89 defect 3: an identical user message added twice in a
+  // row with no bot reply between them (a double invocation
+  // slipping past the send guards, or a re-send after a
+  // reload) renders once. The §88 backstop's 2 s window and
+  // its in-memory marker did not survive a reload, so the
+  // check is on the open thread's own messages, not on a
+  // timer — a repeat after a bot reply is a genuine re-ask
+  // and still renders.
   if (who === "user") {
     const last = chatMsgs[chatMsgs.length - 1];
-    if (last && last.who === "user" && last.text === text && _lastUserAdd && _lastUserAdd.text === text && _lastUserAdd.threadId === chatId && Date.now() - _lastUserAdd.at < 2000) return;
-    _lastUserAdd = { text, threadId: chatId, at: Date.now() };
+    if (last && last.who === "user" && last.text === text) return;
   }
   chatMsgs.push(msg);
   renderChatLog();
@@ -4964,7 +5116,7 @@ function appendStoredMsg(threadId, msg) {
     const last = (rec.msgs || [])[(rec.msgs || []).length - 1];
     if (last && last.who === "user" && last.text === msg.text) return;
   }
-  rec.msgs = (rec.msgs || []).concat([msg]).slice(-CHAT_MSGS_MAX);
+  rec.msgs = dedupeChatMsgs((rec.msgs || []).concat([msg])).slice(-CHAT_MSGS_MAX);
   rec.title = rec.title || chatTitle(rec.msgs);
   rec.mode = latestMsgMode(rec.msgs, rec.mode);
   rec.updated = Date.now();
@@ -5659,21 +5811,28 @@ async function sendChat() {
 // after a reload), so they hit the same notice path only when
 // a pending record exists for them — which it never does;
 // that limit is documented, not silently papered over.
-const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview"];
+// §89 defect 2: the notice / error used to go to storage
+// only (appendStoredBotMsg), so on the thread that is open
+// after a reload the user saw nothing until they reopened
+// it; and the record used to be cleared BEFORE the resumed
+// generation ran, so a second reload during it lost the
+// recovery for good. Notices now go through addChatMsg
+// (open thread renders, other threads store), and the record
+// stays live until the generation settles.
 async function resumePendingSend() {
   let p = null;
   try { p = loadPendingSend(); } catch (e) { return false; }
   if (!p || !p.threadId || !p.text) return false;
-  clearPendingSend();
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === p.threadId);
-  if (!rec || !Array.isArray(rec.msgs)) return false;
+  if (!rec || !Array.isArray(rec.msgs)) { clearPendingSend(p.threadId); return false; }
   const userIdx = rec.msgs.map((m) => m.who).lastIndexOf("user");
-  if (userIdx < 0) return false;
-  if ((rec.msgs[userIdx].text || "") !== p.text) return false;
-  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim())) return false;
+  if (userIdx < 0) { clearPendingSend(p.threadId); return false; }
+  if ((rec.msgs[userIdx].text || "") !== p.text) { clearPendingSend(p.threadId); return false; }
+  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim())) { clearPendingSend(p.threadId); return false; }
   if (!PENDING_RESUME_MODES.includes(p.mode)) {
-    appendStoredBotMsg(p.threadId, t("chat_interrupted"));
+    addChatMsg("bot", t("chat_interrupted"), { threadId: p.threadId });
+    clearPendingSend(p.threadId);
     return true;
   }
   busyThreads.add(p.threadId);
@@ -5683,8 +5842,9 @@ async function resumePendingSend() {
       notebookId: p.scope && p.scope.type === "notebook" ? p.scope.notebookId : null,
       forceLibrary: !(p.scope && p.scope.type === "notebook") });
   } catch (e) {
-    appendStoredBotMsg(p.threadId, t("tut_error") + (e.message || String(e)));
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId: p.threadId });
   } finally {
+    clearPendingSend(p.threadId);
     busyThreads.delete(p.threadId);
     refreshSendButton();
   }
