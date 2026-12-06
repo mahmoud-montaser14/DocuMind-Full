@@ -19,14 +19,26 @@ No test calls the real gTTS network — a live network
 check for the synthesis service is still owed (the VM
 could not reach it in the time allowed).
 
+Orpheus (§86) is stubbed the same way: _orpheus_request_chunk
+is monkeypatched to return fixed WAV bytes or to raise, and
+the Groq endpoint is faked with LLM_BASE_URL / LLM_API_KEY
+env vars. Two tests stub httpx.post itself to pin the
+live-verified API facts (voice=fahad, response_format=wav).
+No test calls the real Groq speech endpoint — the wired path
+is live-verified after push (the model terms were accepted
+and the Arabic model verified live 2026-12-06 ~16:43 EET).
+
 Honest limit (same as decision 70): true RLS enforcement can
 only be proven against the live project — the fake enforces
 the same owner checks in Python as a test-double of the
 policies.
 """
 import base64
+import io
+import logging
 import sys
 import time
+import wave
 from pathlib import Path
 
 import httpx
@@ -510,3 +522,361 @@ def test_notebook_overview_lang_param(llm_env, monkeypatch):
     r = _overview(A, nb_id)
     assert r.status_code == 200, r.text
     assert r.json()["language"] == "en", r.text
+
+
+# --- §86: Orpheus TTS (conditional wiring) ---------------------------
+
+
+def _wav_bytes(frames=100, rate=24000):
+    """A minimal valid WAV (mono 16-bit silence) — what the
+    Orpheus stub returns per chunk."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"\x00\x00" * frames)
+    return buf.getvalue()
+
+
+def _wav_info(data):
+    """(n_frames, (channels, sampwidth, rate)) of a WAV."""
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        return (wav.getnframes(),
+                (wav.getnchannels(), wav.getsampwidth(),
+                 wav.getframerate()))
+
+
+@pytest.fixture
+def groq_env(llm_env, monkeypatch):
+    """llm_env + a Groq LLM endpoint, so _orpheus_config()
+    resolves: the same key drives text and voice (the asr.py
+    pattern). No real key, no network — the speech call
+    itself is still stubbed per test."""
+    fake, sb, calls = llm_env
+    monkeypatch.setenv("LLM_BASE_URL",
+                       "https://api.groq.com/openai/v1")
+    monkeypatch.setenv("LLM_API_KEY", "test-groq-key")
+    monkeypatch.setenv("LLM_MODEL", "qwen/qwen3-32b")
+    yield fake, sb, calls
+
+
+def _stub_orpheus(monkeypatch, fail_on=None, fail_error=None,
+                  frames=100):
+    """Stub the Orpheus HTTP seam: returns a valid WAV per
+    chunk and records every call (api_key, model, voice,
+    text). fail_on=N makes the Nth chunk (1-based) raise
+    fail_error instead — a mid-script failure. Returns the
+    recorded calls."""
+    seen = []
+
+    def _fake_chunk(api_key, model, voice, text, timeout):
+        seen.append({"api_key": api_key, "model": model,
+                     "voice": voice, "text": text,
+                     "timeout": timeout})
+        if fail_on is not None and len(seen) == fail_on:
+            raise RuntimeError(fail_error or "Orpheus down")
+        return _wav_bytes(frames=frames)
+
+    monkeypatch.setattr(ao, "_orpheus_request_chunk", _fake_chunk)
+    return seen
+
+
+def _stub_gtts_fails_if_called(monkeypatch):
+    """gTTS must NOT be called when Orpheus succeeds — prove
+    it by raising if it is."""
+    seen = []
+
+    def _fake_gtts(script, lang):
+        seen.append((script, lang))
+        raise AssertionError("gTTS called despite Orpheus success")
+
+    monkeypatch.setattr(ao, "_synthesize_gtts", _fake_gtts)
+    return seen
+
+
+def test_overview_audio_from_orpheus(groq_env, monkeypatch):
+    """Orpheus first: with a Groq endpoint the overview is
+    spoken by Orpheus (WAV, voice_path=orpheus), gTTS is never
+    called, and the English model + voice are routed."""
+    _fake, _sb, _calls = groq_env
+    seen = _stub_orpheus(monkeypatch)
+    _stub_gtts_fails_if_called(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["audio_available"] is True
+    assert body["audio_mime"] == "audio/wav"
+    assert body["voice_path"] == "orpheus"
+    assert body["script"] == SCRIPT_EN
+    assert len(seen) == 1, seen
+    assert seen[0]["model"] == "canopylabs/orpheus-v1-english"
+    assert seen[0]["voice"] == "autumn"
+    assert seen[0]["api_key"] == "test-groq-key"
+    assert seen[0]["text"] == SCRIPT_EN
+    frames, params = _wav_info(base64.b64decode(
+        body["audio_base64"]))
+    assert frames == 100 and params == (1, 2, 24000)
+
+
+def test_overview_orpheus_arabic_model_and_voice(groq_env, monkeypatch):
+    """Language routing: an Arabic script uses the Arabic
+    (Saudi) model and voice, not the English ones."""
+    _fake, _sb, calls = groq_env
+    seen = _stub_orpheus(monkeypatch)
+    _stub_gtts_fails_if_called(monkeypatch)
+    monkeypatch.setattr(
+        ao.llm, "chat",
+        lambda messages, **kw: (calls.append((messages, kw)), SCRIPT_AR)[1])
+    nb_id = _seed_notebook(A, doc="leave-ar.txt", text=AR_TEXT)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["language"] == "ar"
+    assert body["voice_path"] == "orpheus"
+    assert body["audio_mime"] == "audio/wav"
+    assert len(seen) == 1, seen
+    assert seen[0]["model"] == "canopylabs/orpheus-arabic-saudi"
+    assert seen[0]["voice"] == "fahad"
+    assert seen[0]["text"] == SCRIPT_AR
+
+
+def test_overview_orpheus_terms_not_accepted_falls_back_to_gtts(
+        groq_env, monkeypatch, caplog):
+    """HTTP 400 model_terms_required (terms not yet accepted
+    in the Groq console) falls back to gTTS for the whole
+    script — voice_path=gtts, MP3 audio, and the log names
+    the terms error so live verification can tell why
+    Orpheus did not speak."""
+    _fake, _sb, _calls = groq_env
+    _stub_orpheus(
+        monkeypatch, fail_on=1,
+        fail_error="Orpheus TTS HTTP 400: {\"error\": {\"code\": "
+                   "\"model_terms_required\", \"message\": \"Model "
+                   "terms must be accepted\"}}")
+    monkeypatch.setattr(
+        ao, "_synthesize_gtts",
+        lambda script, lang: (b"fake-mp3-bytes", "audio/mpeg"))
+    with caplog.at_level(logging.INFO,
+                         logger="problem1_rag.audio_overview"):
+        nb_id = _seed_notebook(A)
+        r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["audio_available"] is True
+    assert body["audio_mime"] == "audio/mpeg"
+    assert body["voice_path"] == "gtts"
+    assert base64.b64decode(body["audio_base64"]) == b"fake-mp3-bytes"
+    assert "model_terms_required" in caplog.text
+
+
+def test_overview_orpheus_generic_failure_falls_back_to_gtts(
+        groq_env, monkeypatch):
+    """Any other Orpheus failure (here a transport error)
+    falls back to gTTS the same way."""
+    _fake, _sb, _calls = groq_env
+    _stub_orpheus(monkeypatch, fail_on=1,
+                  fail_error="Orpheus TTS request failed: boom")
+    monkeypatch.setattr(
+        ao, "_synthesize_gtts",
+        lambda script, lang: (b"fake-mp3-bytes", "audio/mpeg"))
+    nb_id = _seed_notebook(A)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["audio_available"] is True
+    assert body["voice_path"] == "gtts"
+    assert body["audio_mime"] == "audio/mpeg"
+
+
+def test_overview_orpheus_mid_script_failure_falls_back_to_gtts(
+        groq_env, monkeypatch):
+    """A failure on a LATER chunk abandons the chunks already
+    spoken: the fallback speaks the whole script in one
+    voice (gTTS), never half Orpheus and half gTTS."""
+    _fake, _sb, calls = groq_env
+    long_script = (" ".join(["Annual leave is 21 days per year, "
+                             "and at most 7 days can be carried "
+                             "over."] * 6))
+    monkeypatch.setattr(
+        ao.llm, "chat",
+        lambda messages, **kw: (calls.append((messages, kw)),
+                                long_script)[1])
+    seen = _stub_orpheus(monkeypatch, fail_on=2,
+                         fail_error="Orpheus TTS HTTP 429: rate limit")
+    monkeypatch.setattr(
+        ao, "_synthesize_gtts",
+        lambda script, lang: (b"fake-mp3-bytes", "audio/mpeg"))
+    nb_id = _seed_notebook(A)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["voice_path"] == "gtts"
+    assert body["audio_mime"] == "audio/mpeg"
+    assert len(seen) == 2, seen  # chunk 1 ok, chunk 2 failed
+
+
+def test_overview_orpheus_and_gtts_failing_uses_client_voice(
+        groq_env, monkeypatch):
+    """Both server voices down: the script still returns with
+    audio_available=false and voice_path=client — the
+    browser's SpeechSynthesis speaks it instead."""
+    _fake, _sb, _calls = groq_env
+    _stub_orpheus(monkeypatch, fail_on=1,
+                  fail_error="Orpheus TTS HTTP 500: boom")
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["script"] == SCRIPT_EN
+    assert body["audio_available"] is False
+    assert body["audio_base64"] is None
+    assert body["audio_mime"] is None
+    assert body["voice_path"] == "client"
+
+
+def test_overview_orpheus_skipped_without_groq_config(
+        llm_env, monkeypatch):
+    """No Groq endpoint (the default test env — no LLM env
+    vars): Orpheus is never attempted, gTTS runs exactly as
+    before. The stub raises if it is ever called."""
+    _fake, _sb, _calls = llm_env
+    monkeypatch.setattr(
+        ao, "_orpheus_request_chunk",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("Orpheus attempted without Groq")))
+    monkeypatch.setattr(
+        ao, "_synthesize_gtts",
+        lambda script, lang: (b"fake-mp3-bytes", "audio/mpeg"))
+    nb_id = _seed_notebook(A)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["audio_available"] is True
+    assert body["voice_path"] == "gtts"
+    assert body["audio_mime"] == "audio/mpeg"
+
+
+def test_overview_orpheus_long_script_chunked(groq_env, monkeypatch):
+    """A long script is split into ≤200-char chunks and the
+    WAVs are joined into one file: the joined audio carries
+    the sum of the chunks' frames, and the chunks together
+    reconstruct the script."""
+    _fake, _sb, calls = groq_env
+    long_script = (" ".join(["Annual leave is 21 days per year, "
+                             "and at most 7 days can be carried "
+                             "over."] * 6))
+    monkeypatch.setattr(
+        ao.llm, "chat",
+        lambda messages, **kw: (calls.append((messages, kw)),
+                                long_script)[1])
+    seen = _stub_orpheus(monkeypatch, frames=100)
+    _stub_gtts_fails_if_called(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = _overview(A, nb_id)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["voice_path"] == "orpheus"
+    assert body["audio_available"] is True
+    assert len(seen) > 1, seen
+    assert all(len(c["text"]) <= 200 for c in seen), seen
+    assert " ".join(c["text"] for c in seen) == long_script
+    frames, params = _wav_info(base64.b64decode(
+        body["audio_base64"]))
+    assert frames == 100 * len(seen)
+    assert params == (1, 2, 24000)
+
+
+def test_split_orpheus_chunks():
+    """Unit pins for the splitter: short text stays one
+    chunk, a long sentence splits on word boundaries, short
+    neighbours pack into one request."""
+    assert ao._split_orpheus_chunks("") == []
+    assert ao._split_orpheus_chunks("Hello world.") == ["Hello world."]
+    long_sentence = "word " * 60  # 300 chars, no sentence break
+    chunks = ao._split_orpheus_chunks(long_sentence.strip())
+    assert len(chunks) > 1
+    assert all(len(c) <= 200 for c in chunks)
+    assert " ".join(chunks) == long_sentence.strip()
+    packed = ao._split_orpheus_chunks(
+        "One. Two. Three. Four. Five. Six. Seven. Eight.")
+    assert len(packed) == 1
+    assert packed[0] == ("One. Two. Three. Four. Five. Six. "
+                         "Seven. Eight.")
+    mixed = ("First sentence here. Second sentence here. "
+             + "word " * 50)
+    chunks = ao._split_orpheus_chunks(mixed)
+    assert all(len(c) <= 200 for c in chunks)
+    assert " ".join(chunks) == " ".join(mixed.split())
+
+
+def test_combine_wav_rejects_mismatched_params():
+    """WAVs with different sample rates cannot be joined —
+    the combine raises and the caller falls back to gTTS."""
+    a = _wav_bytes(frames=10, rate=24000)
+    b = _wav_bytes(frames=10, rate=16000)
+    with pytest.raises(ValueError):
+        ao._combine_wav([a, b])
+    with pytest.raises(ValueError):
+        ao._combine_wav([b"not a wav file"])
+
+
+def test_orpheus_request_chunk_sends_fahad_voice_and_wav_format(
+        monkeypatch):
+    """The live-verified API facts, pinned at the real HTTP
+    seam (httpx.post stubbed, the request function itself
+    real): the Arabic voice must be a native Orpheus voice —
+    fahad here ("alloy" 400s with invalid_voice) — and
+    response_format must be "wav" (mp3 400s with
+    invalid_response_format). Verified live 2026-12-06."""
+    seen = {}
+
+    class Resp:
+        status_code = 200
+        content = _wav_bytes()
+        text = ""
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        seen.update(url=url, payload=json, headers=headers,
+                    timeout=timeout)
+        return Resp()
+
+    monkeypatch.setattr(ao.httpx, "post", fake_post)
+    data = ao._orpheus_request_chunk(
+        "test-groq-key", "canopylabs/orpheus-arabic-saudi",
+        "fahad", "مرحبا بكم", timeout=5.0)
+    frames, params = _wav_info(data)
+    assert frames == 100 and params == (1, 2, 24000)
+    assert seen["url"] == ("https://api.groq.com/openai/v1/"
+                           "audio/speech")
+    assert seen["payload"] == {
+        "model": "canopylabs/orpheus-arabic-saudi",
+        "input": "مرحبا بكم", "voice": "fahad",
+        "response_format": "wav"}
+    assert seen["headers"] == {"Authorization": "Bearer test-groq-key"}
+    assert seen["timeout"] == 5.0
+
+
+def test_orpheus_request_chunk_raises_on_http_400(monkeypatch):
+    """A 400 from Groq (e.g. invalid_voice / invalid_
+    response_format / model_terms_required) raises with the
+    status and body, so the caller logs it and falls back
+    to gTTS."""
+    class Resp:
+        status_code = 400
+        content = b""
+        text = ('{"error": {"code": "invalid_voice", "message": '
+                '"voice must be one of [fahad, sultan, noura, '
+                'lulwa, aisha, abdullah]"}}')
+
+    monkeypatch.setattr(
+        ao.httpx, "post",
+        lambda *a, **kw: Resp())
+    with pytest.raises(RuntimeError) as excinfo:
+        ao._orpheus_request_chunk(
+            "test-groq-key", "canopylabs/orpheus-arabic-saudi",
+            "alloy", "مرحبا", timeout=5.0)
+    assert "HTTP 400" in str(excinfo.value)
+    assert "invalid_voice" in str(excinfo.value)

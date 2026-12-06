@@ -367,7 +367,11 @@ def _llm_json(prompt: str) -> dict:
     failure or invalid JSON, then raise (the caller keeps the
     keyword result). Mirrors agent._llm_json — a separate copy
     because agent.py imports this module, so importing the
-    helper back would be circular."""
+    helper back would be circular. §86: the first attempt runs
+    on the Groq utility model (allam-2-7b — router JSON passed
+    6/6 live, 0.7-1.3 s/call); the retry runs on the default
+    chain (Qwen first), which is the Qwen fallback for any
+    utility call that returns invalid JSON."""
     messages = [
         {"role": "system",
          "content": "Answer with valid JSON only. No markdown fences, "
@@ -377,8 +381,12 @@ def _llm_json(prompt: str) -> dict:
     last_exc: Exception | None = None
     for attempt in (1, 2):
         try:
-            raw = llm.chat(messages, temperature=0.0, max_tokens=2048,
-                           min_interval=2.0)
+            if attempt == 1:
+                raw = llm.chat_utility(messages, temperature=0.0,
+                                       max_tokens=2048, min_interval=2.0)
+            else:
+                raw = llm.chat(messages, temperature=0.0, max_tokens=2048,
+                               min_interval=2.0)
             cleaned = raw.strip()
             if cleaned.startswith("```"):
                 cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)

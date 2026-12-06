@@ -9,7 +9,9 @@ the registry — the server never hardcodes the UI.
 Groups: learn (تعلّم), search (بحث), create (إنشاء), chat
 (محادثة). Pills (Search + DeepThink) are allowed only in free,
 documents and deep_research — DeepThink is NOT allowed in
-tutor (strictness) and in no other mode.
+tutor (strictness) and in no other mode. The Documents pill
+(§86, documents-first with a free fallback) is allowed in
+EVERY mode: it rides on the message, never on the mode.
 """
 from __future__ import annotations
 
@@ -21,9 +23,13 @@ MODE_GROUPS = {
 }
 
 # Pills allowed per mode: Search + DeepThink only in free,
-# documents and deep_research. Every other mode: no pills.
-_PILLS_FULL = {"search": True, "deepthink": True}
-_PILLS_NONE = {"search": False, "deepthink": False}
+# documents and deep_research. Every other mode: no Search /
+# DeepThink. The Documents pill (§86) is in EVERY mode — on in
+# documents mode by default, off everywhere else (the client
+# owns the per-mode default; the server only honours the flag
+# the message carries).
+_PILLS_FULL = {"search": True, "deepthink": True, "documents": True}
+_PILLS_CHAT = {"search": False, "deepthink": False, "documents": True}
 
 
 def _s(ar: str, en: str) -> dict:
@@ -77,7 +83,7 @@ MODES = [
                "Make a study plan for algebra over 3 days"),
             _s("اختبرني في الكسور", "Quiz me on fractions"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "deep_research",
@@ -111,7 +117,7 @@ MODES = [
                "Questions about photosynthesis"),
             _s("امتحنني في التاريخ", "Test me on history"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "flashcards",
@@ -129,7 +135,7 @@ MODES = [
             _s("بطاقات عن قواعد اللغة",
                "Flashcards about grammar rules"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "audio_overview",
@@ -147,7 +153,7 @@ MODES = [
             _s("نظرة صوتية عن الثورة الصناعية",
                "Audio overview of the Industrial Revolution"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "socratic",
@@ -164,7 +170,7 @@ MODES = [
             _s("ناقشني في الاحتباس الحراري",
                "Discuss global warming with me"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "voice",
@@ -180,7 +186,7 @@ MODES = [
                "Briefly explain machine learning"),
             _s("ما أخبار اليوم؟", "What is the news today?"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "study_plan",
@@ -198,7 +204,7 @@ MODES = [
             _s("خطة مذاكرة للكيمياء",
                "Study plan for chemistry"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "writing",
@@ -214,7 +220,7 @@ MODES = [
             _s("حسّن هذا النص", "Improve this text"),
             _s("اكتب إيميل رسمي", "Write a formal email"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "summarize",
@@ -230,7 +236,7 @@ MODES = [
                "A quick summary of photosynthesis"),
             _s("لخّص في 5 نقاط", "Summarise in 5 points"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         "id": "translate",
@@ -245,7 +251,7 @@ MODES = [
             _s("ترجم إلى العربية", "Translate into Arabic"),
             _s("ترجم هذا المقطع", "Translate this passage"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
     {
         # Change 7: Problem 4's simplify engine as a mode — the
@@ -273,7 +279,7 @@ MODES = [
             _s("اجعل هذا المقطع أسهل",
                "Make this passage easier"),
         ],
-        "pills": dict(_PILLS_NONE),
+        "pills": dict(_PILLS_CHAT),
     },
 ]
 

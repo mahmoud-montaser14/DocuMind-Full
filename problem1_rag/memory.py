@@ -104,10 +104,13 @@ def extract_fact(text: str) -> tuple[str | None, bool]:
     extracted fact tripped the secret guard (the model rephrased
     a secret instead of refusing it). Raises RuntimeError when
     no LLM is available — the caller maps it to 503.
+    §86: the call runs on the Groq utility model first
+    (allam-2-7b); any utility failure falls back to the default
+    chain (Qwen first) inside chat_utility.
     """
     if not llm.available():
         raise RuntimeError("No LLM API key is set.")
-    reply = llm.chat(
+    reply = llm.chat_utility(
         [{"role": "system", "content": _EXTRACT_SYSTEM},
          {"role": "user", "content": text}],
         temperature=0.0, max_tokens=128).strip()
@@ -169,7 +172,10 @@ def extract_memories(text: str) -> list[dict]:
     confidence}] — [] when nothing is saveable, the text looks
     like a secret, no LLM is available, or the model reply is
     not usable JSON. Never raises: extraction must never fail
-    the chat that triggered it.
+    the chat that triggered it. §86: the call runs on the Groq
+    utility model first (allam-2-7b — all 3 facts extracted
+    live); an unusable-JSON reply retries once on the default
+    chain (Qwen first), the Qwen fallback for invalid JSON.
     """
     if not text or not text.strip():
         return []
@@ -178,7 +184,7 @@ def extract_memories(text: str) -> list[dict]:
     if not llm.available():
         return []
     try:
-        reply = llm.chat(
+        reply = llm.chat_utility(
             [{"role": "system", "content": _EXTRACT_MEMORIES_SYSTEM},
              {"role": "user", "content": text}],
             temperature=0.0, max_tokens=512).strip()
@@ -187,7 +193,18 @@ def extract_memories(text: str) -> list[dict]:
     try:
         parsed = json.loads(reply)
     except (json.JSONDecodeError, ValueError):
-        return []
+        # Invalid JSON from the utility model: one retry on the
+        # default chain (Qwen) before giving up — extraction
+        # must never fail the chat, and Qwen is the fallback
+        # for a utility call that returns invalid JSON.
+        try:
+            reply = llm.chat(
+                [{"role": "system", "content": _EXTRACT_MEMORIES_SYSTEM},
+                 {"role": "user", "content": text}],
+                temperature=0.0, max_tokens=512).strip()
+            parsed = json.loads(reply)
+        except Exception:  # noqa: BLE001 - extraction never fails chat
+            return []
     facts = parsed.get("facts") if isinstance(parsed, dict) else None
     if not isinstance(facts, list):
         return []

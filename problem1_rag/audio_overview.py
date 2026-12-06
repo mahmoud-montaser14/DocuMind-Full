@@ -2,7 +2,8 @@
 
 POST /notebooks/{notebook_id}/audio-overview -> {
   "script", "language", "audio_base64" | null,
-  "audio_mime" | null, "audio_available"
+  "audio_mime" | null, "audio_available", "voice_path"
+  ("orpheus" | "gtts" | "client")
 }
 
 The script is a spoken-style overview (2-4 minutes, ~300-450
@@ -18,16 +19,39 @@ uses the documents' language. An empty notebook answers
 400, an unknown (or another user's) notebook 404, no LLM
 configured 503.
 
-The audio is synthesized server-side when possible — gTTS
-only, with no key and no card (edge-tts was dropped
-2026-12-06, see decisions §76). gTTS is remote, so it
+The audio is synthesized server-side when possible — Orpheus
+TTS on Groq first (§86), gTTS second, the browser's
+SpeechSynthesis last. Orpheus is attempted ONLY when the
+LLM endpoint IS Groq (the same key drives text and voice,
+the asr.py pattern): Arabic scripts use
+canopylabs/orpheus-arabic-saudi (voice fahad), anything else
+canopylabs/orpheus-v1-english (voice autumn). Orpheus takes at
+most 200 characters per request and returns WAV only, so a
+300-450-word script is split into sentence-aware chunks
+(≤200 chars each) and the WAVs are joined with the stdlib
+wave module; ANY Orpheus failure — HTTP 400
+model_terms_required when the model terms are not yet
+accepted, 429, timeout, bad audio — abandons Orpheus for
+the whole script and falls back to gTTS, never a half-spoken
+script in two voices. gTTS is remote, so the whole synthesis
 runs in a daemon thread with a bounded wait: a blocked
 network (or a service that never answers) can never hang
-the request. When synthesis fails or times out, the
+the request. When both server voices fail or time out, the
 endpoint still returns the script with
 audio_available=false, and the client speaks it with the
 browser's SpeechSynthesis instead — the feature never
-fails for want of audio.
+fails for want of audio. Every generation logs its voice
+path (orpheus / gtts / client) and the response carries it
+as "voice_path", so live verification can confirm which
+voice actually spoke.
+
+Orpheus limits (live-read from the Groq console limits page
+2026-12-06): 10 RPM, 100 requests/day, 1.2K TPM, 3.6K TPD
+per model — a full overview costs ~10-15 chunk requests,
+so one overview can trip the per-minute cap mid-script and
+fall back to gTTS; short scripts (one chunk) are the
+reliable Orpheus case. The Arabic voice is Saudi dialect,
+not Egyptian.
 
 Auth/isolation: signed-in user only (require_account_user);
 the notebook must belong to the caller or 404 (the same
@@ -39,9 +63,14 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
+import os
 import re
 import threading
+import time
+import wave
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -50,6 +79,8 @@ from .auth import Principal, require_account_user
 from .notebooks import (
     _LANG_NAMES, _library_context_for_topic, _notebook_context,
     NO_LLM_DETAIL)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/notebooks", tags=["audio-overview"])
 
@@ -149,6 +180,9 @@ def _overview_response(text: str, lang: str,
         raise HTTPException(
             status_code=502, detail="The overview came back empty.")
     audio = _synthesize(script, lang)
+    if audio is None:
+        logger.info("Audio overview voice path=client (no server "
+                    "audio); the browser speaks the script.")
     return {
         "script": script,
         "language": lang,
@@ -157,6 +191,11 @@ def _overview_response(text: str, lang: str,
             if audio else None),
         "audio_mime": audio[1] if audio else None,
         "audio_available": audio is not None,
+        # Which voice actually spoke — orpheus / gtts / client
+        # (client = no server audio, the browser's
+        # SpeechSynthesis speaks the script). Live verification
+        # reads this instead of guessing from the MIME type.
+        "voice_path": audio[2] if audio else "client",
     }
 
 
@@ -182,8 +221,8 @@ def audio_overview_topic(req: TopicOverviewRequest,
     notebook) nothing in the library covers the topic; 404
     when the notebook is not the caller's; 503 with no LLM.
     Returns {"script", "language", "audio_base64" | null,
-    "audio_mime" | null, "audio_available", "topic",
-    "notebook_id": str | null}."""
+    "audio_mime" | null, "audio_available", "voice_path",
+    "topic", "notebook_id": str | null}."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -239,6 +278,206 @@ def audio_overview(notebook_id: str,
     return _overview_response(text, lang)
 
 
+# --- Orpheus TTS on Groq (§86, conditional wiring) ---------------
+# Attempted FIRST when the LLM endpoint is Groq (the same key
+# drives text and voice — the asr.py groq_asr_config pattern:
+# resolve_llm_config, require api.groq.com in the base URL).
+# Any other endpoint, or no key, skips Orpheus silently and the
+# gTTS path below runs exactly as before. On ANY Orpheus failure
+# the whole script falls back to gTTS — including HTTP 400
+# model_terms_required, which Groq returned until the model
+# terms were accepted in the console (accepted by the user and
+# verified live 2026-12-06 ~16:43 EET: the Arabic model
+# returned HTTP 200 audio/wav, 188,230 bytes for one short
+# sentence — so the gate is gone, but the fallback stays: a
+# 429, an outage, or a bad voice must never silence the
+# overview). No Orpheus failure ever fails the request.
+ORPHEUS_SPEECH_URL = "https://api.groq.com/openai/v1/audio/speech"
+ORPHEUS_MODEL_AR = "canopylabs/orpheus-arabic-saudi"
+ORPHEUS_MODEL_EN = "canopylabs/orpheus-v1-english"
+# Defaults: fahad (Arabic) / autumn (English) — native
+# Orpheus voices from Groq's own examples, verified live
+# 2026-12-06 (the English default was "troy" until §86
+# corrected it to "autumn", the parent-probed default). A generic voice
+# such as "alloy" 400s with invalid_voice, and anything but
+# response_format "wav" 400s with invalid_response_format —
+# both verified live 2026-12-06 (3 probe calls). Env-
+# overridable, same pattern as GROQ_ASR_MODEL; empty means
+# the default.
+ORPHEUS_VOICE_AR_DEFAULT = "fahad"
+ORPHEUS_VOICE_EN_DEFAULT = "autumn"
+# Groq caps Orpheus input at 200 characters per request and
+# returns WAV only (docs: console.groq.com/docs/text-to-speech/
+# orpheus, read 2026-12-06). A 300-450-word script is ~10-15
+# chunks, each one request against the 100/day and 10 RPM caps.
+ORPHEUS_MAX_INPUT_CHARS = 200
+# The Orpheus attempt gets this much of the synthesis budget;
+# the rest stays for the gTTS fallback. Chunks are sequential —
+# a burst would trip the 10 RPM cap at once.
+ORPHEUS_BUDGET_SECONDS = 12.0
+ORPHEUS_CHUNK_TIMEOUT_SECONDS = 10.0
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\u061f])\s+")
+
+
+def _orpheus_config(lang: str) -> dict | None:
+    """{"api_key", "model", "voice"} when Orpheus is usable,
+    else None. The check is the LLM config itself: the
+    endpoint must be Groq and the key usable (placeholders do
+    not count — resolve_llm_config already enforces that).
+    Language routing: Arabic script -> the Arabic (Saudi)
+    model, otherwise the English model."""
+    config = llm.resolve_llm_config()
+    if config is None or "api.groq.com" not in config.base_url:
+        return None
+    if lang == "ar":
+        model = (os.environ.get("ORPHEUS_MODEL_AR", "").strip()
+                 or ORPHEUS_MODEL_AR)
+        voice = (os.environ.get("ORPHEUS_VOICE_AR", "").strip()
+                 or ORPHEUS_VOICE_AR_DEFAULT)
+    else:
+        model = (os.environ.get("ORPHEUS_MODEL_EN", "").strip()
+                 or ORPHEUS_MODEL_EN)
+        voice = (os.environ.get("ORPHEUS_VOICE_EN", "").strip()
+                 or ORPHEUS_VOICE_EN_DEFAULT)
+    return {"api_key": config.api_key, "model": model,
+            "voice": voice}
+
+
+def _split_orpheus_chunks(text: str) -> list[str]:
+    """The script split into chunks of at most 200 characters
+    for Orpheus: sentence-aware (a sentence never straddles
+    two chunks unless it is itself over the cap), then
+    greedily packed so short neighbours share one request —
+    fewer requests against the 100/day and 10 RPM caps."""
+    text = " ".join((text or "").split())
+    if not text:
+        return []
+    pieces: list[str] = []
+    for sentence in _SENTENCE_SPLIT_RE.split(text):
+        while len(sentence) > ORPHEUS_MAX_INPUT_CHARS:
+            cut = sentence.rfind(" ", 0, ORPHEUS_MAX_INPUT_CHARS + 1)
+            if cut <= 0:
+                cut = ORPHEUS_MAX_INPUT_CHARS
+            pieces.append(sentence[:cut].strip())
+            sentence = sentence[cut:].strip()
+        if sentence:
+            pieces.append(sentence)
+    chunks: list[str] = []
+    for piece in pieces:
+        if chunks and len(chunks[-1]) + 1 + len(piece) \
+                <= ORPHEUS_MAX_INPUT_CHARS:
+            chunks[-1] = chunks[-1] + " " + piece
+        else:
+            chunks.append(piece)
+    return chunks
+
+
+def _orpheus_request_chunk(api_key: str, model: str, voice: str,
+                           text: str, timeout: float) -> bytes:
+    """One Orpheus speech request. Returns the raw WAV bytes.
+    Raises RuntimeError on any failure — HTTP status (with the
+    body's first 200 chars, so a 400 model_terms_required is
+    visible in the log), empty audio, or a transport error.
+    The caller treats every raise as 'fall back to gTTS'."""
+    try:
+        resp = httpx.post(
+            ORPHEUS_SPEECH_URL,
+            json={"model": model, "input": text, "voice": voice,
+                  "response_format": "wav"},
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Orpheus TTS request failed: {exc}") from exc
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"Orpheus TTS HTTP {resp.status_code}: "
+            f"{resp.text[:200]}")
+    if not resp.content:
+        raise RuntimeError("Orpheus TTS returned empty audio")
+    return resp.content
+
+
+def _combine_wav(chunks: list[bytes]) -> bytes:
+    """Join per-chunk WAVs into one WAV: the frames are
+    concatenated under the first chunk's params (same model
+    and voice, so the params must match — a mismatch, or a
+    chunk that is not a WAV at all, raises and the caller
+    falls back to gTTS). Naive byte concatenation would
+    produce a corrupt file (a WAV header mid-stream)."""
+    frames: list[bytes] = []
+    params: tuple | None = None
+    for data in chunks:
+        try:
+            with wave.open(io.BytesIO(data), "rb") as wav:
+                this = (wav.getnchannels(), wav.getsampwidth(),
+                        wav.getframerate())
+                frames.append(wav.readframes(wav.getnframes()))
+        except (wave.Error, EOFError) as exc:
+            raise ValueError(
+                f"invalid Orpheus WAV chunk: {exc}") from exc
+        if params is None:
+            params = this
+        elif this != params:
+            raise ValueError(
+                "Orpheus WAV params changed mid-script")
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(params[0])
+        wav.setsampwidth(params[1])
+        wav.setframerate(params[2])
+        for frame in frames:
+            wav.writeframes(frame)
+    return out.getvalue()
+
+
+def _synthesize_orpheus(script: str, lang: str) -> tuple[bytes, str] | None:
+    """Orpheus for the whole script, or None on ANY failure
+    (no Groq config, terms not accepted, 429, timeout, bad
+    audio) — the caller then tries gTTS. A failure part-way
+    through abandons the chunks already spoken: the fallback
+    speaks the whole script in one voice, never half Orpheus
+    and half gTTS."""
+    cfg = _orpheus_config(lang)
+    if cfg is None:
+        return None
+    chunks = _split_orpheus_chunks(script)
+    if not chunks:
+        return None
+    started = time.monotonic()
+    audio_chunks: list[bytes] = []
+    for i, chunk in enumerate(chunks):
+        remaining = ORPHEUS_BUDGET_SECONDS - (
+            time.monotonic() - started)
+        if remaining <= 0:
+            logger.info(
+                "Orpheus TTS budget exhausted after %d/%d chunks; "
+                "falling back to gTTS", i, len(chunks))
+            return None
+        try:
+            audio_chunks.append(_orpheus_request_chunk(
+                cfg["api_key"], cfg["model"], cfg["voice"], chunk,
+                timeout=min(ORPHEUS_CHUNK_TIMEOUT_SECONDS,
+                            remaining)))
+        except Exception as exc:  # noqa: BLE001 — any Orpheus
+            # failure means "fall back to gTTS", never a failed
+            # request.
+            logger.info(
+                "Orpheus TTS failed on chunk %d/%d (%s); falling "
+                "back to gTTS", i + 1, len(chunks), exc)
+            return None
+    try:
+        data = _combine_wav(audio_chunks)
+    except Exception as exc:  # noqa: BLE001 — same fallback.
+        logger.info("Orpheus TTS audio could not be combined "
+                    "(%s); falling back to gTTS", exc)
+        return None
+    logger.info("Audio overview voice path=orpheus model=%s "
+                "voice=%s chunks=%d", cfg["model"], cfg["voice"],
+                len(chunks))
+    return (data, "audio/wav")
+
+
 def _synthesize_gtts(script: str, lang: str) -> tuple[bytes, str] | None:
     """gTTS into memory. None on any failure."""
     try:
@@ -251,15 +490,26 @@ def _synthesize_gtts(script: str, lang: str) -> tuple[bytes, str] | None:
     return (data, "audio/mpeg") if data else None
 
 
-def _synthesize(script: str, lang: str) -> tuple[bytes, str] | None:
-    """gTTS in a daemon thread with a bounded wait — a
-    blocked network must never hang the request. None when
-    it produced no audio (or timed out)."""
+def _synthesize(script: str, lang: str) -> tuple[bytes, str, str] | None:
+    """Best-effort server audio in a daemon thread with a
+    bounded wait — a blocked network must never hang the
+    request. Order: Orpheus first, then gTTS; None when
+    neither produced audio (or the wait ran out), and the
+    client speaks the script with SpeechSynthesis instead.
+    Returns (audio_bytes, mime, voice_path) with voice_path
+    "orpheus" or "gtts"."""
     result: list = []
 
     def _work() -> None:
         try:
-            result.append(_synthesize_gtts(script, lang))
+            audio = _synthesize_orpheus(script, lang)
+            if audio:
+                result.append((audio[0], audio[1], "orpheus"))
+                return
+            audio = _synthesize_gtts(script, lang)
+            if audio:
+                logger.info("Audio overview voice path=gtts")
+                result.append((audio[0], audio[1], "gtts"))
         except Exception:  # noqa: BLE001 — any synthesis
             # failure means "no audio", never a failed request.
             pass

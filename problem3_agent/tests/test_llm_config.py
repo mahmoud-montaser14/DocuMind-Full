@@ -396,3 +396,58 @@ def test_available_with_only_nvidia_key(monkeypatch):
     _set_chain_env(monkeypatch, NVIDIA_API_KEY="nvapi-test-key-123")
     assert llm.available() is True
     assert llm.model_name() == _NVIDIA_MODEL
+
+
+# --- §86 (FAIL 4): per-call bounds for chat() ----------------------
+
+def test_chat_max_attempts_bounds_retries(monkeypatch):
+    """max_attempts=1: a failing primary is tried exactly once,
+    not the default 3 times — the chain still falls back to
+    NVIDIA, which answers. (The simplify call uses this so a
+    dead provider costs one short attempt, not 3 x 30 s.)"""
+    _set_chain_env(monkeypatch, **_PRIMARY_ENV,
+                    NVIDIA_API_KEY="nvapi-test-key-123")
+    calls = []
+    _install_fake(monkeypatch, calls,
+                  {"primary": "500 Internal Server Error",
+                   "nvidia": "ok:from-nvidia"})
+    assert llm.chat([{"role": "user", "content": "hi"}],
+                    min_interval=0.0, max_attempts=1) == "from-nvidia"
+    assert calls.count("https://groq.example.com/v1/chat/completions") == 1
+    assert calls.count(_NVIDIA_URL + "/chat/completions") == 1
+
+
+def test_chat_timeout_s_is_used(monkeypatch):
+    """timeout_s reaches httpx.post as the timeout (default
+    stays TIMEOUT_S = 30 s when not passed)."""
+    _set_chain_env(monkeypatch, **_PRIMARY_ENV)
+    timeouts = []
+
+    def _recording_post(url, headers=None, json=None, timeout=None):
+        timeouts.append(timeout)
+        return _ChainFakeResponse("hello")
+
+    monkeypatch.setattr(llm.httpx, "post", _recording_post)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    assert llm.chat([{"role": "user", "content": "hi"}],
+                    min_interval=0.0, timeout_s=15.0) == "hello"
+    assert timeouts == [15.0], timeouts
+    timeouts.clear()
+    assert llm.chat([{"role": "user", "content": "hi"}],
+                    min_interval=0.0) == "hello"
+    assert timeouts == [llm.TIMEOUT_S], timeouts
+
+
+def test_chat_default_attempts_unchanged(monkeypatch):
+    """No max_attempts passed: the default is still 3 attempts
+    per provider (failover behaviour for every other caller
+    is unchanged by the §86 bounds)."""
+    _set_chain_env(monkeypatch, **_PRIMARY_ENV,
+                    NVIDIA_API_KEY="nvapi-test-key-123")
+    calls = []
+    _install_fake(monkeypatch, calls,
+                  {"primary": "500 Internal Server Error",
+                   "nvidia": "ok:from-nvidia"})
+    assert llm.chat([{"role": "user", "content": "hi"}],
+                    min_interval=0.0) == "from-nvidia"
+    assert calls.count("https://groq.example.com/v1/chat/completions") == 3

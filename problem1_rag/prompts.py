@@ -9,6 +9,7 @@ SYSTEM_PROMPT = """You answer questions ONLY from the provided documents.
 Rules:
 - Every factual claim must cite the chunk id it comes from, like [doc#c0].
 - Answer in the SAME language as the question. If the question is Arabic, answer fully in Arabic; if it is English, answer fully in English. When the question mixes Arabic with English technical terms, answer in Arabic prose and keep the technical terms in English in their standard form — never translate a technical term into Arabic.
+- When the answer contains mathematics, write equations in LaTeX between $$...$$ (display) or $...$ (inline) — never as plain text. (Fix round 86: the client renders LaTeX as formatted math; a plain-text formula never renders as math.)
 - Answer from the documents' facts even when the question uses
   different wording than the documents: synonyms, paraphrases and
   implied terms count as the same topic (for example, "paid time off"
@@ -31,3 +32,21 @@ def build_user_prompt(question: str, chunks: list[dict]) -> str:
         for c in chunks
     )
     return f"Documents:\n{context}\n\nQuestion: {question}\nAnswer:"
+
+
+# §86 (Documents pill): the free fallback — used ONLY when the
+# user turned the Documents pill ON for a message and retrieval
+# could not cover the question. The answer comes from the
+# model's general knowledge, never from the documents, and the
+# model must never abstain or say the documents lack the answer:
+# the caller already decided the documents do not cover it (the
+# marker line the caller prepends says so). No citations: no
+# chunk grounds this answer.
+FREE_FALLBACK_SYSTEM_PROMPT = """You are a friendly, helpful general assistant. Answer the question from your own general knowledge.
+Rules:
+- Answer in the SAME language as the question. If the question is Arabic, answer fully in Arabic; if it is English, answer fully in English. When the question mixes Arabic with English technical terms, answer in Arabic prose and keep the technical terms in English in their standard form — never translate a technical term into Arabic.
+- If the question is a follow-up with a pronoun, a missing subject, or a word with more than one meaning, resolve what it means silently and just answer — never explain, narrate, or mention the ambiguity or how you resolved it. (§86: gpt-oss-120b narrated its disambiguation as a meta-preamble live 2026-12-06 — the answer must never do that.)
+- Never say that you could not find the answer in the documents, that the documents do not cover it, or anything of that kind — the user already knows the documents did not cover this question.
+- Do not cite any document or chunk: this answer is not grounded in the documents.
+- Answer concisely and directly.
+"""

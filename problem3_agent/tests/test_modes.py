@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from problem3_agent import free_router as free_router_module
 from problem3_agent.agent import (
     _CODE_EXAMPLE_RULE,
+    _detect_language,
     _language_mismatch,
     _llm_explain,
     _llm_quiz,
@@ -118,7 +119,7 @@ def test_modes_endpoint_returns_all_fourteen():
         assert len(m["suggestions"]) >= 1, m
         for chip in m["suggestions"]:
             assert chip["ar"] and chip["en"], chip
-        assert set(m["pills"]) == {"search", "deepthink"}, m
+        assert set(m["pills"]) == {"search", "deepthink", "documents"}, m
     # Pills only in free, documents, deep_research.
     pill_modes = {m["id"] for m in modes
                   if m["pills"]["search"] or m["pills"]["deepthink"]}
@@ -127,6 +128,9 @@ def test_modes_endpoint_returns_all_fourteen():
             if m["pills"]["search"]} == pill_modes
     assert {m["id"] for m in modes
             if m["pills"]["deepthink"]} == pill_modes
+    # §86: the Documents pill is in every mode.
+    assert {m["id"] for m in modes
+            if m["pills"]["documents"]} == EXPECTED_IDS
 
 
 def test_modes_registry_helpers():
@@ -714,7 +718,8 @@ def test_rewrite_prompt_asks_for_code_when_draft_has_none(monkeypatch):
                "model = torch.nn.Linear(128, 10)\n```")
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None,
+                   groq_failover=True):
         seen["prompt"] = "\n".join(
             m["content"] for m in messages)
         return rewrite
@@ -739,7 +744,8 @@ def test_rewrite_prompt_skips_code_rule_when_draft_has_code(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None,
+                   groq_failover=True):
         seen["prompt"] = "\n".join(
             m["content"] for m in messages)
         return draft
@@ -781,7 +787,8 @@ def test_deepthink_rewrite_still_runs_in_free_mode(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None,
+                   groq_failover=True):
         seen["exclude"] = exclude
         seen["prompt"] = "\n".join(
             m["content"] for m in messages if m["role"] == "user")
@@ -1073,7 +1080,8 @@ def test_deepthink_rewrite_uses_question_language_mixed(monkeypatch):
                "ومعالجة اللغة الطبيعية.")
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None, exclude=None):
+                   min_interval=None, exclude=None,
+                   groq_failover=True):
         seen["prompt"] = "\n".join(
             m["content"] for m in messages)
         seen["exclude"] = exclude
@@ -1224,26 +1232,200 @@ def test_simplify_real_engine_english(monkeypatch):
     assert data["reading_level_after"], data
 
 
-def test_simplify_real_engine_arabic_passthrough(monkeypatch):
-    """Change 5 for simplify: an Arabic passage comes back
-    Arabic — never an English simplification of it. The
-    honest limit, pinned: the Problem 4 engine is
-    English-by-design (its word lists, validator and
-    splitter are English), so an Arabic passage is returned
-    essentially unsimplified (rule-based passthrough) — the
-    reply IS the Arabic text, and the language field says
-    so. A real Arabic simplifier is a Problem 4 rebuild,
-    not this batch. (Fails on pre-change code.)"""
-    _force_rule_based(monkeypatch)
+def test_simplify_detect_language():
+    """The multilingual detector: Arabic script means Arabic
+    even in a mixed passage, Latin text is scored on
+    stopwords, and a text no rule recognises is "unknown"."""
+    assert _detect_language("التمثيل الضوئي عملية مهمة.") == (
+        "ar", "Arabic")
+    assert _detect_language("Photosynthesis is important.") == (
+        "en", "English")
+    assert _detect_language(
+        "La photosynthèse est le processus des plantes.") == (
+        "fr", "French")
+    assert _detect_language(
+        "La fotosíntesis es el proceso de las plantas.") == (
+        "es", "Spanish")
+    assert _detect_language("Xyzzy qwerty zqxj.") == (
+        "unknown", None)
+
+
+def _stub_llm_simplify(monkeypatch, simplified):
+    """Stub the LLM chain for a simplify call: records the
+    prompt and kwargs, returns the given simplification."""
+    seen = {}
+
+    def _fake(messages, temperature=0.0, **kwargs):
+        seen["prompt"] = "\n".join(
+            m["content"] for m in messages)
+        seen["kwargs"] = kwargs
+        return simplified
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake)
+    return seen
+
+
+def test_simplify_arabic_llm(monkeypatch):
+    """Multilingual simplification: an Arabic passage comes
+    back GENUINELY simpler Arabic through the LLM chain — not
+    the old rule-based passthrough. The prompt carries the
+    detected language (Arabic) and the level, and the reasoning
+    model is excluded from the call."""
     passage = ("التمثيل الضوئي هو العملية التي تستخدمها النباتات "
                "لتحويل ضوء الشمس إلى طاقة كيميائية مخزنة في "
                "الجلوكوز.")
-    body = _chat("m-simp-ar", passage, mode="simplify")
+    simplified = "النباتات تستخدم ضوء الشمس لتصنع طعامها."
+    seen = _stub_llm_simplify(monkeypatch, simplified)
+    body = _chat("m-simp-ar", passage, mode="simplify",
+                 simplify_level="very_simple")
     assert body["chat_mode"] == "simplify", body
-    assert body["reply"] == passage, body
-    assert body["data"]["simplify"]["language"] == "ar", body
+    assert body["reply"] == simplified, body
+    assert body["reply"] != passage, body
+    assert len(body["reply"]) < len(passage), body
     assert not any("a" <= ch <= "z" or "A" <= ch <= "Z"
                    for ch in body["reply"]), body
+    assert body["mode"] == "llm", body
+    data = body["data"]["simplify"]
+    assert data["language"] == "ar", data
+    assert data["language_name"] == "Arabic", data
+    assert data["engine_mode"] == "llm", data
+    assert data["level"] == "very_simple", data
+    assert data["sentences"] == [simplified], data
+    assert "Arabic" in seen["prompt"], seen
+    assert "very_simple" in seen["prompt"], seen
+    assert "nvidia" in seen["kwargs"].get("exclude", set()), seen
+
+
+def test_simplify_french_llm(monkeypatch):
+    """A third language: a French passage is simplified in
+    French — the prompt names French, the reply is the French
+    simplification, and the language field says so."""
+    passage = ("La photosynthèse est le processus par lequel "
+               "les plantes transforment la lumière du soleil "
+               "en énergie chimique stockée dans le glucose.")
+    simplified = ("Les plantes utilisent la lumière du soleil "
+                  "pour faire leur nourriture.")
+    seen = _stub_llm_simplify(monkeypatch, simplified)
+    body = _chat("m-simp-fr", passage, mode="simplify")
+    assert body["chat_mode"] == "simplify", body
+    assert body["reply"] == simplified, body
+    assert body["reply"] != passage, body
+    assert len(body["reply"]) < len(passage), body
+    data = body["data"]["simplify"]
+    assert data["language"] == "fr", data
+    assert data["language_name"] == "French", data
+    assert data["engine_mode"] == "llm", data
+    assert data["level"] == "simple", data
+    assert "French" in seen["prompt"], seen
+    assert "simple" in seen["prompt"], seen
+
+
+def test_simplify_llm_failure_is_error_not_verbatim(monkeypatch):
+    """§86 (FAIL 4): when the LLM chain is unavailable, a
+    non-English passage must NEVER come back verbatim as if it
+    were simplified. The rule-based engine has no Arabic words
+    to replace, so its output IS the input — and the client
+    never reads the fallback/passthrough flags, so the live
+    retry served the paragraph unchanged with no error. Now
+    the answer is an honest llm_unavailable error (same shape
+    as the other simplify refusals): the reply is an error
+    message, not the passage, and there is no simplified_text
+    to render. (Replaces the old labelled-passthrough test:
+    labelling alone did not reach the user.)"""
+    passage = ("التمثيل الضوئي هو العملية التي تستخدمها النباتات "
+               "لتحويل ضوء الشمس إلى طاقة كيميائية مخزنة في "
+               "الجلوكوز.")
+
+    def _boom(messages, temperature=0.0, **kwargs):
+        raise RuntimeError("LLM_API_KEY is not set.")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _boom)
+    body = _chat("m-simp-ar-fb", passage, mode="simplify")
+    assert body["chat_mode"] == "simplify", body
+    assert body["reply"] != passage, body
+    assert "simplified_text" not in body["data"]["simplify"], body
+    data = body["data"]["simplify"]
+    assert data["error"] == "llm_unavailable", data
+    assert data["language"] == "ar", data
+    assert "جرّب تاني" in body["reply"], body
+
+
+def test_simplify_fallback_served_only_when_changed(monkeypatch):
+    """The labelled rule-based fallback still exists — but only
+    for output that actually changed the text. The LLM fails
+    and the rule-based engine (stubbed here to change one
+    word) returns something different: it is served, labelled
+    with fallback + passthrough=False, and the reply is the
+    changed text."""
+    passage = ("التمثيل الضوئي هو العملية التي تستخدمها النباتات "
+               "لتحويل ضوء الشمس إلى طاقة كيميائية مخزنة في "
+               "الجلوكوز.")
+    changed = "النباتات تستخدم ضوء الشمس لتصنع طعامها."
+
+    def _boom(messages, temperature=0.0, **kwargs):
+        raise RuntimeError("LLM_API_KEY is not set.")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _boom)
+    monkeypatch.setattr(
+        "problem4_inclusive.simplify.simplify_rule_based",
+        lambda text, age_group: [changed])
+    body = _chat("m-simp-ar-fb2", passage, mode="simplify")
+    assert body["chat_mode"] == "simplify", body
+    assert body["reply"] == changed, body
+    assert body["reply"] != passage, body
+    assert body["mode"] == "rule-based-fallback", body
+    data = body["data"]["simplify"]
+    assert data["simplified_text"] == changed, data
+    assert data["fallback"] == "llm-unavailable", data
+    assert data["passthrough"] is False, data
+
+
+def test_simplify_llm_call_is_bounded(monkeypatch):
+    """§86 (FAIL 4): the multilingual simplify LLM call is
+    bounded so the whole chain fits inside the 60 s function
+    timeout — one attempt per provider, 15 s per attempt, no
+    7 s throttle, capped completion, reasoning model still
+    excluded. The old unbounded call (3 attempts x 30 s per
+    provider + backoff + throttle) ran 228 s for the
+    Groq+Gemini chain and 504'd live. Worst case now: at most
+    3 providers (NVIDIA excluded) x 15 s = 45 s < 60 s."""
+    from problem3_agent.agent import (
+        _SIMPLIFY_LLM_MAX_ATTEMPTS,
+        _SIMPLIFY_LLM_MAX_TOKENS,
+        _SIMPLIFY_LLM_TIMEOUT_S,
+    )
+    assert _SIMPLIFY_LLM_TIMEOUT_S == 15.0
+    assert _SIMPLIFY_LLM_MAX_ATTEMPTS == 1
+    assert _SIMPLIFY_LLM_MAX_TOKENS == 1024
+    assert 3 * _SIMPLIFY_LLM_TIMEOUT_S < 60
+    passage = ("التمثيل الضوئي هو العملية التي تستخدمها النباتات "
+               "لتحويل ضوء الشمس إلى طاقة كيميائية مخزنة في "
+               "الجلوكوز.")
+    simplified = "النباتات تستخدم ضوء الشمس لتصنع طعامها."
+    seen = _stub_llm_simplify(monkeypatch, simplified)
+    body = _chat("m-simp-ar-bound", passage, mode="simplify")
+    assert body["reply"] == simplified, body
+    assert seen["kwargs"]["timeout_s"] == 15.0, seen
+    assert seen["kwargs"]["max_attempts"] == 1, seen
+    assert seen["kwargs"]["min_interval"] == 0.0, seen
+    assert seen["kwargs"]["max_tokens"] == 1024, seen
+    assert "nvidia" in seen["kwargs"].get("exclude", set()), seen
+
+
+def test_simplify_prompt_size_bounded(monkeypatch):
+    """Input cap enforced + prompt-size bounded: a max-length
+    (2000-char) Arabic passage still builds a small prompt
+    (~2.5k chars, far under the 90k prompt budget), so prompt
+    size cannot be what timed the live call out."""
+    from problem3_agent import llm as p3_llm
+    passage = "ا" * 2000
+    simplified = "نص مبسط."
+    seen = _stub_llm_simplify(monkeypatch, simplified)
+    body = _chat("m-simp-ar-big", passage, mode="simplify")
+    assert body["reply"] == simplified, body
+    assert len(seen["prompt"]) < 5000, len(seen["prompt"])
+    assert len(seen["prompt"]) < p3_llm.PROMPT_CHAR_BUDGET
+    assert passage in seen["prompt"], seen
 
 
 def test_simplify_invalid_level_rejected():

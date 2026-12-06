@@ -32,7 +32,8 @@ from .links import (_clean_link_url, _fetch_link_content, _link_doc_id,
                     _transcript_header)
 from .logging_config import Timer, logger, new_trace_id
 from .pdf_loader import DocumentLoadError, extract_text
-from .prompts import SYSTEM_PROMPT, build_user_prompt
+from .prompts import (FREE_FALLBACK_SYSTEM_PROMPT, SYSTEM_PROMPT,
+                      build_user_prompt)
 from .retrieval import RELEVANCE_THRESHOLD, is_answerable, retrieve
 from .supabase_store import SupabaseError, supabase as _sb
 
@@ -684,6 +685,65 @@ def _abstention_text(question: str) -> str:
             else ABSTENTION_TEXT)
 
 
+# §86 (Documents pill): the marker that opens a free-fallback
+# answer — the short badge that says the documents did not
+# cover this question, so the answer comes from the model's
+# general knowledge. Localised like the abstention text
+# (Arabic-script presence decides); the exact Arabic wording
+# is the one the user asked for.
+FREE_FALLBACK_MARKER = ("The documents didn't cover this — "
+                        "answering from the model's general "
+                        "knowledge.")
+FREE_FALLBACK_MARKER_AR = ("المستندات لم تغطِّ هذا — إجابة من "
+                           "معرفة النموذج")
+
+
+def _free_fallback_marker(question: str) -> str:
+    """The free-fallback marker in the question's language."""
+    return (FREE_FALLBACK_MARKER_AR
+            if _question_language(question) == "ar"
+            else FREE_FALLBACK_MARKER)
+
+
+def _free_fallback_answer(question: str) -> str | None:
+    """A free answer from general knowledge for a question the
+    documents do not cover (§86, Documents pill ON).
+
+    Returns the answer text, or None when no model is available
+    or the call failed — the caller then answers with the
+    marker plus a short no-model note, never with the
+    abstention sentence: with the pill ON the chat path never
+    abstains. The free prompt carries no document context: the
+    retrieval gate already decided the chunks do not cover the
+    question (best score below the relevance threshold, the same
+    bar the chat's docContextRelevant uses), so offering them
+    would only ground the answer in irrelevant text."""
+    if not llm.available():
+        return None
+    try:
+        answer = llm.chat(
+            [{"role": "system",
+              "content": FREE_FALLBACK_SYSTEM_PROMPT},
+             {"role": "user", "content": question}]).strip()
+    except Exception as exc:  # LLM error: never fail the ask
+        logger.info("free fallback failed, answering without a "
+                    "model: %s", exc)
+        return None
+    if not answer or answer.strip() == ABSTENTION_TEXT:
+        return None
+    return answer
+
+
+def _free_fallback_no_model_text(question: str) -> str:
+    """The free-fallback reply when no model can answer (§86):
+    the marker plus a short honest note, in the question's
+    language — still no abstention sentence anywhere."""
+    if _question_language(question) == "ar":
+        return "لا يتوفر نموذج لغوي حالياً للإجابة بحرية."
+    return ("No language model is available right now to answer "
+            "freely.")
+
+
 def _generation_retry_question(translated: str, original: str,
                                original_lang: str) -> str:
     """Question for a generation retry after the model abstained on
@@ -719,6 +779,13 @@ class AskRequest(BaseModel):
     notebook_id: str | None = None
     # Decision 84: explicit scope object (see AskScope).
     scope: AskScope | None = None
+    # §86 (Documents pill): when True and the documents do not
+    # cover the question, answer FREELY from general knowledge
+    # with the free-fallback marker instead of abstaining —
+    # never return the abstention sentence. When False (the
+    # default) the abstention is unchanged. Per-message, like
+    # the pill that sends it.
+    free_fallback: bool = False
 
 
 @router.post("/upload")
@@ -819,12 +886,37 @@ def list_documents(user: Principal = Depends(require_library_user)):
     """What is currently indexed (doc_id + chunk count per document),
     including files auto-loaded from uploads/ on startup — so the
     reviewer can see what is searchable without asking a question.
-    A signed-in user lists only their own documents (decision 70)."""
+    A signed-in user lists only their own documents (decision 70).
+
+    Decision 87 (Library view): each row is enriched with `name`
+    (the original filename) and `added_at` (YYYY-MM-DD, from the
+    Supabase documents.created_at) when Supabase is enabled and
+    the caller is signed in — the in-memory store only knows
+    doc_id + chunk count. Enrichment is fail-open: any Supabase
+    error returns the plain rows, never a 502, and a caller
+    without a user_id is never enriched (the live_documents
+    query is user-scoped; without a user_id it would see
+    everyone). No migration: created_at / original_name already
+    exist on the documents table (decision 69).
+    """
     if not isinstance(user, Principal):
         user = Principal()
     user_store, _h, _loaded = _context_for(user)
     _sync_supabase(user)
     docs = user_store.documents()
+    if _sb.enabled() and user.user_id:
+        try:
+            meta = {r["doc_id"]: r for r in
+                    _sb.live_documents(user.user_id, user.token)}
+        except SupabaseError:
+            meta = {}
+        for d in docs:
+            row = meta.get(d["doc_id"])
+            if row:
+                d["name"] = row.get("original_name") or d["doc_id"]
+                created = (row.get("created_at") or "")[:10]
+                if created:
+                    d["added_at"] = created
     return {"documents": docs, "total_documents": len(docs),
             "total_chunks": len(user_store)}
 
@@ -1039,6 +1131,32 @@ async def ask(req: AskRequest,
     if not is_answerable(results):
         logger.info("trace=%s abstain best_score=%.3f threshold=%.2f",
                     trace_id, best, RELEVANCE_THRESHOLD)
+        # §86 (Documents pill): the pill is ON for this message,
+        # so the strict-abstention path is replaced — the
+        # question is answered FREELY from general knowledge
+        # with the marker, never with the abstention sentence.
+        # The retrieved chunks ride along (text included) as
+        # before, for transparency; the answer itself carries
+        # no citations, because no chunk grounds it.
+        if req.free_fallback:
+            free_answer = _free_fallback_answer(question)
+            if free_answer is None:
+                free_answer = _free_fallback_no_model_text(question)
+            marker = _free_fallback_marker(question)
+            return {"trace_id": trace_id,
+                    "answer": marker + "\n\n" + free_answer,
+                    "abstained": False, "free_fallback": True,
+                    "best_score": round(best, 3),
+                    "citations": [], "mode": "free-fallback",
+                    "notebook_id": notebook_id,
+                    "scope": {"type": scope_type,
+                              "notebook_id": notebook_id},
+                    "retrieved": [{"doc_id": r["doc_id"],
+                                   "chunk_id": r["chunk_id"],
+                                   "score": round(r["combined_score"], 3),
+                                   "text": r["text"]} for r in results],
+                    "rewritten_question": rewritten_question,
+                    "translated_question": translated_question}
         # The chat's free fallback answers from the document: the
         # top retrieved chunks ride along (text included) so the
         # free chat can see the document instead of hitting the
@@ -1046,7 +1164,8 @@ async def ask(req: AskRequest,
         # the honest abstention — in the question's language
         # (change 5), not always English.
         return {"trace_id": trace_id, "answer": _abstention_text(question),
-                "abstained": True, "best_score": round(best, 3),
+                "abstained": True, "free_fallback": False,
+                "best_score": round(best, 3),
                 "citations": [], "mode": "abstention",
                 "notebook_id": notebook_id,
                 "scope": {"type": scope_type,
@@ -1120,11 +1239,26 @@ async def ask(req: AskRequest,
     # one (change 5), and the flag says so — the client used
     # to see abstained False with the English sentinel text
     # here, and only the text-equality fallback caught it.
+    # §86: with the Documents pill ON, even a model abstention
+    # after answerable retrieval becomes a free answer with
+    # the marker — the pill-ON path never returns the
+    # abstention sentence from any branch.
     model_abstained = answer.strip() == ABSTENTION_TEXT
+    free_fallback_used = False
+    if model_abstained and req.free_fallback:
+        free_answer = _free_fallback_answer(question)
+        if free_answer is None:
+            free_answer = _free_fallback_no_model_text(question)
+        answer = _free_fallback_marker(question) + "\n\n" + free_answer
+        model_abstained = False
+        free_fallback_used = True
+        mode = "free-fallback"
+        citations = []
     if model_abstained:
         answer = _abstention_text(question)
     return {"trace_id": trace_id, "answer": answer,
             "abstained": model_abstained,
+            "free_fallback": free_fallback_used,
             "best_score": round(best, 3), "citations": citations, "mode": mode,
             "notebook_id": notebook_id,
             "scope": {"type": scope_type, "notebook_id": notebook_id},

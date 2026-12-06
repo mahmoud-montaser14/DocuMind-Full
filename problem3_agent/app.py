@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from .agent import handle_message
+from .agent import _DEEPTHINK_EFFORTS, handle_message
 from .logging_config import Timer, new_trace_id
 from .modes import get_mode, list_modes, validate_scope
 from .session_docs import (MAX_DOC_BYTES, assemble_doc_parts,
@@ -41,6 +41,21 @@ class ChatRequest(BaseModel):
     # the global defaults never change.
     force_search: bool = False
     deepthink: bool = False
+    # §86: DeepThink effort for this message (low / medium /
+    # high / ultra) — the reasoning depth of the DeepThink path
+    # only. Validated below; an unknown value is a 400 like an
+    # unknown mode. When absent the server defaults to high.
+    deepthink_effort: str | None = None
+    # §86 (Documents pill): per-message, like chat_mode — when
+    # True, this message is answered documents-first: the free
+    # chat returns needs_documents (unless it is a memory intent
+    # — personal questions are still answered from the saved
+    # memories only, decision 74-fix) and the caller runs the
+    # library search with a free fallback instead of an
+    # abstention. When False the library is never searched from
+    # here (decision 81 intact); only check_documents can still
+    # route a free message to the RAG path.
+    use_documents: bool = False
     # Decision 81: check_documents asks the free-chat router
     # whether the message is about the user's documents. When
     # it is, /agent/chat answers with needs_documents (no
@@ -109,6 +124,16 @@ def chat(req: ChatRequest):
             status_code=400,
             detail=f"unknown simplify_level {simplify_level!r}; "
                    "use very_simple, simple or medium.")
+    # §86: the DeepThink effort is validated the same way —
+    # an unknown value is a 400, never a silent default.
+    deepthink_effort = (req.deepthink_effort or "").strip().lower() \
+        or None
+    if deepthink_effort is not None and deepthink_effort not in \
+            _DEEPTHINK_EFFORTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown deepthink_effort {deepthink_effort!r}; "
+                   "use low, medium, high or ultra.")
     try:
         scope = validate_scope(req.scope)
     except ValueError as exc:
@@ -121,6 +146,8 @@ def chat(req: ChatRequest):
                               memories=req.memories,
                               force_search=req.force_search,
                               deepthink=req.deepthink,
+                              deepthink_effort=deepthink_effort,
+                              use_documents=req.use_documents,
                               check_documents=req.check_documents,
                               mode=mode, scope=scope,
                               simplify_level=simplify_level)

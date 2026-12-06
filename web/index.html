@@ -34,24 +34,6 @@
     --user-bubble: #334155; --nav-active: #334155;
     --green-bg: #064E3B; --green-text: #34D399; --amber-bg: #78350F; --amber-text: #FBBF24;
   }
-  /* Horror theme: near-black with a blood-red accent — visually
-     distinct from the slate-blue dark theme, readable in both
-     languages. Same variables, so every component follows. */
-  html[data-theme="horror"] {
-    --bg: #0B0505; --sidebar-bg: #160A0A; --surface: #1C0D0D;
-    --sidebar-text: #EAD9D9; --sidebar-muted: #A08080;
-    --text: #F0E2E2; --muted: #B08D8D; --border: #3D1818;
-    --accent: #DC2626; --accent-hover: #B91C1C; --accent-soft: #2E1010;
-    --accent-text: #FFFFFF;
-    --user-bubble: #2E1010; --nav-active: #2E1010;
-    --green-bg: #052E16; --green-text: #4ADE80; --amber-bg: #451A03; --amber-text: #FBBF24;
-  }
-  html[data-theme="horror"] .new-chat-btn:hover { background: rgba(255,255,255,.06); }
-  html[data-theme="horror"] nav#tabs button:hover { background: rgba(255,255,255,.04); }
-  html[data-theme="horror"] .recent-item:hover { background: rgba(255,255,255,.04); }
-  html[data-theme="horror"] .icon-btn:hover { background: rgba(255,255,255,.08); }
-  html[data-theme="horror"] #health .ok { color: #4ADE80; }
-  html[data-theme="horror"] .error { background: #450A0A; border-color: #7F1D1D; color: #FECACA; }
   body { margin: 0; font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.55; display: flex; min-height: 100vh; min-height: 100dvh; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sidebar { width: 264px; flex-shrink: 0; background: var(--sidebar-bg); color: var(--sidebar-text); border-inline-end: 1px solid var(--border); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 14px 12px; gap: 14px; }
@@ -218,13 +200,26 @@
   .composer-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; }
   .composer-pill svg { flex-shrink: 0; }
   .composer-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  /* §86: DeepThink effort picker — a small popover above the
+     pill row, anchored to the (relative) pill row so it stays
+     inside the composer on 360px mobile RTL. The caret inside
+     the DeepThink pill opens it without toggling the pill. */
+  .composer-pills { position: relative; }
+  .pill-caret { font-size: .7rem; line-height: 1; margin-inline-start: -2px; }
+  .effort-picker { position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; min-width: 240px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; z-index: 20; }
+  .effort-picker[hidden] { display: none; }
+  .effort-picker-title { font-size: .78rem; font-weight: 700; color: var(--muted); padding: 6px 10px 4px; }
+  .effort-picker button { display: block; width: 100%; text-align: start; background: none; border: 0; border-radius: 9px; padding: 7px 10px; cursor: pointer; color: var(--text); font-size: .88rem; }
+  .effort-picker button:hover { background: var(--accent-soft); }
+  .effort-picker button.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+  .effort-picker button small { display: block; font-size: .76rem; font-weight: 400; color: var(--muted); margin-top: 1px; }
   /* Change 1: the mode picker is a horizontal slider in the
      top nav (the .topbar is sticky, so it stays visible while
      chatting). The track scrolls sideways — all 14 modes fit
      at 360px by scrolling, never wrapping or overflowing the
      viewport. The slider is a full-width row of the (also
      sticky, wrapping) topbar. Pills use the theme variables,
-     so light / dark / horror all follow automatically. */
+     so light / dark all follow automatically. */
   .topbar { flex-wrap: wrap; row-gap: 0; }
   .topbar-main { display: flex; align-items: center; gap: 12px; flex: 1 1 100%; min-width: 0; }
   .mode-slider { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; padding-top: 8px; }
@@ -239,15 +234,21 @@
      monospace, indentation preserved (the <pre> keeps it
      exactly as the model emitted it), with a ChatGPT-style
      header: language label + copy button. Inline code is
-     monospace too. */
+     monospace too. §86: the colours here are EXPLICIT — the
+     global `pre` rule below sets color #ECECEC (near-white)
+     for tool output, and .code-block pre used to override
+     only its background to transparent, so the near-white
+     text inherited through onto the near-white #F9F9F9
+     block in Light (live FAIL 1: pale gray on white, RTL).
+     Code is always LTR, even on an RTL page. */
   .msg code, .answer code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .code-block { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--sidebar-bg); }
   .code-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .code-lang { font-size: .78rem; font-weight: 700; color: var(--muted); }
   .code-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: .78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
   .code-copy:hover { color: var(--text); border-color: var(--text); }
-  .code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; background: transparent; }
-  .msg .code-block pre code, .answer .code-block pre code { background: transparent; border: none; padding: 0; font-size: .88rem; white-space: pre; }
+  .code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; background: var(--sidebar-bg); color: var(--text); direction: ltr; text-align: left; }
+  .msg .code-block pre code, .answer .code-block pre code { background: transparent; border: none; padding: 0; font-size: .88rem; white-space: pre; color: var(--text); }
   /* Change 4: KaTeX math. Math is always LTR, even inside RTL
      Arabic text; the display form scrolls sideways on narrow
      screens instead of overflowing. KaTeX inherits the theme
@@ -285,7 +286,7 @@
   .mode-scope-row select { width: auto; flex: 1; min-width: 0; }
   /* Change 7: simplify level choice, inside the composer.
      Segmented pill buttons; theme colours come from the
-     variables, so light / dark / horror all follow
+     variables, so light / dark all follow
      automatically. Wraps on a 360px viewport, RTL-safe. */
   .simplify-level-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 4px 0; }
   .simplify-level-row[hidden] { display: none; }
@@ -297,6 +298,14 @@
   .mode-badge { font-size: .72rem; font-weight: 700; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
   .recent-filter-row { padding: 0 10px 6px; }
   .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
+  .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px 4px; }
+  .recent-head h3 { margin: 0; padding: 0; }
+  .recent-select-btn { flex-shrink: 0; font-size: .8rem; padding: 4px 10px; }
+  .recent-select-bar { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; flex-wrap: wrap; }
+  .recent-select-bar[hidden] { display: none; }
+  .recent-select-bar span { flex: 1; min-width: 0; font-size: .85rem; color: var(--sidebar-muted); overflow-wrap: anywhere; }
+  .recent-item .recent-check { flex-shrink: 0; width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+  .recent-item.selecting { cursor: default; }
   .mode-empty { text-align: center; padding: 28px 12px; }
   .mode-empty-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 14px; }
   .tutor-upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; font-size: .9rem; }
@@ -325,7 +334,7 @@
   .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; flex-shrink: 0; }
   .account-sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: flex; justify-content: flex-start; overflow: hidden; }
   .account-sheet[hidden] { display: none; }
-  .account-sheet-card { position: relative; width: min(360px, 100vw); max-width: 100vw; min-width: 0; height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; overflow-x: hidden; border-inline-end: 1px solid var(--border); }
+  .account-sheet-card { position: relative; width: min(360px, 100%); max-width: 100%; min-width: 0; height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; overflow-x: hidden; border-inline-end: 1px solid var(--border); }
   .account-sheet-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
   .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; }
   .account-avatar-big { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: 1.7rem; flex-shrink: 0; }
@@ -335,11 +344,11 @@
   .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
   .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; flex-wrap: wrap; }
   .account-row + .account-row { border-top: 1px solid var(--border); }
-  .account-row-label { font-weight: 600; }
-  .account-row-value { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; min-width: 0; }
+  .account-row-label { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .account-row-value { flex: 1 1 auto; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; min-width: 0; }
   #account-email { direction: ltr; unicode-bidi: isolate; overflow-wrap: break-word; word-break: normal; }
-  .account-lang, .account-theme { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; min-width: 0; flex-wrap: wrap; }
-  .account-lang button, .account-theme button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; }
+  .account-lang, .account-theme { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; min-width: 0; max-width: 100%; flex-wrap: wrap; }
+  .account-lang button, .account-theme button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; min-width: 0; }
   .account-lang button.active, .account-theme button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .account-memory-row { display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
   .account-memory-row + .account-memory-row { border-top: 1px solid var(--border); }
@@ -445,9 +454,8 @@
   </button>
   <nav id="tabs" aria-label="Tools">
     <button data-tool="chat" class="active"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span data-i18n="nav_chat">Chat</span></button>
-    <button data-tool="rag"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-i18n="nav_rag">Document Q&amp;A</span></button>
+    <button data-tool="library"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav_library">Library</span></button>
     <button data-tool="audio"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10v4"/><path d="M6 7v10"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 10v4"/><path d="M22 7v10"/></svg><span data-i18n="nav_audio">Audio Meeting Notes</span></button>
-    <button data-tool="simplify"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.2 6.2L21 10l-6.8 1.8L12 18l-2.2-6.2L3 10l6.8-1.8L12 2z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg><span data-i18n="nav_simplify">Text Simplifier</span></button>
   </nav>
   <div class="notebooks" id="notebooks" hidden>
     <h3 data-i18n="nb_title">Notebooks</h3>
@@ -455,7 +463,15 @@
     <button type="button" class="secondary notebook-new" id="notebook-new-btn" data-i18n="nb_new">+ New notebook</button>
   </div>
   <div class="recent-chats" id="recent-chats" hidden>
-    <h3 data-i18n="recent_chats">Recent chats</h3>
+    <div class="recent-head">
+      <h3 data-i18n="recent_chats">Recent chats</h3>
+      <button type="button" class="secondary recent-select-btn" id="recent-select-btn" data-i18n="recent_select">Select</button>
+    </div>
+    <div class="recent-select-bar" id="recent-select-bar" hidden>
+      <span id="recent-select-count"></span>
+      <button type="button" class="primary" id="recent-select-delete" data-i18n="recent_delete_selected">Delete selected</button>
+      <button type="button" class="secondary" id="recent-select-cancel" data-i18n="recent_cancel">Cancel</button>
+    </div>
     <div class="recent-filter-row"><select id="recent-mode-filter" aria-label="Filter by mode"></select></div>
     <div class="recent-list" id="recent-list"></div>
   </div>
@@ -514,8 +530,22 @@
       <button type="button" class="icon-btn send" id="chat-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
       </div>
     <div class="composer-pills" id="chat-pills">
-      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span data-i18n="pill_deepthink">DeepThink</span></button>
+      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span id="pill-deepthink-label" data-i18n="pill_deepthink">DeepThink</span><span class="pill-caret" id="pill-deepthink-caret" aria-hidden="true">▾</span></button>
+      <!-- §86: DeepThink effort picker — Low / Medium / High /
+           Ultra + Off. Choosing a level turns DeepThink on at
+           that level; Off turns it off. The picker opens when
+           the pill is turned on, or from the caret, and closes
+           on a choice, on Escape, or on a click outside. -->
+      <div class="effort-picker" id="deepthink-effort-picker" hidden role="menu" aria-label="DeepThink effort">
+        <div class="effort-picker-title" data-i18n="effort_title">Thinking effort</div>
+        <button type="button" data-effort="low" role="menuitem"><span data-i18n="effort_low">Low</span><small data-i18n="effort_low_desc">Fast, concise — default model</small></button>
+        <button type="button" data-effort="medium" role="menuitem"><span data-i18n="effort_medium">Medium</span><small data-i18n="effort_medium_desc">Reasoning model, brief thinking</small></button>
+        <button type="button" data-effort="high" role="menuitem"><span data-i18n="effort_high">High</span><small data-i18n="effort_high_desc">Reasoning model, full thinking + rewrite</small></button>
+        <button type="button" data-effort="ultra" role="menuitem"><span data-i18n="effort_ultra">Ultra</span><small data-i18n="effort_ultra_desc">Full thinking + rewrite + verification</small></button>
+        <button type="button" data-effort="off" role="menuitem"><span data-i18n="effort_off">Off</span><small data-i18n="effort_off_desc">DeepThink off</small></button>
+      </div>
       <button type="button" class="composer-pill" id="pill-search" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg><span data-i18n="pill_search">Search</span></button>
+      <button type="button" class="composer-pill" id="pill-documents" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span data-i18n="pill_documents">المستندات</span></button>
     </div>
     <!-- Change 7: simplify level choice, inside the composer.
          Shown only in simplify mode (applyModeUI toggles it).
@@ -531,6 +561,30 @@
     </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
+  </section>
+
+  <!-- Decision 87 (Library view): restores the library
+       management the removed #tool-rag screen took with it
+       (§85b FLAG) — list + per-doc delete + library-level link
+       add. The ASK part does NOT come back: document questions
+       live in the modes slider (Documents mode). Upload is the
+       same POST /qa/upload path as chat attach / notebook
+       quick-add (audio is transcribed client-side first). -->
+  <section class="tool" id="tool-library">
+    <h2 data-i18n="lib_title">Library</h2>
+    <p class="desc" data-i18n="lib_desc">Your document library — everything the Documents mode can search. Upload files or add links, and delete documents you no longer need.</p>
+    <label for="lib-files" data-i18n="lib_label_files">Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)</label>
+    <input type="file" id="lib-files" accept=".pdf,.txt,.wav,.mp3" multiple>
+    <div class="row">
+      <button class="primary" id="lib-upload-btn" data-i18n="lib_upload">Upload</button>
+      <button class="secondary" id="lib-docs-btn" data-i18n="lib_refresh_docs">Refresh document list</button>
+    </div>
+    <div class="row">
+      <input type="url" id="lib-link" data-i18n-ph="lib_link_ph" placeholder="Paste a link…">
+      <button type="button" class="secondary" id="lib-link-btn" data-i18n="lib_add_link">Add link</button>
+    </div>
+    <div id="lib-upload-result"></div>
+    <div id="lib-docs"></div>
   </section>
 
   <section class="tool" id="tool-notebook">
@@ -643,25 +697,6 @@
     </div>
   </section>
 
-  <section class="tool" id="tool-rag">
-    <p class="desc" data-i18n="rag_desc">Upload PDF, TXT or audio (.wav / .mp3) files, then ask questions. Audio is transcribed first and its transcript becomes a searchable document. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.</p>
-    <label for="rag-files" data-i18n="rag_label_files">Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)</label>
-    <input type="file" id="rag-files" accept=".pdf,.txt,.wav,.mp3" multiple>
-    <div class="row">
-      <button class="primary" id="rag-upload-btn" data-i18n="rag_upload">Upload</button>
-      <button class="secondary" id="rag-docs-btn" data-i18n="rag_refresh_docs">Refresh document list</button>
-    </div>
-    <div class="row">
-      <input type="url" id="rag-link" data-i18n-ph="rag_link_ph" placeholder="Paste a link…">
-      <button type="button" class="secondary" id="rag-link-btn" data-i18n="rag_add_link">Add link</button>
-    </div>
-    <p class="muted" id="rag-signin-note" hidden><span data-i18n="auth_need_sign_in">Sign in to use your document library.</span> <button type="button" class="secondary" id="rag-signin-btn" data-i18n="auth_sign_in">Sign in</button></p>
-    <div id="rag-upload-result"></div>
-    <div id="rag-docs"></div>
-    <label for="rag-question" data-i18n="rag_label_q">Ask a question</label>
-    <input type="text" id="rag-question" data-i18n-ph="rag_q_ph" placeholder="e.g. How many days of annual leave do employees get?">
-    <div class="row"><button class="primary" id="rag-ask-btn" data-i18n="rag_ask">Ask</button></div>
-    <div id="rag-answer"></div>
   </section>
 
   <section class="tool" id="tool-audio">
@@ -688,24 +723,6 @@
     <div id="voice-result"></div>
   </section>
 
-  <section class="tool" id="tool-simplify">
-    <p class="desc" data-i18n="sim_desc">Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.</p>
-    <label for="simple-text" data-i18n="sim_label">Passage (max 2000 characters)</label>
-    <textarea id="simple-text" maxlength="2000" data-i18n-ph="sim_ph" placeholder="Paste a passage here…"></textarea>
-    <div class="counter"><span id="simple-count">0</span> / 2000</div>
-    <div class="row">
-      <label for="simple-age" style="margin:0" data-i18n="sim_age">Age group</label>
-      <select id="simple-age" style="width:auto">
-        <option value="7-9" selected>7–9</option>
-        <option value="10-12">10–12</option>
-      </select>
-      <label style="margin:0"><input type="checkbox" id="simple-highlight" checked> <span data-i18n="sim_highlight">Highlight key words</span></label>
-    </div>
-    <div class="row">
-      <button class="primary" id="simple-btn" data-i18n="sim_btn">Simplify</button>
-      <button class="secondary" id="simple-sample-btn" data-i18n="sim_sample">Load sample passage</button>
-    </div>
-    <div id="simple-result"></div>
   </section>
 
   <section class="tool" id="tool-memory">
@@ -812,14 +829,7 @@
         <span class="account-theme" role="group" aria-label="Theme">
           <button type="button" id="account-theme-light">Light</button>
           <button type="button" id="account-theme-dark">Dark</button>
-          <button type="button" id="account-theme-horror" data-i18n="theme_horror">Horror</button>
-        </span>
-      </div>
-      <div class="account-row"><span class="account-row-label" data-i18n="account_sound">Sound</span>
-        <span class="account-theme" role="group" aria-label="Sound">
-          <button type="button" id="account-sound-on" data-sound-btn="on" data-i18n="sound_on">On</button>
-          <button type="button" id="account-sound-off" data-sound-btn="off" data-i18n="sound_off">Off</button>
-        </span>
+            </span>
       </div>
     </div>
     <div class="account-group-label" data-i18n="account_general">General</div>
@@ -891,7 +901,7 @@ function renderMath(tex, display) {
 
 function codeBlockHtml(lang, escapedCode, rawCode) {
   const label = String(lang || "").replace(/[^a-zA-Z0-9_+#.-]/g, "") || "code";
-  return '<div class="code-block"><div class="code-block-head"><span class="code-lang">' + esc(label) + '</span>' +
+  return '<div class="code-block" dir="ltr"><div class="code-block-head"><span class="code-lang">' + esc(label) + '</span>' +
     '<button type="button" class="code-copy" data-code="' + encodeURIComponent(rawCode) + '">' + esc(t("code_copy")) + "</button></div>" +
     "<pre><code>" + escapedCode + "</code></pre></div>";
 }
@@ -1028,6 +1038,10 @@ function md(text) {
     // its own counter. Change 6 (live refinement): the counter
     // resets at a HEADING — but only when the ordered list
     // just before that heading was a genuine multi-item list.
+    // §86: a standalone bold-only line ("**...:**") counts as
+    // a section title for the same reset (see the `else`
+    // branch below) — that is the shape the model actually
+    // emits, and the heading rule never saw it live.
     // A new list under a new heading restarts at 1 (a day-2
     // question list must not start at 4); a list split by
     // blank lines or paragraphs WITHIN a section keeps
@@ -1047,7 +1061,23 @@ function md(text) {
     else if (ul) { flushPara(); if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
     else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; curOlLen += 1; out += "<li>" + ol[1] + "</li>"; }
     else if (line.trim() === "") { flushPara(); }
-    else { closeList(); para.push(line); }
+    else {
+      closeList();
+      // §86 (live FAIL 3): the model emits section titles as a
+      // standalone BOLD paragraph ("**فوائد التعلم العميق:**"),
+      // not a ## heading — that line falls into `para` here and
+      // never reset olNum, so the next list continued 4,5,6.
+      // A bold-only line counts as a section title for the
+      // reset, under the same guard as headings (only after a
+      // genuine multi-item list, so a single numbered line
+      // still continues the running outline and no list ever
+      // shows all "1."s).
+      if (/^<strong>[^<]*<\/strong>\s*[:：]?\s*$/.test(line)) {
+        if (lastOlLen > 1) olNum = 0;
+        lastOlLen = 0;
+      }
+      para.push(line);
+    }
   });
   closeList(); flushPara();
   return out
@@ -1057,30 +1087,6 @@ function md(text) {
 
 const I18N = {
   en: {
-        theme_horror: "Horror",
-    account_sound: "Sound",
-    sound_on: "On",
-    sound_off: "Off",
-    horror_chat_greeting: "The abyss stirs… Speak, or remain in the dark.",
-    horror_chat_ph: "Whisper into the void…",
-    horror_chat_send: "Transmit",
-    horror_rag_q_ph: "Interrogate the archive…",
-    horror_rag_ask: "Summon",
-    horror_rag_thinking: "Consulting the ancient texts…",
-    horror_tut_greeting: "Welcome to the ritual. What forbidden knowledge do you seek?",
-    horror_tut_ph: "Inquire into the unknown…",
-    horror_tut_send: "Cast",
-    horror_nb_welcome_title: "Enter the crypt of notes…",
-    horror_nb_welcome_text: "Bind your souls (documents) here, and extract their dark secrets.",
-    horror_health_ok: "● Cursed & Online",
-    horror_health_down: "● The Crypt is Sealed",
-    horror_soon: "Forbidden",
-    horror_auth_subtitle_signin: "Descend into your account",
-    horror_auth_subtitle_signup: "Seal your fate in the ledger",
-    horror_auth_google: "Surrender with Google",
-    horror_chat_mic: "Haunt",
-    horror_chat_attach: "Sacrifice File",
-    horror_new_chat: "Dark Rite",
     title: "DocuMind — Document Q&A, Audio Notes, Study Tutor, Simplifier",
     header_sub: "Ask your documents, turn meetings into notes, study with a tutor, simplify text for young readers.",
     health_checking: "Checking server…",
@@ -1090,12 +1096,29 @@ const I18N = {
     health_llm_off: "not configured — fallback modes in use",
     health_docs: "API docs",
     health_down: "● Server not reachable",
-    nav_rag: "Document Q&A",
     nav_extract: "Invoice Extraction",
     nav_audio: "Audio Meeting Notes",
     nav_tutor: "Study Tutor",
-    nav_simplify: "Text Simplifier",
     nav_chat: "Chat",
+    nav_library: "Library",
+    lib_title: "Library",
+    lib_desc: "Your document library — everything the Documents mode can search. Upload files or add links, and delete documents you no longer need.",
+    lib_label_files: "Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)",
+    lib_upload: "Upload",
+    lib_refresh_docs: "Refresh document list",
+    lib_link_ph: "Paste a link…",
+    lib_add_link: "Add link",
+    lib_no_docs: "No documents yet — upload a file or add a link.",
+    lib_th_doc: "Document",
+    lib_th_chunks: "Chunks",
+    lib_th_added: "Added",
+    lib_delete: "Delete document",
+    lib_delete_confirm: "Confirm delete?",
+    lib_docs_summary: "{n} documents, {c} chunks indexed",
+    lib_uploaded: "Uploaded {n} documents, {c} chunks indexed (total {t}).",
+    lib_uploading: "Uploading…",
+    lib_err_nofile: "Choose a file to upload first.",
+    lib_transcribing: "Transcribing {name} ({i}/{n})…",
     nav_new_chat: "New chat",
     chat_h: "Chat",
     chat_desc: "One chat for everything: ask your documents, transcribe audio, study with the tutor, or simplify text. Attach a file or record your voice — the chat routes it to the right tool.",
@@ -1113,6 +1136,7 @@ const I18N = {
     fc_done: "Review complete",
     fc_done_sub: "{known} knew · {unknown} still learning",
     fc_again: "Review again",
+    fc_listen: "Listen",
     fc_exported: "Anki file downloaded.",
     fc_export_none: "No flashcards to export yet — generate some first.",
     chat_attach: "Attach",
@@ -1126,6 +1150,15 @@ const I18N = {
     chat_chip_mic: "Record your voice",
     recent_chats: "Recent chats",
     recent_delete_q: "Delete “{title}”?",
+    recent_select: "Select",
+    recent_delete_selected: "Delete selected",
+    recent_cancel: "Cancel",
+    recent_selected_n: "{n} selected",
+    recent_delete_n_q: "Delete {n} chats?",
+    rag_citations: "Citations",
+    rag_audio_too_big: "Audio file {name} is over 4.5 MB — skipped (Vercel upload limit).",
+    rag_audio_empty: "No speech recognised in {name} — skipped.",
+    rag_audio_failed: "Could not transcribe {name} — skipped.",
     nb_title: "Notebooks",
     nb_new: "+ New notebook",
     nb_name_prompt: "Notebook name:",
@@ -1167,8 +1200,6 @@ const I18N = {
     nb_link_refreshed_page_fallback_reason: "No transcript available (reason: {reason}) — video page refreshed for “{name}”.",
     nb_link_invalid: "Enter a valid link starting with http:// or https://.",
     nb_link_failed: "Could not add the link: {err}",
-    rag_link_ph: "Paste a link…",
-    rag_add_link: "Add link",
     nb_tab_sources: "Sources",
     nb_tab_chat: "Chat",
     nb_tab_studio: "Studio",
@@ -1227,37 +1258,6 @@ const I18N = {
     chat_src_web: "Web search",
     chat_sources: "Sources",
     chat_mic_heard: "Heard: ",
-    rag_h: "Document Q&A (RAG)",
-    rag_label_files: "Upload documents (.pdf / .txt, max 10 MB each) or audio (.wav / .mp3, max 4.5 MB)",
-    rag_desc: "Upload PDF, TXT or audio (.wav / .mp3) files, then ask questions. Audio is transcribed first and its transcript becomes a searchable document. Answers are cited from your documents — if the answer is not in them, the tool says so instead of guessing.",
-    rag_upload: "Upload",
-    rag_refresh_docs: "Refresh document list",
-    rag_label_q: "Ask a question",
-    rag_q_ph: "e.g. How many days of annual leave do employees get?",
-    rag_ask: "Ask",
-    rag_err_nofile: "Choose at least one .pdf, .txt, .wav or .mp3 file first.",
-    rag_uploading: "Uploading…",
-    rag_uploaded: "Uploaded {n} document(s), {c} chunks indexed (total {t}).",
-    rag_transcribing: "Transcribing {name}… ({i}/{n})",
-    rag_audio_too_big: "Audio file {name} is over 4.5 MB — skipped (Vercel upload limit).",
-    rag_audio_empty: "No speech recognised in {name} — skipped.",
-    rag_audio_failed: "Could not transcribe {name} — skipped.",
-    rag_no_docs: "No documents indexed yet.",
-    rag_th_doc: "Document",
-    rag_th_chunks: "Chunks",
-    rag_delete: "Delete",
-    rag_delete_q: "Delete “{name}”?",
-    rag_delete_confirm: "Confirm delete?",
-    rag_docs_summary: "{n} document(s), {c} chunks.",
-    rag_err_noq: "Type a question first.",
-    rag_thinking: "Thinking…",
-    rag_badge_notfound: "Not found in documents",
-    rag_badge_answered: "Answered",
-    rag_understood: "Understood as: ",
-    rag_citations: "Citations",
-    rag_th_chunk: "Chunk",
-    rag_th_score: "Score",
-    rag_best: "Best match score: ",
     ext_raw: "Raw JSON",
     aud_h: "Audio Meeting Notes",
     aud_desc: "Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.",
@@ -1331,23 +1331,6 @@ const I18N = {
     tut_meta_tool: "tool",
     tut_error: "Error: ",
     tut_no_reply: "(no reply)",
-    sim_h: "Text Simplifier",
-    sim_desc: "Rewrite a passage into short sentences with simple words, for young readers. Numbers and names are kept exactly. Nothing is stored — the text is simplified in memory only.",
-    sim_label: "Passage (max 2000 characters)",
-    sim_ph: "Paste a passage here…",
-    sim_age: "Age group",
-    sim_highlight: "Highlight key words",
-    sim_btn: "Simplify",
-    sim_sample: "Load sample passage",
-    sim_sample_loaded: "Sample loaded — press Simplify.",
-    sim_err_empty: "Paste a passage first (max 2000 characters).",
-    sim_simplifying: "Simplifying…",
-    sim_simplified: "Simplified",
-    sim_keywords: "Key words",
-    sim_reading: "Reading level: from {a} to {b}",
-    sim_readaloud: "Read-aloud script",
-    sim_sentences: "Sentences ({n})",
-    sim_original: "Original text",
     footer_a: "DocuMind — one demo server for the five problems. The language model is configured on the server (see ",
     footer_b: "); this page never sees or sends any API key.",
     api_error: "Request failed: {status}",
@@ -1420,6 +1403,17 @@ const I18N = {
     pill_deepthink: "DeepThink",
     pill_search: "Search",
     pill_documents: "Documents",
+    effort_title: "Thinking effort",
+    effort_low: "Low",
+    effort_low_desc: "Fast, concise — default model",
+    effort_medium: "Medium",
+    effort_medium_desc: "Reasoning model, brief thinking",
+    effort_high: "High",
+    effort_high_desc: "Reasoning model, full thinking + rewrite",
+    effort_ultra: "Ultra",
+    effort_ultra_desc: "Full thinking + rewrite + verification",
+    effort_off: "Off",
+    effort_off_desc: "DeepThink off",
     mode_scope_label: "Scope",
     mode_scope_library: "Entire library",
     mode_simplify_level: "Level",
@@ -1429,30 +1423,6 @@ const I18N = {
     mode_filter_all: "All modes",
   },
   ar: {
-        theme_horror: "رعب",
-    account_sound: "الصوت",
-    sound_on: "تشغيل",
-    sound_off: "إيقاف",
-    horror_chat_greeting: "الهاوية تتحرك… تكلم، أو ابق في الظلمات.",
-    horror_chat_ph: "همس في الفراغ…",
-    horror_chat_send: "إرسال روحي",
-    horror_rag_q_ph: "استجواب الأرشيف المظلم…",
-    horror_rag_ask: "استدعاء",
-    horror_rag_thinking: "جاري استشارة النصوص القديمة…",
-    horror_tut_greeting: "مرحباً بك في الطقس. أي معرفة محرمة تبتغي؟",
-    horror_tut_ph: "اسأل عن المجهول…",
-    horror_tut_send: "إلقاء",
-    horror_nb_welcome_title: "أهلاً بك في سرداب الملاحظات…",
-    horror_nb_welcome_text: "اربط وثائقك هنا واستخرج أسرارها المظلمة.",
-    horror_health_ok: "● مسحور ومتصل",
-    horror_health_down: "● السرداب مغلق",
-    horror_soon: "ممنوع",
-    horror_auth_subtitle_signin: "الهبوط إلى حسابك المظلم",
-    horror_auth_subtitle_signup: "اكتب مصيرك في السجل",
-    horror_auth_google: "الاستسلام عبر Google",
-    horror_chat_mic: "إزعاج",
-    horror_chat_attach: "تقديم قربان ملف",
-    horror_new_chat: "طقس جديد",
     title: "دوكو مايند — أسئلة المستندات، الاستخراج، ملاحظات صوتية، مدرّس، مبسّط",
     header_sub: "اسأل مستنداتك، وحوّل الاجتماعات إلى ملاحظات، وذاكر مع مدرّس، وبسّط النصوص للقرّاء الصغار.",
     health_checking: "جارٍ فحص الخادم…",
@@ -1462,12 +1432,29 @@ const I18N = {
     health_llm_off: "غير مضبوط — تعمل الأوضاع البديلة",
     health_docs: "توثيق API",
     health_down: "● الخادم غير متاح",
-    nav_rag: "أسئلة المستندات",
     nav_extract: "استخراج الفواتير",
     nav_audio: "ملاحظات الاجتماعات الصوتية",
     nav_tutor: "المدرّس",
-    nav_simplify: "مبسّط النصوص",
     nav_chat: "الشات",
+    nav_library: "المكتبة",
+    lib_title: "المكتبة",
+    lib_desc: "مكتبة مستنداتك — كل ما يقدر وضع المستندات يبحث فيه. ارفع ملفات أو ضيف روابط، واحذف المستندات اللي مش محتاجها.",
+    lib_label_files: "ارفع مستندات (.pdf / .txt، حد 10 ميجا لكل ملف) أو صوت (.wav / .mp3، حد 4.5 ميجا)",
+    lib_upload: "رفع",
+    lib_refresh_docs: "تحديث قائمة المستندات",
+    lib_link_ph: "الصق رابطاً…",
+    lib_add_link: "أضف رابطاً",
+    lib_no_docs: "لا توجد مستندات بعد — ارفع ملفاً أو أضف رابطاً.",
+    lib_th_doc: "المستند",
+    lib_th_chunks: "المقاطع",
+    lib_th_added: "أُضيف",
+    lib_delete: "حذف المستند",
+    lib_delete_confirm: "تأكيد الحذف؟",
+    lib_docs_summary: "{n} مستندات، {c} مقطعاً مفهرساً",
+    lib_uploaded: "تم رفع {n} مستندات، {c} مقطعاً مفهرساً (المجموع {t}).",
+    lib_uploading: "جارٍ الرفع…",
+    lib_err_nofile: "اختر ملفاً للرفع أولاً.",
+    lib_transcribing: "جارٍ تفريغ {name} ({i}/{n})…",
     nav_new_chat: "شات جديد",
     chat_h: "الشات",
     chat_desc: "شات واحد لكل شيء: اسأل مستنداتك، أو فرّغ صوتاً، أو ذاكر مع المدرّس، أو بسّط نصاً. أرفق ملفاً أو سجّل صوتك — والشات يوجّهه للأداة الصحيحة.",
@@ -1485,6 +1472,7 @@ const I18N = {
     fc_done: "اكتملت المراجعة",
     fc_done_sub: "{known} عرفتها · {unknown} ما زلت أتعلمها",
     fc_again: "راجع مجدداً",
+    fc_listen: "استمع",
     fc_exported: "تم تنزيل ملف Anki.",
     fc_export_none: "لا توجد بطاقات لتصديرها بعد — أنشئ بعضها أولاً.",
     chat_attach: "إرفاق",
@@ -1498,6 +1486,15 @@ const I18N = {
     chat_chip_mic: "سجّل صوتك",
     recent_chats: "المحادثات الأخيرة",
     recent_delete_q: "حذف «{title}»؟",
+    recent_select: "تحديد",
+    recent_delete_selected: "حذف المحدد",
+    recent_cancel: "إلغاء",
+    recent_selected_n: "{n} محدد",
+    recent_delete_n_q: "حذف {n} محادثات؟",
+    rag_citations: "الاستشهادات",
+    rag_audio_too_big: "الملف الصوتي {name} أكبر من 4.5 ميجا — تم تخطيه (حد الرفع على Vercel).",
+    rag_audio_empty: "لم يتم التعرف على كلام في {name} — تم تخطيه.",
+    rag_audio_failed: "تعذّر تفريغ {name} — تم تخطيه.",
     nb_title: "دفاتر الملاحظات",
     nb_new: "+ دفتر جديد",
     nb_name_prompt: "اسم الدفتر:",
@@ -1539,8 +1536,6 @@ const I18N = {
     nb_link_refreshed_page_fallback_reason: "لا يوجد تفريغ متاح (السبب: {reason}) — تم تحديث صفحة الفيديو في «{name}».",
     nb_link_invalid: "أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://.",
     nb_link_failed: "تعذّرت إضافة الرابط: {err}",
-    rag_link_ph: "الصق رابطًا…",
-    rag_add_link: "أضف الرابط",
     nb_tab_sources: "المصادر",
     nb_tab_chat: "المحادثة",
     nb_tab_studio: "الاستوديو",
@@ -1599,37 +1594,6 @@ const I18N = {
     chat_src_web: "بحث ويب",
     chat_sources: "المصادر",
     chat_mic_heard: "سمعت: ",
-    rag_h: "أسئلة المستندات (RAG)",
-    rag_desc: "ارفع ملفات PDF أو TXT أو صوت (.wav / .mp3) ثم اسأل. يُفرَّغ الصوت أولاً ويصبح تفريغه مستنداً قابلاً للبحث. الإجابات موثّقة من مستنداتك — وإن لم تكن الإجابة فيها، ستقول الأداة ذلك بدلاً من التخمين.",
-    rag_label_files: "ارفع المستندات (.pdf / .txt، حتى 10 ميجابايت لكل ملف) أو الصوت (.wav / .mp3، حتى 4.5 ميجابايت)",
-    rag_upload: "رفع",
-    rag_refresh_docs: "تحديث قائمة المستندات",
-    rag_label_q: "اسأل سؤالاً",
-    rag_q_ph: "مثال: كم يوم إجازة سنوية يحصل عليها الموظفون؟",
-    rag_ask: "اسأل",
-    rag_err_nofile: "اختر ملف .pdf أو .txt أو .wav أو .mp3 واحداً على الأقل أولاً.",
-    rag_uploading: "جارٍ الرفع…",
-    rag_uploaded: "تم رفع {n} من المستندات، وفهرسة {c} مقطعاً (الإجمالي {t}).",
-    rag_transcribing: "جارٍ تفريغ {name}… ({i}/{n})",
-    rag_audio_too_big: "الملف الصوتي {name} أكبر من 4.5 ميجا — تم تخطيه (حد الرفع على Vercel).",
-    rag_audio_empty: "لم يتم التعرف على كلام في {name} — تم تخطيه.",
-    rag_audio_failed: "تعذّر تفريغ {name} — تم تخطيه.",
-    rag_no_docs: "لا توجد مستندات مفهرسة بعد.",
-    rag_th_doc: "المستند",
-    rag_th_chunks: "المقاطع",
-    rag_delete: "حذف",
-    rag_delete_q: "حذف «{name}»؟",
-    rag_delete_confirm: "تأكيد الحذف؟",
-    rag_docs_summary: "{n} مستند، {c} مقطعاً.",
-    rag_err_noq: "اكتب سؤالاً أولاً.",
-    rag_thinking: "جارٍ التفكير…",
-    rag_badge_notfound: "غير موجود في المستندات",
-    rag_badge_answered: "تمت الإجابة",
-    rag_understood: "تم فهمه على أنه: ",
-    rag_citations: "الاستشهادات",
-    rag_th_chunk: "المقطع",
-    rag_th_score: "الدرجة",
-    rag_best: "أفضل درجة مطابقة: ",
     ext_raw: "JSON الخام",
     ext_h: "استخراج الفواتير",
     ext_desc: "ارفع فاتورة (PDF أو TXT، حتى 10 ميجابايت). تُحوَّل إلى JSON منظّم. القيم المفقودة تعود فارغة — ولا تُخمَّن أبداً.",
@@ -1724,23 +1688,6 @@ const I18N = {
     tut_meta_tool: "الأداة",
     tut_error: "خطأ: ",
     tut_no_reply: "(لا يوجد رد)",
-    sim_h: "مبسّط النصوص",
-    sim_desc: "أعد كتابة فقرة بجمل قصيرة وكلمات بسيطة للقرّاء الصغار. تُحفَظ الأرقام والأسماء كما هي تماماً. لا يُخزَّن شيء — يُبسَّط النص في الذاكرة فقط.",
-    sim_label: "الفقرة (حتى 2000 حرف)",
-    sim_ph: "الصق فقرة هنا…",
-    sim_age: "الفئة العمرية",
-    sim_highlight: "تمييز الكلمات المفتاحية",
-    sim_btn: "بسّط",
-    sim_sample: "تحميل فقرة نموذجية",
-    sim_sample_loaded: "تم تحميل النموذج — اضغط «بسّط».",
-    sim_err_empty: "الصق فقرة أولاً (حتى 2000 حرف).",
-    sim_simplifying: "جارٍ التبسيط…",
-    sim_simplified: "النص المبسّط",
-    sim_keywords: "الكلمات المفتاحية",
-    sim_reading: "مستوى القراءة: من {a} إلى {b}",
-    sim_readaloud: "نص القراءة بصوت عالٍ",
-    sim_sentences: "الجمل ({n})",
-    sim_original: "النص الأصلي",
     footer_a: "دوكو مايند — خادم تجريبي واحد للمشكلات الخمس. النموذج اللغوي مضبوط على الخادم (انظر ",
     footer_b: ")؛ هذه الصفحة لا ترى أي مفتاح API ولا ترسله.",
     api_error: "فشل الطلب: {status}",
@@ -1813,6 +1760,17 @@ const I18N = {
     pill_deepthink: "DeepThink",
     pill_search: "Search",
     pill_documents: "المستندات",
+    effort_title: "مستوى التفكير",
+    effort_low: "منخفض",
+    effort_low_desc: "سريع ومختصر — النموذج الافتراضي",
+    effort_medium: "متوسط",
+    effort_medium_desc: "نموذج التفكير، تفكير موجز",
+    effort_high: "مرتفع",
+    effort_high_desc: "نموذج التفكير، تفكير كامل + إعادة صياغة",
+    effort_ultra: "فائق",
+    effort_ultra_desc: "تفكير كامل + إعادة صياغة + تحقق",
+    effort_off: "إيقاف",
+    effort_off_desc: "DeepThink متوقف",
     mode_scope_label: "النطاق",
     mode_scope_library: "كل المكتبة",
     mode_simplify_level: "المستوى",
@@ -1838,21 +1796,18 @@ function t(key, vars) {
   return s;
 }
 
-let lastHealth = null, lastRag = null, lastAudio = null, lastAudioStatus = null, lastSimple = null;
+let lastHealth = null, lastAudio = null, lastAudioStatus = null;
 
-function applyTheme(mode) {
-  uiTheme = mode === "horror" ? "horror" : (mode === "dark" ? "dark" : "light");
-  try { localStorage.setItem("documind-theme", uiTheme); } catch (e) {}
-  const wasHorror = document.documentElement.dataset.theme === "horror";
-  const isHorror = uiTheme === "horror";
+
+function applyTheme(theme) {
+  uiTheme = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = uiTheme;
+  document.documentElement.classList.toggle("dark", uiTheme === "dark");
   const dark = uiTheme === "dark";
-  document.documentElement.dataset.theme = isHorror ? "horror" : (dark ? "dark" : "light");
-  document.documentElement.classList.toggle("dark", dark);
-  if (isHorror && !wasHorror) playHeartbeat();
-  const btnL = $("account-theme-light"), btnD = $("account-theme-dark"), btnH = $("account-theme-horror");
-  if (btnL) btnL.classList.toggle("active", uiTheme === "light");
-  if (btnD) btnD.classList.toggle("active", uiTheme === "dark");
-  if (btnH) btnH.classList.toggle("active", uiTheme === "horror");
+  const btnL = $("account-theme-light"), btnD = $("account-theme-dark");
+  if (btnL) btnL.classList.toggle("active", !dark);
+  if (btnD) btnD.classList.toggle("active", dark);
+  try { localStorage.setItem("documind-theme", uiTheme); } catch (e) {}
   applyLang(uiLang);
 }
 
@@ -1862,24 +1817,11 @@ function applyLang(lang) {
   document.documentElement.lang = uiLang;
   document.documentElement.dir = uiLang === "ar" ? "rtl" : "ltr";
   document.title = t("title");
-  const isHor = document.documentElement.dataset.theme === "horror";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
-    const key = el.dataset.i18n;
-    const horrorKey = "horror_" + key;
-    if (isHor && I18N[uiLang] && I18N[uiLang][horrorKey]) {
-      el.textContent = t(horrorKey);
-    } else {
-      el.textContent = t(key);
-    }
+    el.textContent = t(el.dataset.i18n);
   });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
-    const key = el.dataset.i18nPh;
-    const horrorKey = "horror_" + key;
-    if (isHor && I18N[uiLang] && I18N[uiLang][horrorKey]) {
-      el.placeholder = t(horrorKey);
-    } else {
-      el.placeholder = t(key);
-    }
+    el.placeholder = t(el.dataset.i18nPh);
   });
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
@@ -1891,10 +1833,8 @@ function applyLang(lang) {
   if (currentNotebook) { renderNotebookLog(); renderNotebookDocs(); setNotebookActionsEnabled(); }
   refreshChatComposer();
   refreshChatTypingLabels();
-  if (lastRag) renderRagAnswer(lastRag);
   if (lastAudio) renderAudio(lastAudio);
   if (lastAudioStatus) renderAudioStatus(lastAudioStatus);
-  if (lastSimple) renderSimple(lastSimple);
   loadDocs();
   loadVoices();
   syncTopbar();
@@ -1915,157 +1855,8 @@ $("account-lang-en").addEventListener("click", () => applyLang("en"));
 $("account-lang-ar").addEventListener("click", () => applyLang("ar"));
 $("account-theme-light").addEventListener("click", () => applyTheme("light"));
 $("account-theme-dark").addEventListener("click", () => applyTheme("dark"));
-const btnH = $("account-theme-horror");
-if (btnH) btnH.addEventListener("click", () => applyTheme("horror"));
-const btnOn = $("account-sound-on");
-const btnOff = $("account-sound-off");
-if (btnOn) btnOn.addEventListener("click", () => applySound("on"));
-if (btnOff) btnOff.addEventListener("click", () => applySound("off"));
 
 
-let uiSound = localStorage.getItem("documind-sound") || "off";
-
-function applySound(sound) {
-  uiSound = sound === "on" ? "on" : "off";
-  try { localStorage.setItem("documind-sound", uiSound); } catch (e) {}
-  const btnOn = $("account-sound-on");
-  const btnOff = $("account-sound-off");
-  if (btnOn) btnOn.classList.toggle("active", uiSound === "on");
-  if (btnOff) btnOff.classList.toggle("active", uiSound === "off");
-  // Immediate feedback: a short effect the moment Sound is turned
-  // on, so the user hears at once that it works. This runs inside
-  // the tap handler, which is also what lets the AudioContext
-  // resume on mobile (a context created outside a gesture stays
-  // suspended).
-  if (uiSound === "on") playTestWhoosh();
-}
-
-// Decision 74-memory-UI, item A (corrected 2026-12-06 ~01:49 EET):
-// the horror sound is EFFECTS, not music — no pitched musical
-// tones. Everything is synthesized with Web Audio from white
-// noise and pitch-drop thumps, no audio files: the whisper is a
-// band-passed noise burst, the heartbeat is a low thump (a sine
-// pitch-drop plus a short noise transient), the test sound is a
-// brief whoosh. One shared AudioContext, resumed inside the tap
-// gesture. Horror-only (whisper/heartbeat), toggle persisted,
-// reduced-motion respected.
-let horrorCtx = null;
-function horrorAudioCtx() {
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    if (!horrorCtx) horrorCtx = new AC();
-    if (horrorCtx.state === "suspended" && horrorCtx.resume) horrorCtx.resume();
-    return horrorCtx;
-  } catch (e) { return null; }
-}
-function horrorSoundOn() {
-  if (uiSound !== "on") return false;
-  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
-  return true;
-}
-function noiseBuffer(ctx, seconds) {
-  const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
-  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  const data = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-  return buf;
-}
-function playWhisper() {
-  if (!horrorSoundOn() || document.documentElement.dataset.theme !== "horror") return;
-  const ctx = horrorAudioCtx();
-  if (!ctx) return;
-  try {
-    const dur = 1.2;
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuffer(ctx, dur);
-    const bp = ctx.createBiquadFilter();
-    bp.type = "bandpass"; bp.frequency.value = 1400; bp.Q.value = 0.8;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.5);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
-    src.connect(bp); bp.connect(gain); gain.connect(ctx.destination);
-    src.start(); src.stop(ctx.currentTime + dur);
-  } catch (e) {}
-}
-function playThump(ctx, when) {
-  const osc = ctx.createOscillator();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(120, when);
-  osc.frequency.exponentialRampToValueAtTime(45, when + 0.16);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, when);
-  g.gain.exponentialRampToValueAtTime(0.5, when + 0.02);
-  g.gain.exponentialRampToValueAtTime(0.0001, when + 0.22);
-  osc.connect(g); g.connect(ctx.destination);
-  osc.start(when); osc.stop(when + 0.25);
-  const src = ctx.createBufferSource();
-  src.buffer = noiseBuffer(ctx, 0.06);
-  const bp = ctx.createBiquadFilter();
-  bp.type = "bandpass"; bp.frequency.value = 300; bp.Q.value = 1;
-  const ng = ctx.createGain();
-  ng.gain.setValueAtTime(0.25, when);
-  ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.06);
-  src.connect(bp); bp.connect(ng); ng.connect(ctx.destination);
-  src.start(when); src.stop(when + 0.07);
-}
-function playHeartbeat() {
-  if (!horrorSoundOn() || document.documentElement.dataset.theme !== "horror") return;
-  const ctx = horrorAudioCtx();
-  if (!ctx) return;
-  try {
-    const t = ctx.currentTime + 0.05;
-    playThump(ctx, t);
-    playThump(ctx, t + 0.3);
-  } catch (e) {}
-}
-function playTestWhoosh() {
-  if (!horrorSoundOn()) return;
-  const ctx = horrorAudioCtx();
-  if (!ctx) return;
-  try {
-    const dur = 0.4;
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuffer(ctx, dur);
-    const bp = ctx.createBiquadFilter();
-    bp.type = "bandpass"; bp.Q.value = 1.2;
-    bp.frequency.setValueAtTime(400, ctx.currentTime);
-    bp.frequency.exponentialRampToValueAtTime(2400, ctx.currentTime + dur);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + 0.15);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
-    src.connect(bp); bp.connect(gain); gain.connect(ctx.destination);
-    src.start(); src.stop(ctx.currentTime + dur);
-  } catch (e) {}
-}
-
-// MutationObserver for bot messages and typing
-const observer = new MutationObserver((mutations) => {
-  if (document.documentElement.dataset.theme !== "horror" || uiSound !== "on") return;
-  for (const m of mutations) {
-    for (const node of m.addedNodes) {
-      if (node && node.nodeType === 1) {
-        if (node.classList && node.classList.contains("msg") && node.classList.contains("bot")) {
-          if (!node.classList.contains("typing")) {
-            playWhisper();
-          }
-        }
-        // check children
-        const bots = node.querySelectorAll ? node.querySelectorAll(".msg.bot:not(.typing)") : [];
-        if (bots.length > 0) {
-          playWhisper();
-        }
-      }
-    }
-  }
-});
-
-["chat-log", "rag-answer", "notebook-log"].forEach((id) => {
-  const el = $(id);
-  if (el) observer.observe(el, { childList: true, subtree: true });
-});
 
 
 async function api(path, options) {
@@ -2204,7 +1995,6 @@ function syncTopbar() {
   renderSidebarAccount();
   renderAccountSheet();
   renderAuthModal();
-  syncRagGate();
 }
 
 function renderSidebarAccount() {
@@ -2266,22 +2056,12 @@ function openAccountSheet() {
   if (!isSignedIn()) return;
   $("account-sheet").hidden = false;
   renderAccountSheet();
+  loadMemories();
   $("account-sheet-close-btn").focus();
 }
 function closeAccountSheet() {
   const sheet = $("account-sheet");
   if (sheet) sheet.hidden = true;
-}
-
-function syncRagGate() {
-  const needSignIn = !!(supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn());
-  const up = $("rag-upload-btn"), ask = $("rag-ask-btn");
-  if (up) up.disabled = needSignIn;
-  if (ask) ask.disabled = needSignIn;
-  const link = $("rag-link-btn");
-  if (link) link.disabled = needSignIn;
-  const note = $("rag-signin-note");
-  if (note) note.hidden = !needSignIn;
 }
 
 let authMode = "signin";
@@ -2320,7 +2100,6 @@ function finishSignIn(d) {
     expires_at: Date.now() + (d.expires_in || 3600) * 1000
   });
   closeAuthModal();
-  clearRagTab();
   resetChatForUser();
   pullChatsFromServer();
   loadMemories();
@@ -2367,12 +2146,6 @@ async function authEmail() {
     $("auth-submit-btn").disabled = false;
   }
 }
-function clearRagTab() {
-  lastRag = null;
-  const ans = $("rag-answer"), up = $("rag-upload-result");
-  if (ans) ans.innerHTML = "";
-  if (up) up.innerHTML = "";
-}
 async function signOut() {
   closeAccountSheet();
   const s = authSession();
@@ -2387,7 +2160,6 @@ async function signOut() {
   saveCurrentChat();
   clearAuthSession();
   userMemories = [];
-  clearRagTab();
   resetChatForUser();
   syncTopbar();
   loadDocs();
@@ -2443,7 +2215,6 @@ if (memSaveBtn) memSaveBtn.addEventListener("click", async () => {
 });
 $("account-sheet").addEventListener("click", (e) => { if (e.target === $("account-sheet")) closeAccountSheet(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountSheet(); });
-$("rag-signin-btn").addEventListener("click", () => openAuthModal("signin"));
 $("auth-close-btn").addEventListener("click", closeAuthModal);
 $("auth-modal").addEventListener("click", (e) => { if (e.target === $("auth-modal")) closeAuthModal(); });
 $("auth-tab-signin").addEventListener("click", () => { authMode = "signin"; renderAuthModal(); });
@@ -2472,9 +2243,8 @@ $("nav-backdrop").addEventListener("click", () => document.body.classList.remove
 
 function renderHealth() {
   const el = $("health");
-  const isHor = document.documentElement.dataset.theme === "horror";
-  const okKey = isHor ? "horror_health_ok" : "health_ok";
-  const downKey = isHor ? "horror_health_down" : "health_down";
+  const okKey = "health_ok";
+  const downKey = "health_down";
   if (lastHealth === null) { el.innerHTML = esc(t("health_checking")); return; }
   if (lastHealth === false) { el.innerHTML = '<span class="bad">' + esc(t(downKey)) + '</span>'; return; }
   const h = lastHealth;
@@ -2510,9 +2280,75 @@ function linkStatusMessage(d, url) {
   if (isYT) return t(d.transcript_error ? "nb_link_added_page_fallback_reason" : "nb_link_added_page_fallback", { name: d.doc_id, reason: d.transcript_error || "" });
   return t("nb_link_added", { name: d.doc_id });
 }
-$("rag-link-btn").addEventListener("click", async () => {
-  const box = $("rag-upload-result");
-  const input = $("rag-link");
+
+let _lastDocs = null;
+let _libDeleteArmed = null;
+function disarmLibDelete() {
+  if (_libDeleteArmed) {
+    _libDeleteArmed.textContent = "×";
+    _libDeleteArmed.classList.remove("armed");
+    delete _libDeleteArmed.dataset.armed;
+    _libDeleteArmed = null;
+  }
+}
+document.addEventListener("click", () => disarmLibDelete());
+
+// Decision 87 (Library view): the library list renders here —
+// name, chunk count, added date, per-doc delete with a
+// two-click confirmation (first click arms, second deletes).
+// _lastDocs is still kept fresh: the notebook library picker
+// reads it, so the delete must refresh it via loadDocs().
+function renderDocsList(d) {
+  const box = $("lib-docs");
+  _libDeleteArmed = null;
+  _lastDocs = d;
+  if (!box) return;
+  if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("lib_no_docs")) + '</p>'; return; }
+  box.innerHTML = '<table><tr><th>' + esc(t("lib_th_doc")) + '</th><th>' + esc(t("lib_th_chunks")) + '</th><th>' + esc(t("lib_th_added")) + '</th><th></th></tr>' +
+    d.documents.map((x) => "<tr><td>" + esc(x.name || x.doc_id) + "</td><td>" + esc(x.chunks) + "</td><td>" + esc(x.added_at || "—") + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("lib_delete")) + '">×</button></td></tr>').join("") +
+    '</table><p class="muted">' + esc(t("lib_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
+  box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    if (b.dataset.armed !== "1") {
+      disarmLibDelete();
+      b.dataset.armed = "1";
+      b.textContent = t("lib_delete_confirm");
+      b.classList.add("armed");
+      _libDeleteArmed = b;
+      return;
+    }
+    _libDeleteArmed = null;
+    try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
+    catch (e) { showError(box, e); }
+  }));
+}
+
+async function loadDocs() {
+  const box = $("lib-docs");
+  _libDeleteArmed = null;
+  try {
+    const d = await api("/qa/documents");
+    renderDocsList(d);
+  } catch (e) {
+    if (e && e.signedOut) {
+      if (box) box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="lib-docs-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
+      const sb = $("lib-docs-signin-btn");
+      if (sb) sb.addEventListener("click", () => openAuthModal("signin"));
+      return;
+    }
+    if (box) showError(box, e);
+  }
+}
+loadDocs();
+
+// Decision 87: library-level link add — the same POST /qa/links
+// extraction as the notebook quick-add link (Jina Reader for
+// pages, transcript first for YouTube), into the library, no
+// notebook. The result message reuses linkStatusMessage, so
+// transcript/page/fallback errors are reported honestly.
+$("lib-link-btn").addEventListener("click", async () => {
+  const box = $("lib-upload-result");
+  const input = $("lib-link");
   const url = input.value.trim();
   if (!/^https?:\/\//i.test(url)) { box.innerHTML = '<div class="error">' + esc(t("nb_link_invalid")) + '</div>'; return; }
   box.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
@@ -2526,10 +2362,15 @@ $("rag-link-btn").addEventListener("click", async () => {
     box.innerHTML = '<div class="error">' + esc(t("nb_link_failed", { err: (e && e.message) || "" })) + '</div>';
   }
 });
-$("rag-upload-btn").addEventListener("click", async () => {
-  const files = [...$("rag-files").files];
-  const box = $("rag-upload-result");
-  if (!files.length) { box.innerHTML = '<div class="error">' + esc(t("rag_err_nofile")) + '</div>'; return; }
+
+// Decision 87: upload row — the same POST /qa/upload path as
+// chat attach / notebook quick-add (audio is transcribed
+// client-side first via transcribeAudioFile, then uploaded as
+// .txt). The list refreshes from the server afterwards.
+$("lib-upload-btn").addEventListener("click", async () => {
+  const files = [...$("lib-files").files];
+  const box = $("lib-upload-result");
+  if (!files.length) { box.innerHTML = '<div class="error">' + esc(t("lib_err_nofile")) + '</div>'; return; }
   const docs = [], audios = [];
   for (const f of files) ([".wav", ".mp3"].includes(ragAudioExt(f.name)) ? audios : docs).push(f);
   const skipped = [];
@@ -2538,7 +2379,7 @@ $("rag-upload-btn").addEventListener("click", async () => {
   for (let i = 0; i < audios.length; i++) {
     const f = audios[i];
     if (f.size > CHAT_MAX_UPLOAD_BYTES) { skipped.push(t("rag_audio_too_big", { name: f.name })); continue; }
-    box.innerHTML = '<p class="muted">' + esc(t("rag_transcribing", { name: f.name, i: i + 1, n: audios.length })) + '</p>';
+    box.innerHTML = '<p class="muted">' + esc(t("lib_transcribing", { name: f.name, i: i + 1, n: audios.length })) + '</p>';
     let text = "";
     try {
       const job = await transcribeAudioFile(f);
@@ -2551,114 +2392,19 @@ $("rag-upload-btn").addEventListener("click", async () => {
     box.innerHTML = skipped.map((s) => '<div class="error">' + esc(s) + '</div>').join("");
     return;
   }
-  box.innerHTML = '<p class="muted">' + esc(t("rag_uploading")) + '</p>';
+  box.innerHTML = '<p class="muted">' + esc(t("lib_uploading")) + '</p>';
   try {
     const d = await api("/qa/upload", { method: "POST", body: fd });
-    box.innerHTML = '<div class="card">' + esc(t("rag_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>'
+    box.innerHTML = '<div class="card">' + esc(t("lib_uploaded", { n: d.documents.length, c: d.chunks_indexed, t: d.total_chunks })) + '</div>'
       + (skipped.length ? '<p class="muted">' + skipped.map(esc).join("<br>") + '</p>' : "");
-    if (_lastDocs) {
-      const docs = [..._lastDocs.documents];
-      for (const f of d.documents) {
-        const row = { doc_id: f.filename, chunks: f.chunks };
-        const i = docs.findIndex((x) => x.doc_id === f.filename);
-        if (i >= 0) docs[i] = row; else docs.push(row);
-      }
-      renderDocsList({ documents: docs, total_documents: docs.length, total_chunks: d.total_chunks });
-    }
-    loadDocs();
+    await loadDocs();
   } catch (e) {
     if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
     showError(box, e);
   }
 });
+$("lib-docs-btn").addEventListener("click", loadDocs);
 
-let _ragDeleteArmed = null;
-function disarmRagDelete() {
-  if (_ragDeleteArmed) {
-    _ragDeleteArmed.textContent = "×";
-    _ragDeleteArmed.classList.remove("armed");
-    delete _ragDeleteArmed.dataset.armed;
-    _ragDeleteArmed = null;
-  }
-}
-document.addEventListener("click", () => disarmRagDelete());
-
-let _lastDocs = null;
-function renderDocsList(d) {
-  const box = $("rag-docs");
-  _ragDeleteArmed = null;
-  _lastDocs = d;
-  if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("rag_no_docs")) + '</p>'; return; }
-  box.innerHTML = '<table><tr><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_chunks")) + '</th><th></th></tr>' +
-    d.documents.map((x) => "<tr><td>" + esc(x.doc_id) + "</td><td>" + esc(x.chunks) + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("rag_delete")) + '">×</button></td></tr>').join("") +
-    '</table><p class="muted">' + esc(t("rag_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
-  box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
-    ev.stopPropagation();
-    if (b.dataset.armed !== "1") {
-      disarmRagDelete();
-      b.dataset.armed = "1";
-      b.textContent = t("rag_delete_confirm");
-      b.classList.add("armed");
-      _ragDeleteArmed = b;
-      return;
-    }
-    _ragDeleteArmed = null;
-    try { await api("/qa/documents/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadDocs(); }
-    catch (e) { showError(box, e); }
-  }));
-}
-
-async function loadDocs() {
-  const box = $("rag-docs");
-  _ragDeleteArmed = null;
-  try {
-    const d = await api("/qa/documents");
-    renderDocsList(d);
-  } catch (e) {
-    if (e && e.signedOut) {
-      box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="rag-docs-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
-      $("rag-docs-signin-btn").addEventListener("click", () => openAuthModal("signin"));
-      return;
-    }
-    showError(box, e);
-  }
-}
-$("rag-docs-btn").addEventListener("click", loadDocs);
-loadDocs();
-
-function renderRagAnswer(d) {
-  const box = $("rag-answer");
-  let html = '<div class="result"><div class="card">';
-  html += d.abstained ? badge(t("rag_badge_notfound"), "amber") : badge(t("rag_badge_answered"), "green");
-  html += badge(d.mode, "grey");
-  html += '<div class="answer">' + md(d.answer) + '</div>';
-  if (d.rewritten_question) html += '<p class="muted">' + esc(t("rag_understood")) + esc(d.rewritten_question) + '</p>';
-  if (d.citations && d.citations.length) {
-    html += '<p><b>' + esc(t("rag_citations")) + '</b></p><table><tr><th>' + esc(t("rag_th_chunk")) + '</th><th>' + esc(t("rag_th_doc")) + '</th><th>' + esc(t("rag_th_score")) + '</th></tr>' +
-      d.citations.map((c) => "<tr><td>" + esc(c.chunk_id) + "</td><td>" + esc(c.doc_id) + "</td><td>" + esc(c.score) + "</td></tr>").join("") + '</table>';
-  }
-  html += '<p class="muted">' + esc(t("rag_best")) + esc(d.best_score) + '</p></div></div>';
-  box.innerHTML = html;
-}
-$("rag-ask-btn").addEventListener("click", async () => {
-  const q = $("rag-question").value.trim();
-  const box = $("rag-answer");
-  if (!q) { box.innerHTML = '<div class="error">' + esc(t("rag_err_noq")) + '</div>'; return; }
-  box.innerHTML = '<p class="muted">' + esc(t("rag_thinking")) + '</p>';
-  try {
-    const d = await api("/qa/ask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ question: q }) });
-    lastRag = d;
-    renderRagAnswer(d);
-  } catch (e) {
-    if (e && e.signedOut) {
-      box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p><button class="primary" id="rag-ask-signin-btn">' + esc(t("auth_sign_in")) + '</button>';
-      $("rag-ask-signin-btn").addEventListener("click", () => openAuthModal("signin"));
-      return;
-    }
-    showError(box, e);
-  }
-});
-$("rag-question").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag-ask-btn").click(); });
 
 let audioPoll = null;
 function renderAudioStatus(s) {
@@ -2971,7 +2717,20 @@ function renderRecentChats() {
   data.chats.forEach((c) => {
     if (recentModeFilter !== "all" && chatModeOf(c) !== recentModeFilter) return;
     const item = document.createElement("div");
-    item.className = "recent-item" + (c.id === chatId ? " active" : "") + (c.notebook_id ? " notebook-chat" : "");
+    item.className = "recent-item" + (c.id === chatId ? " active" : "") + (c.notebook_id ? " notebook-chat" : "") + (recentSelecting ? " selecting" : "");
+    if (recentSelecting) {
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.className = "recent-check";
+      check.checked = recentSelected.has(c.id);
+      check.setAttribute("aria-label", t("recent_select"));
+      check.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (check.checked) recentSelected.add(c.id); else recentSelected.delete(c.id);
+        updateRecentSelectBar();
+      });
+      item.appendChild(check);
+    }
     const title = document.createElement("span");
     title.className = "title";
     title.textContent = (c.notebook_id ? "▤ " : "") + (c.title || t("nav_new_chat"));
@@ -2982,23 +2741,36 @@ function renderRecentChats() {
     badge.textContent = modeLabel(chatModeOf(c));
     item.appendChild(badge);
     let pressTimer = null;
-    item.addEventListener("contextmenu", (ev) => { ev.preventDefault(); askDeleteChat(c); });
+    item.addEventListener("contextmenu", (ev) => { if (recentSelecting) return; ev.preventDefault(); askDeleteChat(c); });
     item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => askDeleteChat(c), 600); }, { passive: true });
     item.addEventListener("touchend", () => clearTimeout(pressTimer));
     item.addEventListener("touchmove", () => clearTimeout(pressTimer));
-    item.addEventListener("click", () => { if (Date.now() - recentMenuAt < 1000) return; openChat(c.id); });
+    item.addEventListener("click", () => {
+      if (recentSelecting) {
+        if (recentSelected.has(c.id)) recentSelected.delete(c.id); else recentSelected.add(c.id);
+        renderRecentChats();
+        updateRecentSelectBar();
+        return;
+      }
+      if (Date.now() - recentMenuAt < 1000) return;
+      openChat(c.id);
+    });
     list.appendChild(item);
   });
+  updateRecentSelectBar();
 }
 function openChat(id) {
   saveCurrentChat();
+  if (recentSelecting) setRecentSelecting(false);
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === id);
   if (!rec) return;
   if (rec.notebook_id) { openNotebook(rec.notebook_id); return; }
   chatId = rec.id;
   chatTutorSession = rec.session || newSessionId();
-  currentMode = rec.mode || (rec.notebook_id ? "documents" : "free");
+  currentMode = chatModeOf(rec); // §86: an old thread's stored
+  // mode may be the shifted one — the mode comes from its own
+  // messages, like its badge does.
   currentScope = rec.scope && rec.scope.type ? rec.scope : (rec.notebook_id ? { type: "notebook", notebookId: rec.notebook_id } : { type: "library", notebookId: null });
   chatMsgs = (rec.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, meta: null, greeting: false }, m));
   data.activeId = chatId;
@@ -3022,6 +2794,9 @@ function deleteChat(id) {
   if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
+$("recent-select-btn").addEventListener("click", () => setRecentSelecting(!recentSelecting));
+$("recent-select-cancel").addEventListener("click", () => setRecentSelecting(false));
+$("recent-select-delete").addEventListener("click", () => deleteSelectedChats());
 function syncChatToServer() {
   if (!isSignedIn() || !chatId) return;
   const data = loadStoredChats();
@@ -3389,8 +3164,8 @@ async function maybeExtractMemories(text) {
 // Change 7: "simplify" joins the list (Problem 4 engine as a
 // mode, with a per-message simplify_level). "Document
 // Questions" was investigated and NOT added: the standalone
-// "أسئلة المستندات" tool (tool-rag) is the same feature as
-// Documents mode — both ask a question over the whole library
+// "أسئلة المستندات" was the same feature as Documents mode —
+// both ask a question over the whole library
 // via POST /qa/ask, with cited answers and an abstention when
 // the answer is not in the documents, and neither scopes the
 // question to ONE document (the library list has delete
@@ -3407,74 +3182,74 @@ const MODE_GROUPS = [
   { id: "chat", label_ar: "محادثة", label_en: "Chat", modes: ["free", "voice"] },
 ];
 const MODE_FALLBACK = [
-  { id: "free", label_ar: "شات حر", label_en: "Free chat", group: "chat", pills: ["deepthink", "search"],
+  { id: "free", label_ar: "شات حر", label_en: "Free chat", group: "chat", pills: ["deepthink", "search", "documents"],
     placeholder_en: "Type a message…", placeholder_ar: "اكتب رسالة…",
     greeting_en: null, greeting_ar: null,
     chips_en: ["Explain photosynthesis", "What is deep learning?", "Simplify this text for me"],
     chips_ar: ["اشرح لي التمثيل الضوئي", "ما هو التعلم العميق؟", "بسّط لي هذا النص"] },
-  { id: "documents", label_ar: "المستندات", label_en: "Documents", group: "search", pills: ["deepthink", "search"],
+  { id: "documents", label_ar: "المستندات", label_en: "Documents", group: "search", pills: ["deepthink", "search", "documents"],
     placeholder_en: "Ask about your documents…", placeholder_ar: "اسأل عن مستنداتك…",
     greeting_en: "Ask me anything about your documents.", greeting_ar: "اسألني أي شيء عن مستنداتك.",
     chips_en: ["How many days of annual leave?", "Summarize my documents", "What are the key points?"],
     chips_ar: ["كم يوم إجازة سنوية؟", "لخّص لي مستنداتي", "ما النقاط الأساسية؟"] },
-  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: [],
+  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: ["documents"],
     placeholder_en: "Ask your tutor…", placeholder_ar: "اسأل المدرّس…",
     greeting_en: null, greeting_ar: null,
     chips_en: ["Explain mitosis", "Quiz me on photosynthesis", "Make a study plan for physics"],
     chips_ar: ["اشرح لي الانقسام", "اختبرني في التمثيل الضوئي", "اعمل لي خطة مذاكرة للفيزياء"] },
-  { id: "deep_research", label_ar: "البحث العميق", label_en: "Deep research", group: "search", pills: ["deepthink", "search"],
+  { id: "deep_research", label_ar: "البحث العميق", label_en: "Deep research", group: "search", pills: ["deepthink", "search", "documents"],
     placeholder_en: "What should I research in depth?", placeholder_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
     greeting_en: "What should I research in depth?", greeting_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
     chips_en: ["Research black holes", "The future of AI in medicine", "Compare YOLO and R-CNN"],
     chips_ar: ["ابحث في الثقوب السوداء", "مستقبل الذكاء الاصطناعي في الطب", "قارن بين YOLO و R-CNN"] },
-  { id: "quiz", label_ar: "الاختبار", label_en: "Quiz", group: "learn", pills: [],
+  { id: "quiz", label_ar: "الاختبار", label_en: "Quiz", group: "learn", pills: ["documents"],
     placeholder_en: "What should I quiz you on?", placeholder_ar: "في ماذا أختبرك؟",
     greeting_en: "What should I quiz you on?", greeting_ar: "في ماذا أختبرك؟",
     chips_en: ["Quiz me on mitosis", "5 questions on photosynthesis", "Test me on gravity"],
     chips_ar: ["اختبرني في الانقسام", "5 أسئلة عن التمثيل الضوئي", "اختبرني في الجاذبية"] },
-  { id: "flashcards", label_ar: "البطاقات التعليمية", label_en: "Flashcards", group: "learn", pills: [],
+  { id: "flashcards", label_ar: "البطاقات التعليمية", label_en: "Flashcards", group: "learn", pills: ["documents"],
     placeholder_en: "What topic for flashcards?", placeholder_ar: "ما موضوع البطاقات التعليمية؟",
     greeting_en: "What topic should the flashcards cover?", greeting_ar: "ما الموضوع الذي تصنع منه البطاقات؟",
     chips_en: ["Flashcards for photosynthesis", "Cards: the stages of mitosis"],
     chips_ar: ["بطاقات للتمثيل الضوئي", "بطاقات: مراحل الانقسام"] },
-  { id: "audio_overview", label_ar: "الملخص الصوتي", label_en: "Audio overview", group: "create", pills: [],
+  { id: "audio_overview", label_ar: "الملخص الصوتي", label_en: "Audio overview", group: "create", pills: ["documents"],
     placeholder_en: "What should the audio overview cover?", placeholder_ar: "ما الذي يغطيه الملخص الصوتي؟",
     greeting_en: "What should the audio overview cover?", greeting_ar: "ما الذي يغطيه الملخص الصوتي؟",
     chips_en: ["Audio overview of my notes", "Summarize this aloud"],
     chips_ar: ["ملخص صوتي لملاحظاتي", "لخّص هذا بصوت"] },
-  { id: "socratic", label_ar: "السقراطي", label_en: "Socratic", group: "learn", pills: [],
+  { id: "socratic", label_ar: "السقراطي", label_en: "Socratic", group: "learn", pills: ["documents"],
     placeholder_en: "Let’s think it through together…", placeholder_ar: "لنفكر معاً…",
     greeting_en: "Let’s think it through together — ask me anything.", greeting_ar: "لنفكر معاً — اسألني أي شيء.",
     chips_en: ["Why is the sky blue?", "Help me reason about gravity"],
     chips_ar: ["لماذا السماء زرقاء؟", "ساعدني أفكر في الجاذبية"] },
-  { id: "voice", label_ar: "محادثة صوتية", label_en: "Voice chat", group: "chat", pills: [],
+  { id: "voice", label_ar: "محادثة صوتية", label_en: "Voice chat", group: "chat", pills: ["documents"],
     placeholder_en: "Tap the mic and speak…", placeholder_ar: "اضغط الميكروفون وتحدث…",
     greeting_en: "Tap the mic and speak — I’ll answer out loud.", greeting_ar: "اضغط الميكروفون وتحدث — سأجيبك صوتياً.",
     chips_en: ["Hello, let’s talk", "Tell me something interesting"],
     chips_ar: ["مرحباً، لنتحدث", "قل لي شيئاً ممتعاً"] },
-  { id: "study_plan", label_ar: "خطة المذاكرة", label_en: "Study plan", group: "learn", pills: [],
+  { id: "study_plan", label_ar: "خطة المذاكرة", label_en: "Study plan", group: "learn", pills: ["documents"],
     placeholder_en: "What do you want to learn?", placeholder_ar: "ماذا تريد أن تتعلم؟",
     greeting_en: "What do you want to learn? I’ll build your plan.", greeting_ar: "ماذا تريد أن تتعلم؟ سأبني خطتك.",
     chips_en: ["Plan to learn mitosis in a week", "Study plan for physics"],
     chips_ar: ["خطة لتعلم الانقسام في أسبوع", "خطة مذاكرة للفيزياء"] },
-  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: [],
+  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: ["documents"],
     placeholder_en: "What should we write?", placeholder_ar: "ماذا نكتب؟",
     greeting_en: "What should we write together?", greeting_ar: "ماذا نكتب معاً؟",
     chips_en: ["Help me draft a cover letter", "Write an email about the meeting"],
     chips_ar: ["ساعدني أكتب خطاب تقديم", "اكتب بريداً عن الاجتماع"] },
-  { id: "summarize", label_ar: "التلخيص", label_en: "Summarize", group: "create", pills: [],
+  { id: "summarize", label_ar: "التلخيص", label_en: "Summarize", group: "create", pills: ["documents"],
     placeholder_en: "Text to summarize…", placeholder_ar: "نص للتلخيص…",
     greeting_en: "Paste text or point me at a document to summarize.", greeting_ar: "الصق نصاً أو حدد مستنداً لتلخيصه.",
     chips_en: ["Summarize my documents", "Give me the key points"],
     chips_ar: ["لخّص لي مستنداتي", "اعطني النقاط الأساسية"] },
-  { id: "translate", label_ar: "الترجمة", label_en: "Translate", group: "create", pills: [],
+  { id: "translate", label_ar: "الترجمة", label_en: "Translate", group: "create", pills: ["documents"],
     placeholder_en: "Text to translate…", placeholder_ar: "نص للترجمة…",
     greeting_en: "What should I translate, and into which language?", greeting_ar: "ماذا أترجم، وإلى أي لغة؟",
     chips_en: ["Translate this to Arabic", "Translate this to English"],
     chips_ar: ["ترجم هذا إلى العربية", "ترجم هذا إلى الإنجليزية"] },
   // Change 7: simplify mode (Problem 4 engine as a chat mode).
   // The level choice rides as simplify_level on the message.
-  { id: "simplify", label_ar: "تبسيط", label_en: "Simplify", group: "create", pills: [],
+  { id: "simplify", label_ar: "تبسيط", label_en: "Simplify", group: "create", pills: ["documents"],
     placeholder_en: "Paste text to simplify…", placeholder_ar: "الصق نصاً لتبسيطه…",
     greeting_en: "Paste a passage and I'll simplify it at your chosen level.", greeting_ar: "الصق مقطعاً وسأبسّطه لك بالمستوى الذي تختاره.",
     chips_en: ["Simplify this text for me", "Make this easier to read", "Simplify for a young reader"],
@@ -3486,6 +3261,46 @@ let serverModes = null;
 let serverGroups = null;
 let notebookContextCache = {};
 let recentModeFilter = "all";
+let recentSelecting = false;
+const recentSelected = new Set();
+function updateRecentSelectBar() {
+  const bar = $("recent-select-bar");
+  if (!bar) return;
+  bar.hidden = !recentSelecting;
+  const n = recentSelected.size;
+  const cnt = $("recent-select-count");
+  if (cnt) cnt.textContent = n ? t("recent_selected_n", { n }) : t("recent_select");
+  const del = $("recent-select-delete");
+  if (del) del.disabled = n === 0;
+}
+function setRecentSelecting(on) {
+  recentSelecting = !!on;
+  if (!recentSelecting) recentSelected.clear();
+  const btn = $("recent-select-btn");
+  if (btn) btn.textContent = recentSelecting ? t("recent_cancel") : t("recent_select");
+  updateRecentSelectBar();
+  renderRecentChats();
+}
+async function deleteSelectedChats() {
+  if (!recentSelected.size) return;
+  const ids = [...recentSelected];
+  if (!confirm(t("recent_delete_n_q", { n: ids.length }))) return;
+  await deleteChats(ids);
+}
+async function deleteChats(ids) {
+  const set = new Set(ids);
+  const data = loadStoredChats();
+  const wasOpen = set.has(chatId);
+  data.chats = data.chats.filter((c) => !set.has(c.id));
+  if (data.activeId && set.has(data.activeId)) data.activeId = null;
+  storeChats(data);
+  if (isSignedIn()) {
+    await Promise.all(ids.map((id) => api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => {})));
+  }
+  setRecentSelecting(false);
+  if (wasOpen) { chatId = null; chatMsgs = []; startNewChat(); }
+  else renderRecentChats();
+}
 function modeDef(id) {
   const list = serverModes || MODE_FALLBACK;
   return list.find((m) => m.id === id) || MODE_FALLBACK.find((m) => m.id === id) || MODE_FALLBACK[0];
@@ -3511,16 +3326,44 @@ function modeGreeting(id) {
 }
 function modePills(id) {
   const d = modeDef(id);
-  // Server shape: pills:{search:bool, deepthink:bool}.
-  // Fallback list: pills:["deepthink", "search"].
+  // Server shape: pills:{search:bool, deepthink:bool, documents:bool}.
+  // Fallback list: pills:["deepthink", "search", "documents"].
   if (d.pills && typeof d.pills === "object" && !Array.isArray(d.pills)) {
-    return ["search", "deepthink"].filter((p) => d.pills[p]);
+    return ["search", "deepthink", "documents"].filter((p) => d.pills[p]);
   }
   return Array.isArray(d.pills) ? d.pills : [];
 }
 function pillsAllowed(id) { return ["free", "documents", "deep_research"].includes(id); }
-function pillEnabled(id, pill) { return pillsAllowed(id) && modePills(id).includes(pill); }
-function chatModeOf(c) { return (c && c.mode) || (c && c.notebook_id ? "documents" : "free"); }
+// §86: the Documents pill is allowed in EVERY mode (unlike
+// Search/DeepThink, which stay in free/documents/deep_research
+// only) — documents-first with a free fallback is a property
+// of the message, not of the mode.
+function pillEnabled(id, pill) {
+  if (pill === "documents") return true;
+  return pillsAllowed(id) && modePills(id).includes(pill);
+}
+// §86 (old-history badges): the badge derives from the
+// thread's OWN messages — the latest message that carries a
+// mode — never from the stored rec.mode. Old threads carry a
+// stored mode written by the pre-redesign save bug (the mode
+// merely selected when the thread was saved), so reading it
+// shows the shifted badge live while new threads are correct.
+// The stored mode is only a fallback for threads whose
+// messages predate per-message modes entirely. `chat_mode`
+// wins over `mode` on a message, mirroring the server's
+// _latest_message_mode in problem1_rag/chat_sync.py.
+function chatModeOf(c) {
+  if (c && Array.isArray(c.msgs)) {
+    for (let i = c.msgs.length - 1; i >= 0; i--) {
+      const m = c.msgs[i];
+      if (!m) continue;
+      for (const k of ["chat_mode", "mode"]) {
+        if (typeof m[k] === "string" && m[k].trim()) return m[k].trim();
+      }
+    }
+  }
+  return (c && c.mode) || (c && c.notebook_id ? "documents" : "free");
+}
 function getCurrentMode() { return currentMode; }
 function getModes() { return allModes().map((m) => m.id); }
 function getDocScope() { return currentScope; }
@@ -3644,10 +3487,18 @@ function applyModeUI() {
   const input = $("chat-input");
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const pills = $("chat-pills");
-  const dt = $("pill-deepthink"), sp = $("pill-search");
+  const dt = $("pill-deepthink"), sp = $("pill-search"), dc = $("pill-documents");
   if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
   if (sp) sp.hidden = !pillEnabled(currentMode, "search");
-  if (pills) pills.hidden = !pillsAllowed(currentMode) || (!pillEnabled(currentMode, "deepthink") && !pillEnabled(currentMode, "search"));
+  if (dc) dc.hidden = !pillEnabled(currentMode, "documents");
+  // §86: the row shows whenever ANY pill is enabled — the
+  // Documents pill is enabled in every mode, so the row is
+  // never hidden now. Switching modes also refreshes the
+  // Documents pill's effective state (stored choice, else the
+  // per-mode default: ON in Documents mode, OFF elsewhere).
+  if (pills) pills.hidden = !(pillEnabled(currentMode, "deepthink") || pillEnabled(currentMode, "search") || pillEnabled(currentMode, "documents"));
+  refreshDocumentsPill();
+  applyPills();
   const scopeRow = $("doc-scope-row");
   if (scopeRow) scopeRow.hidden = currentMode !== "documents";
   // Change 7: the simplify level choice lives in the composer
@@ -3721,21 +3572,111 @@ try {
   pillDeepthink = localStorage.getItem("documind-deepthink") === "on";
   pillSearch = localStorage.getItem("documind-search") === "on";
 } catch (e) {}
+// §86: DeepThink effort (low / medium / high / ultra), persisted
+// per user like the other pills. Default when DeepThink is
+// turned on: high — the DeepThink ON behaviour before this
+// change. The level rides on the message as deepthink_effort.
+const DEEPTHINK_EFFORTS = ["low", "medium", "high", "ultra"];
+let pillEffort = "high";
+try {
+  const _storedEffort = localStorage.getItem("documind-deepthink-effort");
+  if (DEEPTHINK_EFFORTS.indexOf(_storedEffort) !== -1) pillEffort = _storedEffort;
+} catch (e) {}
 function applyPills() {
-  const dt = $("pill-deepthink"), s = $("pill-search");
+  const dt = $("pill-deepthink"), s = $("pill-search"), dc = $("pill-documents");
   if (dt) dt.setAttribute("aria-pressed", pillDeepthink ? "true" : "false");
   if (s) s.setAttribute("aria-pressed", pillSearch ? "true" : "false");
+  if (dc) dc.setAttribute("aria-pressed", pillDocuments ? "true" : "false");
+  // §86: the DeepThink pill shows the chosen level while it is
+  // on ("DeepThink · High"); off it shows the plain label.
+  // applyLang() re-applies the plain data-i18n text first and
+  // applyModeUI() calls this after, so a language switch keeps
+  // the level suffix.
+  const dtLabel = $("pill-deepthink-label");
+  if (dtLabel) dtLabel.textContent = pillDeepthink
+    ? t("pill_deepthink") + " · " + t("effort_" + pillEffort)
+    : t("pill_deepthink");
+  // The picker's active row follows the stored level; the
+  // picker closes when its pill is hidden (mode switch).
+  const picker = $("deepthink-effort-picker");
+  if (picker) {
+    picker.querySelectorAll("[data-effort]").forEach((b) =>
+      b.classList.toggle("active", pillDeepthink && b.dataset.effort === pillEffort));
+    if (dt && dt.hidden) picker.hidden = true;
+  }
+}
+function openEffortPicker() {
+  const picker = $("deepthink-effort-picker");
+  if (picker) { applyPills(); picker.hidden = false; }
+}
+function closeEffortPicker() {
+  const picker = $("deepthink-effort-picker");
+  if (picker) picker.hidden = true;
+}
+function setDeepthinkEffort(level) {
+  // Choosing a level turns DeepThink on at that level;
+  // "off" turns it off. Both the flag and the level persist.
+  if (level === "off") {
+    pillDeepthink = false;
+    try { localStorage.setItem("documind-deepthink", "off"); } catch (e) {}
+  } else if (DEEPTHINK_EFFORTS.indexOf(level) !== -1) {
+    pillEffort = level;
+    pillDeepthink = true;
+    try {
+      localStorage.setItem("documind-deepthink", "on");
+      localStorage.setItem("documind-deepthink-effort", level);
+    } catch (e) {}
+  }
+  closeEffortPicker();
+  applyPills();
 }
 function togglePill(which) {
   if (which === "deepthink") {
     pillDeepthink = !pillDeepthink;
     try { localStorage.setItem("documind-deepthink", pillDeepthink ? "on" : "off"); } catch (e) {}
+    // Turning DeepThink on opens the level picker (default
+    // High is already applied); turning it off closes it.
+    if (pillDeepthink) openEffortPicker(); else closeEffortPicker();
+  } else if (which === "documents") {
+    pillDocuments = !pillDocuments;
+    pillDocumentsStored = pillDocuments ? "on" : "off";
+    try { localStorage.setItem("documind-documents-pill", pillDocumentsStored); } catch (e) {}
   } else {
     pillSearch = !pillSearch;
     try { localStorage.setItem("documind-search", pillSearch ? "on" : "off"); } catch (e) {}
   }
   applyPills();
 }
+
+// --- §86: Documents pill ("مستندات") --------------------------------
+// Documents-first with a free fallback, in EVERY mode. The flag
+// rides on the next /agent/chat request as use_documents (or on
+// /qa/ask as free_fallback when the client calls it directly);
+// the global defaults never change. Persistence follows the
+// Search/DeepThink mechanism (localStorage, per user) with one
+// difference: the DEFAULT depends on the mode — ON in Documents
+// mode, OFF everywhere else — until the user toggles it, which
+// stores an explicit choice that then wins in every mode.
+// The key is "documind-documents-pill", NOT "documind-documents":
+// the latter is the REMOVED decision-81 pill's key, still read
+// by the start-mode migration above — reusing it would make a
+// free-mode toggle force-start the user in Documents mode.
+let pillDocumentsStored = null; // "on" / "off" once toggled, else null
+let pillDocuments = false; // effective state for the current mode
+try {
+  const _storedDoc = localStorage.getItem("documind-documents-pill");
+  if (_storedDoc === "on" || _storedDoc === "off") pillDocumentsStored = _storedDoc;
+} catch (e) {}
+function refreshDocumentsPill() {
+  pillDocuments = pillDocumentsStored !== null ? pillDocumentsStored === "on" : currentMode === "documents";
+}
+function documentsFallbackMarker(text) {
+  // Same marker the server prepends to a /qa/ask free fallback
+  // (problem1_rag/app.py FREE_FALLBACK_MARKER[_AR]), in the
+  // question's language (Arabic-script presence decides).
+  return /[\u0600-\u06FF]/.test(text || "") ? "المستندات لم تغطِّ هذا — إجابة من معرفة النموذج" : "The documents didn't cover this — answering from the model's general knowledge";
+}
+refreshDocumentsPill();
 
 let notebooks = [];
 let currentNotebook = null;
@@ -4334,8 +4275,22 @@ function buildFlashcardDeck(m) {
     dont.className = "fc-dont";
     dont.textContent = t("fc_dont");
     dont.addEventListener("click", () => { st.unknown += 1; st.i += 1; st.flipped = false; render(); });
+    // §86 Orpheus maximum use: read the shown side aloud —
+    // the question, or the answer once flipped. Card texts
+    // are short (one sentence or a phrase), so they normally
+    // ride the server Orpheus voice via speakReply(); a long
+    // card side, or any server failure, falls back to the
+    // browser voice, exactly like voice-mode replies.
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "secondary fc-listen-btn";
+    listen.textContent = t("fc_listen");
+    listen.addEventListener("click", () => {
+      speakReply(st.flipped ? (card.answer || "") : (card.question || ""), null);
+    });
     actions.appendChild(know);
     actions.appendChild(dont);
+    actions.appendChild(listen);
     wrap.appendChild(actions);
     // Anki export for THIS deck: the cards belong to a
     // notebook (m.notebookId) — the Studio button alone is not
@@ -4490,6 +4445,39 @@ function speakText(text, lang) {
     synth.speak(u);
   } catch (e) {}
 }
+// §86 Orpheus maximum use: short texts are spoken by the
+// server Orpheus voice first (POST /tts, one request, at most
+// 200 chars — the Groq per-request cap and the 100
+// requests/day budget per model); anything longer, or any
+// server failure, falls back to the browser's
+// SpeechSynthesis via speakText(), exactly as before. The
+// audio-overview Listen button does NOT use this: overview
+// scripts are 300-450 words, far over the cap, and already
+// carry server audio when synthesis worked.
+const ORPHEUS_TTS_MAX_CHARS = 200;
+async function speakViaServer(text, lang) {
+  try {
+    const d = await api("/tts", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, lang: lang || null }) });
+    if (!d || !d.audio_available || !d.audio_base64) return false;
+    const a = new Audio("data:" + (d.audio_mime || "audio/wav") + ";base64," + d.audio_base64);
+    await a.play();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+async function speakReply(text, lang) {
+  // Cancel any browser speech in progress first, the same
+  // way speakText() does — a new reply must never talk over
+  // the previous one.
+  try { const synth = window.speechSynthesis; if (synth) synth.cancel(); } catch (e) {}
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (clean && clean.length <= ORPHEUS_TTS_MAX_CHARS) {
+    if (await speakViaServer(clean, lang)) return;
+  }
+  speakText(text, lang);
+}
 async function runNotebookAudio() {
   if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
   nbBusy = true;
@@ -4559,6 +4547,7 @@ async function downloadFlashcardsApkg(notebookId) {
 
 function startNewChat(opts) {
   saveCurrentChat();
+  if (recentSelecting) setRecentSelecting(false);
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
   chatTutorSession = newSessionId();
@@ -4571,6 +4560,7 @@ function startNewChat(opts) {
 }
 function resetChatForUser() {
   closeNotebookView();
+  if (recentSelecting) setRecentSelecting(false);
   chatId = "chat-" + Math.random().toString(16).slice(2, 10) + Date.now().toString(36);
   chatMsgs = [];
   chatTutorSession = newSessionId();
@@ -4941,7 +4931,18 @@ async function askAgentChat(text, opts) {
   // and deep_research ONLY — never in the tutor (strictness)
   // or the other modes.
   if (pillSearch && pillEnabled(mode, "search")) body.force_search = true;
-  if (pillDeepthink && pillEnabled(mode, "deepthink")) body.deepthink = true;
+  if (pillDeepthink && pillEnabled(mode, "deepthink")) {
+    body.deepthink = true;
+    // §86: the chosen effort rides with the message; the
+    // server defaults it to high when it is absent.
+    body.deepthink_effort = pillEffort;
+  }
+  // §86: the Documents pill rides per-message as use_documents
+  // in EVERY mode (the server returns needs_documents and the
+  // caller runs /qa/ask with a free fallback). Tutor never
+  // reaches the free node, so the pill there is a direct
+  // /qa/ask call in routeText, not this flag.
+  if (pillDocuments && pillEnabled(mode, "documents")) body.use_documents = true;
   // Change 7: the simplify level rides with the message.
   if (mode === "simplify") body.simplify_level = simplifyLevel;
   if (opts.checkDocuments) body.check_documents = true;
@@ -4999,6 +5000,11 @@ async function askAgentChat(text, opts) {
   if (d.scope) msgOpts.scope = d.scope;
   if (mode === "voice") msgOpts.speak = true;
   let replyText = d.reply || t("tut_no_reply");
+  // §86: the client-side free fallback after a RAG abstention
+  // with the pill ON carries the same marker the server's
+  // /qa/ask free fallback prepends — the documents did not
+  // cover this question, so the answer is free knowledge.
+  if (opts.freeFallbackMarker) replyText = documentsFallbackMarker(text) + "\n\n" + replyText;
   // Quiz flow: the generate step returns data.quiz, each grade
   // returns data.evaluation + data.quiz.
   const quiz = d.data && d.data.quiz;
@@ -5019,11 +5025,15 @@ async function askAgentChat(text, opts) {
   addChatMsg("bot", replyText, msgOpts);
   // Change 5: the voice reply is spoken in the language the
   // server used for it (d.language when present) — never a
-  // hardcoded en-US. speakText() detects from the text when
+  // hardcoded en-US. speakReply() tries the server Orpheus
+  // voice first for short replies (§86) and falls back to
+  // the browser voice; speakText() detects from the text when
   // no language is given.
-  if (mode === "voice" && d.reply) speakText(d.reply, d.language || null);
+  if (mode === "voice" && d.reply) speakReply(d.reply, d.language || null);
   if (mode === "free" || mode === "documents" || mode === "voice") maybeExtractMemories(text);
-  return { needsDocuments: false };
+  // §86: the rendered reply rides along so a caller that fell
+  // back to the RAG path (voice mode) can speak it.
+  return { needsDocuments: false, reply: replyText };
 }
 async function askTutorChat(text, context, opts) {
   return askAgentChat(text, Object.assign({}, opts || {}, { mode: currentMode, context: context || null }));
@@ -5038,7 +5048,13 @@ async function routeText(text) {
       return;
     }
     if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
-      await askAgentChat(text, { mode: "free" });
+      // §86: the Documents pill can still route this through
+      // the RAG path (the server returns needs_documents) —
+      // honour it, so a signed-out pill-ON message is not
+      // silently swallowed (routeDocuments falls back to the
+      // free chat when there is no library to search).
+      const r0 = await askAgentChat(text, { mode: "free" });
+      if (r0 && r0.needsDocuments) await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true });
       return;
     }
     // Search pill ON: force a web search for this message — skip
@@ -5046,6 +5062,17 @@ async function routeText(text) {
     // carries force_search. Pill OFF keeps the current behaviour.
     if (pillSearch) {
       await askAgentChat(text, { mode: "free" });
+      return;
+    }
+    // §86: Documents pill ON — documents-first. askAgentChat
+    // carries use_documents; the server answers memory intents
+    // from memory and returns needs_documents for the rest, and
+    // the caller runs the library search with a free fallback
+    // (whole library: no notebook picker outside Documents
+    // mode). Pill OFF keeps the decision-81 behaviour below.
+    if (pillDocuments) {
+      const r = await askAgentChat(text, { mode: "free" });
+      if (r && r.needsDocuments) await routeDocuments(text, { freeFallback: true, forceLibrary: true });
       return;
     }
     // Decision 81: the main chat is free by default — the
@@ -5061,11 +5088,27 @@ async function routeText(text) {
   }
   if (mode === "tutor") {
     // Strict tutor: no pills, no memories, no free fallback.
+    // §86: the one exception is the Documents pill, which the
+    // server cannot honour in the tutor (it never reaches the
+    // free node) — so the client runs the documents-first call
+    // directly for that message, whole library, free fallback.
+    // Pill OFF keeps the strict tutor exactly as before.
+    if (pillDocuments) {
+      await routeDocuments(text, { freeFallback: true, forceLibrary: true });
+      return;
+    }
     await askAgentChat(text, { mode: "tutor" });
     return;
   }
   if (mode === "documents") {
-    await routeDocuments(text, {});
+    // §86: the toggle defaults ON here; OFF means a free answer
+    // with NO retrieval at all for that message (decision 81
+    // intact — the library is searched only when asked).
+    if (!pillDocuments) {
+      await askAgentChat(text, { mode: "free" });
+      return;
+    }
+    await routeDocuments(text, { freeFallback: true });
     return;
   }
   if (mode === "simplify") {
@@ -5082,15 +5125,24 @@ async function routeText(text) {
   // /agent/chat — the server answers those with a mode_marker
   // redirect there. The real endpoints take the topic directly
   // (notebook_id only when a notebook is scoped).
+  // §86: with the Documents pill ON the message is answered
+  // documents-first instead (whole library, free fallback) —
+  // those endpoints take no free-text context, so feeding them
+  // the chunks would need a contract change; the uniform
+  // documents-first answer is the pill's behaviour in every
+  // mode, and the endpoint runs again once the pill is off.
   if (mode === "deep_research") {
+    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true }); return; }
     await runUnifiedResearch(text);
     return;
   }
   if (mode === "flashcards") {
+    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true }); return; }
     await runUnifiedFlashcards(text);
     return;
   }
   if (mode === "audio_overview") {
+    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true }); return; }
     await runUnifiedAudio(text);
     return;
   }
@@ -5098,16 +5150,36 @@ async function routeText(text) {
   // translate, socratic, voice, deep_research on the library):
   // one /agent/chat call with the mode; notebook context is
   // attached by askAgentChat when a notebook is scoped.
-  await askAgentChat(text, { mode });
+  // §86: with the Documents pill ON the server returns
+  // needs_documents for these modes too (use_documents rides
+  // on the message) — run the library search with a free
+  // fallback instead of the mode's chain for this message.
+  // Voice speaks the documents-first answer, as it would its
+  // own reply — short answers via the server Orpheus voice
+  // first (§86), longer ones via the browser voice.
+  const r = await askAgentChat(text, { mode });
+  if (r && r.needsDocuments) {
+    const ans = await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true });
+    if (mode === "voice" && ans) speakReply(ans, null);
+  }
 }
 // Documents mode (and the notebook chat): the library search,
 // run only when the user asked for it. A RAG abstention falls
 // back to the free chat with the retrieved context when it is
 // relevant — except in a notebook scope, where the abstention
 // IS the honest answer and never falls back (check 28b).
+// §86 (Documents pill): opts.freeFallback sends free_fallback
+// on /qa/ask — the server answers freely with the marker
+// instead of abstaining. opts.forceLibrary scopes the search
+// to the whole library even when a notebook is picked (the
+// scope rule: only Documents mode uses the scope picker).
+// Returns the rendered answer text (or null when the answer
+// came from a free-chat fallback that rendered itself), so
+// voice mode can speak it.
 async function routeDocuments(text, opts) {
   opts = opts || {};
-  const nbId = opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null);
+  const freeFallback = !!opts.freeFallback;
+  const nbId = opts.forceLibrary ? null : (opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null));
   const noFallback = !!opts.noFallback || !!nbId;
   let docs = null;
   try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
@@ -5116,30 +5188,52 @@ async function routeDocuments(text, opts) {
       const body = { question: text };
       if (nbId) { body.notebook_id = nbId; body.scope = { type: "notebook", notebook_id: nbId }; }
       else body.scope = { type: "library" };
+      if (freeFallback) body.free_fallback = true;
       const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body) });
+      // §86: the server's free fallback already carries the
+      // marker in the answer text — render it as-is, with no
+      // abstention check (a free answer is never an abstention).
+      if (d && d.free_fallback === true) {
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
+        maybeExtractMemories(text);
+        return d.answer;
+      }
       if (!isRagAbstention(d)) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
         maybeExtractMemories(text);
-        return;
+        return d.answer;
+      }
+      // §86: with the pill ON the abstention is NEVER shown —
+      // not even in a notebook scope (check 28b's "the
+      // abstention IS the honest answer" applies only when the
+      // pill is OFF). Fall back to the free chat with the
+      // marker, like the server's free fallback. This branch
+      // is defence-in-depth: a server with free_fallback
+      // support never returns an abstention for a pill-ON
+      // message, but an older deployment might.
+      if (freeFallback) {
+        const fb = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, freeFallbackMarker: true });
+        return (fb && fb.reply) || null;
       }
       if (noFallback) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents" });
-        return;
+        return d.answer;
       }
-      await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
-      return;
+      const fb2 = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null });
+      return (fb2 && fb2.reply) || null;
     } catch (e) {
       if (noFallback) {
         addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
-        return;
+        return null;
       }
     }
   } else if (noFallback) {
     addChatMsg("bot", t("nb_no_docs"));
-    return;
+    return null;
   }
-  await askAgentChat(text, { mode: "free" });
+  const fb3 = await askAgentChat(text, { mode: "free" });
+  return (fb3 && fb3.reply) || null;
 }
 async function askRag(text, opts) {
   return routeDocuments(text, opts || {});
@@ -5231,56 +5325,45 @@ $("chat-send-btn").addEventListener("click", () => { sendChat(); });
 $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chat-send-btn").click(); });
 const pillDt = $("pill-deepthink");
 if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
+// §86: the caret opens the level picker WITHOUT toggling the
+// pill (so the level can change while DeepThink is on); the
+// picker rows choose a level (or Off), and a click outside
+// the picker / pill or Escape closes it.
+const pillDtCaret = $("pill-deepthink-caret");
+if (pillDtCaret) pillDtCaret.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  const picker = $("deepthink-effort-picker");
+  if (picker && picker.hidden) openEffortPicker(); else closeEffortPicker();
+});
+const effortPicker = $("deepthink-effort-picker");
+if (effortPicker) effortPicker.querySelectorAll("[data-effort]").forEach((b) =>
+  b.addEventListener("click", () => setDeepthinkEffort(b.dataset.effort)));
+document.addEventListener("click", (ev) => {
+  const picker = $("deepthink-effort-picker");
+  if (!picker || picker.hidden) return;
+  if (picker.contains(ev.target)) return;
+  const pill = $("pill-deepthink");
+  if (pill && pill.contains(ev.target)) return;
+  closeEffortPicker();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeEffortPicker();
+});
 const pillS = $("pill-search");
 if (pillS) pillS.addEventListener("click", () => togglePill("search"));
+const pillD = $("pill-documents");
+if (pillD) pillD.addEventListener("click", () => togglePill("documents"));
 applyPills();
 
-$("simple-text").addEventListener("input", () => { $("simple-count").textContent = $("simple-text").value.length; });
-$("simple-sample-btn").addEventListener("click", async () => {
-  const box = $("simple-result");
-  try {
-    const d = await api("/learn/sample");
-    $("simple-text").value = d.text;
-    $("simple-count").textContent = d.text.length;
-    box.innerHTML = '<p class="muted">' + esc(t("sim_sample_loaded")) + '</p>';
-  } catch (e) { showError(box, e); }
-});
-function renderSimple(d) {
-  const box = $("simple-result");
-  let html = '<div class="result"><div class="card">' + badge(d.mode, "green") +
-    '<p><b>' + esc(t("sim_simplified")) + '</b></p><p class="answer">' + esc(d.simplified_text) + '</p>';
-  if (d.key_words && d.key_words.length)
-    html += '<p><b>' + esc(t("sim_keywords")) + '</b></p><div class="chips">' + d.key_words.map((w) => '<span class="chip">' + esc(typeof w === "string" ? w : w.word || JSON.stringify(w)) + '</span>').join("") + '</div>';
-  html += '<p class="muted">' + esc(t("sim_reading", { a: d.reading_level_before, b: d.reading_level_after })) + '</p>';
-  if (d.read_aloud_script) html += '<details><summary>' + esc(t("sim_readaloud")) + '</summary><p class="answer">' + esc(d.read_aloud_script) + '</p></details>';
-  html += '<details><summary>' + esc(t("sim_sentences", { n: d.sentences.length })) + '</summary><ol>' +
-    d.sentences.map((s) => "<li>" + esc(s) + "</li>").join("") + '</ol></details>';
-  html += '<details><summary>' + esc(t("sim_original")) + '</summary><p class="answer">' + esc(d.original_text) + '</p></details></div></div>';
-  box.innerHTML = html;
-}
-$("simple-btn").addEventListener("click", async () => {
-  const text = $("simple-text").value.trim();
-  const box = $("simple-result");
-  if (!text) { box.innerHTML = '<div class="error">' + esc(t("sim_err_empty")) + '</div>'; return; }
-  box.innerHTML = '<p class="muted">' + esc(t("sim_simplifying")) + '</p>';
-  try {
-    const d = await api("/learn/simplify", { method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ text, age_group: $("simple-age").value, highlight_keywords: $("simple-highlight").checked }) });
-    lastSimple = d;
-    renderSimple(d);
-  } catch (e) { showError(box, e); }
-});
 
 (function initApp() {
-  let storedLang = null, storedTheme = null, storedSound = null;
+  let storedLang = null, storedTheme = null;
   try {
     storedLang = localStorage.getItem("documind-lang");
     storedTheme = localStorage.getItem("documind-theme");
-    storedSound = localStorage.getItem("documind-sound");
   } catch (e) {}
-  applySound(storedSound === "on" ? "on" : "off");
   applyLang(storedLang === "ar" ? "ar" : "en");
-  applyTheme(storedTheme === "horror" ? "horror" : (storedTheme === "dark" ? "dark" : "light"));
+  applyTheme(storedTheme === "dark" ? "dark" : "light");
 })();
 </script>
 </body>

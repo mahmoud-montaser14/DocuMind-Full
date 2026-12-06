@@ -150,6 +150,20 @@ class AgentState(TypedDict, total=False):
     # never change.
     force_search: bool
     deepthink: bool
+    # §86: DeepThink effort (low / medium / high / ultra) — the
+    # reasoning depth for THIS message, supplied fresh each turn
+    # like chat_mode. Declared here for the same reason as
+    # check_documents: an undeclared key is dropped from the
+    # graph input and the node would always see the default.
+    # None means "not sent" — the node normalises it to high.
+    deepthink_effort: str | None
+    # §86 (Documents pill): per-message, transient, supplied
+    # fresh each turn — this message is answered documents-first
+    # (the free node returns needs_documents and the caller runs
+    # /qa/ask with a free fallback). Declared here for the same
+    # reason as check_documents: an undeclared key is dropped
+    # from the graph input and the node would always see False.
+    use_documents: bool
     # Decision 81: check_documents asks the free-chat router
     # whether the message is about the user's documents. Also
     # transient, supplied fresh each turn. (Without this field
@@ -309,11 +323,21 @@ _EXPLAIN_WORDS = ("explain", "what is", "what are", "what's", "define",
                   "عرّف", "شرح", "ما معنى", "كيف", "لماذا", "علمني",
                   "فهمني", "ما الفرق", "لخص", "لخّص", "ملخص", "تلخيص",
                   "اختصر")
+# Fix round 86: the Arabic full form ("الإجابة هي a", "أختار b",
+# "إجابتي c") is a quiz answer too. Before, only the English
+# introducers matched, so an Arabic full form bypassed the
+# deterministic grader and depended on the LLM grader — live it
+# was graded (LLM available), but with no LLM it fell through
+# to "I could not grade that". The bare letter already matched
+# (first alternative) and already graded when a quiz is active.
 _ANSWER_RE = re.compile(
     r"^\s*([a-d]|[1-4])\s*[.)]?\s*$"
     r"|^\s*(option|answer|choice)\s+([a-d]|[1-4])\b"
     r"|^\s*(my answer|the answer|i think|i choose|i pick|i'll go with|"
-    r"i will go with)\b",
+    r"i will go with)\b"
+    r"|^\s*(الإجابة|الاجابة|الإجابه|الاجابه|إجابتي|اجابتي|"
+    r"الجواب|جوابي|أختار|اختار|اخترت|سأختار)\b\s*"
+    r"(هي|هو)?\s*([a-d]|[1-4])\b",
     re.IGNORECASE,
 )
 
@@ -577,7 +601,7 @@ def _llm_classify(message: str, session: dict) -> tuple:
         "- \"blorp\" -> {\"intent\": \"unknown\", \"topic\": null}\n"
         + "\n".join(c for c in context if c)
         + f"\nMessage: {message}")
-    data = _llm_json(prompt, min_interval=2.0)
+    data = _llm_json(prompt, min_interval=2.0, utility=True)
     intent = data.get("intent")
     if intent not in _INTENTS:
         raise ValueError(f"LLM router returned unknown intent {intent!r}")
@@ -588,12 +612,22 @@ def _llm_classify(message: str, session: dict) -> tuple:
 
 
 def _llm_json(prompt: str, min_interval: float | None = None,
-              exclude: set[str] | frozenset | None = None) -> dict:
+              exclude: set[str] | frozenset | None = None,
+              utility: bool = False) -> dict:
     """One LLM call returning parsed JSON; retry once on any failure
     or invalid JSON, then raise (caller falls back to the template).
     `exclude` is passed to llm.chat (fix round 11: the slip repair
     must never be mapped by the reasoning model — the same
     poison-provider rule as the rewrite).
+    `utility=True` (§86) routes the call through the Groq utility
+    model first (allam-2-7b — the tutor router's JSON is a small
+    structured call, the same shape the free router already
+    routes that way): the first attempt is chat_utility, the
+    retry is the default chain (Qwen first) — the Qwen fallback
+    for any utility call that returns invalid JSON. Only the
+    router passes utility=True; explain / plan / quiz / grade /
+    verify stay on the default chain, so tutor content quality
+    never changes model.
     min_interval overrides the client's default throttle — the
     router passes 2 s (small, rare calls), and so do the two
     verification calls (they are the same shape: one small JSON
@@ -619,7 +653,10 @@ def _llm_json(prompt: str, min_interval: float | None = None,
                             "min_interval": min_interval}
             if exclude:
                 kwargs["exclude"] = exclude
-            raw = llm.chat(messages, **kwargs)
+            if utility and attempt == 1:
+                raw = llm.chat_utility(messages, **kwargs)
+            else:
+                raw = llm.chat(messages, **kwargs)
             cleaned = raw.strip()
             if cleaned.startswith("```"):
                 cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
@@ -659,6 +696,15 @@ def _lang_instruction(lang: str, noun: str) -> str:
         sentence += (" Keep technical terms in English in their "
                      "standard form — never translate a technical "
                      "term into Arabic.")
+    # Fix round 86 (FAIL 2, tutor side): the tutor's JSON prompts
+    # never said to emit LaTeX either, so a tutor explanation of
+    # a formula came back as plain text and KaTeX had nothing to
+    # render. Same rule as the free chat, worded for JSON string
+    # values.
+    sentence += (" When the text contains mathematics, write "
+                 "equations in LaTeX between $$...$$ (display) or "
+                 "$...$ (inline) inside the JSON string values — "
+                 "never as plain text.")
     return sentence
 
 
@@ -1257,6 +1303,31 @@ def _node_greet(state: dict) -> dict:
 def _node_unknown(state: dict) -> dict:
     trace = _new_trace(state)
     trace.add("unknown", "no intent matched, so no tool is selected")
+    # Fix round 86: a bare quiz answer ("a", "B", " c ") with no
+    # quiz active in this thread is not a mystery message — it is
+    # an answer to a quiz this thread does not have. The quiz
+    # state lives in the server's per-instance SQLite
+    # checkpointer, so a turn that lands on a fresh instance
+    # finds no quiz; the parser itself already grades bare
+    # letters fine when the quiz IS active (proven by test).
+    # Say so plainly instead of the generic unknown reply, so
+    # the student re-asks for the quiz instead of wondering
+    # what the tutor did not understand. The language follows
+    # the message or, for a bare letter, the session's topic.
+    if _ANSWER_RE.search(state.get("message") or ""):
+        ar = is_arabic(state.get("message") or "") or is_arabic(
+            state.get("last_topic") or "")
+        trace.add("unknown_no_quiz",
+                  "the message looks like a quiz answer but no "
+                  "quiz is active in this thread, so I say so "
+                  "instead of the generic unknown reply")
+        reply = ("مفيش اختبار شغال دلوقتي. اطلب اختبار جديد — "
+                 "مثلاً: 'اختبرني في التمثيل الضوئي' — وبعدها "
+                 "جاوب بحرف الإجابة.") if ar else \
+            ("There is no active quiz right now. Ask me for a "
+             "quiz first — for example 'Quiz me on "
+             "photosynthesis' — then answer with the letter.")
+        return {"reply": reply, "trace": trace.steps}
     if is_arabic(state.get("message") or ""):
         reply = ("مش متأكد قصدك إيه بالظبط. أقدر أعمل خطة دراسة، "
                  "أو أشرح موضوع، أو أعملك اختبار، أو أصحح إجابتك "
@@ -1938,8 +2009,17 @@ def _strip_planning_preamble(text: str) -> str:
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 # Spans that are never slips: fenced code, inline code, URLs,
 # and inline HTML tags the app itself renders.
+# Fix round 86 (FAIL 2): LaTeX math spans are protected like code —
+# a $$...$$ / $...$ equation carries Latin words (\text{...},
+# variable names such as objectness, IoU) that are NOT foreign
+# slips, and the repair must never substitute inside an equation.
+# Display first: at the opening $$ the inline alternative would
+# otherwise match only up to the next single $. Inline spans stay
+# on one line, so a stray $ in prose ("$20 and $100") cannot
+# swallow a paragraph.
 _PROTECTED_SPAN_RE = re.compile(
-    r"```.*?```|`[^`\n]+`|https?://\S+|<[^<>\n]{1,60}>", re.DOTALL)
+    r"\$\$.+?\$\$|\$[^$\n]+\$|```.*?```|`[^`\n]+`|https?://\S+|<[^<>\n]{1,60}>",
+    re.DOTALL)
 # Word tokens: split on whitespace and sentence punctuation.
 # Hyphens stay inside tokens ("R-CNN", "single-stage").
 _WORD_RE = re.compile(r"[^\s\.,;:!?؟()\[\]{}«»\"'“”‘’،]+")
@@ -2069,6 +2149,55 @@ _TECH_PHRASES = frozenset((
     "image to image", "seq to seq", "encoder decoder",
     "confusion matrix", "pr curve", "roc curve",
 ))
+
+# Fix round 86: reversed Arabic renderings of technical terms.
+# The model sometimes translates a term word by word in ENGLISH
+# order ("deep learning" -> "العميق تعلم" instead of "التعلم
+# العميق") — the live free-chat YOLO answer carried "(العميق
+# تعلم)". _find_foreign_slips cannot see it: every word is
+# Arabic, so there is no foreign script to flag, and the repair
+# never runs. The map is the standard Arabic rendering of each
+# term (correct noun-first order) -> the English term it must
+# stay as. _fix_reversed_tech_phrases flags the word-REVERSED
+# rendering (with or without the definite article on any word —
+# the live text dropped it: "العميق تعلم", not "العميق التعلم")
+# and replaces it with the English term, the same "keep
+# technical terms in English" rule the DeepThink rewrite
+# enforces. Only renderings with an established standard form
+# are listed: a phrase with no agreed Arabic rendering is not
+# guessed.
+_AR_TECH_PHRASES = {
+    "التعلم العميق": "Deep Learning",
+    "تعلم الآلة": "Machine Learning",
+    "التعلم الآلي": "Machine Learning",
+    "كشف الكائنات": "Object Detection",
+    "اكتشاف الكائنات": "Object Detection",
+    "الرؤية الحاسوبية": "Computer Vision",
+    "رؤية الحاسوب": "Computer Vision",
+    "الشبكة العصبية": "Neural Network",
+    "معالجة اللغة الطبيعية": "Natural Language Processing",
+    "الصندوق المحيط": "Bounding Box",
+    "المربع المحيط": "Bounding Box",
+    "دالة الخسارة": "Loss Function",
+    "دالة الفقد": "Loss Function",
+    "الانحدار التدريجي": "Gradient Descent",
+    "متوسط مربع الخطأ": "Mean Squared Error",
+    "استخراج الميزات": "Feature Extraction",
+    "استخلاص الخصائص": "Feature Extraction",
+    "التعلم بالنقل": "Transfer Learning",
+    "التعلم المعزز": "Reinforcement Learning",
+    "تصنيف الصور": "Image Classification",
+    "التجزئة الدلالية": "Semantic Segmentation",
+    "التعرف على الكلام": "Speech Recognition",
+    "الإجابة عن الأسئلة": "Question Answering",
+    "السلاسل الزمنية": "Time Series",
+    "شجرة القرار": "Decision Tree",
+    "الغابة العشوائية": "Random Forest",
+    "النموذج اللغوي الكبير": "Large Language Model",
+    "الذكاء الاصطناعي التوليدي": "Generative AI",
+    "الذكاء الاصطناعي": "Artificial Intelligence",
+    "الشبكة العصبية التلافيفية": "Convolutional Neural Network",
+}
 # A reply this foreign is not a slip case — it is a whole-reply
 # language mismatch, which _language_mismatch owns. The repair
 # only fires for slipped words in an otherwise correct-language
@@ -2379,6 +2508,86 @@ def _substitute_fix(text: str, key: str, value: str) -> tuple[str, int]:
     return "".join(out), count
 
 
+_AR_CLITICS = "وفبلك"
+
+
+def _ar_base_word(word: str) -> str:
+    """Strip the definite article (and one clitic glued to it)
+    from an Arabic word, for comparison only — the original text
+    is never rewritten. "اللغة" -> "لغة", "والتعلم" -> "تعلم",
+    but a bare word-initial lam ("لغة") is kept: it is the word's
+    own letter, not a clitic. (The rewrite's clitic regex would
+    strip "الل" from "اللغة" and leave "غة" — wrong for matching.)"""
+    w = word.lstrip("\u0640")
+    if w.startswith("ال"):
+        return w[2:].lstrip("\u0640")
+    if len(w) > 3 and w[0] in _AR_CLITICS and w[1:].startswith("ال"):
+        return w[3:].lstrip("\u0640")
+    return w
+
+
+# Normalized word-REVERSED renderings, longest first: a 3-word
+# phrase wins over a 2-word suffix of it.
+_AR_REVERSED = tuple(sorted(
+    ((tuple(_ar_base_word(w) for w in reversed(ar.split())), en)
+     for ar, en in _AR_TECH_PHRASES.items()),
+    key=lambda pair: -len(pair[0])))
+
+
+def _fix_reversed_tech_phrases(text: str) -> str:
+    """Replace reversed Arabic renderings of technical terms with
+    the English standard term: "العميق تعلم" -> "Deep Learning".
+    The match is on the normalized word stream (article and
+    clitic stripped, so "العميق التعلم" and the live article-less
+    "العميق تعلم" both match), the replacement covers the exact
+    original span, and code / URLs / HTML / math are stashed
+    first, so a reversed-looking phrase inside them is never
+    touched. Text with no Arabic, or with no reversed phrase, is
+    returned unchanged. The correct-order rendering ("التعلم
+    العميق") is NOT replaced: it is valid Arabic, and the rule
+    only fires on the reversed order, which is ungrammatical
+    (adjective before noun) and never legitimate prose."""
+    if not text or not _ARABIC_SCRIPT_RE.search(text):
+        return text
+    spans: list[str] = []
+
+    def _stash(m: "re.Match[str]") -> str:
+        spans.append(m.group(0))
+        return "\x02%d\x02" % (len(spans) - 1)
+
+    stashed = _PROTECTED_SPAN_RE.sub(_stash, text)
+    tokens = list(_WORD_RE.finditer(stashed))
+    if not tokens:
+        return text
+    norm = [_ar_base_word(m.group(0)) for m in tokens]
+    fixes: list[tuple[int, int, str]] = []
+    for rev, en in _AR_REVERSED:
+        n = len(rev)
+        i = 0
+        while i + n <= len(tokens):
+            if tuple(norm[i:i + n]) == rev:
+                fixes.append((tokens[i].start(),
+                              tokens[i + n - 1].end(), en))
+                i += n
+            else:
+                i += 1
+    if not fixes:
+        return text
+    fixes.sort()
+    out: list[str] = []
+    pos = 0
+    for start, end, en in fixes:
+        if start < pos:  # overlaps an earlier (longer) fix
+            continue
+        out.append(stashed[pos:start])
+        out.append(en)
+        pos = end
+    out.append(stashed[pos:])
+    fixed = "".join(out)
+    return re.sub(r"\x02(\d+)\x02",
+                  lambda m: spans[int(m.group(1))], fixed)
+
+
 def _repair_foreign_slips(text: str, question: str) -> str:
     """Constrained repair passes for foreign-word slips: the
     detector names the slipped words, a small LLM JSON call
@@ -2403,7 +2612,16 @@ def _repair_foreign_slips(text: str, question: str) -> str:
     and the repair agree on the fused tokens (a fused phrase
     word is already clean; a fused stray word is visible to
     the repair). At most three passes, at most fifteen words
-    per call, so the fixes JSON stays small."""
+    per call, so the fixes JSON stays small.
+
+    Fix round 86: reversed Arabic renderings of technical terms
+    ("العميق تعلم") are fixed deterministically FIRST — the
+    detector below cannot see them (no foreign script), so they
+    are replaced with the English standard term before slip
+    detection runs. A DeepThink answer rewritten by the clean
+    model never reaches this function (handle_message skips it),
+    and the rewrite prompt already owns word order there."""
+    text = _fix_reversed_tech_phrases(text)
     text = _separate_mixed_scripts(text)
     best = text
     for _ in range(_REPAIR_MAX_PASSES):
@@ -2523,6 +2741,54 @@ _REWRITE_MAX_LEN_RATIO = 1.8
 # thinking is what pushes a rewrite call over it.
 _REWRITE_THINKING_CHARS = 2000
 
+# §86: DeepThink effort levels (user: "عايز اضيف effort من
+# اول low لغاية ultra"). The level rides per-message as
+# deepthink_effort and controls the reasoning depth of the
+# DeepThink path ONLY — it never changes the pills, the modes,
+# or the failover chain.
+#   low:    fast answer, default model, minimal reasoning —
+#           effectively DeepThink off (quick, concise).
+#   medium: reasoning model, concise thinking + clean rewrite.
+#   high:   reasoning model, full thinking + clean rewrite —
+#           the DeepThink ON behaviour before this change.
+#   ultra:  reasoning model, full thinking + clean rewrite +
+#           an extra verification pass (clean model only).
+# The default when DeepThink is turned on is high, so existing
+# behaviour is preserved. The thinking budget is a prompt
+# budget, not a truncation of the answer: the rewrite /
+# verification prompt shows at most this many chars of
+# thinking (with a "[...]" marker) — the draft itself is
+# never cut.
+_DEEPTHINK_EFFORTS = ("low", "medium", "high", "ultra")
+_DEEPTHINK_DEFAULT_EFFORT = "high"
+_DEEPTHINK_THINKING_CHARS = {
+    "low": 0, "medium": 600, "high": _REWRITE_THINKING_CHARS,
+    "ultra": 4000}
+# Medium reasons concisely: the reasoning model is told to keep
+# its thinking brief. A prompt instruction, not a token cap —
+# the API exposes no reasoning budget here — and it must never
+# contain the step-by-step text (fix round 7: that instruction
+# is for the fallback chain only, and the reasoning model would
+# narrate it into the content stream).
+_MEDIUM_CONCISE_INSTRUCTION = (
+    "Keep your reasoning brief and to the point: a short outline "
+    "of the key points, then the answer. Do not explore "
+    "alternatives at length.")
+
+
+def _normalize_deepthink_effort(value: object) -> str:
+    """The effort for this message: one of _DEEPTHINK_EFFORTS,
+    case-insensitive; anything missing or unknown is the
+    default (high). The API layer rejects unknown values with
+    a 400 — this is the backstop for direct handle_message
+    callers, so an unknown level can never silently change
+    the DeepThink path."""
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in _DEEPTHINK_EFFORTS:
+            return lowered
+    return _DEEPTHINK_DEFAULT_EFFORT
+
 
 # Arabic clitic prefixes: the definite article (with or
 # without the tatweel) and the single-letter conjunctions /
@@ -2569,7 +2835,10 @@ def _rewrite_has_hard_slips(text: str, question: str) -> bool:
 
 
 def _rewrite_deepthink_answer(question: str, draft: str,
-                              thinking: str | None) -> str | None:
+                              thinking: str | None,
+                              thinking_chars: int
+                              = _REWRITE_THINKING_CHARS
+                              ) -> str | None:
     """Rewrite a DeepThink draft with the clean default model.
     Returns the rewritten answer, or None when the rewrite must
     not be used (no question language, empty draft, rewrite call
@@ -2586,11 +2855,19 @@ def _rewrite_deepthink_answer(question: str, draft: str,
     429 returns garbled text the acceptance checks cannot catch
     (proven: the exact live try-1 text passes them verbatim),
     and a realistic rewrite call is ~5000-10000 tokens against
-    Groq's 6000 TPM, so long drafts plausibly 429. When the
+    Groq's 6000 TPM, so long drafts plausibly 429. §86: it also
+    never runs on the Groq failover model (groq_failover=False)
+    — gpt-oss-120b kept "يولو (أنت فقط انظر مرة)" at low AND
+    medium reasoning effort and added foreign slips at medium;
+    Qwen stays the rewrite model. When the
     first call fails it is retried once without the thinking
     context, the smaller prompt. Every fenced code block from
     the draft must survive verbatim in the rewrite, or it is
-    rejected — the rewrite must never alter code."""
+    rejected — the rewrite must never alter code.
+    §86: `thinking_chars` is the effort's thinking budget for
+    the prompt (medium 600, high 2000, ultra 4000) — the
+    default is the high value, so existing callers are
+    unchanged."""
     # Target language: any Arabic script in the question means
     # Arabic (see _question_script). A question with no letters
     # at all still skips the rewrite, as before. The failover /
@@ -2611,8 +2888,8 @@ def _rewrite_deepthink_answer(question: str, draft: str,
         thinking_part = ""
         if use_thinking:
             shown = use_thinking.strip()
-            if len(shown) > _REWRITE_THINKING_CHARS:
-                shown = shown[:_REWRITE_THINKING_CHARS] + "\n[...]"
+            if len(shown) > thinking_chars:
+                shown = shown[:thinking_chars] + "\n[...]"
             thinking_part = (
                 "\n\nThe reasoning that led to the draft answer (context "
                 "only — do not quote it, and do not put any of it in the "
@@ -2638,6 +2915,11 @@ def _rewrite_deepthink_answer(question: str, draft: str,
             "- Preserve EVERYTHING: every section, heading, fact, number, "
             "example, code block, table and equation. Do not shorten, "
             "summarise, or drop anything.\n"
+            "- Write every equation in LaTeX: a display equation between "
+            "$$...$$ on its own line, an inline expression between $...$ "
+            "inside a sentence. If the draft states a formula as plain "
+            "text, convert it to LaTeX — never leave a formula as plain "
+            "text.\n"
             "- Write natural " + lang_name + " with correct word order.\n"
             "- Keep technical terms in English in their standard form: "
             "YOLO (You Only Look Once), Deep Learning, Machine Learning, "
@@ -2672,7 +2954,8 @@ def _rewrite_deepthink_answer(question: str, draft: str,
                              "rewritten answer."},
                  {"role": "user",
                   "content": _build_prompt(use_thinking)}],
-                temperature=0.0, exclude={"nvidia"})
+                temperature=0.0, exclude={"nvidia"},
+                groq_failover=False)
         except Exception:  # noqa: BLE001 - retry or keep the draft
             return None
         rewritten, _ = _split_thinking(rewritten)
@@ -2699,6 +2982,105 @@ def _rewrite_deepthink_answer(question: str, draft: str,
         # The first call failed (most plausibly the primary
         # rate-limited on the large prompt) — retry once
         # without the thinking context, the smaller prompt.
+        out = _attempt(None)
+    return out
+
+
+def _verify_deepthink_answer(question: str, answer: str,
+                             thinking: str | None,
+                             thinking_chars: int
+                             = _DEEPTHINK_THINKING_CHARS["ultra"]
+                             ) -> str | None:
+    """§86, Ultra only: a second clean-model pass over the final
+    answer (the rewrite, or the draft when the rewrite was
+    rejected). The verifier re-reads the answer against the
+    thinking that produced it, fixes mistranslations and errors
+    the reasoning contradicts, and checks every fenced code
+    block survives verbatim. Returns the verified answer, or
+    None when it must not be used — the caller keeps the
+    current answer in every None case, so the answer is never
+    lost. The same safeguards as the rewrite: the clean
+    default model only (exclude={"nvidia"} — the reasoning
+    model must never verify its own answer), one retry without
+    the thinking context, and acceptance on length ratios +
+    hard slips + code-verbatim only (no _find_foreign_slips,
+    for the same "You Only Look Once" reason). Skipped when
+    there is no thinking to verify against."""
+    target = _question_script(question)
+    if target is None or not answer.strip() or not thinking:
+        return None
+    lang_name = "Arabic" if target == "arabic" else "English"
+    answer_blocks = [_strip_citation_markers(block)
+                     for block in _FENCE_RE.findall(answer)]
+
+    def _build_prompt(use_thinking: str | None) -> str:
+        thinking_part = ""
+        if use_thinking:
+            shown = use_thinking.strip()
+            if len(shown) > thinking_chars:
+                shown = shown[:thinking_chars] + "\n[...]"
+            thinking_part = (
+                "\n\nThe reasoning that produced the final answer "
+                "(context only — do not quote it, and do not put "
+                "any of it in the answer):\n" + shown)
+        return (
+            f"Verify the final answer below in clean, natural {lang_name}. "
+            "The answer was written by another model whose "
+            f"{lang_name} is unreliable: it mixes in foreign words "
+            "and mistranslates technical terms word by word.\n"
+            "Rules:\n"
+            "- Re-read the answer against the reasoning: fix any "
+            "mistranslation, wrong word, or factual error the "
+            "reasoning contradicts.\n"
+            "- Fix any foreign word, garbled fragment, or wrong-word "
+            "translation that is still in the answer.\n"
+            "- Preserve EVERYTHING else: every section, heading, "
+            "fact, number, example, code block, table and equation. "
+            "Do not shorten, summarise, or drop anything.\n"
+            "- Keep technical terms in English in their standard "
+            "form: YOLO (You Only Look Once), Deep Learning, "
+            "Machine Learning, Backbone, Loss, Loss Function, Mean "
+            "Squared Error, Bounding Boxes, Object Detection, and "
+            "every other technical term. Never translate a technical "
+            f"term or an acronym expansion into {lang_name}.\n"
+            "- Reproduce every code block byte-for-byte: never "
+            "translate identifiers inside code, and never drop "
+            "a block.\n"
+            "- Return ONLY the verified answer, nothing else.\n"
+            f"Question:\n{question}\n\nFinal answer:\n{answer}"
+            + thinking_part)
+
+    def _attempt(use_thinking: str | None) -> str | None:
+        try:
+            verified = llm.chat(
+                [{"role": "system",
+                  "content": "You verify final answers against "
+                             "their reasoning. Return only the "
+                             f"verified answer, in {lang_name}."},
+                 {"role": "user",
+                  "content": _build_prompt(use_thinking)}],
+                temperature=0.0, exclude={"nvidia"},
+                groq_failover=False)
+        except Exception:  # noqa: BLE001 - retry or keep the answer
+            return None
+        verified, _ = _split_thinking(verified)
+        verified = _strip_citation_markers(verified).strip()
+        if not verified:
+            return None
+        if any(block not in verified for block in answer_blocks):
+            return None
+        if not (_REWRITE_MIN_LEN_RATIO * len(answer)
+                <= len(verified)
+                <= _REWRITE_MAX_LEN_RATIO * len(answer)):
+            return None
+        if _rewrite_has_hard_slips(verified, question):
+            return None
+        return verified
+
+    out = _attempt(thinking)
+    if out is None and thinking:
+        # Same retry shape as the rewrite: once without the
+        # thinking context, the smaller prompt.
         out = _attempt(None)
     return out
 
@@ -2855,6 +3237,64 @@ _CODE_EXAMPLE_RULE = (
     "concept — in addition to the explanation, not instead of it.")
 
 
+# Fix round 86 (FAIL 2, model side): KaTeX never had anything to
+# render — the model answered "confidence = objectness × IoU" as
+# plain text, and even an explicit "write LaTeX between $$...$$"
+# request came back with no $$ markers. No prompt anywhere told
+# it to emit LaTeX (grep: zero hits for LaTeX / $$ in the agent).
+# The client renders $$...$$ (display) and $...$ (inline) as
+# formatted math, so every answer prompt now says so: the free
+# system prompt (which the DeepThink draft also uses), the
+# grounded variant, the DeepThink rewrite, and the tutor's shared
+# language line (_lang_instruction). The rule names the failure
+# (plain-text formulas) because the model otherwise treats a
+# formula as ordinary prose.
+_MATH_RULE = (
+    "When the answer contains mathematics — a formula, an equation, "
+    "or a mathematical expression — write it in LaTeX: a display "
+    "equation between $$...$$ on its own line, an inline expression "
+    "between $...$ inside a sentence. Never write a formula as plain "
+    "text (for example never 'confidence = objectness × IoU'); write "
+    "$$\\text{confidence} = \\text{objectness} \\times \\text{IoU}$$ "
+    "instead.")
+
+
+# Fix round 86 (live free-chat bug, user's own screenshot): the
+# user asked "اي هي عيوب capacitor app" (answered about
+# Capacitor, the framework), then "ممكن يبقا احسن من فلاتر" — and
+# the model asked whether they meant water filters or a UI,
+# because "فلاتر" is both Flutter and (water) filters and the
+# follow-up elides its subject (Capacitor). The history WAS in
+# the prompt — the last six turns reach both LLM paths (the
+# main-model messages list and gemini_grounded_answer's
+# contents) — the model simply did not resolve the ambiguity
+# from it: nothing in either free-chat system prompt told it to.
+# Both prompts now say so, as a general rule with no word lists
+# and no special-casing of any word: resolve pronouns, missing
+# subjects and ambiguous words from the conversation first,
+# preferring the topic already being discussed, and only clarify
+# when the context genuinely does not disambiguate — with
+# options from the same topic only, never an unrelated sense of
+# the word.
+_DISAMBIGUATION_RULE = (
+    "Resolving what the user means: read the conversation "
+    "history FIRST, before asking anything. A pronoun, a "
+    "missing subject, or a word with more than one meaning "
+    "takes its meaning from the conversation so far — prefer "
+    "the topic already being discussed. A follow-up question "
+    "is about the same topic as the previous turns, even when "
+    "its subject is left out or a word in it could mean "
+    "something else in another domain. Resolve it SILENTLY in "
+    "your answer — never explain, narrate, or mention the "
+    "ambiguity, the pronouns, or how you resolved them; just "
+    "answer with the resolved meaning. (gpt-oss-120b narrated "
+    "its disambiguation as a meta-preamble live 2026-12-06 — "
+    "the answer must never do that.) Only ask a clarifying "
+    "question when the conversation genuinely does not settle "
+    "what the user means — and then offer options from the "
+    "SAME topic only, never an unrelated meaning of the word.")
+
+
 def _mode_marker_reply(state: dict, trace: "_Trace",
                        chat_mode: str) -> dict:
     """A mode whose real work lives in another endpoint (see
@@ -2897,50 +3337,266 @@ def _mode_marker_reply(state: dict, trace: "_Trace",
 # knob. very_simple is the youngest (shortest sentences, 10
 # words); simple is 10-12; medium is the engine default (no
 # age target, 12 words — the same cap as 10-12, only the LLM
-# prompt's age label differs). The engine is reused as-is
-# (problem4_inclusive is not touched in this batch).
+# prompt's age label differs). The level ALSO rides the
+# multilingual LLM path below, as a plain-language instruction
+# (the engine's age_group is meaningless to it).
 _SIMPLIFY_LEVEL_TO_AGE = {
     "very_simple": "7-9",
     "simple": "10-12",
     "medium": None,
 }
+_SIMPLIFY_LEVEL_INSTRUCTION = {
+    "very_simple": ("very simple words and very short sentences, "
+                    "suitable for a young child"),
+    "simple": ("simple words and short sentences"),
+    "medium": ("slightly simpler words and shorter sentences, "
+               "keeping most of the details"),
+}
+
+
+# Multilingual simplification (user request 2026-12-06: "وخلي
+# التبسيط يقدر يتعامل مع اي لغه"). The Problem 4 engine is
+# English-by-design, so it stays the English path only — every
+# other language is simplified by the LLM chain with a
+# language-aware prompt. Detection is a small deterministic
+# heuristic, no new dependency: any Arabic script means Arabic
+# (the same rule _question_script uses), other non-Latin
+# scripts map to their most common language, and Latin text is
+# scored on distinctive stopwords. The prompt ALWAYS also says
+# "the same language as the passage", so a mis-detected Latin
+# language still comes back in the passage's own language —
+# the detected name is a hint, never the only instruction.
+# A text no rule recognises is "unknown": the LLM path runs
+# with the same-language instruction only.
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+_HAN_RE = re.compile(r"[\u4E00-\u9FFF]")
+_KANA_RE = re.compile(r"[\u3040-\u30FF]")
+_HANGUL_RE = re.compile(r"[\uAC00-\uD7AF]")
+_HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_GREEK_RE = re.compile(r"[\u0370-\u03FF]")
+_LATIN_STOPWORDS = {
+    # Distinctive stopwords only — words shared across
+    # languages ("la" is French/Italian/Spanish) count for
+    # every language that has them, and the highest count
+    # wins; ties go to the first language listed.
+    "en": {"the", "and", "is", "are", "was", "were", "this",
+           "that", "with", "from", "have", "has", "which",
+           "their", "there", "when", "what", "about"},
+    "fr": {"les", "des", "une", "est", "sont", "dans", "pour",
+           "avec", "plus", "mais", "comme", "sur", "par",
+           "qui", "que", "aux", "être", "nous", "vous"},
+    "es": {"los", "las", "una", "son", "está", "están",
+           "para", "con", "pero", "como", "sobre", "entre",
+           "cuando", "este", "esta", "también", "muy", "más"},
+    "de": {"die", "der", "das", "und", "ist", "sind", "mit",
+           "von", "für", "nicht", "eine", "einer", "einem",
+           "werden", "auch", "aber", "nach", "bei"},
+    "it": {"gli", "che", "sono", "nella", "delle", "degli",
+           "anche", "come", "quando", "questa", "questo",
+           "molto", "della", "nello", "sulla"},
+    "pt": {"os", "as", "uma", "são", "está", "estão", "para",
+           "com", "mas", "como", "sobre", "entre", "quando",
+           "este", "esta", "também", "muito", "mais"},
+    "nl": {"het", "een", "van", "zijn", "niet", "voor",
+           "met", "door", "ook", "maar", "naar", "deze",
+           "wordt", "kunnen", "heeft"},
+}
+_LANGUAGE_NAMES = {
+    "ar": "Arabic", "en": "English", "fr": "French",
+    "es": "Spanish", "de": "German", "it": "Italian",
+    "pt": "Portuguese", "nl": "Dutch", "ru": "Russian",
+    "zh": "Chinese", "ja": "Japanese", "ko": "Korean",
+    "he": "Hebrew", "hi": "Hindi", "el": "Greek",
+}
+
+
+def _detect_language(text: str) -> tuple[str, str | None]:
+    """(code, display name) for a passage: "ar" when any Arabic
+    script is present, the most common language for other
+    non-Latin scripts, the best stopword match for Latin text,
+    and ("unknown", None) when nothing recognises it. The code
+    is what data.simplify.language reports; the name (when
+    known) is what the LLM prompt names."""
+    if is_arabic(text):
+        return "ar", "Arabic"
+    if _CYRILLIC_RE.search(text):
+        return "ru", "Russian"
+    if _KANA_RE.search(text):
+        return "ja", "Japanese"
+    if _HANGUL_RE.search(text):
+        return "ko", "Korean"
+    if _HAN_RE.search(text):
+        return "zh", "Chinese"
+    if _HEBREW_RE.search(text):
+        return "he", "Hebrew"
+    if _DEVANAGARI_RE.search(text):
+        return "hi", "Hindi"
+    if _GREEK_RE.search(text):
+        return "el", "Greek"
+    words = set(re.findall(r"[a-zà-ÿ]+", text.lower()))
+    if not words:
+        return "unknown", None
+    best: str | None = None
+    best_score = 0
+    for code, stopwords in _LATIN_STOPWORDS.items():
+        score = len(words & stopwords)
+        if score > best_score:
+            best, best_score = code, score
+    if best is None:
+        return "unknown", None
+    return best, _LANGUAGE_NAMES[best]
+
+
+_SIMPLE_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[.!?؟。！…])\s+|\s*\n+\s*")
+
+
+def _split_simple_sentences(text: str) -> list[str]:
+    """Sentence split for a simplified passage in any language:
+    Latin [. ! ?], Arabic [؟], CJK [。！] and ellipsis, plus
+    line breaks. The Problem 4 splitter only knows [. ! ?]."""
+    return [part.strip() for part in
+            _SIMPLE_SENTENCE_SPLIT_RE.split(text.strip())
+            if part.strip()]
+
+
+# §86 (FAIL 4): bounds for the multilingual simplify LLM call
+# (see _llm_simplify_multilingual). 15 s x 1 attempt per
+# provider, no throttle, capped completion: the worst case
+# with the full 3-provider chain (NVIDIA excluded) is 45 s,
+# inside the 60 s function timeout. The output is a
+# simplification of a passage capped at 2000 chars, so 1024
+# tokens is generous headroom; a pathological slow provider
+# fails fast with a clean error instead of hanging the call.
+_SIMPLIFY_LLM_TIMEOUT_S = 15.0
+_SIMPLIFY_LLM_MAX_ATTEMPTS = 1
+_SIMPLIFY_LLM_MAX_TOKENS = 1024
+
+
+def _llm_simplify_multilingual(text: str, level: str,
+                               lang_code: str,
+                               lang_name: str | None) -> str:
+    """Simplify a non-English passage through the LLM chain
+    (one call, clean default model, temperature 0.0). §86: the
+    call runs on the Groq utility model first (allam-2-7b —
+    genuine Arabic simplification passed live, 1.3 s/call),
+    falling back to the default chain on any failure. The
+    prompt names the detected language when known and always
+    says "the same language as the passage", so the output
+    language follows the input even when detection is unsure.
+    The reasoning model is excluded (exclude={"nvidia"}) — the
+    same rule as the DeepThink rewrite: its Arabic is bad, and
+    a silent failover to it would return garbled text the
+    acceptance checks below cannot catch. Returns the
+    simplified text, or raises (caller falls back to the
+    labelled rule-based path — never a silent passthrough).
+    Acceptance: non-empty, actually changed (a verbatim return
+    is not a simplification), no longer than twice the input,
+    and — when the output's own language is recognisable — the
+    same language as the input (a French passage answered in
+    English is rejected, not served).
+
+    §86 (FAIL 4): the call is BOUNDED — one attempt per
+    provider, 15 s per attempt, no 7 s throttle, capped
+    completion. The old unbounded call (3 attempts x 30 s per
+    provider + 429 backoff + throttle = 114 s per provider,
+    228 s for the Groq+Gemini chain, 342 s with OpenAI) ran
+    past the function timeout live and the client saw a 504
+    after ~5 min; a healthy provider answers this prompt in
+    ~2 s, so a bound call fails fast and honestly instead of
+    hanging. Worst case with the full 3-provider chain is
+    3 x 15 s = 45 s, inside the 60 s function timeout."""
+    level_line = (f"Simplification level: {level} — use "
+                  f"{_SIMPLIFY_LEVEL_INSTRUCTION[level]}.")
+    if lang_name:
+        lang_line = (f"The passage below is written in "
+                     f"{lang_name}. Simplify it in {lang_name} — "
+                     f"the SAME language as the passage, never "
+                     f"another language.")
+    else:
+        lang_line = ("Simplify the passage below in the SAME "
+                     "language it is written in — never another "
+                     "language.")
+    prompt = (
+        f"{lang_line}\n{level_line}\n"
+        "Rules:\n"
+        "- Keep every fact, number and name from the passage; "
+        "do not add anything and do not drop anything important.\n"
+        "- Keep technical terms in their standard form — never "
+        "translate a technical term or an acronym.\n"
+        "- Return ONLY the simplified passage, nothing else.\n\n"
+        f"Passage:\n{text}")
+    raw = llm.chat_utility(
+        [{"role": "system",
+          "content": "You simplify text for young readers. "
+                     "Return only the simplified passage."},
+         {"role": "user", "content": prompt}],
+        temperature=0.0, exclude={"nvidia"},
+        max_tokens=_SIMPLIFY_LLM_MAX_TOKENS, min_interval=0.0,
+        timeout_s=_SIMPLIFY_LLM_TIMEOUT_S,
+        max_attempts=_SIMPLIFY_LLM_MAX_ATTEMPTS)
+    simplified, _ = _split_thinking(raw)
+    simplified = simplified.strip()
+    if not simplified:
+        raise ValueError("LLM simplification returned empty text")
+    if simplified == text.strip():
+        raise ValueError("LLM simplification returned the passage "
+                         "unchanged")
+    if len(simplified) > 2 * len(text):
+        raise ValueError("LLM simplification is implausibly long")
+    out_lang, _ = _detect_language(simplified)
+    if out_lang != "unknown" and out_lang != lang_code:
+        raise ValueError(
+            f"LLM simplification switched language "
+            f"({lang_code} -> {out_lang})")
+    return simplified
 
 
 def _node_simplify(state: dict, trace: "_Trace") -> dict:
-    """Simplify mode: Problem 4's simplify engine as a chat
-    mode — the message IS the passage, simplified in place.
-    No free router, no search, no memory routing: a pasted
-    passage is not a question, and routing it through the
-    free chain would search the web for it. The level rides
+    """Simplify mode: the message IS the passage, simplified in
+    place. No free router, no search, no memory routing: a
+    pasted passage is not a question, and routing it through
+    the free chain would search the web for it. The level rides
     per-message (state["simplify_level"], default "simple").
 
-    Language (change 5): the engine is English-by-design —
-    its word lists, validator and sentence splitter are
-    English (problem4_inclusive/simplify.py: _WORD_RE is
-    [A-Za-z]+, the hard-word list and glossary are English,
-    split_sentences splits on [.!?] only). An Arabic passage
-    therefore comes back Arabic but essentially unsimplified:
-    the rule-based path has no Arabic word to replace and no
-    Arabic break to split on, and the LLM path's validator
-    rejects an Arabic simplification as ungrounded (no shared
-    Latin word) and falls back the same way. That is a real
-    limit of reusing the engine as-is, and it is reported as
-    such — but the mode never answers an Arabic passage in
-    English: the reply is the Arabic text, and
-    `data.simplify.language` says "ar". A proper Arabic
-    simplifier is a Problem 4 rebuild, not this batch. The
-    endpoint's guards (empty / too long / blocklisted word)
-    are answered as in-language chat replies, not HTTP
-    errors — the chat endpoint already 400s an empty
-    message before this node runs."""
+    Language (multilingual, user request 2026-12-06): the
+    passage is simplified in ITS OWN language, whatever it is.
+    English goes through Problem 4's engine as before (its
+    word lists, validator and splitter are English, and its
+    LLM path + rule-based fallback are the verified English
+    behaviour). Any other language goes through the LLM chain
+    with a language-aware prompt (_llm_simplify_multilingual,
+    reasoning model excluded). When the LLM is unavailable or
+    its output fails acceptance, the rule-based engine answers
+    instead — but ONLY when it actually changed the text
+    (labelled with fallback + passthrough=False). For
+    non-English text that is usually a verbatim passthrough,
+    and a verbatim passthrough is NEVER served as a
+    simplification: it answers as an honest llm_unavailable
+    error instead (§86 FAIL 4 — the live retry returned the
+    paragraph verbatim with no error, because the client never
+    reads the fallback/passthrough flags). The response shape
+    stays the client's contract: data.simplify.simplified_text
+    (what the client renders) plus sentences, key_words,
+    reading levels, engine_mode, level, age_group, language —
+    with language_name added. key_words and the reading levels
+    are the Problem 4 engine's English-only measures, so the
+    multilingual path reports them empty rather than inventing
+    numbers for another language. The endpoint's guards (empty
+    / too long / blocklisted word) are answered as in-language
+    chat replies, not HTTP errors — the chat endpoint already
+    400s an empty message before this node runs."""
     from problem4_inclusive.simplify import (
         MAX_TEXT_CHARS,
         contains_blocklisted_word,
         simplify,
+        simplify_rule_based,
     )
 
     clean = state["message"]
-    ar = is_arabic(clean)
+    lang_code, lang_name = _detect_language(clean)
+    ar = lang_code == "ar"
     level = (state.get("simplify_level") or "simple").strip().lower()
     if level not in _SIMPLIFY_LEVEL_TO_AGE:
         level = "simple"
@@ -2953,7 +3609,8 @@ def _node_simplify(state: dict, trace: "_Trace") -> dict:
                 "data": {"simplify": {
                     "error": code, "level": level,
                     "age_group": age_group,
-                    "language": "ar" if ar else "en"}},
+                    "language": lang_code,
+                    "language_name": lang_name}},
                 "reply": reply,
                 "router": "keyword",
                 "thinking": None,
@@ -2978,25 +3635,98 @@ def _node_simplify(state: dict, trace: "_Trace") -> dict:
             if ar else
             "The text contains a word this tool does not accept "
             "for young readers.")
-    result = simplify(clean, age_group, highlight_keywords=True)
+    if lang_code == "en":
+        # English: Problem 4's engine as before — its LLM path
+        # when a key is set, rule-based fallback otherwise.
+        result = simplify(clean, age_group, highlight_keywords=True)
+        trace.add("simplify",
+                  f"Problem 4 engine, level={level} "
+                  f"age_group={age_group or 'default'} "
+                  f"engine_mode={result['mode']}")
+        return {"tool": "simplify", "mode": result["mode"],
+                "data": {"simplify": {
+                    "simplified_text": result["simplified_text"],
+                    "sentences": result["sentences"],
+                    "key_words": result["key_words"],
+                    "reading_level_before":
+                        result["reading_level_before"],
+                    "reading_level_after":
+                        result["reading_level_after"],
+                    "engine_mode": result["mode"],
+                    "level": level,
+                    "age_group": age_group,
+                    "language": "en",
+                    "language_name": "English"}},
+                "reply": result["simplified_text"],
+                "router": "keyword",
+                "thinking": None,
+                "trace": trace.steps}
+    # Non-English (or unrecognised): the LLM chain, language-aware.
+    try:
+        simplified = _llm_simplify_multilingual(
+            clean, level, lang_code, lang_name)
+    except Exception as exc:  # noqa: BLE001 - labelled fallback
+        # Last resort only: the rule-based engine has no words
+        # to replace and no breaks to split on in this language,
+        # so this is effectively a passthrough — and a
+        # passthrough must NEVER be served as a simplification:
+        # §86 (FAIL 4) the live retry returned the paragraph
+        # VERBATIM with no error, because the client never
+        # reads the fallback/passthrough flags. When the
+        # rule-based output is the input unchanged, answer with
+        # an honest error instead (the same shape as the other
+        # _error_reply refusals). Only a fallback that actually
+        # changed the text is served, labelled as before.
+        # simplify_rule_based is called directly (not
+        # simplify()) so the engine's own English-validated LLM
+        # path is not wasted on a passage it would reject anyway.
+        sentences = simplify_rule_based(clean, age_group)
+        simplified = " ".join(sentences)
+        trace.add("simplify",
+                  f"LLM simplification failed ({exc}); "
+                  f"rule-based fallback for {lang_code} — "
+                  f"passthrough={simplified == clean}")
+        if simplified == clean:
+            return _error_reply(
+                "llm_unavailable",
+                "التبسيط مش متاح دلوقتي — جرّب تاني بعد شوية."
+                if ar else
+                "Simplification is unavailable right now — "
+                "please try again in a moment.")
+        return {"tool": "simplify", "mode": "rule-based-fallback",
+                "data": {"simplify": {
+                    "simplified_text": simplified,
+                    "sentences": sentences,
+                    "key_words": [],
+                    "reading_level_before": {},
+                    "reading_level_after": {},
+                    "engine_mode": "rule-based-fallback",
+                    "level": level,
+                    "age_group": age_group,
+                    "language": lang_code,
+                    "language_name": lang_name,
+                    "fallback": "llm-unavailable",
+                    "passthrough": False}},
+                "reply": simplified,
+                "router": "keyword",
+                "thinking": None,
+                "trace": trace.steps}
     trace.add("simplify",
-              f"Problem 4 engine, level={level} "
-              f"age_group={age_group or 'default'} "
-              f"engine_mode={result['mode']}")
-    return {"tool": "simplify", "mode": result["mode"],
+              f"LLM simplification, language={lang_code} "
+              f"level={level}")
+    return {"tool": "simplify", "mode": "llm",
             "data": {"simplify": {
-                "simplified_text": result["simplified_text"],
-                "sentences": result["sentences"],
-                "key_words": result["key_words"],
-                "reading_level_before":
-                    result["reading_level_before"],
-                "reading_level_after":
-                    result["reading_level_after"],
-                "engine_mode": result["mode"],
+                "simplified_text": simplified,
+                "sentences": _split_simple_sentences(simplified),
+                "key_words": [],
+                "reading_level_before": {},
+                "reading_level_after": {},
+                "engine_mode": "llm",
                 "level": level,
                 "age_group": age_group,
-                "language": "ar" if ar else "en"}},
-            "reply": result["simplified_text"],
+                "language": lang_code,
+                "language_name": lang_name}},
+            "reply": simplified,
             "router": "keyword",
             "thinking": None,
             "trace": trace.steps}
@@ -3051,6 +3781,34 @@ def _node_free(state: dict) -> dict:
         # Simplify mode (Problem 4 engine): the message is the
         # passage — no router, no search, no RAG.
         return _node_simplify(state, trace)
+    # §86: prompt-injection pre-filter — the Groq prompt-guard
+    # scores the user message BEFORE any LLM call in this node
+    # (router fallback, grounding, main model). Threshold 0.5:
+    # legit Arabic questions scored ≤0.001 live, injections
+    # ≥0.985. A flagged message is refused politely, with no
+    # mention of the filter. guard_score returns None when the
+    # guard is unavailable or its call fails — fail OPEN, so a
+    # guard failure never breaks chat. The guard is a CHEAP
+    # FILTER, not a security guarantee (a DAN-style Arabic
+    # jailbreak scored 0.0037 live and slipped through), so the
+    # existing server-side guards stay in place. Marker and
+    # simplify modes return above, so they are never filtered.
+    guard = llm.guard_score(clean)
+    if guard is not None and guard >= llm.PROMPT_GUARD_THRESHOLD:
+        trace.add("prompt_guard_blocked",
+                  f"prompt-guard score {guard:.3f} is at or above "
+                  f"the {llm.PROMPT_GUARD_THRESHOLD} threshold; "
+                  "refusing without calling any model")
+        reply = ("عذراً، مش قادر أساعد في الطلب ده.") if ar else \
+            ("Sorry, I can't help with that request.")
+        return {"tool": "free_chat", "mode": "rule-based-fallback",
+                "data": {"free_chat": {"grounded": False,
+                                       "verified": False,
+                                       "needs_documents": False}},
+                "reply": reply,
+                "router": "keyword",
+                "thinking": None,
+                "trace": trace.steps}
     # Explicit document context (the chat's free fallback after a
     # RAG abstention on an attached document), read early: the
     # documents-mode branch below needs it before anything runs.
@@ -3121,6 +3879,38 @@ def _node_free(state: dict) -> dict:
                 "router": free_route["by"],
                 "thinking": None,
                 "trace": trace.steps}
+    # §86 (Documents pill): the user turned the pill ON for this
+    # message — documents-first, in every mode that reaches this
+    # node. The caller runs the library search (/qa/ask with a
+    # free fallback) instead of a free answer, exactly like the
+    # documents-mode branch above, so the pill-ON path never
+    # abstains and never answers from the library unasked. The
+    # memory intents are the one exception: a personal question
+    # is answered from the saved memories and the conversation
+    # only, never searched (decision 74-fix) — the pill must
+    # not repeat the bug the smart router was built to fix.
+    # An attached document (explicit context) is the other
+    # exception — the free chain answers from it, as before.
+    # Tutor never reaches this node, so the pill there is the
+    # client's direct /qa/ask call, not this branch.
+    if (state.get("use_documents") and context is None
+            and chat_mode != "tutor"
+            and free_route["intent"] not in (
+                "profile_lookup", "conversation_recall",
+                "memory_update")):
+        trace.add("needs_documents",
+                  "the Documents pill is on for this message, "
+                  "so the caller runs the library search "
+                  "(/qa/ask, free fallback) instead of a free "
+                  "answer")
+        return {"tool": "free_chat", "mode": "free",
+                "data": {"free_chat": {"needs_documents": True,
+                                       "grounded": False,
+                                       "verified": False}},
+                "reply": "",
+                "router": free_route["by"],
+                "thinking": None,
+                "trace": trace.steps}
     # Decision 74-memory-UI, item B: the Search pill forces a web
     # search for this message — it ADDS search, never removes the
     # router's auto behaviour. The one exception is the memory
@@ -3135,7 +3925,14 @@ def _node_free(state: dict) -> dict:
     # prompt mode, and Search can never change their behaviour.
     pills = pills_allowed(chat_mode)
     force_search = bool(state.get("force_search")) and pills
-    deepthink = bool(state.get("deepthink")) and pills
+    # §86: the DeepThink effort for this message (default
+    # high). Low means the default model, minimal reasoning —
+    # effectively DeepThink off, so it takes the plain path
+    # below and no reasoning model is ever called for it.
+    deepthink_requested = bool(state.get("deepthink")) and pills
+    effort = _normalize_deepthink_effort(
+        state.get("deepthink_effort"))
+    deepthink = deepthink_requested and effort != "low"
     need_search = free_route["need_web_search"] or (
         force_search and free_route["intent"] not in (
             "profile_lookup", "conversation_recall", "memory_update"))
@@ -3215,6 +4012,8 @@ def _node_free(state: dict) -> dict:
     if mode_instruction:
         system += "\n" + mode_instruction
     system += "\n" + _CODE_EXAMPLE_RULE
+    system += "\n" + _MATH_RULE
+    system += "\n" + _DISAMBIGUATION_RULE
     system += "\n" + _PERSONAL_MEMORY_RULES
     if context is not None:
         system += (
@@ -3279,6 +4078,8 @@ def _node_free(state: dict) -> dict:
             "are unsure of. Keep the answer clear and "
             "reasonably short. " + _GROUNDED_FORMAT)
         grounded_system += "\n" + _PERSONAL_MEMORY_RULES
+        grounded_system += "\n" + _MATH_RULE
+        grounded_system += "\n" + _DISAMBIGUATION_RULE
         if context is not None:
             grounded_system += (
                 f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
@@ -3543,7 +4344,8 @@ def _node_free(state: dict) -> dict:
             did_rewrite = False
             if used:
                 rewrite = _rewrite_deepthink_answer(
-                    clean_message, clean, thinking_here)
+                    clean_message, clean, thinking_here,
+                    thinking_chars=_DEEPTHINK_THINKING_CHARS[effort])
                 if rewrite is not None:
                     clean = rewrite
                     did_rewrite = True
@@ -3556,6 +4358,23 @@ def _node_free(state: dict) -> dict:
                     logger.warning(
                         "deepthink rewrite failed or rejected; "
                         "keeping the reasoning-model draft")
+                if effort == "ultra":
+                    # §86: Ultra adds a verification pass over
+                    # the kept answer (the rewrite, or the draft
+                    # when the rewrite was rejected) — clean
+                    # model only, same acceptance bar as the
+                    # rewrite. A rejected verification keeps the
+                    # current answer; the answer is never lost.
+                    verified = _verify_deepthink_answer(
+                        clean_message, clean, thinking_here)
+                    if verified is not None:
+                        clean = verified
+                        did_rewrite = True
+                    else:
+                        logger.warning(
+                            "deepthink ultra verification failed "
+                            "or rejected; keeping the current "
+                            "answer")
             return clean, thinking_here, did_rewrite
         clean, _extracted = _split_thinking(
             llm.chat(msgs, temperature=0.0))
@@ -3563,6 +4382,12 @@ def _node_free(state: dict) -> dict:
 
     if deepthink:
         system += "\n" + _ANSWER_DIRECTLY_INSTRUCTION
+        if effort == "medium":
+            # §86: medium reasons concisely — the instruction
+            # rides on the system message, so the reasoning call
+            # and any fallback / retry see it. It carries no
+            # step-by-step text (fix round 7).
+            system += "\n" + _MEDIUM_CONCISE_INSTRUCTION
     messages = ([{"role": "system", "content": system}]
                 + [{"role": h.get("role", "user"),
                     "content": h.get("content", "")}
@@ -3630,6 +4455,11 @@ def _node_free(state: dict) -> dict:
                "router": free_route["by"],
                # Thinking trace: only DeepThink surfaces it.
                "thinking": thinking if deepthink else None,
+               # §86: the effort actually used for this message
+               # (low / medium / high / ultra) — None when
+               # DeepThink was not requested for it.
+               "deepthink_effort":
+                   effort if deepthink_requested else None,
                # Fix round 10: whether the kept reply was
                # rewritten by the clean default model — the
                # boundary repair must skip it (see
@@ -4188,6 +5018,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
                    memories: str | None = None,
                    force_search: bool = False,
                    deepthink: bool = False,
+                   deepthink_effort: str | None = None,
+                   use_documents: bool = False,
                    check_documents: bool = False,
                    mode: str | None = None,
                    scope: dict | None = None,
@@ -4245,6 +5077,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
              "memories": memories,
              "force_search": force_search,
              "deepthink": deepthink,
+             "deepthink_effort": deepthink_effort,
+             "use_documents": use_documents,
              "check_documents": check_documents,
              "simplify_level": simplify_level,
              "thinking": None,
@@ -4311,6 +5145,7 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "reply": reply,
         "message": reply,
         "thinking": final.get("thinking"),
+        "deepthink_effort": final.get("deepthink_effort"),
         "trace": final.get("trace", []),
         "steps": len(final.get("trace", [])),
         "max_steps": MAX_STEPS,

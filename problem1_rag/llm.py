@@ -14,11 +14,27 @@
   and empty replies move on to the next provider. `available()` is
   True when the chain is non-empty; `last_provider_name()` reports
   which provider answered the most recent successful call.
+- Groq multi-model split (§86, measured live 2026-12-06 — 25 API
+  calls, see ~/workspace/groq-models-test-20261206.md): allam-2-7b
+  (`chat_utility`) for small utility calls — memory extraction
+  here (router JSON / simplification live in problem3_agent) —
+  6/6 passed, 0.7-1.3 s/call, on its own 7K req/day pool, Qwen
+  the fallback for invalid JSON; openai/gpt-oss-120b as the
+  second Groq text model for main answers (failover after Qwen,
+  before NVIDIA/Gemini, +1K req/day) — NEVER the DeepThink
+  rewrite (problem3_agent). Effective text budget 9K req/day vs
+  1K Qwen-only. Both are Groq models on the SAME endpoint/key
+  as the primary, so they are only wired when the primary IS
+  Groq. Hidden Qwen cap (NOT on the limits page): 1,000 output
+  tokens per minute (OTPM) — a call 429'd twice on it and
+  succeeded only after a 65 s wait, so OTPM 429s wait out the
+  per-minute window instead of hammering (see _is_otpm_error).
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -73,6 +89,17 @@ NVIDIA_DEFAULT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 # would reject.
 GEMINI_CHAIN_MODEL = "gemini-3.5-flash-lite"
 
+# Groq multi-model split (§86 — see the module docstring for the
+# measured verdicts). Env knobs override the model ids; an empty
+# value disables that entry.
+GROQ_UTILITY_MODEL_DEFAULT = "allam-2-7b"
+GROQ_FAILOVER_MODEL_DEFAULT = "openai/gpt-oss-120b"
+GROQ_FAILOVER_NAME = "groq-120b"
+# Hidden Qwen output-tokens-per-minute cap (measured 2026-12-06):
+# an OTPM 429 waits at least this long, at most OTPM_MAX_WAIT_S.
+OTPM_MIN_WAIT_S = 60.0
+OTPM_MAX_WAIT_S = 65.0
+
 logger = logging.getLogger(__name__)
 # Name of the provider that answered the most recent successful
 # chat() call ("primary", "nvidia", "gemini" or "openai"), or None
@@ -92,6 +119,44 @@ def _clean_key(name: str) -> str:
     if not value or value in _CHAIN_PLACEHOLDER_KEYS:
         return ""
     return value
+
+
+def _is_groq_url(base_url: str | None) -> bool:
+    """True when the endpoint is Groq (its base_url contains
+    groq.com). The test fake https://groq.example.com/v1 does
+    NOT contain groq.com, so tests keep the old chain."""
+    return "groq.com" in (base_url or "")
+
+
+def _groq_model(env_name: str, default: str) -> str:
+    """One Groq model id, env-overridable. Unset means the
+    default; set-but-empty DISABLES that entry (an empty
+    GROQ_FAILOVER_MODEL removes the failover, it does not
+    silently fall back to the default)."""
+    raw = os.environ.get(env_name)
+    if raw is None:
+        return default
+    return raw.strip()
+
+
+def _groq_failover_entry(primary) -> dict | None:
+    """The Groq-side failover entry (openai/gpt-oss-120b) for a
+    Groq primary: same endpoint and key, second model — +1K
+    req/day, tried after Qwen and before NVIDIA/Gemini. None
+    when the primary is not Groq, the model id is disabled
+    (empty GROQ_FAILOVER_MODEL), or the primary already IS the
+    failover model. Added directly to the chain, not via _add:
+    _add dedupes on (base_url, api_key), which the failover
+    shares with the primary."""
+    model = _groq_model("GROQ_FAILOVER_MODEL",
+                        GROQ_FAILOVER_MODEL_DEFAULT)
+    if not model or not _is_groq_url(primary.base_url):
+        return None
+    if model == primary.model:
+        return None
+    return {"name": GROQ_FAILOVER_NAME,
+            "base_url": primary.base_url.rstrip("/"),
+            "model": model, "api_key": primary.api_key}
 TIMEOUT_S = 30.0
 MAX_RETRIES = 2
 # Minimum seconds between LLM calls. The golden set + invoice run fire
@@ -114,12 +179,13 @@ def resolve_llm_chain() -> list[dict]:
     """Ordered text-LLM failover chain (decision 66).
 
     [0] is the primary (the existing resolve_llm_config); then
-    NVIDIA, Gemini, OpenAI — each only when its key is set and not
-    a placeholder. An entry duplicating an earlier (base_url,
-    api_key) pair is skipped, so a primary that already IS Gemini
-    or OpenAI is not tried twice. A future provider is one more
-    _add() call here, not a new code path. Returns [] when no key
-    is set at all.
+    the Groq failover (gpt-oss-120b, Groq primaries only — see
+    _groq_failover_entry), then NVIDIA, Gemini, OpenAI — each
+    only when its key is set and not a placeholder. An entry
+    duplicating an earlier (base_url, api_key) pair is skipped,
+    so a primary that already IS Gemini or OpenAI is not tried
+    twice. A future provider is one more _add() call here, not
+    a new code path. Returns [] when no key is set at all.
     """
     chain: list[dict] = []
     seen: set[tuple[str, str]] = set()
@@ -137,6 +203,9 @@ def resolve_llm_chain() -> list[dict]:
     primary = resolve_llm_config()
     if primary is not None:
         _add("primary", primary.base_url, primary.model, primary.api_key)
+        failover = _groq_failover_entry(primary)
+        if failover is not None:
+            chain.append(failover)
     _add("nvidia", NVIDIA_BASE_URL,
          _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL,
          _clean_key("NVIDIA_API_KEY"))
@@ -229,6 +298,52 @@ def _guard_prompt_size(messages: list[dict]) -> list[dict]:
     return guarded
 
 
+_RETRY_AGAIN_RE = re.compile(r"try again in ([\d.]+)\s*s",
+                              re.IGNORECASE)
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """Seconds the provider asked to wait, from the Retry-After
+    header or a "try again in Xs" phrase in the response body /
+    error text; None when the provider said nothing usable."""
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        headers = getattr(resp, "headers", None) or {}
+        raw = None
+        try:
+            raw = headers.get("retry-after")
+        except Exception:  # noqa: BLE001 - header read is best-effort
+            raw = None
+        if raw:
+            try:
+                return float(str(raw).strip())
+            except ValueError:
+                pass
+        try:
+            body = resp.text or ""
+        except Exception:  # noqa: BLE001 - body is best-effort only
+            body = ""
+        match = _RETRY_AGAIN_RE.search(body)
+        if match:
+            return float(match.group(1))
+    match = _RETRY_AGAIN_RE.search(str(exc))
+    return float(match.group(1)) if match else None
+
+
+def _is_otpm_error(exc: Exception) -> bool:
+    """True when a 429 is the hidden output-tokens-per-minute
+    cap (the body names OTPM / output tokens per minute)."""
+    text = str(exc)
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        try:
+            text = (resp.text or "") + " " + text
+        except Exception:  # noqa: BLE001 - body is best-effort only
+            pass
+    lowered = text.lower()
+    return "otpm" in lowered or "output tokens per minute" in lowered
+
+
 def _payload(provider: dict, messages: list[dict],
              temperature: float, max_tokens: int | None) -> dict:
     """Chat-completions payload. max_tokens is included only when
@@ -271,14 +386,32 @@ def _call_provider(provider: dict, messages: list[dict],
         except Exception as exc:  # timeout / 5xx / rate limit
             last_exc = exc
             if attempt < MAX_RETRIES:
-                # Retry-After header, when the provider sends one;
-                # otherwise 10s/20s for a 429, 1s/2s for anything else.
+                # Retry-After header / "try again in Xs", when
+                # the provider sends one; otherwise 10s/20s for
+                # a 429, 1s/2s for anything else. OTPM 429s (the
+                # hidden 1,000 output-tokens/min cap) wait out
+                # the per-minute window instead: Groq's "try
+                # again in 4.02s" understates it — the call that
+                # 429'd twice only succeeded after a 65 s wait,
+                # so the floor is 60 s (capped at 65 s). Retry
+                # COUNTS are unchanged: this only changes how
+                # long a retry waits, never how many retries
+                # happen.
                 wait = 2 ** attempt
                 status = getattr(exc, "response", None)
-                if status is not None and getattr(status, "status_code", None) == 429:
-                    wait = 10 * (attempt + 1)
-                elif "429" in str(exc):
-                    wait = 10 * (attempt + 1)
+                is_429 = (status is not None
+                          and getattr(status, "status_code", None) == 429) \
+                    or "429" in str(exc)
+                if is_429:
+                    retry_after = _retry_after_seconds(exc)
+                    if _is_otpm_error(exc):
+                        wait = min(OTPM_MAX_WAIT_S,
+                                   max(OTPM_MIN_WAIT_S,
+                                       retry_after or 0.0))
+                    elif retry_after is not None:
+                        wait = retry_after
+                    else:
+                        wait = 10 * (attempt + 1)
                 time.sleep(wait)
     # Decision 66-fix: when the provider answers with an HTTP
     # error, surface the first 500 chars of its response body —
@@ -293,6 +426,43 @@ def _call_provider(provider: dict, messages: list[dict],
             body = ""
     suffix = f" | provider response body: {body}" if body else ""
     raise RuntimeError(f"LLM call failed after {MAX_RETRIES + 1} attempts: {last_exc}{suffix}")
+
+
+def chat_utility(messages: list[dict], temperature: float = 0.0,
+                 max_tokens: int | None = None) -> str:
+    """One SMALL utility call on the Groq utility model
+    (allam-2-7b, §86): memory extraction here (router JSON /
+    simplification live in problem3_agent) — 6/6 passed live,
+    0.7-1.3 s/call (vs Qwen 4-5 s under load), on its own 7K
+    req/day pool. Only when the primary IS Groq; otherwise this
+    is just chat(). Any failure of the utility model —
+    transport, 429, empty reply — falls back to the full chain
+    (Qwen first), so a utility call never fails for want of the
+    small model. Invalid JSON is the CALLER's problem: callers
+    retry once on the default chain (llm.chat), which is the
+    Qwen fallback the test report requires."""
+    global _last_provider
+    chain = resolve_llm_chain()
+    primary = chain[0] if chain else None
+    utility_model = _groq_model("GROQ_UTILITY_MODEL",
+                                GROQ_UTILITY_MODEL_DEFAULT)
+    if (primary is not None and utility_model
+            and _is_groq_url(primary.get("base_url"))
+            and primary["model"] != utility_model):
+        provider = dict(primary, model=utility_model)
+        try:
+            content = _call_provider(
+                provider, _guard_prompt_size(messages), temperature,
+                max_tokens)
+        except Exception as exc:  # noqa: BLE001 - fall back
+            logger.info("Groq utility model %s failed (%s); using "
+                        "default chain", utility_model, exc)
+        else:
+            _last_provider = "groq-utility"
+            logger.info("LLM answered via Groq utility model %s",
+                        utility_model)
+            return content
+    return chat(messages, temperature, max_tokens)
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
