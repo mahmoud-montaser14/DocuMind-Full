@@ -566,9 +566,13 @@ def _llm_classify(message: str, session: dict) -> tuple:
     return intent, (topic or "").strip()
 
 
-def _llm_json(prompt: str, min_interval: float | None = None) -> dict:
+def _llm_json(prompt: str, min_interval: float | None = None,
+              exclude: set[str] | frozenset | None = None) -> dict:
     """One LLM call returning parsed JSON; retry once on any failure
     or invalid JSON, then raise (caller falls back to the template).
+    `exclude` is passed to llm.chat (fix round 11: the slip repair
+    must never be mapped by the reasoning model — the same
+    poison-provider rule as the rewrite).
     min_interval overrides the client's default throttle — the
     router passes 2 s (small, rare calls), and so do the two
     verification calls (they are the same shape: one small JSON
@@ -586,8 +590,15 @@ def _llm_json(prompt: str, min_interval: float | None = None) -> dict:
     last_exc: Exception | None = None
     for attempt in (1, 2):
         try:
-            raw = llm.chat(messages, temperature=0.0, max_tokens=1024,
-                           min_interval=min_interval)
+            # Pass exclude only when set: llm.chat's default is
+            # "exclude nothing", and callers that never exclude
+            # (the router, the verification calls) must keep
+            # working with stubs that do not take the kwarg.
+            kwargs: dict = {"temperature": 0.0, "max_tokens": 1024,
+                            "min_interval": min_interval}
+            if exclude:
+                kwargs["exclude"] = exclude
+            raw = llm.chat(messages, **kwargs)
             cleaned = raw.strip()
             if cleaned.startswith("```"):
                 cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
@@ -1912,6 +1923,11 @@ _TECH_PHRASES = frozenset((
     "grid search", "random search", "model selection",
     "bias variance", "bias-variance tradeoff", "few shot",
     "zero shot", "one shot", "chain of thought",
+    # Fix round 11: the acronym expansion is a standard term —
+    # the detector flagged its words ("You", "Only", "Look",
+    # "Once") and the repair translated it ("YOLO (أنت فقط انظر
+    # مرة)", live 0e30086 and db1a606).
+    "you only look once",
     "in context learning", "retrieval augmented generation",
     "vision transformer", "vision transformers",
     "image segmentation", "object tracking",
@@ -2301,7 +2317,12 @@ def _repair_foreign_slips(text: str, question: str) -> str:
             "its sentence.\n"
             "Text:\n" + text)
         try:
-            data = _llm_json(prompt, min_interval=2.0)
+            # Fix round 11: the repair's word mappings must never
+            # come from the reasoning model (same poison-provider
+            # rule as the rewrite — its bad Arabic is what the
+            # repair is cleaning up).
+            data = _llm_json(prompt, min_interval=2.0,
+                             exclude={"nvidia"})
         except Exception:  # noqa: BLE001 - keep the best text
             return best
         fixes = data.get("fixes") if isinstance(data, dict) else None
@@ -2309,6 +2330,21 @@ def _repair_foreign_slips(text: str, question: str) -> str:
             return best
         repaired = text
         applied = 0
+        # Fix round 11: substitutions must never touch code, URLs
+        # or HTML. The detector masks them when FINDING slips, but
+        # the substitution was global — so a word flagged in the
+        # prose was also replaced inside a fenced code block
+        # (live db1a606: "def forward" became "def الأمامي",
+        # "images.size(0)" became "images.الحجم(0)"). Stash the
+        # protected spans, substitute in the prose only, then
+        # restore them byte-identical.
+        _spans: list[str] = []
+
+        def _stash_span(m: "re.Match[str]") -> str:
+            _spans.append(m.group(0))
+            return "\x02%d\x02" % (len(_spans) - 1)
+
+        stashed = _PROTECTED_SPAN_RE.sub(_stash_span, repaired)
         for key, value in fixes.items():
             if not isinstance(key, str) or not isinstance(value, str):
                 continue
@@ -2316,9 +2352,11 @@ def _repair_foreign_slips(text: str, question: str) -> str:
             value = value.strip()
             if not key or not value or "\n" in value or len(value) > 80:
                 continue
-            repaired, n = _substitute_fix(repaired, key, value)
+            stashed, n = _substitute_fix(stashed, key, value)
             if n:
                 applied += 1
+        repaired = re.sub(r"\x02(\d+)\x02",
+                          lambda m: _spans[int(m.group(1))], stashed)
         if not applied:
             return best
         if not (_REPAIR_MIN_LEN_RATIO * len(text)
@@ -2352,7 +2390,18 @@ _REWRITE_MAX_LEN_RATIO = 1.8
 # The thinking is supporting context for the rewriter, not the
 # answer — cap it so a long reasoning trace cannot blow the
 # prompt budget (the prompt guard caps at 90,000 chars anyway).
-_REWRITE_THINKING_CHARS = 8000
+# Fix round 11: 2000, not 8000 — live reasoning is short, and
+# every character of thinking is prompt tokens against the
+# primary's per-minute budget; a long draft plus 8000 chars of
+# thinking is what pushes a rewrite call over it.
+_REWRITE_THINKING_CHARS = 2000
+
+
+# Arabic clitic prefixes: the definite article (with or
+# without the tatweel) and the single-letter conjunctions /
+# prepositions. They glue to the following word in normal
+# Arabic writing, including to a Latin technical term.
+_REWRITE_CLITIC_PREFIX_RE = re.compile(r"^(?:الـ?|[وفبلك])+")
 
 
 def _rewrite_has_hard_slips(text: str, question: str) -> bool:
@@ -2365,14 +2414,24 @@ def _rewrite_has_hard_slips(text: str, question: str) -> bool:
     _find_foreign_slips check would fall into: it flags the
     words of "You Only Look Once", so a clean rewrite would be
     rejected for containing them. Code, URLs and HTML are
-    masked, and a script the question itself uses is allowed."""
+    masked, and a script the question itself uses is allowed.
+    Fix round 11: an Arabic clitic prefix glued to a Latin term
+    ("وYOLOv3", "الـBackbone", "وبYOLO") is normal Arabic
+    orthography — the conjunctions/prepositions and the
+    definite article attach to the following word — not a slip.
+    The prefixes are stripped before the script check, so only
+    a token with a substantive Arabic part fused to Latin
+    ("كشفObjects") counts. (Proven by the real-model probe:
+    a perfect rewrite was rejected for "وYOLOv3".)"""
     if not text or not question:
         return False
     question_has_other = any(
         _script_of_char(ch) == "other" for ch in question)
     masked = _mask_protected_spans(text)
     for match in _WORD_RE.finditer(masked):
-        token = match.group(0)
+        token = _REWRITE_CLITIC_PREFIX_RE.sub("", match.group(0))
+        if not token:
+            continue
         scripts = {_script_of_char(ch) for ch in token}
         scripts.discard(None)
         if "other" in scripts and not question_has_other:
@@ -2387,68 +2446,117 @@ def _rewrite_deepthink_answer(question: str, draft: str,
     """Rewrite a DeepThink draft with the clean default model.
     Returns the rewritten answer, or None when the rewrite must
     not be used (no question language, empty draft, rewrite call
-    failed, empty rewrite, length outside the sanity ratios, or
-    hard foreign contamination in the rewrite). The caller keeps
-    the draft in every None case — the answer is never lost.
+    failed, empty rewrite, length outside the sanity ratios,
+    hard foreign contamination in the rewrite, or a fenced code
+    block altered or dropped). The caller keeps the draft in
+    every None case — the answer is never lost.
     The rewrite is accepted on length + hard-slip checks only:
     _find_foreign_slips is deliberately NOT run on it, because
     it flags the words of "You Only Look Once" and would reject
-    a clean rewrite for its technical terms."""
+    a clean rewrite for its technical terms.
+    Fix round 11: the rewrite never runs on the reasoning model
+    (exclude={"nvidia"}) — a silent failover to it on a primary
+    429 returns garbled text the acceptance checks cannot catch
+    (proven: the exact live try-1 text passes them verbatim),
+    and a realistic rewrite call is ~5000-10000 tokens against
+    Groq's 6000 TPM, so long drafts plausibly 429. When the
+    first call fails it is retried once without the thinking
+    context, the smaller prompt. Every fenced code block from
+    the draft must survive verbatim in the rewrite, or it is
+    rejected — the rewrite must never alter code."""
     target = _dominant_script(question)
     if target is None or not draft.strip():
         return None
     lang_name = "Arabic" if target == "arabic" else "English"
-    thinking_part = ""
-    if thinking:
-        shown = thinking.strip()
-        if len(shown) > _REWRITE_THINKING_CHARS:
-            shown = shown[:_REWRITE_THINKING_CHARS] + "\n[...]"
-        thinking_part = (
-            "\n\nThe reasoning that led to the draft answer (context "
-            "only — do not quote it, and do not put any of it in the "
-            "answer):\n" + shown)
-    prompt = (
-        f"Rewrite the draft answer below in clean, natural {lang_name}. "
-        f"The draft was written by another model whose {lang_name} is "
-        "unreliable: it mixes in foreign words and mistranslates "
-        "technical terms word by word.\n"
-        "Rules:\n"
-        "- Preserve EVERYTHING: every section, heading, fact, number, "
-        "example, code block, table and equation. Do not shorten, "
-        "summarise, or drop anything.\n"
-        "- Write natural " + lang_name + " with correct word order.\n"
-        "- Keep technical terms in English in their standard form: "
-        "YOLO (You Only Look Once), Deep Learning, Machine Learning, "
-        "Backbone, Loss, Loss Function, Mean Squared Error, Bounding "
-        "Boxes, Object Detection, and every other technical term. "
-        "Never translate a technical term or an acronym expansion "
-        f"into {lang_name}.\n"
-        "- Fix any foreign word, garbled fragment, or wrong-word "
-        "translation in the draft.\n"
-        "- Return ONLY the rewritten answer, nothing else.\n"
-        f"Question:\n{question}\n\nDraft answer:\n{draft}"
-        + thinking_part)
-    try:
-        rewritten = llm.chat(
-            [{"role": "system",
-              "content": "You rewrite draft answers into clean, "
-                         f"natural {lang_name}. Return only the "
-                         "rewritten answer."},
-             {"role": "user", "content": prompt}],
-            temperature=0.0)
-    except Exception:  # noqa: BLE001 - caller keeps the draft
-        return None
-    rewritten, _ = _split_thinking(rewritten)
-    rewritten = _strip_citation_markers(rewritten).strip()
-    if not rewritten:
-        return None
-    if not (_REWRITE_MIN_LEN_RATIO * len(draft)
-            <= len(rewritten)
-            <= _REWRITE_MAX_LEN_RATIO * len(draft)):
-        return None
-    if _rewrite_has_hard_slips(rewritten, question):
-        return None
-    return rewritten
+    # The draft's fenced code blocks, for the post-check below —
+    # normalised the same way the rewrite output is (the
+    # citation strip collapses spaces and removes [n]), so the
+    # comparison is apples to apples whether or not the caller
+    # pre-stripped the draft (live, _generate already did).
+    draft_blocks = [_strip_citation_markers(block)
+                    for block in _FENCE_RE.findall(draft)]
+
+    def _build_prompt(use_thinking: str | None) -> str:
+        thinking_part = ""
+        if use_thinking:
+            shown = use_thinking.strip()
+            if len(shown) > _REWRITE_THINKING_CHARS:
+                shown = shown[:_REWRITE_THINKING_CHARS] + "\n[...]"
+            thinking_part = (
+                "\n\nThe reasoning that led to the draft answer (context "
+                "only — do not quote it, and do not put any of it in the "
+                "answer):\n" + shown)
+        return (
+            f"Rewrite the draft answer below in clean, natural {lang_name}. "
+            f"The draft was written by another model whose {lang_name} is "
+            "unreliable: it mixes in foreign words and mistranslates "
+            "technical terms word by word.\n"
+            "Rules:\n"
+            "- Preserve EVERYTHING: every section, heading, fact, number, "
+            "example, code block, table and equation. Do not shorten, "
+            "summarise, or drop anything.\n"
+            "- Write natural " + lang_name + " with correct word order.\n"
+            "- Keep technical terms in English in their standard form: "
+            "YOLO (You Only Look Once), Deep Learning, Machine Learning, "
+            "Backbone, Loss, Loss Function, Mean Squared Error, Bounding "
+            "Boxes, Object Detection, and every other technical term. "
+            "Never translate a technical term or an acronym expansion "
+            f"into {lang_name}.\n"
+            "- Fix any foreign word, garbled fragment, or wrong-word "
+            "translation in the draft.\n"
+            "- Also fix Arabic phrases that are literal word-by-word "
+            "renderings of technical terms — use the standard Arabic "
+            "term instead. For example, real-time applications are "
+            "تطبيقات الزمن الحقيقي, Loss is الخسارة, objects are "
+            "الكائنات, and Backbone stays Backbone. Do not invent "
+            "technical terms — and if a term in the draft is not a "
+            "real technique (it was invented by the draft's model), "
+            "drop it rather than preserving it.\n"
+            "- Reproduce every code block byte-for-byte: never "
+            "translate identifiers inside code, and never drop "
+            "a block.\n"
+            "- Return ONLY the rewritten answer, nothing else.\n"
+            f"Question:\n{question}\n\nDraft answer:\n{draft}"
+            + thinking_part)
+
+    def _attempt(use_thinking: str | None) -> str | None:
+        try:
+            rewritten = llm.chat(
+                [{"role": "system",
+                  "content": "You rewrite draft answers into clean, "
+                             f"natural {lang_name}. Return only the "
+                             "rewritten answer."},
+                 {"role": "user",
+                  "content": _build_prompt(use_thinking)}],
+                temperature=0.0, exclude={"nvidia"})
+        except Exception:  # noqa: BLE001 - retry or keep the draft
+            return None
+        rewritten, _ = _split_thinking(rewritten)
+        rewritten = _strip_citation_markers(rewritten).strip()
+        if not rewritten:
+            return None
+        # Every fenced code block from the draft must survive
+        # verbatim — the rewrite must never alter code (live
+        # db1a606 broke identifiers; the repair's global
+        # substitution is fixed separately, and the rewrite is
+        # held to the same bar deterministically).
+        if any(block not in rewritten for block in draft_blocks):
+            return None
+        if not (_REWRITE_MIN_LEN_RATIO * len(draft)
+                <= len(rewritten)
+                <= _REWRITE_MAX_LEN_RATIO * len(draft)):
+            return None
+        if _rewrite_has_hard_slips(rewritten, question):
+            return None
+        return rewritten
+
+    out = _attempt(thinking)
+    if out is None and thinking:
+        # The first call failed (most plausibly the primary
+        # rate-limited on the large prompt) — retry once
+        # without the thinking context, the smaller prompt.
+        out = _attempt(None)
+    return out
 
 
 # Fix round 8: this only catches a WHOLE reply in the wrong
@@ -2995,6 +3103,15 @@ def _node_free(state: dict) -> dict:
                 if rewrite is not None:
                     clean = rewrite
                     did_rewrite = True
+                else:
+                    # Fix round 11: a rejected rewrite must be
+                    # visible in the logs, not silently replaced
+                    # by the garbled draft — the live db1a606
+                    # failures were invisible because nothing
+                    # recorded them.
+                    logger.warning(
+                        "deepthink rewrite failed or rejected; "
+                        "keeping the reasoning-model draft")
             return clean, thinking_here, did_rewrite
         clean, _extracted = _split_thinking(
             llm.chat(msgs, temperature=0.0))

@@ -771,17 +771,33 @@ function md(text) {
     return '<a href="' + url + '" target="_blank" rel="noopener">' + url + "</a>" + tail;
   });
   const lines = s.split("\n");
-  let out = "", list = null, para = [];
+  let out = "", list = null, para = [], olNum = 0;
   const closeList = function () { if (list) { out += "</" + list + ">"; list = null; } };
   const flushPara = function () { if (para.length) { out += "<p>" + para.join("<br>") + "</p>"; para = []; } };
   lines.forEach(function (line) {
     const h = line.match(/^(#{1,3})\s+(.*)$/);
     const ul = line.match(/^\s*[-•]\s+(.*)$/);
     const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (h) { closeList(); flushPara(); out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">"; }
-    else if (ul) { flushPara(); if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
-    else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += "<ol>"; list = "ol"; } out += "<li>" + ol[1] + "</li>"; }
-    else if (line.trim() === "") { closeList(); flushPara(); }
+    if (h) { closeList(); flushPara(); olNum = 0; out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">"; }
+    else if (ul) { flushPara(); olNum = 0; if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
+    // Fix round 11 (continued): a numbered sequence keeps its
+    // number across the paragraph lines between its items — the
+    // model writes numbered sections as "1. Title" + paragraph
+    // + "2. Title", and the paragraph closes the list, so the
+    // next item opened a fresh <ol> at 1. The counter carries
+    // the number across (a heading or a bulleted list resets
+    // it), and a new <ol> opens with start= so the browser
+    // numbers it 1, 2, 3 even when the source numbers are all
+    // "1." (a reasoning-model quirk).
+    else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; out += "<li>" + ol[1] + "</li>"; }
+    // Fix round 11: a blank line must NOT close a list. It did,
+    // so numbered sections separated by blank lines (how the
+    // model writes long answers) each started a new <ol> at 1 —
+    // every section rendered as "1." live (db1a606). A paragraph,
+    // heading or different list type still closes the list in
+    // its own branch, so only a list continuing after the blank
+    // line is affected: it now stays one <ol>, numbered 1, 2, 3.
+    else if (line.trim() === "") { flushPara(); }
     else { closeList(); para.push(line); }
   });
   closeList(); flushPara();

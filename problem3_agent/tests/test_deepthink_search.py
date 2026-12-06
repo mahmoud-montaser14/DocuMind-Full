@@ -27,12 +27,14 @@ from problem3_agent.agent import (
     _language_mismatch,
     _repair_foreign_slips,
     _rewrite_deepthink_answer,
+    _rewrite_has_hard_slips,
     _separate_mixed_scripts,
     _split_thinking,
     _strip_leading_foreign_paragraph,
     _strip_planning_preamble,
     _strip_reasoning_overlap,
     _ANSWER_DIRECTLY_INSTRUCTION,
+    _REWRITE_THINKING_CHARS,
     _THINK_INSTRUCTION,
     clear_sessions,
 )
@@ -1163,7 +1165,7 @@ def test_language_mismatch_ignores_single_word_slips():
 def test_repair_foreign_slips_live(monkeypatch):
     """The repair pass fixes the exact live slips and keeps the
     tech terms; the detector finds nothing in the result."""
-    def _fake_llm_json(prompt, min_interval=None):
+    def _fake_llm_json(prompt, min_interval=None, exclude=None):
         assert "probabilité" in prompt and "Fixe" in prompt
         return {"fixes": {"probabilité": "احتمالية",
                           "object": "كائن", "Fixe": "ثابتة"}}
@@ -1193,19 +1195,19 @@ def test_repair_foreign_slips_keeps_original_on_failure(monkeypatch):
     detector rejects all keep the original answer."""
     text = "م probabilité للـ object في الخلية."
 
-    def _boom(prompt, min_interval=None):
+    def _boom(prompt, min_interval=None, exclude=None):
         raise RuntimeError("LLM down")
 
     monkeypatch.setattr("problem3_agent.agent._llm_json", _boom)
     assert _repair_foreign_slips(text, _AR_Q) == text
     monkeypatch.setattr("problem3_agent.agent._llm_json",
-                        lambda prompt, min_interval=None: {"fixes": {}})
+                        lambda prompt, min_interval=None, exclude=None: {"fixes": {}})
     assert _repair_foreign_slips(text, _AR_Q) == text
     # The repair maps the slip to itself: no improvement,
     # rejected.
     monkeypatch.setattr(
         "problem3_agent.agent._llm_json",
-        lambda prompt, min_interval=None: {"fixes": {"probabilité": "probabilité"}})
+        lambda prompt, min_interval=None, exclude=None: {"fixes": {"probabilité": "probabilité"}})
     assert _repair_foreign_slips(text, _AR_Q) == text
 
 
@@ -1222,7 +1224,7 @@ def test_handle_message_repairs_deepthink_slips(monkeypatch):
                 "النماذج Fixe.",
                 "api reasoning: checked YOLO, Ensure no English", True)
 
-    def _fake_llm_json(prompt, min_interval=None):
+    def _fake_llm_json(prompt, min_interval=None, exclude=None):
         calls["repair"] += 1
         assert "probabilité" in prompt and "Fixe" in prompt
         return {"fixes": {"probabilité": "احتمالية",
@@ -1357,7 +1359,7 @@ _R9_FIXES = {
 }
 
 
-def _r9_llm_json(prompt, min_interval=None):
+def _r9_llm_json(prompt, min_interval=None, exclude=None):
     """Return fixes for whatever slipped words the prompt lists
     (the repair's batch), looked up in the live-answer table."""
     fixes = {}
@@ -1480,7 +1482,7 @@ def test_repair_foreign_slips_round9_iterates(monkeypatch):
     (Round 8's single pass stopped here.)"""
     calls = {"n": 0}
 
-    def _half_then_rest(prompt, min_interval=None):
+    def _half_then_rest(prompt, min_interval=None, exclude=None):
         calls["n"] += 1
         if calls["n"] == 1:
             return {"fixes": {"probabilité": "احتمالية"}}
@@ -1501,7 +1503,7 @@ def test_repair_foreign_slips_round9_orphan(monkeypatch):
     pass and gets fixed there — the round-8 single pass
     rejected the whole repair over exactly this."""
     monkeypatch.setattr("problem3_agent.agent._llm_json",
-                        lambda prompt, min_interval=None: {
+                        lambda prompt, min_interval=None, exclude=None: {
                             "fixes": {"Box": "صندوق"}})
     text = "كل خلية تتوقع Box للكائنات التي قد تكون موجودة داخلها."
     assert _find_foreign_slips(text, _AR_Q) == ["Box"]
@@ -1518,7 +1520,7 @@ def test_repair_foreign_slips_round9_garbled(monkeypatch):
         "تحسينات في’architecture* لتقليل استهلاك الذاكرة.", _AR_Q) == [
         "architecture"]
     monkeypatch.setattr("problem3_agent.agent._llm_json",
-                        lambda prompt, min_interval=None: {
+                        lambda prompt, min_interval=None, exclude=None: {
                             "fixes": {"architecture": "البنية"}})
     repaired = _repair_foreign_slips(
         "تحسينات في’architecture* لتقليل استهلاك الذاكرة.", _AR_Q)
@@ -1613,13 +1615,16 @@ _CLEAN_R10_DL = (
 def _r10_rewrite_stub(clean_text):
     """A stub for llm.chat acting as the clean default model:
     returns the fixed clean text for any rewrite prompt, and
-    records the prompt it was given."""
-    seen = {"prompt": None}
+    records the prompt it was given — and the providers the
+    rewrite excluded (fix round 11: the reasoning model must
+    never do the rewrite)."""
+    seen = {"prompt": None, "exclude": None}
 
     def _stub(messages, temperature=0.0, max_tokens=None,
-              min_interval=None):
+              min_interval=None, **kwargs):
         seen["prompt"] = "\n".join(
             str(m.get("content") or "") for m in messages)
+        seen["exclude"] = kwargs.get("exclude")
         return clean_text
 
     _stub.seen = seen
@@ -1659,13 +1664,13 @@ def test_rewrite_deepthink_answer_rejects_empty_and_summary(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "")
+        min_interval=None, **kwargs: "")
     assert _rewrite_deepthink_answer(
         "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: "YOLO نموذج سريع.")
+        min_interval=None, **kwargs: "YOLO نموذج سريع.")
     assert _rewrite_deepthink_answer(
         "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
 
@@ -1678,14 +1683,14 @@ def test_rewrite_deepthink_answer_rejects_hard_slips(monkeypatch):
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None:
+        min_interval=None, **kwargs:
         "YOLO هو نموذج سريع لأن النموذج достигает سرعات عالية.")
     assert _rewrite_deepthink_answer(
         "اشرح لي YOLO", _DRAFT_R10_YOLO, None) is None
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
         lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None: _CLEAN_R10_YOLO)
+        min_interval=None, **kwargs: _CLEAN_R10_YOLO)
     assert _rewrite_deepthink_answer(
         "اشرح لي YOLO", _DRAFT_R10_YOLO, None) == _CLEAN_R10_YOLO
 
@@ -1694,7 +1699,7 @@ def test_rewrite_deepthink_answer_failure_keeps_draft(monkeypatch):
     """A failed rewrite call returns None — the caller keeps
     the draft instead of losing the answer."""
     def _boom(messages, temperature=0.0, max_tokens=None,
-              min_interval=None):
+              min_interval=None, **kwargs):
         raise RuntimeError("LLM down")
 
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _boom)
@@ -1761,12 +1766,15 @@ def test_handle_message_rewrites_deepthink_mistranslations(monkeypatch):
 
 def test_handle_message_rewrite_keeps_you_only_look_once(monkeypatch):
     """The trap, end to end: a clean rewrite contains 'YOLO (You
-    Only Look Once)' — and the detector DOES flag those words
-    (proven here), so running the repair on the rewrite would
-    re-introduce the exact round-10 mistranslation. The final
-    reply keeps the expansion intact."""
+    Only Look Once)'. Fix round 11 closed the trap at the
+    detector level too — 'you only look once' is a protected
+    tech phrase, so the detector no longer flags those words
+    (proven here) and even a repair run could not translate
+    the expansion. The rewrite is still never repaired
+    (defence in depth: other clean Latin terms could still be
+    flagged), and the final reply keeps the expansion intact."""
     assert _find_foreign_slips(
-        _CLEAN_R10_YOLO, "اشرح لي YOLO") != []
+        _CLEAN_R10_YOLO, "اشرح لي YOLO") == []
     _no_search(monkeypatch)
     calls = {"repair": 0}
     orig_repair = agent_module._repair_foreign_slips
@@ -1797,10 +1805,10 @@ def test_handle_message_rewrite_failure_falls_back_to_repair(monkeypatch):
     _no_search(monkeypatch)
 
     def _boom(messages, temperature=0.0, max_tokens=None,
-              min_interval=None):
+              min_interval=None, **kwargs):
         raise RuntimeError("rewrite model down")
 
-    def _fake_llm_json(prompt, min_interval=None):
+    def _fake_llm_json(prompt, min_interval=None, exclude=None):
         assert "probabilité" in prompt
         return {"fixes": {"probabilité": "احتمالية",
                           "object": "كائن", "Fixe": "ثابتة"}}
@@ -1909,3 +1917,241 @@ def test_handle_message_rewrite_preserves_detail(monkeypatch):
     # The rewriter was given the whole draft to preserve.
     assert draft in stub.seen["prompt"]
     assert body["thinking"] is not None
+
+# --- Fix round 11: why the round-10 rewrite worked only
+# intermittently live --------------------------------------
+# Diagnosis (proven, see docs/decisions.md §82 fix round 11):
+# M1 — silent failover: llm.chat fails over silently, so a
+# primary 429 on the large rewrite call falls through to the
+# reasoning model itself, whose garbled Arabic passes the
+# rewrite's length + hard-slip checks verbatim. M2 — the
+# length guard can reject a good rewrite. M4 — the rewrite
+# prompt said "preserve" everything, so it preserved the
+# draft's own mistranslations ("التطبيقات الزمنية الحقيقية",
+# "EfficientRepulsion"). Plus: the repair's global
+# substitution corrupted code identifiers, and the client's
+# md() restarted every numbered list at 1.
+# Every test here FAILS on round-10 code and PASSES with
+# the fix.
+
+
+def test_r11_rewrite_never_uses_reasoning_model(monkeypatch):
+    """The rewrite call excludes the reasoning model: on
+    round-10 code the stub records exclude=None (the call
+    passed nothing), so a primary 429 failed over to it
+    silently."""
+    stub = _r10_rewrite_stub(_CLEAN_R10_YOLO)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    out = _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO,
+        "api reasoning: YOLO single-shot detection")
+    assert out == _CLEAN_R10_YOLO
+    assert stub.seen["exclude"] == {"nvidia"}
+
+
+def test_r11_rewrite_retries_without_thinking_on_failure(monkeypatch):
+    """A failed first rewrite call is retried once WITHOUT the
+    thinking context (the smaller prompt, for the per-minute
+    token budget) — not silently replaced by the garbled
+    draft. On round-10 code the first failure returns None
+    immediately."""
+    calls = {"n": 0}
+    prompts = []
+
+    def _fail_then_ok(messages, temperature=0.0, max_tokens=None,
+                      min_interval=None, **kwargs):
+        prompts.append("\n".join(
+            str(m.get("content") or "") for m in messages))
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("429 Too Many Requests")
+        return _CLEAN_R10_YOLO
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fail_then_ok)
+    out = _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO,
+        "api reasoning: YOLO single-shot detection")
+    assert out == _CLEAN_R10_YOLO
+    assert calls["n"] == 2
+    assert "single-shot detection" in prompts[0]
+    assert "single-shot detection" not in prompts[1]
+
+
+def test_r11_rewrite_preserves_code_blocks_and_rejects_altered(
+        monkeypatch):
+    """A rewrite that keeps the draft's fenced code block
+    verbatim is accepted; one that alters an identifier inside
+    it, or drops the block, is rejected and the draft survives.
+    On round-10 code the altered rewrites are accepted — there
+    was no code check."""
+    draft = (
+        "التعلم العميق يستخدم الشبكات العصبية.\n"
+        "```python\n"
+        "class Net(nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        return self.layer(x)\n"
+        "```\n"
+        "هذا مثال بسيط على شبكة عصبية.")
+    clean = (
+        "التعلم العميق يستخدم الشبكات العصبية العميقة.\n"
+        "```python\n"
+        "class Net(nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        return self.layer(x)\n"
+        "```\n"
+        "هذا مثال بسيط على شبكة عصبية.")
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _r10_rewrite_stub(clean))
+    out = _rewrite_deepthink_answer(
+        "اشرح لي التعلم العميق", draft, "reasoning: nn.Module")
+    # Accepted: the code block survives (the citation strip
+    # collapses its indentation to one space — pre-existing
+    # behaviour, not a round-11 concern — so compare content,
+    # not exact bytes).
+    assert out is not None
+    assert "def forward(self, x):" in out
+    assert "return self.layer(x)" in out
+    assert "class Net(nn.Module):" in out
+    # The rewrite translates an identifier inside the code:
+    # rejected, the draft is kept.
+    broken = clean.replace("def forward", "def الأمامي")
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _r10_rewrite_stub(broken))
+    assert _rewrite_deepthink_answer(
+        "اشرح لي التعلم العميق", draft, "reasoning: nn.Module") is None
+    # The rewrite drops the code block entirely but keeps the
+    # length (so only the code check can reject it): rejected.
+    dropped = (
+        "التعلم العميق يستخدم الشبكات العصبية العميقة.\n"
+        "هذا مثال بسيط على شبكة عصبية. هذا مثال بسيط على شبكة "
+        "عصبية. هذا مثال بسيط على شبكة عصبية. هذا مثال بسيط "
+        "على شبكة عصبية.")
+    assert 0.5 * len(draft) <= len(dropped) <= 1.8 * len(draft)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _r10_rewrite_stub(dropped))
+    assert _rewrite_deepthink_answer(
+        "اشرح لي التعلم العميق", draft, "reasoning: nn.Module") is None
+
+
+def test_r11_repair_never_substitutes_inside_code(monkeypatch):
+    """The exact live breakage (db1a606): the repair maps
+    'forward'/'size'/'layer' in the prose, and the fenced code
+    block must come out byte-identical. On round-10 code the
+    substitution is global and the code is corrupted."""
+    def _fake_llm_json(prompt, min_interval=None, exclude=None):
+        return {"fixes": {"forward": "الأمامي",
+                          "size": "الحجم",
+                          "layer": "الطبقة",
+                          "probabilité": "احتمالية"}}
+
+    monkeypatch.setattr("problem3_agent.agent._llm_json",
+                        _fake_llm_json)
+    code = (
+        "```python\n"
+        "class Net(nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        x = x.view(images.size(0), -1)\n"
+        "        return self.layer(x)\n"
+        "```")
+    text = (
+        "م probabilité لحساب size الإدخال.\n\n" + code + "\n\n"
+        "الدالة forward تمرر البيانات عبر الطبقة layer.")
+    repaired = _repair_foreign_slips(text, _AR_Q_DL)
+    # The repair ran (the prose slip is fixed) — and the code
+    # block came out byte-identical.
+    assert "احتمالية" in repaired, repaired
+    assert code in repaired, repaired
+    assert "def الأمامي" not in repaired
+    assert "images.الحجم" not in repaired
+    assert "self.الطبقة" not in repaired
+
+
+def test_r11_detector_keeps_you_only_look_once():
+    """'you only look once' is a standard multi-word term, so
+    the detector never flags the words of the YOLO acronym
+    expansion — on round-10 code it flagged them and the
+    repair translated the expansion."""
+    text = ("YOLO (You Only Look Once) هو نموذج كشف كائنات سريع "
+            "يعتمد على فكرة أن النموذج يجري عملية كشف واحدة فقط.")
+    assert _find_foreign_slips(text, "اشرح لي YOLO") == []
+
+
+def test_r11_rewrite_prompt_fixes_literal_translations(monkeypatch):
+    """The rewrite prompt tells the model to fix literal
+    word-by-word renderings of technical terms instead of
+    preserving them — on round-10 code the prompt has no such
+    rule and the draft's mistranslations survived."""
+    stub = _r10_rewrite_stub(_CLEAN_R10_YOLO)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    out = _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO,
+        "api reasoning: YOLO single-shot detection")
+    assert out == _CLEAN_R10_YOLO
+    prompt = stub.seen["prompt"]
+    assert "تطبيقات الزمن الحقيقي" in prompt
+    assert "Do not invent" in prompt
+    assert "byte-for-byte" in prompt
+
+
+def test_r11_repair_llm_json_excludes_reasoning_model(monkeypatch):
+    """The repair's word mappings never come from the reasoning
+    model: the real _llm_json runs against a stubbed llm.chat,
+    and the call carries exclude={"nvidia"}. On round-10 code
+    _llm_json passes no exclude."""
+    seen = {"exclude": None}
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None, **kwargs):
+        seen["exclude"] = kwargs.get("exclude")
+        return ('{"fixes": {"probabilité": "احتمالية", '
+                '"object": "كائن", "Fixe": "ثابتة"}}')
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
+    text = ("م probabilité للـ object (احتمال وجود كائن داخل الخلية) "
+            "وعادةً ما تكون النماذج Fixe.")
+    repaired = _repair_foreign_slips(text, _AR_Q)
+    assert seen["exclude"] == {"nvidia"}
+    assert "probabilité" not in repaired and "Fixe" not in repaired
+    assert "احتمالية" in repaired and "ثابتة" in repaired
+
+
+def test_r11_rewrite_thinking_capped_at_2000(monkeypatch):
+    """The thinking sent to the rewriter is capped at 2000
+    chars, not 8000 — every char is prompt tokens against the
+    primary's per-minute budget, and a long draft plus 8000
+    chars of thinking is what pushes a rewrite call over it.
+    On round-10 code the cap is 8000 and the marker survives."""
+    assert _REWRITE_THINKING_CHARS == 2000
+    stub = _r10_rewrite_stub(_CLEAN_R10_YOLO)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", stub)
+    thinking = ("reasoning " * 400) + "MARKER-AT-3600 " + ("x" * 2000)
+    assert len(thinking) > 3600
+    out = _rewrite_deepthink_answer(
+        "اشرح لي YOLO", _DRAFT_R10_YOLO, thinking)
+    assert out == _CLEAN_R10_YOLO
+    assert "MARKER-AT-3600" not in stub.seen["prompt"]
+    assert "reasoning reasoning" in stub.seen["prompt"]
+
+
+def test_r11_hard_slips_ignores_arabic_clitic_prefixes():
+    """An Arabic clitic prefix glued to a Latin term is normal
+    orthography, not a slip — the real-model probe proved a
+    perfect rewrite was rejected for 'وYOLOv3'. A token with a
+    substantive Arabic part fused to Latin, and a Cyrillic
+    word, are still hard slips. On round-10 code the clitic
+    cases return True (rejected)."""
+    q = "اشرح لي YOLO"
+    assert not _rewrite_has_hard_slips(
+        "استخدمت YOLOv1 وYOLOv3 وYOLOv5 في التطبيق.", q)
+    assert not _rewrite_has_hard_slips(
+        "الـ Backbone يستخرج الملامح والـ Loss يقيس الخطأ.", q)
+    assert not _rewrite_has_hard_slips(
+        "وبYOLO يمكن الكشف عن الكائنات بسرعة.", q)
+    assert not _rewrite_has_hard_slips(
+        "YOLO (You Only Look Once) هو نموذج سريع.", q)
+    assert _rewrite_has_hard_slips(
+        "النموذج يعتمد على كشفObjects في الصورة.", q)
+    assert _rewrite_has_hard_slips(
+        "النموذج يصل إلى سرعات وдостигает دقة عالية.", q)
+    assert _rewrite_has_hard_slips(
+        "النموذج يستخدم スコア للتقييم.", q)

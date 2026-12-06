@@ -6172,7 +6172,150 @@
     for the new function; the end-to-end tests cannot
     produce the clean rewrite without it). Full suite:
     973 passed, 10 skipped; jsdom harness 120/120.
-    NOT pushed, NOT live-verified.
+    Pushed db1a606, live-verified 2026-12-06 ~09:52–
+    10:02 EET: rewrite works INTERMITTENTLY — YOLO try
+    1 and the deep-learning answer came out in the raw
+    garbled form, YOLO tries 2–3 mostly clean but each
+    with one mistranslation ("التطبيقات الزمنية
+    الحقيقية" twice, "EfficientRepulsion" invented).
+    See fix round 11 below.
+
+    FIX ROUND 11 2026-12-06 (diagnose-first: WHY is
+    the rewrite intermittent, before changing
+    anything). DIAGNOSIS, all proven with evidence:
+    (M1 — silent provider failover, the core cause)
+    llm.chat fails over silently when the primary
+    errors: a stubbed probe (fake chain [primary,
+    nvidia], primary raising 429) returned the second
+    provider's garbled text with only a log line, and
+    _rewrite_deepthink_answer fed the exact live try-1
+    garbled text ACCEPTED it verbatim — length +
+    hard-slip checks cannot catch nemotron-style
+    garbled Arabic (all Arabic script, no foreign
+    letters). Mechanism: a long draft makes the rewrite
+    call large; Groq 429s → the chain falls through to
+    NVIDIA nemotron (the reasoning model whose bad
+    Arabic is the root cause) or Gemini flash-lite →
+    garbled rewrite accepted. Short drafts fit TPM →
+    Groq Qwen rewrites → clean. Matches the live
+    pattern (try 1 + deep learning long/garbled; tries
+    2–3 shorter/clean). Prompt-size measurement: a
+    4000-char draft makes a ~5200-char rewrite prompt
+    (~1700–2600 tokens; call total ~3000–4600 vs Groq
+    6000 TPM); a 10000-char draft → ~11000-char prompt
+    (total ~7000–10600) — long drafts are at/over the
+    TPM budget. (M2 — length-guard rejection) proven
+    as a mechanism (a stubbed 0.4x rewrite is
+    rejected), less likely live (the real-model probe
+    showed expansion, not shrinking). (M4 — the
+    rewrite preserves draft errors) proven with a real
+    model: Gemini flash-lite rewrote the exact live
+    draft B preserving "التطبيقات الزمنية الحقيقية"
+    verbatim and "EfficientRepulsion", and preserved
+    broken code "def الأمامي" verbatim — the prompt
+    said "preserve code blocks", so the rewrite
+    preserves broken code by design. Nothing in the
+    draft marks these as wrong. (M5 — hard-slip false
+    positive, found by the round-11 real-model probe)
+    _rewrite_has_hard_slips rejected a PERFECT rewrite
+    for the fused tokens "وYOLOv3" and "وYOLOv5": the
+    Arabic conjunction "و" glued to a Latin term is
+    normal Arabic orthography, not a slip. (Repair
+    corrupts code) proven: _repair_foreign_slips
+    substituted globally — the detector masks code when
+    FINDING slips, but _substitute_fix had no awareness
+    of protected spans; a probe reproduced the exact
+    live breakage ("def الأمامي", "images.الحجم(0)",
+    "self.الطبقة(x)"). ("1." repeated numbering)
+    proven with a jsdom probe of the client's md():
+    blank-line-separated numbered items render as
+    THREE separate <ol> elements, each starting at
+    "1." — md() closes the list on blank lines, and
+    paragraph lines between items close it too, while
+    the browser auto-numbers each <ol> from 1.
+    (Thinking short/identical) observed, not a defect:
+    consistent with nemotron-3-nano's short
+    planning-style reasoning. FIX (round 11):
+    llm.chat gains exclude= (the provider loop skips
+    excluded names); the rewrite calls llm.chat with
+    exclude={"nvidia"} and retries once WITHOUT the
+    thinking on failure (smaller prompt → TPM relief);
+    the thinking cap drops 8000 → 2000 chars (live
+    reasoning is short); the prompt now says to FIX
+    literal word-by-word renderings of technical terms
+    (real-time applications are تطبيقات الزمن الحقيقي,
+    Loss is الخسارة, objects are الكائنات, Backbone
+    stays Backbone) and to DROP a draft term that is
+    not a real technique instead of preserving it;
+    every fenced code block from the draft must survive
+    verbatim in the rewrite or it is rejected (blocks
+    normalised the same way the output is, so the
+    citation strip's space-collapsing cannot false-
+    reject); _rewrite_has_hard_slips strips Arabic
+    clitic prefixes (الـ? + و/ف/ب/ل/ك) before the script
+    check, so "وYOLOv3" and "الـBackbone" are clean
+    while "كشفObjects" and Cyrillic/kana still fail;
+    _llm_json gains exclude= and the repair's call
+    passes exclude={"nvidia"} (its word mappings must
+    never come from the reasoning model either);
+    _llm_json passes exclude to llm.chat ONLY when
+    set, so the router/verification callers (which
+    never exclude) keep working with stubs that do not
+    take the kwarg — the first full-suite run caught
+    this: 25 failures in test_problem3.py, all from
+    _llm_json passing exclude=None unconditionally.
+    The repair stashes protected spans (code, URLs, HTML)
+    as \x02{n}\x02 placeholders before substituting
+    and restores them byte-identical after; "you only
+    look once" joins _TECH_PHRASES so the detector
+    never flags the acronym expansion again; a
+    rejected rewrite is now logger.warning-logged in
+    _generate ("deepthink rewrite failed or rejected;
+    keeping the reasoning-model draft") instead of
+    silent; web/index.html md() no longer closes a
+    list on a blank line and carries an olNum counter
+    so a new <ol> opens with start= (a heading or a
+    bulleted list resets it) — blank-line-separated
+    sections, all-"1." source numbers, consecutive
+    items and heading-split lists all number
+    correctly. Honest limits: masking/checks guarantee
+    the rewrite cannot BREAK code, but cannot FIX code
+    already broken in the draft — that stays a
+    reasoning-model quality issue; and the citation
+    strip still collapses code indentation to one
+    space (pre-existing, all replies, not just
+    DeepThink). Tests: 10 new round-11 tests — 9 in
+    test_deepthink_search.py (rewrite never uses the
+    reasoning model; retry without thinking; code
+    blocks preserved byte-identical + altered/dropped
+    rejected; repair never substitutes inside code —
+    the exact probe text; detector keeps "You Only
+    Look Once"; prompt carries the literal-translation
+    guidance; repair's _llm_json excludes NVIDIA;
+    thinking capped at 2000; hard-slip check ignores
+    Arabic clitic prefixes) + 1 in
+    test_llm_guard.py (llm.chat exclude= skips the
+    named provider, all-excluded raises). Fail-check:
+    all 9 new tests FAIL on round-10 code (verified by
+    swapping the round-10 agent.py/llm.py back in and
+    re-running). Real-model validation (Gemini
+    flash-lite surrogate — a WEAKER model than
+    production Groq Qwen, so conservative): a
+    full-length YOLO draft carrying the exact live
+    defects rewrites to 10/10 checks — acronym kept,
+    "التطبيقات الزمنية الحقيقية" fixed, invented term
+    dropped, "للشبهات" fixed, code intact, ratio 1.02.
+    Full suite: 983 passed, 10 skipped; jsdom harness
+    124/124. NOT pushed, NOT live-verified. No live
+    SQL migration needed (code-only). Parent owns push
+    + live verification: DeepThink on YOLO 3x + a
+    second topic, checking clean starts, thinking
+    blocks, detail, foreign slips, mistranslations,
+    list numbering, and code integrity. Also worth
+    checking in Vercel logs around 2026-12-06
+    09:52–10:02 EET whether the rewrite's Groq calls
+    429'd ("LLM provider primary failed") — that
+    would confirm M1 live.
 
 ### 83. Memory screen inside the user profile (2026-12-06, BUILT, NOT pushed, NOT live-verified yet).
 

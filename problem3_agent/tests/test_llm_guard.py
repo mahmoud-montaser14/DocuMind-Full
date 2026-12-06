@@ -147,3 +147,37 @@ def test_chat_explicit_max_tokens_is_sent(monkeypatch):
     seen = _capture(monkeypatch)
     llm.chat([{"role": "user", "content": "hi"}], max_tokens=128)
     assert seen["json"]["max_tokens"] == 128
+
+
+def test_chat_exclude_skips_named_provider(monkeypatch):
+    """Fix round 11: chat(exclude={...}) never calls the
+    excluded provider. The DeepThink rewrite must never be
+    done by the reasoning model (nvidia) — on round-10 code
+    there was no exclude, so a primary 429 failed over to it
+    silently and its garbled Arabic came back as the rewrite."""
+    monkeypatch.setenv("NVIDIA_API_KEY", "fake-nvidia-key")
+    monkeypatch.setenv("NVIDIA_MODEL", "fake-nvidia-model")
+    seen = {"urls": []}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen["urls"].append(url)
+        if "nvidia" in url:
+            return _FakeResp(200, "from-nvidia")
+        return _FakeResp(200, "from-primary")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    msgs = [{"role": "user", "content": "hi"}]
+    # No exclusion: the primary answers.
+    assert llm.chat(msgs) == "from-primary"
+    assert "fake.example" in seen["urls"][-1]
+    # Primary excluded: the call goes to NVIDIA, never the
+    # primary — and the answer is NVIDIA's.
+    before = len(seen["urls"])
+    assert llm.chat(msgs, exclude={"primary"}) == "from-nvidia"
+    assert "nvidia" in seen["urls"][-1]
+    assert not any("fake.example" in u
+                   for u in seen["urls"][before:])
+    # Everything excluded: an honest error, not a silent
+    # fallthrough to an excluded provider.
+    with pytest.raises(RuntimeError):
+        llm.chat(msgs, exclude={"primary", "nvidia"})

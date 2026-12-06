@@ -425,7 +425,8 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
-         max_tokens: int | None = None, min_interval: float | None = None) -> str:
+         max_tokens: int | None = None, min_interval: float | None = None,
+         exclude: set[str] | frozenset | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -434,6 +435,13 @@ def chat(messages: list[dict], temperature: float = 0.0,
     and empty replies move on to the next provider. Raises only
     when every configured provider failed (or no key is set at all,
     in which case callers use their labelled fallback).
+
+    `exclude` skips named providers (fix round 11: the DeepThink
+    rewrite must never be done by the reasoning model — its bad
+    Arabic is the defect being rewritten away, and a silent
+    failover to it on a primary 429 returns garbled text that
+    the rewrite's acceptance checks cannot catch, because it is
+    all Arabic script).
 
     min_interval overrides the default 7 s throttle for this call —
     the router passes 2 s (its calls are small and rare), and so do
@@ -453,6 +461,8 @@ def chat(messages: list[dict], temperature: float = 0.0,
     messages = _guard_prompt_size(messages)
     errors: list[str] = []
     for provider in chain:
+        if exclude and provider["name"] in exclude:
+            continue
         try:
             content = _call_provider(provider, messages, temperature,
                                      max_tokens, min_interval)
