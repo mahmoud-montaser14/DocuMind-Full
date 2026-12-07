@@ -93,27 +93,48 @@
   .nb-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .nb-header h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nb-count { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+  /* §97 (item 8): the notebook header — title row + tab row,
+     the whole block — stays pinned at the top while inside
+     the notebook. The old per-tabs sticky (top:0, z-index 5)
+     slid UNDER the sticky topbar (z-index 20) and vanished,
+     so the pin lives on one wrapper around BOTH rows:
+     sticky top:0, opaque background, bottom border + shadow
+     for separation. z-index 30 sits above the topbar (20)
+     and the chat popups (20) but below the nav backdrop (40),
+     sidebar (50) and dialogs (60+). The page is the scroller
+     (§97 3c), so the wrapper sticks within the notebook
+     section, which is the whole view — it stays pinned in
+     all three tabs, whose panels are siblings below it. */
+  .nb-head { position: sticky; top: 0; z-index: 30; background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.06); padding-bottom: 12px; }
+  .nb-head .nb-tabs { margin-bottom: 0; }
   .nb-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; position: sticky; top: 0; z-index: 5; background: var(--bg); }
   .nb-tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; padding: 10px 4px; cursor: pointer; font-size: .95rem; font-weight: 600; color: var(--muted); }
   .nb-tab.active { color: var(--text); border-bottom-color: var(--accent); }
   .nb-panel { display: flex; flex-direction: column; flex: 1; }
   .nb-panel[hidden] { display: none; }
   .nb-empty, .nb-welcome { text-align: center; padding: 24px 12px; }
-  .nb-empty-title, .nb-welcome-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 6px; }
+  .nb-empty-title, .nb-overview-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 6px; }
   .nb-add-source { width: 100%; margin-bottom: 10px; display: block; text-align: center; cursor: pointer; }
-  /* Fix round 6 (live 2026-12-06): the file input is VISIBLE in
+  /* Fix round 6 (live 2026-12-06): the file input was VISIBLE in
      the Sources tab — a dashed upload row — not hidden behind
      the button. In a 0-doc notebook the hidden input was the
      only upload path, and clicking "+ إضافة مصدر" opened no
      picker at all (and no file input existed in the sources
      area to fall back on). The button still triggers it; the
-     visible input is the second, directly drivable path. */
-  .nb-file-input { display: block; width: 100%; margin: 0 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: .9rem; }
+     visible input was the second, directly drivable path.
+     §97 (item 9): the user wants the dashed row gone — only
+     "+ إضافة مصدر" is the visible upload path. The input is
+     hidden VISUALLY ONLY (absolute, 1px, opacity 0, still
+     rendered, pointer-events none): NEVER display:none and
+     NEVER visibility:hidden on this input — fix rounds 4 and
+     6 proved live (twice) that a display:none file input
+     does not open the picker in a real browser. */
+  .nb-file-input { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; opacity: 0; overflow: hidden; pointer-events: none; }
   .nb-link-row { display: flex; gap: 8px; margin-bottom: 8px; }
   .nb-link-row input[type="url"] { flex: 1; min-width: 0; }
   .nb-chips { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
-  .nb-chip { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 9px 14px; cursor: pointer; font-size: .95rem; color: var(--text); }
-  .nb-chip:disabled { opacity: .55; cursor: default; }
+  .nb-chip, .nb-overview-audio { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 9px 14px; cursor: pointer; font-size: .95rem; color: var(--text); }
+  .nb-chip:disabled, .nb-overview-audio:disabled { opacity: .55; cursor: default; }
   .nb-studio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   @media (max-width: 400px) { .nb-studio-grid { grid-template-columns: 1fr; } }
   .nb-studio-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; cursor: pointer; text-align: start; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
@@ -124,8 +145,104 @@
   .nb-studio-desc { font-size: .85rem; color: var(--muted); line-height: 1.4; }
   .nb-export-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
   .nb-export-label { font-weight: 700; }
-  .nb-soon-badge { font-size: .75rem; font-weight: 700; color: var(--accent-text); background: var(--accent); border-radius: 999px; padding: 2px 8px; margin-top: auto; }
   .nb-kind { font-size: .8rem; font-weight: 600; color: var(--sidebar-muted); margin-bottom: 4px; }
+  /* §97 (item 10): the notebook overview card — the empty
+     thread's welcome, repurposed as a prepared overview
+     (title + source count + grounded summary + audio chip).
+     It is a DOM node above the log, never a chat message:
+     it never enters history/sync and never wears a badge.
+     The container keeps its #nb-welcome id (harness checks
+     13/28 pin its hidden state); the title is dynamic
+     (the notebook's title), so nb_welcome_title/text are
+     gone. Text aligns to the inline start (NotebookLM
+     style), not the old centred welcome. */
+  .nb-overview-card { text-align: start; }
+  .nb-overview-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 4px; }
+  .nb-overview-count { margin: 0 0 8px; }
+  .nb-overview-summary p { margin: 0; }
+  .nb-overview-shimmer { height: 12px; border-radius: 6px; background: var(--border); margin: 6px 0; animation: nb-shimmer 1.2s ease-in-out infinite; }
+  @keyframes nb-shimmer { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .nb-overview-shimmer { animation: none; } }
+  #nb-overview-add-btn { margin: 10px 0 4px; }
+  /* §97 (item 11): Studio renderers — mind-map tree,
+     slide viewer, data tables + SVG bar charts. All are
+     theme-aware (var() colours) and RTL-aware (logical
+     padding; the tree chevron flips in RTL; chart bars are
+     laid out inline-start-first). */
+  .nb-mm, .nb-mm ul { list-style: none; margin: 8px 0 0; padding: 0; text-align: start; }
+  .nb-mm ul { margin: 2px 0 0; padding-inline-start: 22px; }
+  .nb-mm li { margin: 3px 0; }
+  .nb-mm-toggle { background: none; border: none; cursor: pointer; color: var(--accent); font-size: .9rem; padding: 2px 4px; }
+  .nb-mm-leaf { display: inline-block; width: 1.1em; }
+  [dir="rtl"] .nb-chev-flip { display: inline-block; transform: scaleX(-1); }
+  .nb-mm-label { font-weight: 600; }
+  .nb-slides { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-top: 8px; background: var(--surface); text-align: start; }
+  .nb-slides-body { padding: 20px 16px; min-height: 140px; }
+  .nb-slides-title { font-weight: 700; font-size: 1.05rem; margin: 0 0 8px; }
+  .nb-slides-body ul { margin: 0; padding-inline-start: 20px; }
+  .nb-slides-body li { margin: 4px 0; }
+  .nb-slides-controls { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
+  .nb-slides-counter { flex: 1; text-align: center; color: var(--muted); font-size: .9rem; }
+  .nb-dt-title { font-weight: 700; margin: 12px 0 4px; text-align: start; }
+  .nb-chart { width: 100%; height: auto; display: block; }
+  .nb-chart-bar { fill: var(--accent); }
+  .nb-chart-val { fill: var(--text); font-size: 11px; text-anchor: middle; }
+  .nb-chart-lab { fill: var(--muted); font-size: 11px; text-anchor: middle; }
+  /* §97 (item 11): saved Studio outputs list under the grid. */
+  .nb-outputs { margin-top: 18px; }
+  .nb-outputs-title { font-size: 1rem; margin: 0 0 8px; }
+  .nb-output-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
+  .nb-output-row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nb-output-row .date { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+  .nb-output-kind { font-size: .75rem; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  /* §97 (item 12): floating add-source bar in the Sources
+     tab — fixed to the viewport bottom, so it floats above
+     the content while the tab is open; it lives inside
+     #nb-panel-sources, so the panel's hidden state hides it
+     with the tab. The panel's bottom padding keeps the last
+     rows from sliding underneath it. */
+  #nb-panel-sources { padding-bottom: 84px; }
+  .nb-add-bar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; gap: 8px; align-items: center; width: max-content; max-width: calc(100% - 32px); background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.14); }
+  .nb-add-bar .primary { border-radius: 999px; }
+  .nb-add-bar .icon-btn { border-radius: 50%; width: 40px; height: 40px; flex: none; }
+  /* §97 (item 12): add-source bottom sheet + backdrop, and
+     the full-screen voice recorder. The sheet sits above the
+     pinned notebook header (30) and the add bar (5) but
+     below dialogs (60+); the recorder is a full-screen flow
+     above everything. */
+  .nb-sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 54; }
+  .nb-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 55; max-height: 82vh; overflow-y: auto; background: var(--bg); border-top: 1px solid var(--border); border-radius: 16px 16px 0 0; box-shadow: 0 -4px 24px rgba(0,0,0,.18); padding: 12px 16px 20px; }
+  .nb-sheet[hidden], .nb-sheet-backdrop[hidden], .nb-recorder[hidden] { display: none; }
+  .nb-sheet-head { display: flex; align-items: center; gap: 8px; }
+  .nb-sheet-head h3 { flex: 1; margin: 0; }
+  .nb-sheet-search { display: flex; gap: 8px; margin: 12px 0; }
+  .nb-sheet-search input { flex: 1; min-width: 0; }
+  .nb-sheet-row { display: flex; align-items: center; gap: 10px; width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 8px; cursor: pointer; text-align: start; color: var(--text); font-size: .95rem; }
+  .nb-sheet-row:disabled { opacity: .55; cursor: default; }
+  .nb-sheet-row .nb-sheet-ic { color: var(--accent); flex: none; display: flex; }
+  .nb-sheet-row .nb-sheet-tx { flex: 1; min-width: 0; }
+  .nb-sheet-row .nb-sheet-tx small { display: block; color: var(--muted); font-size: .85rem; }
+  .nb-sheet-row .nb-sheet-reason { color: var(--muted); font-size: .85rem; }
+  .nb-sheet-panel { margin: 4px 0 12px; }
+  .nb-sheet-panel input, .nb-sheet-panel textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+  .nb-sheet-result { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
+  .nb-sheet-result .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nb-recorder { position: fixed; inset: 0; z-index: 70; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; }
+  .nb-recorder-head { position: absolute; top: 12px; inset-inline-start: 12px; inset-inline-end: 12px; display: flex; align-items: center; justify-content: space-between; }
+  .nb-recorder-head .nb-recorder-date { color: var(--muted); font-size: .9rem; }
+  .nb-recorder-wave { width: 100%; max-width: 420px; height: 90px; }
+  .nb-recorder-timer { font-size: 2rem; font-weight: 700; margin: 0; font-variant-numeric: tabular-nums; }
+  .nb-recorder-actions { display: flex; gap: 16px; align-items: center; }
+  .nb-recorder-done { width: 64px; height: 64px; border-radius: 50%; font-size: 1.6rem; }
+  .nb-recorder-pause { width: 52px; height: 52px; border-radius: 50%; font-size: 1.2rem; }
+  /* §97 (item 11): slide-deck PDF print — the print dialog
+     shows only the deck the user asked to export (the
+     .nb-printing viewer); everything else stays hidden. */
+  @media print {
+    body * { visibility: hidden; }
+    .nb-slides.nb-printing, .nb-slides.nb-printing * { visibility: visible; }
+    .nb-slides.nb-printing { position: absolute; inset: 0; border: none; }
+  }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #health .ok { color: #137333; } html.dark #health .ok { color: #34D399; } #health .bad { color: #C5221F; }
   .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -246,7 +363,7 @@
   .source-seg:disabled { opacity: .45; cursor: not-allowed; }
   .composer-pill:disabled { opacity: .55; cursor: default; }
   /* §92 (part C): tutor action row above the composer — the
-     same pill look as the composer tools, visible in tutor
+     same pill look as the composer pills, visible in tutor
      mode only (refreshTutorActions, never applyModeUI). */
   .tutor-actions-row { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: wrap; }
   .tutor-actions-row[hidden] { display: none; }
@@ -256,6 +373,16 @@
      the DeepThink pill opens it without toggling the pill. */
   .composer-pills { position: relative; }
   .pill-caret { font-size: .7rem; line-height: 1; margin-inline-start: -2px; }
+  /* §97 (item 6): floating scroll-to-bottom button (↓) above
+     the composer, ChatGPT-style. Sticky to the viewport
+     bottom while the log scrolls, so it floats over the log
+     when scrolled up and rests just above the composer at
+     the bottom; align-self: flex-end puts it on the
+     inline-end side in both directions (left in RTL, right
+     in LTR) without hardcoding a side. 40px tap target,
+     theme variables, subtle shadow. [hidden] hides it. */
+  .scroll-bottom-btn { position: sticky; bottom: 120px; z-index: 5; align-self: flex-end; flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
+  .scroll-bottom-btn[hidden] { display: none; }
   .effort-picker { position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; min-width: 240px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; z-index: 20; }
   .effort-picker[hidden] { display: none; }
   .effort-picker-title { font-size: .78rem; font-weight: 700; color: var(--muted); padding: 6px 10px 4px; }
@@ -263,6 +390,21 @@
   .effort-picker button:hover { background: var(--accent-soft); }
   .effort-picker button.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
   .effort-picker button small { display: block; font-size: .76rem; font-weight: 400; color: var(--muted); margin-top: 1px; }
+  /* §97 (item 7): mic split button — ONE mic button + a
+     small caret beside it (the two identical mic icons are
+     gone). The caret is 32px (≥ the 32px tap target); the
+     menu below mirrors the DeepThink effort picker: same
+     surface/border/radius/shadow, pops up above the
+     composer, closes on a choice, on Escape, or on a click
+     outside. Logical properties only (inset-inline-end) so
+     the menu anchors correctly in RTL and LTR. */
+  .mic-split { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+  .mic-split .mic-caret { width: 32px; height: 32px; margin-inline-start: -4px; font-size: .75rem; line-height: 1; }
+  .mic-menu { position: absolute; bottom: calc(100% + 8px); inset-inline-end: 0; min-width: 220px; max-width: 280px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; z-index: 20; }
+  .mic-menu[hidden] { display: none; }
+  .mic-menu [role="menuitem"] { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: 0; border-radius: 9px; padding: 10px 12px; cursor: pointer; color: var(--text); font: inherit; font-size: .95rem; text-align: start; }
+  .mic-menu [role="menuitem"]:hover { background: var(--accent-soft); }
+  .mic-menu [role="menuitem"] svg { flex-shrink: 0; color: var(--muted); }
   /* Change 1: the mode picker is a horizontal slider in the
      top nav (the .topbar is sticky, so it stays visible while
      chatting). The track scrolls sideways — all 5 modes fit
@@ -339,14 +481,6 @@
   .mode-scope-row[hidden] { display: none; }
   .mode-scope-row label { margin: 0; font-size: .9rem; }
   .mode-scope-row select { width: auto; flex: 1; min-width: 0; }
-  /* Change 7: simplify level choice, inside the composer.
-     Segmented pill buttons; theme colours come from the
-     variables, so light / dark all follow
-     automatically. Wraps on a 360px viewport, RTL-safe. */
-  .simplify-levels { display: flex; gap: 6px; flex-wrap: wrap; }
-  .simplify-level-btn { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 5px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; font-family: inherit; white-space: nowrap; }
-  .simplify-level-btn:hover { border-color: var(--text); color: var(--text); }
-  .simplify-level-btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   .mode-badge { font-size: .72rem; font-weight: 700; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
   .recent-filter-row { padding: 0 10px 6px; flex-shrink: 0; }
   .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
@@ -592,6 +726,9 @@
       <button type="button" class="secondary" id="doc-listen-btn" data-i18n="listen_summary">Listen to the summary</button>
     </div>
     <div class="chat" id="chat-log"></div>
+    <!-- §97 (item 6): floating scroll-to-bottom button — shows
+         only when scrolled up (refreshScrollBottomBtns). -->
+    <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
       <span class="muted" id="chat-attach-hint" hidden></span>
@@ -605,20 +742,6 @@
       <span id="tutor-session" class="muted" hidden></span>
     </div>
     <div class="composer composer-main">
-      <!-- §92 (part C): composer tools — translate / summarize
-           the input text. Tools, NOT modes: they send the
-           input with the tool's chat_mode (askAgentChat
-           opts.toolMode) while the message stays stored and
-           rendered in the CURRENT mode. The summarize level
-           (concise / simple) picks summarize vs simplify. -->
-      <div class="composer-pills" id="composer-tools-row">
-        <button type="button" class="composer-pill" id="tool-translate-btn" data-i18n="tool_translate" disabled>Translate</button>
-        <button type="button" class="composer-pill" id="tool-summarize-btn" data-i18n="tool_summarize" disabled>Summarize</button>
-        <span class="simplify-levels" id="summarize-tool-levels" role="group" aria-label="Summary level">
-          <button type="button" class="simplify-level-btn active" data-level="concise" data-i18n="tool_summarize_concise">Concise</button>
-          <button type="button" class="simplify-level-btn" data-level="simple" data-i18n="tool_summarize_simple">Simple</button>
-        </span>
-      </div>
       <!-- §92 (part C): tutor actions — tutor mode only
            (refreshTutorActions). They send in tutor mode;
            the topic comes from the conversation title. -->
@@ -629,15 +752,23 @@
       <div class="composer-row">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
       <input type="text" id="chat-input" data-i18n-ph="chat_ph" placeholder="Type a message…">
-      <button type="button" class="icon-btn" id="chat-mic-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg><span class="visually-hidden" data-i18n="chat_mic">Mic</span></button>
-      <!-- §93: live voice conversation — opens the voice view
-           (idle; it does NOT start recording by itself). The
-           composer mic stays dictation-only. -->
-      <button type="button" class="icon-btn" id="chat-voice-live-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg><span class="visually-hidden" data-i18n="voice_live">Live voice</span></button>
+      <!-- §97 (item 7): ONE mic button + caret — the two
+           identical mic icons are gone. Main mic = dictation
+           (record → transcribe into the input, never
+           auto-sent); the caret opens a menu with both mic
+           modes. -->
+      <div class="mic-split" id="mic-split">
+        <button type="button" class="icon-btn" id="chat-mic-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg><span class="visually-hidden" data-i18n="chat_mic">Mic</span></button>
+        <button type="button" class="icon-btn mic-caret" id="chat-mic-caret" aria-haspopup="menu" aria-expanded="false" aria-label="Microphone options"><span aria-hidden="true">▾</span></button>
+        <div class="mic-menu" id="chat-mic-menu" hidden role="menu" aria-label="Microphone options">
+          <button type="button" role="menuitem" data-mic-mode="dictation"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg><span data-i18n="mic_dictation">Dictation</span></button>
+          <button type="button" role="menuitem" data-mic-mode="live"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg><span data-i18n="voice_live">Live voice</span></button>
+        </div>
+      </div>
       <button type="button" class="icon-btn send" id="chat-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
       </div>
     <div class="composer-pills" id="chat-pills">
-      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span id="pill-deepthink-label" data-i18n="pill_deepthink">DeepThink</span><span class="pill-caret" id="pill-deepthink-caret" aria-hidden="true">▾</span></button>
+      <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false" aria-label="DeepThink"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span id="pill-deepthink-label" data-i18n="pill_deepthink">DeepThink</span><span class="pill-caret" id="pill-deepthink-caret" aria-hidden="true">▾</span></button>
       <!-- §86: DeepThink effort picker — Low / Medium / High /
            Ultra + Off. Choosing a level turns DeepThink on at
            that level; Off turns it off. The picker opens when
@@ -708,6 +839,9 @@
   </section>
 
   <section class="tool" id="tool-notebook">
+    <!-- §97 (item 8): the whole header (title row + tabs)
+         pins to the top while inside the notebook. -->
+    <div class="nb-head" id="nb-head">
     <div class="nb-header">
       <button type="button" class="icon-btn" id="nb-back-btn" aria-label="Back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></button>
       <h2 id="nb-view-title"></h2>
@@ -718,27 +852,60 @@
       <button type="button" class="nb-tab" id="nb-tab-chat" data-i18n="nb_tab_chat">المحادثة</button>
       <button type="button" class="nb-tab" id="nb-tab-studio" data-i18n="nb_tab_studio">الاستوديو</button>
     </div>
+    </div>
 
     <div class="nb-panel" id="nb-panel-sources">
       <div id="nb-sources-empty" class="nb-empty" hidden>
         <p class="nb-empty-title" data-i18n="nb_sources_empty_title">إضافة مصدر للبدء</p>
         <p class="muted" data-i18n="nb_sources_empty_text">أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.</p>
       </div>
-      <button type="button" class="primary nb-add-source" id="nb-add-source-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
       <input type="file" id="nb-quick-files" class="nb-file-input" accept=".pdf,.txt,.wav,.mp3" multiple>
+      <!-- §97 (item 12): image inputs for the OCR path — the
+           sheet's صور row (gallery) and the floating bar's
+           camera button (capture="environment"). They live
+           here in the Sources panel, NOT inside the sheet:
+           a file input inside a display:none ancestor does
+           not open the picker (same rounds 4/6 lesson as
+           .nb-file-input). Both are visually-hidden-only,
+           never display:none. -->
+      <input type="file" id="nb-image-input" class="nb-file-input" accept="image/*">
+      <input type="file" id="nb-camera-input" class="nb-file-input" accept="image/*" capture="environment">
       <div class="nb-link-row">
         <input type="url" id="nb-quick-link" data-i18n-ph="nb_link_ph" placeholder="Paste a link…">
         <button type="button" class="secondary" id="nb-quick-link-btn" data-i18n="nb_add_link">Add link</button>
       </div>
       <div id="nb-quick-status"></div>
       <div id="nb-docs"></div>
+      <!-- §97 (item 12): floating add-source bar — the single
+           entry point (the old top #nb-add-source-btn is
+           removed). Pill opens the sheet; mic opens the
+           recorder; camera opens photo capture (OCR). -->
+      <div class="nb-add-bar" id="nb-add-bar">
+        <button type="button" class="primary" id="nb-add-bar-btn" data-i18n="nb_add_source">+ إضافة مصدر</button>
+        <button type="button" class="icon-btn" id="nb-add-bar-mic-btn" aria-label="Record audio"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg></button>
+        <button type="button" class="icon-btn" id="nb-add-bar-cam-btn" aria-label="Take a photo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+      </div>
     </div>
 
     <div class="nb-panel" id="nb-panel-chat" hidden>
-      <div id="nb-welcome" class="nb-welcome" hidden>
-        <p class="nb-welcome-title">👋 <span data-i18n="nb_welcome_title">لنبدأ إنشاء دفتر الملاحظات…</span></p>
-        <p class="muted" data-i18n="nb_welcome_text">هذه مساحتك الخاصة لفهم أشياء جديدة أو ابتكارها أو إحراز تقدّم فيها. أضف مصادرك، ثم اسأل عنها أو أنشئ منها محتوى جديداً.</p>
+      <!-- §97 (item 10): the notebook overview card — a UI card
+           ABOVE the chat log, never a chat message (never via
+           addChatMsg, never in chatMsgs, no mode badge).
+           Title + source count + a grounded 2–3 sentence
+           overview (GET /notebooks/{id}/overview) + the
+           audio-overview chip + the prompt chips. Loading
+           shows a shimmer; failure shows an honest "ask
+           about your sources" hint; an empty notebook shows
+           a "no documents yet" hint + the add-source action.
+           The container keeps its #nb-welcome id and its
+           empty-thread visibility rule (harness 13/28). -->
+      <div id="nb-welcome" class="nb-welcome nb-overview-card" hidden>
+        <p class="nb-overview-title" id="nb-overview-title"></p>
+        <p class="muted nb-overview-count" id="nb-overview-count"></p>
+        <div class="nb-overview-summary" id="nb-overview-summary"></div>
+        <button type="button" class="secondary" id="nb-overview-add-btn" data-i18n="nb_add_source" hidden>+ إضافة مصدر</button>
         <div class="nb-chips">
+          <button type="button" class="nb-overview-audio" id="nb-overview-audio-btn" data-i18n="listen_summary">Listen to the summary</button>
           <button type="button" class="nb-chip" data-i18n="nb_chip_1">مزيد من المعلومات حول موضوع جديد</button>
           <button type="button" class="nb-chip" data-i18n="nb_chip_2">إنشاء محتوى جديد</button>
           <button type="button" class="nb-chip" data-i18n="nb_chip_3">إحراز تقدّم في مشروع</button>
@@ -746,6 +913,9 @@
         <p class="muted" id="nb-chips-hint" data-i18n="nb_chips_hint" hidden>أضف مصدرًا أولاً لتفعيل الاقتراحات.</p>
       </div>
       <div class="chat" id="notebook-log"></div>
+      <!-- §97 (item 6): floating scroll-to-bottom button — shows
+           only when scrolled up (refreshScrollBottomBtns). -->
+      <button type="button" class="scroll-bottom-btn" id="nb-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
       <div class="composer">
         <input type="text" id="notebook-input" data-i18n-ph="nb_ph" placeholder="Ask about this notebook…">
         <button type="button" class="icon-btn send" id="notebook-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
@@ -796,12 +966,41 @@
           <span class="nb-studio-label" data-i18n="nb_studio_research">Deep research</span>
           <span class="nb-studio-desc" data-i18n="nb_studio_research_desc">A researched report on any topic, with sources, saved to this notebook.</span>
         </button>
-        <button type="button" class="nb-studio-card nb-soon" disabled>
+        <!-- §97 (item 11a): mind map — activated (the "قريباً"
+             badge and disabled state are gone). POST
+             /notebooks/{id}/studio/mindmap → {tree, error};
+             renders as an interactive collapsible tree in
+             the chat log. -->
+        <button type="button" class="nb-studio-card" id="nb-mindmap-btn">
           <span class="nb-studio-icon">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
           </span>
           <span class="nb-studio-label" data-i18n="nb_studio_mindmap">Mind map</span>
-          <span class="nb-soon-badge" data-i18n="nb_soon">قريباً</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_mindmap_desc">An interactive map of how your sources connect.</span>
+        </button>
+        <!-- §97 (item 11b): slide deck — NEW. POST
+             /notebooks/{id}/studio/slides → {title, slides,
+             error}; renders as a slide viewer (prev/next,
+             counter, fullscreen, PDF print). -->
+        <button type="button" class="nb-studio-card" id="nb-slides-btn">
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><rect x="7" y="7" width="10" height="4" rx="1"/><line x1="7" y1="15" x2="17" y2="15"/><line x1="7" y1="18" x2="13" y2="18"/></svg>
+          </span>
+          <span class="nb-studio-label" data-i18n="nb_studio_slides">Slide deck</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_slides_desc">Slides from your sources, ready to present.</span>
+        </button>
+        <!-- §97 (item 11c): data table / charts — NEW. POST
+             /notebooks/{id}/studio/data-table → {tables,
+             charts, error}; renders real tables + simple
+             SVG bar charts. No tabular content → an honest
+             "no tabular content" state, never invented
+             numbers. -->
+        <button type="button" class="nb-studio-card" id="nb-data-table-btn">
+          <span class="nb-studio-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
+          </span>
+          <span class="nb-studio-label" data-i18n="nb_studio_datatable">Data table &amp; charts</span>
+          <span class="nb-studio-desc" data-i18n="nb_studio_datatable_desc">Tables and charts extracted from your sources.</span>
         </button>
       </div>
       <div class="nb-export-row" id="nb-export-row">
@@ -813,7 +1012,90 @@
         <button type="button" class="secondary" id="nb-share-revoke-btn" data-i18n="nb_share_revoke" hidden>Revoke share</button>
       </div>
       <div id="nb-share-status" class="muted"></div>
-      <p class="muted" style="margin-top: 16px;" data-i18n="nb_studio_note">سيتم حفظ نواتج الاستوديو هنا.</p>
+      <!-- §97 (item 11): saved Studio outputs — GET
+           /notebooks/{id}/studio/outputs → {outputs: [{id,
+           kind, title, created_at}]}. Rows carry open +
+           delete (the outputs resource's own endpoints);
+           the note below is the empty state. Generations
+           refresh this list after they save (same pattern
+           as the research report, which the server saves
+           as a document in the notebook). -->
+      <div class="nb-outputs" id="nb-studio-outputs">
+        <h3 class="nb-outputs-title" data-i18n="nb_studio_outputs">Saved outputs</h3>
+        <div id="nb-studio-outputs-list"></div>
+        <p class="muted" id="nb-studio-outputs-empty" data-i18n="nb_studio_note">سيتم حفظ نواتج الاستوديو هنا.</p>
+      </div>
+    </div>
+
+    <!-- §97 (item 12): add-source bottom sheet. Closes on X /
+         Escape / backdrop tap. Drive and Play Books rows are
+         deliberately absent (Drive deferred; textbooks not
+         feasible). The file inputs live in the Sources panel,
+         NOT in here — a file input inside a display:none
+         ancestor does not open the picker (rounds 4/6). -->
+    <div class="nb-sheet-backdrop" id="nb-add-sheet-backdrop" hidden></div>
+    <div class="nb-sheet" id="nb-add-sheet" role="dialog" aria-modal="true" hidden>
+      <div class="nb-sheet-head">
+        <h3 data-i18n="nb_add_source_title">Add sources</h3>
+        <button type="button" class="icon-btn" id="nb-add-sheet-close" aria-label="Close">✕</button>
+      </div>
+      <div class="nb-sheet-search">
+        <input type="search" id="nb-add-sheet-search" data-i18n-ph="nb_add_search_ph" placeholder="ابحث عن مصادر...">
+        <button type="button" class="secondary" id="nb-add-sheet-search-btn" data-i18n="nb_add_search_btn">Search</button>
+      </div>
+      <div id="nb-add-sheet-results"></div>
+      <button type="button" class="nb-sheet-row" id="nb-sheet-files-row">
+        <span class="nb-sheet-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+        <span class="nb-sheet-tx"><span data-i18n="nb_sheet_files">الملفات</span><small data-i18n="nb_sheet_files_desc">PDF، TXT، صوت</small></span>
+      </button>
+      <button type="button" class="nb-sheet-row" id="nb-sheet-images-row">
+        <span class="nb-sheet-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></span>
+        <span class="nb-sheet-tx"><span data-i18n="nb_sheet_images">صور</span><small data-i18n="nb_sheet_images_desc">ارفع أو صوّر — يُقرأ النص بتقنية OCR</small></span>
+        <span class="nb-sheet-reason" id="nb-sheet-images-reason" hidden></span>
+      </button>
+      <button type="button" class="nb-sheet-row" id="nb-sheet-link-row">
+        <span class="nb-sheet-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
+        <span class="nb-sheet-tx"><span data-i18n="nb_sheet_link">موقع إلكتروني</span><small data-i18n="nb_sheet_link_desc">الصق رابطاً أو رابط YouTube</small></span>
+      </button>
+      <button type="button" class="nb-sheet-row" id="nb-sheet-text-row">
+        <span class="nb-sheet-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/></svg></span>
+        <span class="nb-sheet-tx"><span data-i18n="nb_sheet_text">النص المنسوخ</span><small data-i18n="nb_sheet_text_desc">الصق نصاً لحفظه كمصدر</small></span>
+      </button>
+      <button type="button" class="nb-sheet-row" id="nb-sheet-record-row">
+        <span class="nb-sheet-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg></span>
+        <span class="nb-sheet-tx"><span data-i18n="nb_sheet_record">تسجيل صوتي</span><small data-i18n="nb_sheet_record_desc">سجّل ثم حوّل إلى نص واحفظ</small></span>
+      </button>
+      <div class="nb-sheet-panel" id="nb-sheet-link-panel" hidden>
+        <input type="url" id="nb-sheet-link-input" data-i18n-ph="nb_link_ph" placeholder="Paste a link…">
+        <button type="button" class="secondary" id="nb-sheet-link-add" data-i18n="nb_add_link">Add link</button>
+      </div>
+      <div class="nb-sheet-panel" id="nb-sheet-text-panel" hidden>
+        <input type="text" id="nb-sheet-text-title" data-i18n-ph="nb_sheet_text_title_ph" placeholder="Title (optional)">
+        <textarea id="nb-sheet-text-body" rows="5" data-i18n-ph="nb_sheet_text_body_ph" placeholder="Paste the text here…"></textarea>
+        <button type="button" class="secondary" id="nb-sheet-text-save" data-i18n="nb_sheet_text_save">Save as source</button>
+      </div>
+      <div id="nb-sheet-status"></div>
+    </div>
+    <!-- §97 (item 12C): full-screen voice recorder — live
+         waveform, timer, date, pause + done. Done uploads
+         the audio, transcribes it (POST /audio/jobs, with
+         the §97 item-2 language hint) and saves the
+         transcript as a document (POST
+         /notebooks/{id}/sources/text). A transcription
+         failure keeps the blob in memory for Retry. -->
+    <div class="nb-recorder" id="nb-recorder" role="dialog" aria-modal="true" hidden>
+      <div class="nb-recorder-head">
+        <button type="button" class="icon-btn" id="nb-recorder-close" aria-label="Close">✕</button>
+        <span class="nb-recorder-date" id="nb-recorder-date"></span>
+      </div>
+      <canvas class="nb-recorder-wave" id="nb-recorder-wave" width="320" height="90"></canvas>
+      <p class="nb-recorder-timer" id="nb-recorder-timer">00:00</p>
+      <p class="muted" id="nb-recorder-status"></p>
+      <div class="nb-recorder-actions">
+        <button type="button" class="icon-btn nb-recorder-pause" id="nb-recorder-pause" aria-label="Pause">⏸</button>
+        <button type="button" class="primary nb-recorder-done" id="nb-recorder-done" aria-label="Done">✓</button>
+      </div>
+      <button type="button" class="secondary" id="nb-recorder-retry" data-i18n="nb_rec_retry" hidden>Retry transcription</button>
     </div>
   </section>
 
@@ -1376,6 +1658,11 @@ const I18N = {
     chat_attach: "Attach",
     chat_mic: "Mic",
     chat_mic_stop: "Stop",
+    // §97 (item 7): mic menu labels — chat_mic ("Mic") does
+    // not fit as a menu name, so dictation gets its own key;
+    // the live row reuses voice_live.
+    mic_dictation: "Dictation",
+    mic_menu_label: "Microphone options",
     // §93: live voice conversation.
     voice_live: "Live voice",
     voice_end: "End",
@@ -1453,6 +1740,9 @@ const I18N = {
     nb_kind_flashcards: "Flashcards",
     nb_kind_research: "Deep research",
     nb_kind_audio: "Audio overview",
+    nb_kind_mindmap: "Mind map",
+    nb_kind_slides: "Slide deck",
+    nb_kind_datatable: "Data table",
     nb_audio_listen: "Listen (browser voice)",
     nb_need_sign_in: "Sign in to use notebooks.",
     nb_link_ph: "Paste a link…",
@@ -1476,12 +1766,13 @@ const I18N = {
     nb_sources_empty_title: "Add a source to get started",
     nb_sources_empty_text: "Add your documents, links, or audio files, then ask about them or turn them into a summary or quiz.",
     nb_add_source: "+ Add source",
-    nb_welcome_title: "Let’s start building your notebook…",
-    nb_welcome_text: "This is your own space to understand, create, or make progress on new things. Add your sources, then ask about them or create new content from them.",
     nb_chip_1: "Learn more about a new topic",
     nb_chip_2: "Create new content",
     nb_chip_3: "Make progress on a project",
     nb_chips_hint: "Add a source first to enable the suggestions.",
+    nb_overview_loading: "Preparing your overview…",
+    nb_overview_no_docs: "No documents yet — add a source to get started.",
+    nb_overview_ask_hint: "Ask about your sources in the chat below.",
     nb_studio_summary_desc: "The key points from your sources on one page.",
     nb_studio_plan_desc: "An ordered plan for what to learn from your sources.",
     nb_studio_quiz_desc: "10 multiple-choice questions from your sources.",
@@ -1491,6 +1782,22 @@ const I18N = {
     nb_studio_flashcards_desc: "Question cards from your sources, exportable to Anki.",
     nb_studio_research: "Deep research",
     nb_studio_research_desc: "A researched report on any topic, with sources, saved to this notebook.",
+    nb_studio_mindmap_desc: "An interactive map of how your sources connect.",
+    nb_studio_slides: "Slide deck",
+    nb_studio_slides_desc: "Slides from your sources, ready to present.",
+    nb_studio_datatable: "Data table & charts",
+    nb_studio_datatable_desc: "Tables and charts extracted from your sources.",
+    nb_studio_outputs: "Saved outputs",
+    nb_mindmap_ready: "Mind map: {topic}",
+    nb_slides_ready: "Slide deck: {title}",
+    nb_slides_none: "No slides could be generated from these sources.",
+    nb_datatable_ready: "Tables & charts from your sources",
+    nb_datatable_none: "No tables or charts found in these sources.",
+    nb_outputs_open: "Open",
+    nb_outputs_delete: "Delete",
+    nb_outputs_deleted: "Output deleted.",
+    nb_outputs_open_failed: "Could not open this output: {err}",
+    nb_outputs_delete_failed: "Could not delete this output: {err}",
     nb_research_topic_prompt: "What should I research?",
     nb_research_sources: "Sources:",
     nb_studio_mindmap: "Mind map",
@@ -1500,16 +1807,52 @@ const I18N = {
     nb_share_revoke: "Revoke share",
     nb_share_copied: "Link copied.",
     nb_share_revoked: "Share link revoked.",
-    nb_soon: "Soon",
     nb_studio_note: "Studio outputs will be saved here.",
-    // §92 (part C): composer tools, tutor actions, listen button.
-    tool_translate: "Translate",
-    tool_summarize: "Summarize",
-    tool_summarize_concise: "Concise",
-    tool_summarize_simple: "Simple",
+    nb_add_source_title: "Add sources",
+    nb_add_search_ph: "Search the web for sources…",
+    nb_add_search_btn: "Search",
+    nb_sheet_files: "Files",
+    nb_sheet_files_desc: "PDF, TXT, audio",
+    nb_sheet_images: "Photos",
+    nb_sheet_images_desc: "Upload or capture — text is read by OCR",
+    nb_sheet_link: "Website",
+    nb_sheet_link_desc: "Paste a URL or YouTube link",
+    nb_sheet_text: "Copied text",
+    nb_sheet_text_desc: "Paste text to save as a source",
+    nb_sheet_record: "Voice recording",
+    nb_sheet_record_desc: "Record, transcribe and save",
+    nb_sheet_text_title_ph: "Title (optional)",
+    nb_sheet_text_body_ph: "Paste the text here…",
+    nb_sheet_text_save: "Save as source",
+    nb_sheet_searching: "Searching…",
+    nb_sheet_no_results: "No web results for this query.",
+    nb_sheet_add: "Add",
+    nb_sheet_added: "Added as a source.",
+    nb_ocr_no_text: "No text found in this image.",
+    nb_ocr_added: "Image text saved ({n} characters).",
+    nb_ocr_unavailable: "OCR is not available: {reason}",
+    nb_text_saved: "Text saved as a source.",
+    nb_text_empty: "Paste some text first.",
+    nb_rec_title: "Voice recording — {date} {time}",
+    nb_rec_transcribing: "Transcribing your recording…",
+    nb_rec_saving: "Saving…",
+    nb_rec_saved: "Recording saved as a source.",
+    nb_rec_failed: "Transcription failed — your recording is kept. Tap Retry to try again.",
+    nb_rec_retry: "Retry transcription",
+    nb_rec_pause: "Pause",
+    nb_rec_resume: "Resume",
+    nb_rec_done: "Done",
+    nb_rec_no_mic: "Microphone is not available in this browser.",
+    nb_rec_recording: "Recording…",
+    nb_rec_paused: "Paused",
+    nb_close: "Close",
+    nb_add_bar_mic: "Record audio",
+    nb_add_bar_cam: "Take a photo",
+    // §92 (part C): tutor actions, listen button.
     tutor_quiz_me: "Quiz me",
     tutor_study_plan: "Study plan",
     listen_summary: "Listen to the summary",
+    scroll_bottom: "Scroll to bottom",
     chat_chip_explain: "Explain a topic",
     chat_chip_explain_text: "Explain photosynthesis",
     chat_err_empty: "Type a message or attach a file first.",
@@ -1773,6 +2116,10 @@ const I18N = {
     chat_attach: "إرفاق",
     chat_mic: "مايك",
     chat_mic_stop: "إيقاف",
+    // §97 (item 7): mic menu labels — dictation gets its own
+    // key; the live row reuses voice_live.
+    mic_dictation: "إملاء",
+    mic_menu_label: "خيارات الميكروفون",
     // §93: محادثة صوتية مباشرة.
     voice_live: "محادثة صوتية مباشرة",
     voice_end: "إنهاء",
@@ -1850,6 +2197,9 @@ const I18N = {
     nb_kind_flashcards: "بطاقات تعليمية",
     nb_kind_research: "بحث معمّق",
     nb_kind_audio: "ملف صوتي",
+    nb_kind_mindmap: "خريطة ذهنية",
+    nb_kind_slides: "مجموعة الشرائح",
+    nb_kind_datatable: "جدول بيانات",
     nb_audio_listen: "استمع (صوت المتصفح)",
     nb_need_sign_in: "سجّل الدخول لاستخدام الدفاتر.",
     nb_link_ph: "الصق رابطًا…",
@@ -1873,12 +2223,13 @@ const I18N = {
     nb_sources_empty_title: "إضافة مصدر للبدء",
     nb_sources_empty_text: "أضف مستنداتك أو روابطك أو ملفاتك الصوتية، واسأل عنها أو حوّلها إلى ملخص واختبار.",
     nb_add_source: "+ إضافة مصدر",
-    nb_welcome_title: "لنبدأ إنشاء دفتر الملاحظات…",
-    nb_welcome_text: "هذه مساحتك الخاصة لفهم أشياء جديدة أو ابتكارها أو إحراز تقدّم فيها. أضف مصادرك، ثم اسأل عنها أو أنشئ منها محتوى جديداً.",
     nb_chip_1: "مزيد من المعلومات حول موضوع جديد",
     nb_chip_2: "إنشاء محتوى جديد",
     nb_chip_3: "إحراز تقدّم في مشروع",
     nb_chips_hint: "أضف مصدرًا أولاً لتفعيل الاقتراحات.",
+    nb_overview_loading: "جارٍ تجهيز نظرة عامة…",
+    nb_overview_no_docs: "لا توجد مستندات بعد — أضف مصدراً للبدء.",
+    nb_overview_ask_hint: "اسأل عن مصادرك في المحادثة بالأسفل.",
     nb_studio_summary_desc: "أهم النقاط من مصادرك في صفحة واحدة.",
     nb_studio_plan_desc: "خطة مرتبة لما تتعلمه من مصادرك.",
     nb_studio_quiz_desc: "10 أسئلة اختيار من متعدد من مصادرك.",
@@ -1891,22 +2242,74 @@ const I18N = {
     nb_research_topic_prompt: "عن ماذا أبحث؟",
     nb_research_sources: "المصادر:",
     nb_studio_mindmap: "خريطة ذهنية",
+    nb_studio_mindmap_desc: "خريطة تفاعلية توضح ترابط مصادرك.",
+    nb_studio_slides: "مجموعة الشرائح",
+    nb_studio_slides_desc: "شرائح من مصادرك، جاهزة للعرض.",
+    nb_studio_datatable: "المخطط البياني",
+    nb_studio_datatable_desc: "جداول ومخططات مستخرجة من مصادرك.",
+    nb_studio_outputs: "النواتج المحفوظة",
+    nb_mindmap_ready: "خريطة ذهنية: {topic}",
+    nb_slides_ready: "مجموعة الشرائح: {title}",
+    nb_slides_none: "تعذّر إنشاء شرائح من هذه المصادر.",
+    nb_datatable_ready: "جداول ومخططات من مصادرك",
+    nb_datatable_none: "لا توجد جداول أو مخططات في هذه المصادر.",
+    nb_outputs_open: "فتح",
+    nb_outputs_delete: "حذف",
+    nb_outputs_deleted: "تم حذف الناتج.",
+    nb_outputs_open_failed: "تعذّر فتح هذا الناتج: {err}",
+    nb_outputs_delete_failed: "تعذّر حذف هذا الناتج: {err}",
     nb_export: "تصدير",
     nb_export_anki: "Anki (.apkg)",
     nb_share: "مشاركة الرابط",
     nb_share_revoke: "إلغاء المشاركة",
     nb_share_copied: "تم نسخ الرابط.",
     nb_share_revoked: "تم إلغاء رابط المشاركة.",
-    nb_soon: "قريباً",
     nb_studio_note: "سيتم حفظ نواتج الاستوديو هنا.",
-    // §92 (part C): composer tools, tutor actions, listen button.
-    tool_translate: "ترجم",
-    tool_summarize: "لخّص",
-    tool_summarize_concise: "مختصر",
-    tool_summarize_simple: "مبسط",
+    nb_add_source_title: "إضافة مصادر",
+    nb_add_search_ph: "ابحث عن مصادر…",
+    nb_add_search_btn: "بحث",
+    nb_sheet_files: "الملفات",
+    nb_sheet_files_desc: "PDF، TXT، صوت",
+    nb_sheet_images: "صور",
+    nb_sheet_images_desc: "ارفع أو صوّر — يُقرأ النص بتقنية OCR",
+    nb_sheet_link: "موقع إلكتروني",
+    nb_sheet_link_desc: "الصق رابطاً أو رابط YouTube",
+    nb_sheet_text: "النص المنسوخ",
+    nb_sheet_text_desc: "الصق نصاً لحفظه كمصدر",
+    nb_sheet_record: "تسجيل صوتي",
+    nb_sheet_record_desc: "سجّل ثم حوّل إلى نص واحفظ",
+    nb_sheet_text_title_ph: "العنوان (اختياري)",
+    nb_sheet_text_body_ph: "الصق النص هنا…",
+    nb_sheet_text_save: "احفظ كمصدر",
+    nb_sheet_searching: "جارٍ البحث…",
+    nb_sheet_no_results: "لا توجد نتائج ويب لهذا البحث.",
+    nb_sheet_add: "إضافة",
+    nb_sheet_added: "تمت الإضافة كمصدر.",
+    nb_ocr_no_text: "لم يتم العثور على نص في هذه الصورة.",
+    nb_ocr_added: "تم حفظ نص الصورة ({n} حرفاً).",
+    nb_ocr_unavailable: "التعرف على النص غير متاح: {reason}",
+    nb_text_saved: "تم حفظ النص كمصدر.",
+    nb_text_empty: "الصق نصاً أولاً.",
+    nb_rec_title: "تسجيل صوتي — {date} {time}",
+    nb_rec_transcribing: "جارٍ تحويل التسجيل إلى نص…",
+    nb_rec_saving: "جارٍ الحفظ…",
+    nb_rec_saved: "تم حفظ التسجيل كمصدر.",
+    nb_rec_failed: "فشل التحويل إلى نص — التسجيل محفوظ. اضغط إعادة المحاولة.",
+    nb_rec_retry: "إعادة محاولة التحويل",
+    nb_rec_pause: "إيقاف مؤقت",
+    nb_rec_resume: "استئناف",
+    nb_rec_done: "تم",
+    nb_rec_no_mic: "الميكروفون غير متاح في هذا المتصفح.",
+    nb_rec_recording: "جارٍ التسجيل…",
+    nb_rec_paused: "متوقف مؤقتاً",
+    nb_close: "إغلاق",
+    nb_add_bar_mic: "تسجيل صوتي",
+    nb_add_bar_cam: "التقاط صورة",
+    // §92 (part C): tutor actions, listen button.
     tutor_quiz_me: "اختبرني",
     tutor_study_plan: "خطة مذاكرة",
     listen_summary: "اسمع الملخص",
+    scroll_bottom: "الانتقال إلى الأسفل",
     chat_chip_explain: "اشرح لي موضوعاً",
     chat_chip_explain_text: "اشرح لي التمثيل الضوئي",
     chat_err_empty: "اكتب رسالة أو أرفق ملفاً أولاً.",
@@ -2194,10 +2597,18 @@ function applyLangText() {
   setAria("account-sheet-close-btn", "dialog_close");
   setAria("nb-back-btn", "nav_back");
   setAria("memory-back-btn", "nav_back");
+  setAria("chat-scroll-bottom-btn", "scroll_bottom");
+  setAria("nb-scroll-bottom-btn", "scroll_bottom");
+  // §97 (item 12): the add bar + sheet + recorder icon buttons.
+  setAria("nb-add-bar-mic-btn", "nb_add_bar_mic");
+  setAria("nb-add-bar-cam-btn", "nb_add_bar_cam");
+  setAria("nb-add-sheet-close", "nb_close");
+  setAria("nb-recorder-close", "nb_close");
+  setAria("nb-recorder-done", "nb_rec_done");
+  setAria("chat-mic-caret", "mic_menu_label");
+  setAria("chat-mic-menu", "mic_menu_label");
   const picker = $("deepthink-effort-picker");
   if (picker) picker.setAttribute("aria-label", t("effort_title"));
-  const sumLevels = $("summarize-tool-levels");
-  if (sumLevels) sumLevels.setAttribute("aria-label", t("tool_summarize"));
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
 }
@@ -2833,6 +3244,11 @@ $("audio-btn").addEventListener("click", async () => {
   if (!f) { showError(statusBox, new Error(t("aud_err_nofile"))); return; }
   const participants = $("audio-participants").value.split(",").map((s) => s.trim()).filter(Boolean);
   const fd = new FormData(); fd.append("file", f);
+  // §97 (Task 2): same UI-language hint as
+  // transcribeAudioFile — Arabic audio transcribes in Arabic
+  // script, never Latin transliteration; a bad value sends
+  // nothing and the server auto-detects.
+  if (/^[a-z]{2}$/i.test(uiLang || "")) fd.append("language", String(uiLang).toLowerCase());
   if (participants.length) fd.append("participants", JSON.stringify(participants));
   $("audio-btn").disabled = true;
   statusBox.innerHTML = '<p class="muted">' + esc(t("aud_uploading")) + '</p>'; box.innerHTML = "";
@@ -4412,10 +4828,11 @@ function applyModeUI() {
   const scopeRow = $("doc-scope-row");
   if (scopeRow) scopeRow.hidden = currentMode !== "documents";
   // §96 (P2-14): the old simplify level row is deleted —
-  // simplify is a composer tool now (the لخّص toggle), not a
-  // mode. The stored level still rides on free-text simplify
-  // sends (routeText maps it to an age group); the row's
-  // buttons are gone, so there is no UI to keep in sync.
+  // simplify is no longer a mode (§97 removed the composer
+  // tools row too). The stored level still rides on
+  // free-text simplify sends (routeText maps it to an age
+  // group); the row's buttons are gone, so there is no UI to
+  // keep in sync.
   renderDocScopeOptions();
   const badge = $("mode-scope-badge");
   if (badge) {
@@ -4600,14 +5017,24 @@ function applyPills() {
     b.setAttribute("aria-checked", (!b.disabled && v === eff) ? "true" : "false");
   });
   // §86: the DeepThink pill shows the chosen level while it is
-  // on ("DeepThink · High"); off it shows the plain label.
-  // applyLang() re-applies the plain data-i18n text first and
-  // applyModeUI() calls this after, so a language switch keeps
-  // the level suffix.
+  // on; off it shows the plain label.
+  // §97 (item 5): ON shows the level name ONLY ("Ultra" /
+  // "فائق") — the "DeepThink · " prefix made the pill so wide
+  // on a 360px phone that the source selector wrapped to a
+  // second row. The accessible name keeps the full
+  // "DeepThink · {level}" (aria-label below), and
+  // aria-pressed still carries the on/off state, so nothing
+  // that reads the pill's state breaks. applyLang()
+  // re-applies the plain data-i18n text first and
+  // applyModeUI() calls this after, so a language switch
+  // keeps the level name.
   const dtLabel = $("pill-deepthink-label");
   if (dtLabel) dtLabel.textContent = pillDeepthink
-    ? t("pill_deepthink") + " · " + t("effort_" + pillEffort)
+    ? t("effort_" + pillEffort)
     : t("pill_deepthink");
+  if (dt) dt.setAttribute("aria-label", pillDeepthink
+    ? t("pill_deepthink") + " · " + t("effort_" + pillEffort)
+    : t("pill_deepthink"));
   // The picker's active row follows the stored level; the
   // picker closes when its pill is hidden (mode switch).
   const picker = $("deepthink-effort-picker");
@@ -4933,6 +5360,10 @@ function showNotebookView() {
   document.body.classList.remove("nav-open");
 }
 function closeNotebookView() {
+  // §97 (item 12): leaving the notebook also closes the
+  // add-source sheet and the recorder.
+  closeAddSourceSheet();
+  closeRecorder();
   currentNotebook = null;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "chat"));
   document.querySelectorAll("section.tool").forEach((s) => s.classList.toggle("active", s.id === "tool-chat"));
@@ -4985,7 +5416,7 @@ function showNotebookTab(tab) {
   // authoritative after that — re-asserting here ran after a
   // later mode switch (openNotebook's async tail) and clobbered
   // it back to Documents.
-  if (tab === "chat") $("notebook-input").focus();
+  if (tab === "chat") { $("notebook-input").focus(); showNotebookOverview(); }
   // Decision 78: the Anki export button must stay available
   // for cards generated earlier — check the server when the
   // Studio tab opens (a reload starts with it hidden).
@@ -4993,7 +5424,13 @@ function showNotebookTab(tab) {
     api("/notebooks/" + encodeURIComponent(currentNotebook) + "/flashcards")
       .then((d) => { const exp = $("nb-flashcards-export-btn"); if (exp) exp.hidden = !(d.cards && d.cards.length); })
       .catch(() => {});
+    // §97 (item 11): refresh the saved-outputs list too.
+    refreshStudioOutputs();
   }
+  // §97 (item 6): switching panels changes which log the
+  // button belongs to — re-evaluate its visibility (the page
+  // may have scrolled while another panel was open).
+  refreshScrollBottomBtns();
 }
 ["sources", "chat", "studio"].forEach((t) => {
   $("nb-tab-" + t).addEventListener("click", () => showNotebookTab(t));
@@ -5022,6 +5459,21 @@ $("nb-audio-btn").addEventListener("click", async () => {
 });
 $("nb-research-btn").addEventListener("click", async () => {
   await runNotebookResearch();
+  showNotebookTab("chat");
+});
+// §97 (item 11): the three new Studio cards — each renders
+// its result as a chat message and switches to the Chat tab,
+// like the other Studio cards.
+$("nb-mindmap-btn").addEventListener("click", async () => {
+  await runNotebookMindmap();
+  showNotebookTab("chat");
+});
+$("nb-slides-btn").addEventListener("click", async () => {
+  await runNotebookSlides();
+  showNotebookTab("chat");
+});
+$("nb-data-table-btn").addEventListener("click", async () => {
+  await runNotebookDatatable();
   showNotebookTab("chat");
 });
 $("nb-export-pdf-btn").addEventListener("click", () => downloadNotebookExport("pdf"));
@@ -5056,6 +5508,76 @@ $("nb-share-revoke-btn").addEventListener("click", async () => {
 function renderNotebookWelcome() {
   $("nb-welcome").hidden = chatMsgs.length > 0;
 }
+// §97 (item 10): the notebook overview card — GET
+// /notebooks/{id}/overview?language={uiLang} → {notebook_id,
+// source_count, doc_ids, summary, error}. The card is a DOM
+// node above the log, never a chat message (never via
+// addChatMsg, never in chatMsgs, no mode badge). Fetch on
+// entering the Chat tab; skip when the card for this notebook
+// id + doc-id set is already shown (in-memory cache — the
+// server caches the same way). Loading shows a shimmer;
+// failure shows an honest "ask about your sources" hint;
+// an empty notebook shows "no documents yet" + the
+// add-source action. Summary text is rendered as-is, never
+// invented.
+let _nbOverviewPendingKey = null;
+let _nbOverviewCache = {}; // key (nbId + "|" + sorted doc ids) -> rendered card, per notebook
+// The cached render (title is read live — a rename must not
+// leave a stale title on a cache hit).
+function renderOverviewCard(c) {
+  const nb = notebooks.find((n) => n.id === currentNotebook);
+  $("nb-overview-title").textContent = (nb && nb.title) || c.title || "";
+  $("nb-overview-count").textContent = t("nb_docs_count", { n: c.count });
+  if (c.state === "loaded") {
+    $("nb-overview-summary").innerHTML = "";
+    const p = document.createElement("p");
+    p.textContent = c.summary;
+    $("nb-overview-summary").appendChild(p);
+    $("nb-overview-add-btn").hidden = true;
+    $("nb-overview-audio-btn").hidden = false;
+  } else if (c.state === "empty") {
+    $("nb-overview-summary").innerHTML = '<p class="muted">' + esc(t("nb_overview_no_docs")) + '</p>';
+    $("nb-overview-add-btn").hidden = false;
+    $("nb-overview-audio-btn").hidden = true;
+  } else {
+    $("nb-overview-summary").innerHTML = '<p class="muted">' + esc(t("nb_overview_ask_hint")) + '</p>';
+    $("nb-overview-add-btn").hidden = true;
+    $("nb-overview-audio-btn").hidden = false;
+  }
+  $("nb-welcome").hidden = false;
+}
+async function showNotebookOverview() {
+  const card = $("nb-welcome");
+  if (!currentNotebook || chatMsgs.length > 0) return;
+  const nbId = currentNotebook;
+  const key = nbId + "|" + [...notebookDocs].sort().join(",");
+  // Cache hit: re-apply the rendered state for THIS notebook
+  // + doc set (unhiding alone would show the previous
+  // notebook's card after an A→B→A switch).
+  if (_nbOverviewCache[key]) { renderOverviewCard(_nbOverviewCache[key]); return; }
+  if (key === _nbOverviewPendingKey) { card.hidden = false; return; }
+  _nbOverviewPendingKey = key;
+  const nb = notebooks.find((n) => n.id === nbId);
+  $("nb-overview-title").textContent = (nb && nb.title) || "";
+  $("nb-overview-count").textContent = t("nb_docs_count", { n: notebookDocs.length });
+  $("nb-overview-summary").innerHTML = '<div class="nb-overview-shimmer" style="width:92%"></div><div class="nb-overview-shimmer" style="width:78%"></div><div class="nb-overview-shimmer" style="width:55%"></div><p class="muted">' + esc(t("nb_overview_loading")) + '</p>';
+  $("nb-overview-add-btn").hidden = true;
+  $("nb-overview-audio-btn").hidden = true;
+  card.hidden = false;
+  let d = null;
+  try { d = await api("/notebooks/" + encodeURIComponent(nbId) + "/overview?language=" + encodeURIComponent(uiLang || "ar")); } catch (e) { d = null; }
+  _nbOverviewPendingKey = null;
+  // Stale: the user switched notebooks or sent a message
+  // while the fetch was in flight — the card no longer
+  // applies, so render nothing.
+  if (currentNotebook !== nbId || chatMsgs.length > 0) return;
+  const count = (d && typeof d.source_count === "number") ? d.source_count : notebookDocs.length;
+  const state = (d && d.summary) ? "loaded" : (count === 0 ? "empty" : "failed");
+  _nbOverviewCache[key] = { title: (nb && nb.title) || "", count, state, summary: (d && d.summary) || "" };
+  renderOverviewCard(_nbOverviewCache[key]);
+}
+$("nb-overview-audio-btn").addEventListener("click", () => { runNotebookAudio(); });
+$("nb-overview-add-btn").addEventListener("click", () => { showNotebookTab("sources"); openAddSourceSheet(); });
 let _nbLogRendered = -1;
 function renderNotebookLog() {
   const log = $("notebook-log");
@@ -5071,6 +5593,7 @@ function renderNotebookLog() {
   _nbLogRendered = chatMsgs.length;
   if (wasNear) scrollLogToBottom(log);
   renderNotebookWelcome();
+  refreshScrollBottomBtns();
 }
 // §96 (P1-5/P2-13): the notebook log appends through the same
 // shared renderer as the main log — one footer (badge +
@@ -5085,6 +5608,7 @@ function appendNotebookMsgNode(msg) {
   log.appendChild(buildMessageNode(msg, { text: msg.text || "" }));
   _nbLogRendered = chatMsgs.length;
   if (wasNear) scrollLogToBottom(log);
+  refreshScrollBottomBtns();
 }
 // Studio actions and the notebook chat render through the same
 // unified message pipeline as the main chat (one thread, one
@@ -5104,7 +5628,7 @@ function addNotebookTyping() {
 }
 function setNotebookActionsEnabled() {
   const empty = notebookDocs.length === 0;
-  ["nb-summary-btn", "nb-plan-btn", "nb-quiz-btn", "nb-flashcards-btn", "nb-research-btn", "nb-audio-btn"].forEach((id) => { const el = $(id); if (el) el.disabled = empty || nbBusy; });
+  ["nb-summary-btn", "nb-plan-btn", "nb-quiz-btn", "nb-flashcards-btn", "nb-research-btn", "nb-audio-btn", "nb-mindmap-btn", "nb-slides-btn", "nb-data-table-btn"].forEach((id) => { const el = $(id); if (el) el.disabled = empty || nbBusy; });
   ["nb-export-pdf-btn", "nb-export-docx-btn", "nb-flashcards-export-btn", "nb-share-btn"].forEach((id) => { const el = $(id); if (el) el.disabled = empty || nbBusy; });
   document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((c) => { c.disabled = empty; });
   $("nb-chips-hint").hidden = !empty;
@@ -5185,12 +5709,14 @@ async function renderNotebookDocs() {
   });
   setNotebookActionsEnabled();
 }
-// Fix round 4 (live, 2026-12-06): "+ إضافة مصدر" is a
-// button that .click()s the hidden file input — the old
+// Fix round 4 (live, 2026-12-06): the upload was triggered
+// by a button that .click()s the hidden file input — the old
 // <label for> never opened the picker in a real browser,
 // because a label for a display:none input does nothing
 // (two live rounds). Same pattern as the chat attach button.
-$("nb-add-source-btn").addEventListener("click", () => $("nb-quick-files").click());
+// §97 (item 12): the top "+ إضافة مصدر" button is removed —
+// the floating bar is the single entry point, and the sheet's
+// Files row .click()s the input now (see openAddSourceSheet).
 $("nb-quick-files").addEventListener("change", async () => {
   const files = [...$("nb-quick-files").files];
   $("nb-quick-files").value = "";
@@ -5241,6 +5767,25 @@ $("nb-quick-files").addEventListener("change", async () => {
   await renderNotebookDocs();
   await loadNotebooks();
 });
+// §97 (item 12): the link-add flow, shared by the inline
+// Sources link row and the add-source sheet's Website panel
+// (both POST /notebooks/{id}/links, incl. Supadata YouTube
+// transcripts). Returns the status html to show; the caller
+// writes it into its own status box.
+async function addNotebookLink(url) {
+  if (!currentNotebook) return { ok: false, html: "" };
+  if (!/^https?:\/\//i.test(url || "")) return { ok: false, html: '<div class="error">' + esc(t("nb_link_invalid")) + '</div>' };
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+    await loadDocs();
+    await renderNotebookDocs();
+    await loadNotebooks();
+    return { ok: true, html: '<p class="muted">' + esc(linkStatusMessage(d, url)) + '</p>' };
+  } catch (e) {
+    if (e && e.signedOut) return { ok: false, html: '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>' };
+    return { ok: false, html: '<div class="error">' + esc(t("nb_link_failed", { err: (e && e.message) || "" })) + '</div>' };
+  }
+}
 $("nb-quick-link-btn").addEventListener("click", async () => {
   const box = $("nb-quick-status");
   const input = $("nb-quick-link");
@@ -5248,18 +5793,381 @@ $("nb-quick-link-btn").addEventListener("click", async () => {
   if (!currentNotebook) return;
   if (!/^https?:\/\//i.test(url)) { box.innerHTML = '<div class="error">' + esc(t("nb_link_invalid")) + '</div>'; return; }
   box.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+  const r = await addNotebookLink(url);
+  if (r.ok) input.value = "";
+  box.innerHTML = r.html;
+});
+// §97 (item 12): the NotebookLM-style add-source experience.
+// The floating bar is the single entry point (the old top
+// button is removed); its pill opens the sheet, the mic
+// opens the recorder, the camera opens photo capture (OCR).
+// Sheet rows: Files (existing upload via the
+// visually-hidden #nb-quick-files), Photos (image upload →
+// OCR), Website (existing link flow), Copied text (NEW →
+// POST /notebooks/{id}/sources/text), Voice recording
+// (the recorder). Drive / Play Books rows are NOT built
+// (Drive deferred; textbooks not feasible).
+let _nbOcrAvailable = null;
+let _nbOcrReason = null;
+function openAddSourceSheet() {
+  if (!currentNotebook) return;
+  $("nb-add-sheet").hidden = false;
+  $("nb-add-sheet-backdrop").hidden = false;
+  $("nb-sheet-link-panel").hidden = true;
+  $("nb-sheet-text-panel").hidden = true;
+  $("nb-add-sheet-results").innerHTML = "";
+  $("nb-sheet-status").innerHTML = "";
+  // OCR availability gates the Photos row and the camera
+  // button (GET /notebooks/{id}/sources/capabilities).
+  // A failed capabilities call leaves the rows enabled:
+  // the OCR POST itself fails honestly if OCR is absent.
+  api("/notebooks/" + encodeURIComponent(currentNotebook) + "/sources/capabilities")
+    .then((d) => {
+      _nbOcrAvailable = !!(d && d.ocr_available);
+      _nbOcrReason = (d && d.ocr_reason) || null;
+      applyOcrAvailability();
+    })
+    .catch(() => {});
+  applyOcrAvailability();
+  const close = $("nb-add-sheet-close");
+  if (close) close.focus();
+}
+function applyOcrAvailability() {
+  const row = $("nb-sheet-images-row");
+  const reason = $("nb-sheet-images-reason");
+  const cam = $("nb-add-bar-cam-btn");
+  const unavailable = _nbOcrAvailable === false;
+  if (row) row.disabled = unavailable;
+  if (reason) {
+    reason.hidden = !unavailable;
+    reason.textContent = unavailable ? t("nb_ocr_unavailable", { reason: _nbOcrReason || "" }) : "";
+  }
+  if (cam) {
+    cam.disabled = unavailable;
+    if (unavailable && _nbOcrReason) cam.title = _nbOcrReason;
+  }
+}
+function closeAddSourceSheet(focusBack) {
+  const sheet = $("nb-add-sheet");
+  const wasOpen = !!sheet && !sheet.hidden;
+  if (sheet) sheet.hidden = true;
+  const bd = $("nb-add-sheet-backdrop");
+  if (bd) bd.hidden = true;
+  if (focusBack && wasOpen) { const pill = $("nb-add-bar-btn"); if (pill) pill.focus(); }
+}
+$("nb-add-bar-btn").addEventListener("click", () => openAddSourceSheet());
+$("nb-add-bar-mic-btn").addEventListener("click", () => openRecorder());
+$("nb-add-bar-cam-btn").addEventListener("click", () => { if ($("nb-add-bar-cam-btn").disabled) return; $("nb-camera-input").click(); });
+$("nb-add-sheet-close").addEventListener("click", () => closeAddSourceSheet(true));
+$("nb-add-sheet-backdrop").addEventListener("click", () => closeAddSourceSheet(true));
+$("nb-sheet-files-row").addEventListener("click", () => $("nb-quick-files").click());
+$("nb-sheet-images-row").addEventListener("click", () => { if ($("nb-sheet-images-row").disabled) return; $("nb-image-input").click(); });
+$("nb-sheet-link-row").addEventListener("click", () => {
+  const p = $("nb-sheet-link-panel");
+  p.hidden = !p.hidden;
+  $("nb-sheet-text-panel").hidden = true;
+  if (!p.hidden) $("nb-sheet-link-input").focus();
+});
+$("nb-sheet-text-row").addEventListener("click", () => {
+  const p = $("nb-sheet-text-panel");
+  p.hidden = !p.hidden;
+  $("nb-sheet-link-panel").hidden = true;
+  if (!p.hidden) $("nb-sheet-text-body").focus();
+});
+$("nb-sheet-record-row").addEventListener("click", () => { closeAddSourceSheet(); openRecorder(); });
+$("nb-sheet-link-add").addEventListener("click", async () => {
+  const input = $("nb-sheet-link-input");
+  const url = input.value.trim();
+  const status = $("nb-sheet-status");
+  status.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+  const r = await addNotebookLink(url);
+  if (r.ok) input.value = "";
+  status.innerHTML = r.html;
+});
+$("nb-sheet-text-save").addEventListener("click", async () => { await saveNotebookTextSource(); });
+async function saveNotebookTextSource() {
+  const title = $("nb-sheet-text-title").value.trim();
+  const text = $("nb-sheet-text-body").value.trim();
+  const status = $("nb-sheet-status");
+  if (!currentNotebook) return;
+  if (!text) { status.innerHTML = '<div class="error">' + esc(t("nb_text_empty")) + '</div>'; return; }
+  status.innerHTML = '<p class="muted">' + esc(t("nb_rec_saving")) + '</p>';
   try {
-    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
-    input.value = "";
-    box.innerHTML = '<p class="muted">' + esc(linkStatusMessage(d, url)) + '</p>';
+    const body = { text };
+    if (title) body.title = title;
+    await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/sources/text", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("nb-sheet-text-title").value = "";
+    $("nb-sheet-text-body").value = "";
+    status.innerHTML = '<p class="muted">' + esc(t("nb_text_saved")) + '</p>';
     await loadDocs();
     await renderNotebookDocs();
     await loadNotebooks();
   } catch (e) {
-    if (e && e.signedOut) { box.innerHTML = '<p class="muted">' + esc(t("auth_need_sign_in")) + '</p>'; return; }
-    box.innerHTML = '<div class="error">' + esc(t("nb_link_failed", { err: (e && e.message) || "" })) + '</div>';
+    status.innerHTML = '<div class="error">' + esc(t("tut_error") + (e.message || String(e))) + '</div>';
   }
+}
+async function runSheetSearch() {
+  const input = $("nb-add-sheet-search");
+  const q = input.value.trim();
+  const box = $("nb-add-sheet-results");
+  if (!currentNotebook || !q) return;
+  box.innerHTML = '<p class="muted">' + esc(t("nb_sheet_searching")) + '</p>';
+  let d = null;
+  try {
+    // Reuse the existing search chain (the same POST
+    // /agent/chat + force_search the search source selector
+    // uses) with a throwaway session id, so the search never
+    // touches the notebook thread's tutor state and never
+    // lands in the chat log — only the returned web sources
+    // are harvested, each addable via the link flow. The
+    // answer text is discarded.
+    d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: "search:" + currentNotebook, message: q, mode: "free", chat_mode: "free", force_search: true }) });
+  } catch (e) {
+    box.innerHTML = '<div class="error">' + esc(t("tut_error") + (e.message || String(e))) + '</div>';
+    return;
+  }
+  const srcs = (d && d.data && d.data.free_chat && d.data.free_chat.search && Array.isArray(d.data.free_chat.search.sources)) ? d.data.free_chat.search.sources : [];
+  if (!srcs.length) { box.innerHTML = '<p class="muted">' + esc(t("nb_sheet_no_results")) + '</p>'; return; }
+  box.innerHTML = "";
+  srcs.forEach((s) => {
+    const url = s.url || s.link || "";
+    if (!url) return;
+    const row = document.createElement("div");
+    row.className = "nb-sheet-result";
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = (s.title || "") || url;
+    title.title = url;
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "secondary";
+    add.textContent = t("nb_sheet_add");
+    add.addEventListener("click", async () => {
+      add.disabled = true;
+      const status = $("nb-sheet-status");
+      status.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+      const r = await addNotebookLink(url);
+      status.innerHTML = r.html;
+      if (r.ok) row.remove();
+      else add.disabled = false;
+    });
+    row.appendChild(title);
+    row.appendChild(add);
+    box.appendChild(row);
+  });
+}
+$("nb-add-sheet-search-btn").addEventListener("click", () => runSheetSearch());
+$("nb-add-sheet-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runSheetSearch(); } });
+// §97 (item 12D): photo / image → OCR. POST
+// /notebooks/{id}/sources/ocr (multipart image) → {doc_id,
+// title, chars}. No text found → an honest message, never
+// an empty document. Status goes to the Sources status box
+// (the sheet closes on pick, so it is visible).
+async function processImageFile(file) {
+  const box = $("nb-quick-status");
+  if (!currentNotebook || !file) return;
+  box.innerHTML = '<p class="muted">' + esc(t("nb_quick_uploading")) + '</p>';
+  try {
+    const fd = new FormData();
+    fd.append("image", file);
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/sources/ocr", { method: "POST", body: fd });
+    const chars = (d && typeof d.chars === "number") ? d.chars : null;
+    if (chars === 0) { box.innerHTML = '<p class="muted">' + esc(t("nb_ocr_no_text")) + '</p>'; return; }
+    box.innerHTML = '<p class="muted">' + esc(chars === null ? t("nb_sheet_added") : t("nb_ocr_added", { n: chars })) + '</p>';
+    await loadDocs();
+    await renderNotebookDocs();
+    await loadNotebooks();
+  } catch (e) {
+    box.innerHTML = '<div class="error">' + esc(t("tut_error") + (e.message || String(e))) + '</div>';
+  }
+}
+$("nb-image-input").addEventListener("change", async () => {
+  const files = [...$("nb-image-input").files];
+  $("nb-image-input").value = "";
+  closeAddSourceSheet();
+  if (files.length) await processImageFile(files[0]);
 });
+$("nb-camera-input").addEventListener("change", async () => {
+  const files = [...$("nb-camera-input").files];
+  $("nb-camera-input").value = "";
+  if (files.length) await processImageFile(files[0]);
+});
+// The Files row's pick also closes the sheet, so the
+// existing upload status (written to #nb-quick-status by
+// the change handler) is visible.
+$("nb-quick-files").addEventListener("change", () => closeAddSourceSheet());
+// §97 (item 12C): the voice recorder. MediaRecorder +
+// the existing /audio/jobs machinery (transcribeAudioFile,
+// with the item-2 language hint); the transcript is saved
+// via POST /notebooks/{id}/sources/text with a
+// date/time-based title. The recorded blob stays in memory
+// after a transcription failure so Retry can re-attempt.
+let _rec = null;
+function fmtRecTime(totalSeconds) {
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  const mm = String(m).padStart(2, "0"), ss = String(s).padStart(2, "0");
+  return h ? h + ":" + mm + ":" + ss : mm + ":" + ss;
+}
+function recElapsed() {
+  if (!_rec) return 0;
+  const base = _rec.paused ? _rec.pauseStart : Date.now();
+  return Math.max(0, Math.floor((base - _rec.started - _rec.pausedMs) / 1000));
+}
+function recStopTracks() {
+  if (!_rec) return;
+  if (_rec.raf) cancelAnimationFrame(_rec.raf);
+  if (_rec.timer) clearInterval(_rec.timer);
+  if (_rec.audioCtx) { try { _rec.audioCtx.close(); } catch (e) {} }
+  if (_rec.stream) { try { _rec.stream.getTracks().forEach((tr) => tr.stop()); } catch (e) {} }
+}
+function closeRecorder() {
+  // Explicit close discards the current recording (the
+  // keep-for-retry rule covers transcription failure, not
+  // a user closing the recorder).
+  if (_rec && _rec.rec && _rec.rec.state !== "inactive") { try { _rec.rec.stop(); } catch (e) {} }
+  recStopTracks();
+  _rec = null;
+  $("nb-recorder").hidden = true;
+}
+function recorderTitle() {
+  const now = new Date();
+  const loc = uiLang === "ar" ? "ar-EG" : "en";
+  const date = now.toLocaleDateString(loc, { day: "numeric", month: "long" });
+  const time = now.toLocaleTimeString(loc, { hour: "numeric", minute: "2-digit" });
+  return t("nb_rec_title", { date, time });
+}
+async function openRecorder() {
+  if (!currentNotebook) return;
+  closeAddSourceSheet();
+  $("nb-recorder-date").textContent = new Date().toLocaleDateString(uiLang === "ar" ? "ar-EG" : "en", { weekday: "short", day: "numeric", month: "long", year: "numeric" });
+  $("nb-recorder-timer").textContent = "00:00";
+  $("nb-recorder-status").textContent = t("nb_rec_recording");
+  $("nb-recorder-retry").hidden = true;
+  const pauseBtn = $("nb-recorder-pause");
+  pauseBtn.textContent = "⏸";
+  pauseBtn.setAttribute("aria-label", t("nb_rec_pause"));
+  $("nb-recorder").hidden = false;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+    $("nb-recorder-status").textContent = t("nb_rec_no_mic");
+    return;
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { $("nb-recorder-status").textContent = t("nb_rec_no_mic"); return; }
+  const mimeType = pickMimeType();
+  const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  const st = { stream, rec, chunks: [], mimeType: mimeType || "", started: Date.now(), pausedMs: 0, pauseStart: 0, paused: false, blob: null, text: null, finishing: false, raf: 0, timer: 0, audioCtx: null, analyser: null };
+  _rec = st;
+  rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) st.chunks.push(ev.data); };
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      st.audioCtx = new AC();
+      const src = st.audioCtx.createMediaStreamSource(stream);
+      st.analyser = st.audioCtx.createAnalyser();
+      st.analyser.fftSize = 256;
+      src.connect(st.analyser);
+    }
+  } catch (e) { st.analyser = null; }
+  const canvas = $("nb-recorder-wave");
+  const col = ((window.getComputedStyle ? getComputedStyle(document.documentElement).getPropertyValue("--muted") : "") || "").trim() || "#888";
+  const draw = () => {
+    if (!_rec || _rec !== st) return;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = col;
+      if (st.analyser) {
+        const data = new Uint8Array(st.analyser.frequencyBinCount);
+        st.analyser.getByteFrequencyData(data);
+        const bars = 48, bw = W / bars;
+        for (let i = 0; i < bars; i++) {
+          const v = data[Math.floor(i * data.length / bars)] / 255;
+          const h = Math.max(2, v * H);
+          ctx.fillRect(i * bw + 1, (H - h) / 2, bw - 2, h);
+        }
+      } else {
+        ctx.fillRect(0, H / 2 - 1, W, 2);
+      }
+    }
+    st.raf = requestAnimationFrame(draw);
+  };
+  draw();
+  st.timer = setInterval(() => {
+    if (!_rec || _rec !== st) { clearInterval(st.timer); return; }
+    if (recElapsed() >= 3600) { finishRecorder(); return; }
+    $("nb-recorder-timer").textContent = fmtRecTime(recElapsed());
+  }, 1000);
+  try { rec.start(); } catch (e) {}
+}
+function toggleRecorderPause() {
+  if (!_rec || !_rec.rec || _rec.finishing) return;
+  const btn = $("nb-recorder-pause");
+  if (_rec.rec.state === "recording") {
+    try { _rec.rec.pause(); } catch (e) {}
+    _rec.paused = true;
+    _rec.pauseStart = Date.now();
+    btn.textContent = "▶";
+    btn.setAttribute("aria-label", t("nb_rec_resume"));
+    $("nb-recorder-status").textContent = t("nb_rec_paused");
+  } else if (_rec.rec.state === "paused") {
+    try { _rec.rec.resume(); } catch (e) {}
+    _rec.paused = false;
+    _rec.pausedMs += Date.now() - _rec.pauseStart;
+    btn.textContent = "⏸";
+    btn.setAttribute("aria-label", t("nb_rec_pause"));
+    $("nb-recorder-status").textContent = t("nb_rec_recording");
+  }
+}
+async function finishRecorder() {
+  if (!_rec || !_rec.rec || _rec.finishing) return;
+  const st = _rec;
+  st.finishing = true;
+  if (st.rec.state !== "inactive") {
+    await new Promise((resolve) => {
+      st.rec.onstop = resolve;
+      try { st.rec.stop(); } catch (e) { resolve(); }
+    });
+  }
+  recStopTracks();
+  st.blob = new Blob(st.chunks, { type: st.mimeType || "audio/webm" });
+  $("nb-recorder-status").textContent = t("nb_rec_transcribing");
+  $("nb-recorder-retry").hidden = true;
+  await saveRecorderBlob();
+}
+async function saveRecorderBlob() {
+  const st = _rec;
+  if (!st || !st.blob || !currentNotebook) return;
+  const status = $("nb-recorder-status");
+  try {
+    if (!st.text) {
+      const ext = (st.mimeType && st.mimeType.indexOf("mp4") !== -1) ? ".mp4" : ".webm";
+      const file = new File([st.blob], "recording" + ext, { type: st.blob.type });
+      const job = await transcribeAudioFile(file);
+      st.text = ragSegmentText(job);
+    }
+    if (!st.text) throw new Error(t("nb_rec_failed"));
+    status.textContent = t("nb_rec_saving");
+    await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/sources/text", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: recorderTitle(), text: st.text }) });
+    status.textContent = t("nb_rec_saved");
+    await loadDocs();
+    await renderNotebookDocs();
+    await loadNotebooks();
+    _rec = null;
+    setTimeout(() => { $("nb-recorder").hidden = true; }, 1200);
+  } catch (e) {
+    status.textContent = t("nb_rec_failed");
+    $("nb-recorder-retry").hidden = false;
+  }
+}
+$("nb-recorder-close").addEventListener("click", () => closeRecorder());
+$("nb-recorder-pause").addEventListener("click", () => toggleRecorderPause());
+$("nb-recorder-done").addEventListener("click", () => finishRecorder());
+$("nb-recorder-retry").addEventListener("click", () => saveRecorderBlob());
 async function sendNotebookMessage() {
   if (nbBusy || !currentNotebook) return;
   const input = $("notebook-input");
@@ -5312,6 +6220,7 @@ async function runNotebookAction(kind) {
     nbBusy = false;
     label.textContent = t("nb_" + kind);
     setNotebookActionsEnabled();
+    refreshStudioOutputs();
   }
 }
 // Shared Studio generators: the notebook Studio cards and the
@@ -5437,6 +6346,200 @@ function fcStateOf(m) {
   let st = fcState.get(m);
   if (!st) { st = { i: 0, known: 0, unknown: 0, flipped: false }; fcState.set(m, st); }
   return st;
+}
+// §97 (item 11): Studio renderers — mind-map tree, slide
+// viewer, data tables + SVG bar charts. All are built from
+// the structured data on the message (m.tree / m.slides /
+// m.tables / m.charts), so they re-render from history
+// exactly like the flashcard deck. No numbers or nodes are
+// ever invented: an empty array renders nothing (the caller
+// shows the honest state instead).
+function buildMindmapTree(tree) {
+  const ul = document.createElement("ul");
+  ul.className = "nb-mm";
+  const addNode = (node, parentUl, depth) => {
+    const li = document.createElement("li");
+    const kids = Array.isArray(node.children) ? node.children.filter((c) => c && c.label) : [];
+    if (kids.length) {
+      const open = depth === 0;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nb-mm-toggle";
+      btn.setAttribute("aria-expanded", String(open));
+      const chev = document.createElement("span");
+      chev.className = "nb-chev-flip";
+      chev.textContent = open ? "▾" : "▸";
+      btn.appendChild(chev);
+      const lab = document.createElement("span");
+      lab.className = "nb-mm-label";
+      lab.textContent = node.label;
+      btn.appendChild(lab);
+      const sub = document.createElement("ul");
+      sub.hidden = !open;
+      kids.forEach((c) => addNode(c, sub, depth + 1));
+      btn.addEventListener("click", () => {
+        const willOpen = sub.hidden;
+        sub.hidden = !willOpen;
+        btn.setAttribute("aria-expanded", String(willOpen));
+        chev.textContent = willOpen ? "▾" : "▸";
+      });
+      li.appendChild(btn);
+      li.appendChild(sub);
+    } else {
+      const dot = document.createElement("span");
+      dot.className = "nb-mm-leaf";
+      dot.textContent = "•";
+      const lab = document.createElement("span");
+      lab.textContent = node.label;
+      li.appendChild(dot);
+      li.appendChild(lab);
+    }
+    parentUl.appendChild(li);
+  };
+  addNode(tree, ul, 0);
+  return ul;
+}
+function buildSlideViewer(m) {
+  const slides = m.slides || [];
+  const wrap = document.createElement("div");
+  wrap.className = "nb-slides";
+  const body = document.createElement("div");
+  body.className = "nb-slides-body";
+  const controls = document.createElement("div");
+  controls.className = "nb-slides-controls";
+  const prev = document.createElement("button");
+  prev.type = "button";
+  prev.className = "secondary";
+  prev.innerHTML = '<span class="nb-chev-flip">‹</span>';
+  prev.setAttribute("aria-label", "Previous slide");
+  const counter = document.createElement("span");
+  counter.className = "nb-slides-counter";
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "secondary";
+  next.innerHTML = '<span class="nb-chev-flip">›</span>';
+  next.setAttribute("aria-label", "Next slide");
+  const fs = document.createElement("button");
+  fs.type = "button";
+  fs.className = "secondary";
+  fs.textContent = "⛶";
+  fs.setAttribute("aria-label", "Fullscreen");
+  const printBtn = document.createElement("button");
+  printBtn.type = "button";
+  printBtn.className = "secondary";
+  printBtn.textContent = "PDF";
+  printBtn.setAttribute("aria-label", "Export as PDF");
+  let idx = 0;
+  const render = () => {
+    const s = slides[idx] || {};
+    body.innerHTML = "";
+    body.dir = isArabicText(((s.title || "") + " " + (s.bullets || []).join(" "))) ? "rtl" : "ltr";
+    const title = document.createElement("p");
+    title.className = "nb-slides-title";
+    title.textContent = s.title || "";
+    body.appendChild(title);
+    const ul = document.createElement("ul");
+    (s.bullets || []).forEach((b) => { const li = document.createElement("li"); li.textContent = b; ul.appendChild(li); });
+    body.appendChild(ul);
+    counter.textContent = (idx + 1) + " / " + slides.length;
+    prev.disabled = idx === 0;
+    next.disabled = idx === slides.length - 1;
+  };
+  prev.addEventListener("click", () => { if (idx > 0) { idx--; render(); } });
+  next.addEventListener("click", () => { if (idx < slides.length - 1) { idx++; render(); } });
+  fs.addEventListener("click", () => { try { if (wrap.requestFullscreen) wrap.requestFullscreen(); } catch (e) {} });
+  printBtn.addEventListener("click", () => {
+    wrap.classList.add("nb-printing");
+    const done = () => { wrap.classList.remove("nb-printing"); window.removeEventListener("afterprint", done); };
+    window.addEventListener("afterprint", done);
+    window.print();
+  });
+  controls.appendChild(prev);
+  controls.appendChild(counter);
+  controls.appendChild(next);
+  controls.appendChild(fs);
+  controls.appendChild(printBtn);
+  wrap.appendChild(body);
+  wrap.appendChild(controls);
+  render();
+  return wrap;
+}
+function buildDatatableView(m) {
+  const wrap = document.createElement("div");
+  (m.tables || []).forEach((tb) => {
+    const title = document.createElement("p");
+    title.className = "nb-dt-title";
+    title.textContent = tb.title || "";
+    wrap.appendChild(title);
+    const holder = document.createElement("div");
+    holder.className = "md-table-wrap";
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    (tb.headers || []).forEach((h) => { const th = document.createElement("th"); th.textContent = String(h == null ? "" : h); hr.appendChild(th); });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    (tb.rows || []).forEach((row) => {
+      const tr = document.createElement("tr");
+      (row || []).forEach((cell) => { const td = document.createElement("td"); td.textContent = String(cell == null ? "" : cell); tr.appendChild(td); });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    holder.appendChild(table);
+    wrap.appendChild(holder);
+  });
+  (m.charts || []).forEach((ch) => {
+    const title = document.createElement("p");
+    title.className = "nb-dt-title";
+    title.textContent = ch.title || "";
+    wrap.appendChild(title);
+    wrap.appendChild(buildSvgBarChart(ch));
+  });
+  return wrap;
+}
+function buildSvgBarChart(ch) {
+  const labels = (ch.labels || []).map(String);
+  const values = (ch.values || []).map((v) => Number(v) || 0);
+  const n = Math.max(labels.length, values.length);
+  const W = 320, H = 180, padB = 28, padT = 22, padX = 8;
+  const max = Math.max.apply(null, values.concat([0]));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.setAttribute("class", "nb-chart");
+  svg.setAttribute("role", "img");
+  const rtl = (document.documentElement.dir || "") === "rtl";
+  const slot = (W - padX * 2) / Math.max(n, 1);
+  const barW = Math.max(8, Math.min(48, slot * 0.6));
+  for (let i = 0; i < n; i++) {
+    const v = values[i] || 0;
+    const h = max > 0 ? ((H - padT - padB) * v) / max : 0;
+    const xCenter = rtl ? (W - padX - slot * i - slot / 2) : (padX + slot * i + slot / 2);
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("x", String(xCenter - barW / 2));
+    rect.setAttribute("y", String(H - padB - h));
+    rect.setAttribute("width", String(barW));
+    rect.setAttribute("height", String(Math.max(h, 0)));
+    rect.setAttribute("class", "nb-chart-bar");
+    svg.appendChild(rect);
+    const val = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    val.setAttribute("x", String(xCenter));
+    val.setAttribute("y", String(Math.max(H - padB - h - 4, 12)));
+    val.setAttribute("class", "nb-chart-val");
+    val.textContent = String(v);
+    svg.appendChild(val);
+    const lab = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    lab.setAttribute("x", String(xCenter));
+    lab.setAttribute("y", String(H - 8));
+    lab.setAttribute("class", "nb-chart-lab");
+    const full = labels[i] || "";
+    lab.textContent = full.length > 10 ? full.slice(0, 9) + "…" : full;
+    const tip = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    tip.textContent = full;
+    lab.appendChild(tip);
+    svg.appendChild(lab);
+  }
+  return svg;
 }
 function buildFlashcardDeck(m) {
   const cards = m.cards || [];
@@ -5570,6 +6673,12 @@ function extractServerAudio(d) {
     // with neither, the player shows the generic server label.
     engine: (nested && (nested.engine || nested.voice_engine || nested.voice_path)) || d.engine || d.voice_engine || d.voice_path || null,
     voice: (nested && (nested.voice || nested.voice_name)) || d.voice || d.voice_name || null,
+    // §97 (item 3e, reconciliation): the server now reports
+    // WHY gTTS spoke instead of Orpheus (voice_note, null
+    // when Orpheus spoke or no server audio). It rides on
+    // the audio object so the renderer can show it under
+    // the player; the label itself stays the actual engine.
+    voiceNote: (nested && nested.voice_note) || d.voice_note || null,
   };
 }
 function audioVoiceLabel(a) {
@@ -5675,6 +6784,7 @@ async function runNotebookFlashcards() {
     nbBusy = false;
     label.textContent = t("nb_studio_flashcards");
     setNotebookActionsEnabled();
+    refreshStudioOutputs();
   }
 }
 // Decision 77: Deep research — the topic comes from the same
@@ -5711,6 +6821,163 @@ async function runNotebookResearch() {
     nbBusy = false;
     label.textContent = t("nb_studio_research");
     setNotebookActionsEnabled();
+    refreshStudioOutputs();
+  }
+}
+// §97 (item 11): the three new Studio cards. Each follows
+// the flashcards/research pattern: guard on nbBusy + empty
+// notebook, POST its studio endpoint with {lang: uiLang},
+// render the result as a kind-labelled chat message, refresh
+// the saved-outputs list (the server saves the generation
+// the same way it saves a research report). Empty notebook
+// → the card is disabled (setNotebookActionsEnabled); a
+// generation that returns no content → an honest message,
+// never invented content.
+async function runNotebookMindmap() {
+  if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
+  nbBusy = true;
+  setNotebookActionsEnabled();
+  const btn = $("nb-mindmap-btn");
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
+  const typing = addNotebookTyping();
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/mindmap", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: uiLang }) });
+    typing.remove();
+    if (d && d.tree && d.tree.label) addNotebookMsg("bot", t("nb_mindmap_ready", { topic: d.tree.label }), { kind: "mindmap", tree: d.tree, mode: "mindmap", chat_mode: "mindmap" });
+    else addNotebookMsg("bot", t("tut_error") + ((d && d.error) ? " " + d.error : ""));
+  } catch (e) {
+    typing.remove();
+    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
+    nbBusy = false;
+    label.textContent = t("nb_studio_mindmap");
+    setNotebookActionsEnabled();
+    refreshStudioOutputs();
+  }
+}
+async function runNotebookSlides() {
+  if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
+  nbBusy = true;
+  setNotebookActionsEnabled();
+  const btn = $("nb-slides-btn");
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
+  const typing = addNotebookTyping();
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/slides", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: uiLang }) });
+    typing.remove();
+    if (d && Array.isArray(d.slides) && d.slides.length) addNotebookMsg("bot", t("nb_slides_ready", { title: d.title || "" }), { kind: "slides", slidesTitle: d.title || "", slides: d.slides, mode: "slides", chat_mode: "slides" });
+    else addNotebookMsg("bot", (d && d.error) ? t("tut_error") + " " + d.error : t("nb_slides_none"));
+  } catch (e) {
+    typing.remove();
+    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
+    nbBusy = false;
+    label.textContent = t("nb_studio_slides");
+    setNotebookActionsEnabled();
+    refreshStudioOutputs();
+  }
+}
+async function runNotebookDatatable() {
+  if (nbBusy || !currentNotebook || notebookDocs.length === 0) return;
+  nbBusy = true;
+  setNotebookActionsEnabled();
+  const btn = $("nb-data-table-btn");
+  const label = btn.querySelector(".nb-studio-label") || btn;
+  label.textContent = t("nb_generating");
+  const typing = addNotebookTyping();
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/data-table", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: uiLang }) });
+    typing.remove();
+    const tables = (d && Array.isArray(d.tables)) ? d.tables : [];
+    const charts = (d && Array.isArray(d.charts)) ? d.charts : [];
+    if (tables.length || charts.length) addNotebookMsg("bot", t("nb_datatable_ready"), { kind: "datatable", tables, charts, mode: "datatable", chat_mode: "datatable" });
+    else addNotebookMsg("bot", (d && d.error) ? t("tut_error") + " " + d.error : t("nb_datatable_none"));
+  } catch (e) {
+    typing.remove();
+    addNotebookMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
+  } finally {
+    nbBusy = false;
+    label.textContent = t("nb_studio_datatable");
+    setNotebookActionsEnabled();
+    refreshStudioOutputs();
+  }
+}
+// §97 (item 11): the saved Studio outputs list — GET
+// /notebooks/{id}/studio/outputs → {outputs: [{id, kind,
+// title, created_at}]}. Open fetches the single output from
+// the same resource (GET .../outputs/{id}) and re-renders it
+// as a chat message by kind; Delete removes it (DELETE
+// .../outputs/{id}). Both fail honestly until the server
+// lands the resource — the list itself fails soft (empty
+// note) so an unbuilt endpoint does not error the Studio tab.
+async function refreshStudioOutputs() {
+  const list = $("nb-studio-outputs-list");
+  const empty = $("nb-studio-outputs-empty");
+  if (!list || !empty) return;
+  if (!currentNotebook) { list.innerHTML = ""; empty.hidden = false; return; }
+  let d = null;
+  try { d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/outputs"); } catch (e) { d = null; }
+  if (!d || !Array.isArray(d.outputs)) { list.innerHTML = ""; empty.hidden = false; return; }
+  list.innerHTML = "";
+  empty.hidden = d.outputs.length > 0;
+  d.outputs.forEach((o) => {
+    const row = document.createElement("div");
+    row.className = "nb-output-row";
+    const kind = document.createElement("span");
+    kind.className = "nb-output-kind";
+    const kindKey = "nb_kind_" + (o.kind || "");
+    const kindLabel = t(kindKey);
+    kind.textContent = (kindLabel === kindKey) ? (o.kind || "") : kindLabel;
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = o.title || "";
+    title.title = o.title || "";
+    const date = document.createElement("span");
+    date.className = "date";
+    try { date.textContent = o.created_at ? new Date(o.created_at).toLocaleDateString(uiLang === "ar" ? "ar-EG" : "en", { day: "numeric", month: "short" }) : ""; } catch (e) { date.textContent = ""; }
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "secondary";
+    open.textContent = t("nb_outputs_open");
+    open.addEventListener("click", async () => { await openStudioOutput(o); });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "secondary";
+    del.textContent = t("nb_outputs_delete");
+    del.addEventListener("click", async () => {
+      del.disabled = true;
+      try {
+        await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/outputs/" + encodeURIComponent(o.id), { method: "DELETE" });
+        addNotebookMsg("bot", t("nb_outputs_deleted"));
+        await refreshStudioOutputs();
+      } catch (e) {
+        del.disabled = false;
+        addNotebookMsg("bot", t("nb_outputs_delete_failed", { err: (e && e.message) || "" }));
+      }
+    });
+    row.appendChild(kind);
+    row.appendChild(title);
+    row.appendChild(date);
+    row.appendChild(open);
+    row.appendChild(del);
+    list.appendChild(row);
+  });
+}
+async function openStudioOutput(o) {
+  if (!currentNotebook || !o || !o.id) return;
+  try {
+    const d = await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/outputs/" + encodeURIComponent(o.id));
+    const kind = (d && d.kind) || o.kind;
+    if (kind === "mindmap" && d.tree && d.tree.label) addNotebookMsg("bot", t("nb_mindmap_ready", { topic: d.tree.label }), { kind: "mindmap", tree: d.tree, mode: "mindmap", chat_mode: "mindmap" });
+    else if (kind === "slides" && Array.isArray(d.slides) && d.slides.length) addNotebookMsg("bot", t("nb_slides_ready", { title: d.title || "" }), { kind: "slides", slidesTitle: d.title || "", slides: d.slides, mode: "slides", chat_mode: "slides" });
+    else if (kind === "datatable" && ((Array.isArray(d.tables) && d.tables.length) || (Array.isArray(d.charts) && d.charts.length))) addNotebookMsg("bot", t("nb_datatable_ready"), { kind: "datatable", tables: d.tables || [], charts: d.charts || [], mode: "datatable", chat_mode: "datatable" });
+    else if (d && typeof d.text === "string" && d.text) addNotebookMsg("bot", d.text, { kind: kind || null });
+    else addNotebookMsg("bot", t("nb_outputs_open_failed", { err: "" }));
+    showNotebookTab("chat");
+  } catch (e) {
+    addNotebookMsg("bot", t("nb_outputs_open_failed", { err: (e && e.message) || "" }));
   }
 }
 // Decision 76: Audio Overview — one POST returns the spoken
@@ -6063,7 +7330,17 @@ async function voiceLiveOnRecording(blob) {
   }
   voiceLiveSetState("speaking");
   const lang = isArabicText(reply) ? "ar" : "en";
-  const spoken = await speakReplyAwait(ex.excerpt, lang);
+  // §97 (3e): the label names the engine that is ACTUALLY
+  // speaking, from the moment playback starts — the
+  // onEngine callback fires when the /tts audio starts, so
+  // a gTTS turn never plays under the stale "orpheus ·
+  // fahad" default. The post-turn update below stays as the
+  // backstop (same value); a failed turn still clears it.
+  const spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
+    if (!voiceLive.active || session !== voiceLiveSession) return;
+    const lbl = $("voice-voice-label");
+    if (lbl) lbl.textContent = audioVoiceLabel({ engine: (eng && eng.engine) || null, voice: (eng && eng.voice) || null });
+  });
   if (!voiceLive.active || session !== voiceLiveSession) return;
   if (spoken && spoken.ok) {
     const lbl = $("voice-voice-label");
@@ -6127,8 +7404,11 @@ function voiceSpeakableExcerpt(text) {
 // voice). Resolves when playback ENDS (Audio `ended`),
 // or on `error` / any /tts failure with {ok:false} and no
 // speechSynthesis touched. Records window.__lastVoice like
-// speakViaServer does.
-function speakReplyAwait(text, lang) {
+// speakViaServer does. onEngine (optional) fires with
+// {engine, voice} the moment playback STARTS, so a caller
+// can label the voice that is actually speaking instead of
+// waiting for the turn to end (§97 3e).
+function speakReplyAwait(text, lang, onEngine) {
   stopShortSpeech();
   pauseLogAudio();
   return api("/tts", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -6147,6 +7427,7 @@ function speakReplyAwait(text, lang) {
       const a = new Audio(audio.url || ("data:" + (audio.mime || "audio/wav") + ";base64," + (audio.base64 || "")));
       shortSpeechAudio = a;
       try { window.__lastVoice = { via: "server", engine: audio.engine || null, voice: audio.voice || null }; } catch (e) {}
+      try { if (typeof onEngine === "function") onEngine({ engine: audio.engine || null, voice: audio.voice || null }); } catch (e) {}
       const okResult = { ok: true, via: "server", engine: audio.engine || null, voice: audio.voice || null, partial: false };
       const hasEvents = typeof a.addEventListener === "function";
       if (hasEvents) {
@@ -6170,7 +7451,6 @@ function speakReplyAwait(text, lang) {
     });
   }).catch(() => ({ ok: false, via: null, engine: null, voice: null, partial: false }));
 }
-$("chat-voice-live-btn").addEventListener("click", () => openVoiceLive());
 $("voice-end-btn").addEventListener("click", () => closeVoiceLive());
 $("voice-close-btn").addEventListener("click", () => closeVoiceLive());
 $("voice-rec-btn").addEventListener("click", () => {
@@ -6197,6 +7477,7 @@ async function runNotebookAudio() {
     nbBusy = false;
     label.textContent = t("nb_studio_audio");
     setNotebookActionsEnabled();
+    refreshStudioOutputs();
   }
 }
 // Decision 80: export + share. Downloads use the raw response
@@ -6342,11 +7623,73 @@ function domainOf(link) {
 // (open thread / language switch / mode switch); addChatMsg()
 // appends only the new node instead. Scroll-to-bottom happens
 // only when the user was already near the bottom.
-function logNearBottom(log) {
-  try { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
-  catch (e) { return true; }
+// §97 (3c): #chat-log / #notebook-log are NOT scroll
+// containers — .chat has no overflow and no fixed height, so
+// the PAGE (window) scrolls. log.scrollTop was a no-op, which
+// is why a reply at the bottom never appeared until a manual
+// scroll (Group C, verified twice) while a scrolled-up log
+// trivially "stayed put". Measure and scroll the element
+// that actually scrolls: the nearest scrollable ancestor,
+// else the document scrolling element. The log itself wins
+// when it ever becomes scrollable, so this stays correct if
+// the layout changes.
+function logScrollEl(log) {
+  let el = log;
+  while (el) {
+    try {
+      const cs = getComputedStyle(el);
+      if ((cs.overflowY === "auto" || cs.overflowY === "scroll") && el.scrollHeight > el.clientHeight) return el;
+    } catch (e) { /* fall through to the document scroller */ }
+    el = el.parentElement;
+  }
+  return (typeof document !== "undefined" && (document.scrollingElement || document.documentElement)) || log;
 }
-function scrollLogToBottom(log) { try { log.scrollTop = log.scrollHeight; } catch (e) {} }
+function logNearBottom(log) {
+  try {
+    const el = logScrollEl(log);
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  } catch (e) { return true; }
+}
+function scrollLogToBottom(log) {
+  try {
+    const el = logScrollEl(log);
+    el.scrollTop = el.scrollHeight;
+  } catch (e) {}
+}
+// §97 (item 6): floating scroll-to-bottom button (↓), one per
+// log. A button shows only when its view is the active tool
+// (and, for the notebook, its Chat panel is open) AND its
+// log is scrolled up — the SAME near-bottom predicate as
+// the §96 scroll gating, so the button and the follow rule
+// never disagree. The button is the manual way back down:
+// clicking it scrolls to the very bottom, which puts the
+// log near the bottom again, so the next message follows
+// automatically — no extra state, and it never fights the
+// gating. No unread-count badge: plain ↓ only.
+function refreshScrollBottomBtns() {
+  const pairs = [
+    ["chat-scroll-bottom-btn", "chat-log", "tool-chat", null],
+    ["nb-scroll-bottom-btn", "notebook-log", "tool-notebook", "nb-panel-chat"],
+  ];
+  pairs.forEach((p) => {
+    const btn = $(p[0]);
+    if (!btn) return;
+    const tool = $(p[2]);
+    const log = $(p[1]);
+    const panel = p[3] ? $(p[3]) : null;
+    const active = !!tool && tool.classList.contains("active") && (!panel || !panel.hidden);
+    btn.hidden = !active || !log || logNearBottom(log);
+  });
+}
+const _chatScrollBtn = $("chat-scroll-bottom-btn");
+if (_chatScrollBtn) _chatScrollBtn.addEventListener("click", () => { scrollLogToBottom($("chat-log")); refreshScrollBottomBtns(); });
+const _nbScrollBtn = $("nb-scroll-bottom-btn");
+if (_nbScrollBtn) _nbScrollBtn.addEventListener("click", () => { scrollLogToBottom($("notebook-log")); refreshScrollBottomBtns(); });
+// The page is the scroller (§97 3c), so the window scroll
+// event is the signal — plus a refresh after every log
+// render/append, since new content changes the distance
+// from the bottom too.
+window.addEventListener("scroll", refreshScrollBottomBtns, { passive: true });
 function docDisplayName(docId) {
   const docs = (_lastDocs && Array.isArray(_lastDocs.documents)) ? _lastDocs.documents : [];
   const row = docs.find((d) => d && d.doc_id === docId);
@@ -6461,6 +7804,12 @@ function buildMessageNode(m, opts) {
   // "free-fallback" / "abstention" are not user-facing text.
   div.innerHTML = html;
   if (showDeck) div.appendChild(buildFlashcardDeck(m));
+  // §97 (item 11): the new Studio kinds render their
+  // structured data (tree / slides / tables+charts) from
+  // the message, like the deck above.
+  if (m.who === "bot" && m.kind === "mindmap" && m.tree) div.appendChild(buildMindmapTree(m.tree));
+  if (m.who === "bot" && m.kind === "slides" && Array.isArray(m.slides) && m.slides.length) div.appendChild(buildSlideViewer(m));
+  if (m.who === "bot" && m.kind === "datatable" && ((Array.isArray(m.tables) && m.tables.length) || (Array.isArray(m.charts) && m.charts.length))) div.appendChild(buildDatatableView(m));
   // Decision 76: an audio-overview message carries the player
   // (server audio) or a Listen button (browser voice fallback)
   // — the same rendering the notebook log uses.
@@ -6480,6 +7829,19 @@ function buildMessageNode(m, opts) {
     label.className = "audio-label";
     label.textContent = audioVoiceLabel(m.audio);
     div.appendChild(label);
+    // §97 (item 3e, reconciliation): when the server says
+    // gTTS spoke because Orpheus failed, show the reason
+    // under the player — the label already names the actual
+    // engine (gtts), the note says why it isn't Orpheus.
+    // audio_error stays null on a gTTS-fallback success
+    // (§91 contract), so the note comes from voice_note,
+    // never from an error field.
+    if (m.audio.voiceNote && typeof m.audio.voiceNote === "string" && m.audio.voiceNote.trim()) {
+      const vnote = document.createElement("div");
+      vnote.className = "audio-note";
+      vnote.textContent = m.audio.voiceNote;
+      div.appendChild(vnote);
+    }
   } else if (m.who === "bot" && m.speak) {
     if (m.audio_failed) {
       const note = document.createElement("div");
@@ -6540,6 +7902,7 @@ function renderChatLog() {
   // busy state — opening a thread with a send in flight shows
   // it disabled, opening any other thread leaves it enabled.
   refreshSendButton();
+  refreshScrollBottomBtns();
 }
 // §96 (P1-5): append only the new message — the log is in
 // sync when it already rendered every message except this
@@ -6559,6 +7922,7 @@ function appendChatMsgNode(msg) {
   _chatLogRendered = chatMsgs.length;
   if (wasNear) scrollLogToBottom(log);
   refreshSendButton();
+  refreshScrollBottomBtns();
 }
 function addChatMsg(who, text, opts) {
   opts = opts || {};
@@ -6719,7 +8083,37 @@ async function blobToWav16k(blob) {
     if (ctx.close) { try { await ctx.close(); } catch (e) {} }
   }
 }
-$("chat-mic-btn").addEventListener("click", async () => {
+// §97 (item 7): mic menu — the caret beside the one mic
+// button opens a chooser (dictation / live voice), following
+// the DeepThink effort-picker pattern: popup, closes on a
+// choice, on Escape, or on a click outside. The menu is a
+// chooser, not a persistent state — no active-mode marking.
+// The caret is a sibling of the mic button (not inside it),
+// so its click needs no stopPropagation: the document
+// handler below ignores clicks inside #mic-split, and the
+// effort-picker document handler closes that picker.
+function openMicMenu() {
+  const menu = $("chat-mic-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  const caret = $("chat-mic-caret");
+  if (caret) caret.setAttribute("aria-expanded", "true");
+}
+function closeMicMenu(focusCaret) {
+  const menu = $("chat-mic-menu");
+  const wasOpen = !!menu && !menu.hidden;
+  if (menu) menu.hidden = true;
+  const caret = $("chat-mic-caret");
+  if (caret) caret.setAttribute("aria-expanded", "false");
+  if (focusCaret && wasOpen && caret) caret.focus();
+}
+// The main mic tap is dictation (unchanged behaviour:
+// record → transcribe into the input for editing, never
+// auto-sent). Named so the menu's dictation row can run the
+// same flow; closing the menu first covers the case where
+// the mic is tapped while the menu is open.
+async function startDictation() {
+  closeMicMenu();
   if (micRecording) { stopMic(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
     addChatMsg("bot", t("chat_mic_unsupported"));
@@ -6752,7 +8146,23 @@ $("chat-mic-btn").addEventListener("click", async () => {
   micRecording = true;
   refreshChatComposer();
   addChatMsg("bot", t("chat_recording"));
+}
+$("chat-mic-btn").addEventListener("click", startDictation);
+const _micCaretBtn = $("chat-mic-caret");
+if (_micCaretBtn) _micCaretBtn.addEventListener("click", () => {
+  const menu = $("chat-mic-menu");
+  if (menu && menu.hidden) openMicMenu(); else closeMicMenu();
 });
+document.querySelectorAll("#chat-mic-menu [data-mic-mode]").forEach((b) =>
+  b.addEventListener("click", () => {
+    const mode = b.dataset.micMode;
+    closeMicMenu();
+    // §93: live voice opens the voice view (idle; it does NOT
+    // start recording by itself). The main mic stays
+    // dictation-only.
+    if (mode === "live") openVoiceLive();
+    else startDictation();
+  }));
 function stopMic() {
   if (mediaRecorder && mediaRecorder.state !== "inactive") { try { mediaRecorder.stop(); } catch (e) {} }
   if (micStream) { micStream.getTracks().forEach((tr) => tr.stop()); micStream = null; }
@@ -6787,6 +8197,13 @@ async function onMicStopped() {
 async function transcribeAudioFile(file) {
   const fd = new FormData();
   fd.append("file", file);
+  // §97 (Task 2): the UI language rides as a hint so Arabic
+  // speech is transcribed in Arabic script, never Latin
+  // transliteration ("Salaamu alaikum..."). The transcript is
+  // never relabelled or post-edited client-side — the hint
+  // only. A non-2-letter value sends nothing: the server
+  // fails open to auto-detect.
+  if (/^[a-z]{2}$/i.test(uiLang || "")) fd.append("language", String(uiLang).toLowerCase());
   let job = await api("/audio/jobs", { method: "POST", body: fd });
   const t0 = Date.now();
   while (job.status !== "done" && job.status !== "failed") {
@@ -7507,36 +8924,11 @@ async function resumePendingSend() {
   }
   return true;
 }
-// §92 (part C): composer tools + tutor actions + listen button.
-// --- Summarize tool level: concise (toolMode summarize) or
-// simple (toolMode simplify, simplify_level "simple").
-// Persists per user like the old simplify level did.
-const SUMMARIZE_TOOL_LEVELS = ["concise", "simple"];
-let summarizeToolLevel = "concise";
-try {
-  const _storedSumLevel = localStorage.getItem("documind-summarize-tool-level");
-  if (SUMMARIZE_TOOL_LEVELS.indexOf(_storedSumLevel) !== -1) summarizeToolLevel = _storedSumLevel;
-} catch (e) {}
-function getSummarizeToolLevel() { return summarizeToolLevel; }
-function setSummarizeToolLevel(level) {
-  if (SUMMARIZE_TOOL_LEVELS.indexOf(level) === -1) return;
-  summarizeToolLevel = level;
-  try { localStorage.setItem("documind-summarize-tool-level", summarizeToolLevel); } catch (e) {}
-  applySummarizeToolLevelUI();
-}
-function applySummarizeToolLevelUI() {
-  document.querySelectorAll("#summarize-tool-levels .simplify-level-btn").forEach((b) =>
-    b.classList.toggle("active", b.dataset.level === summarizeToolLevel));
-}
-// Composer tools are disabled while the input is empty —
-// they send the input text, so there is nothing to send.
-function refreshComposerTools() {
-  const empty = !$("chat-input") || !$("chat-input").value.trim();
-  ["tool-translate-btn", "tool-summarize-btn"].forEach((id) => {
-    const b = $(id);
-    if (b) b.disabled = empty;
-  });
-}
+// §92 (part C): tutor actions + listen button.
+// (The composer tools row — translate / summarize pills —
+// was removed in §97 at the user's instruction; the
+// askAgentChat opts.toolMode handling stays, still used by
+// the routeDocuments "free" fallbacks.)
 // Tutor actions show in tutor mode ONLY. Called from
 // setMode's tail and every other place currentMode is
 // assigned (openChat / openNotebook / closeNotebookView /
@@ -7545,44 +8937,6 @@ function refreshComposerTools() {
 function refreshTutorActions() {
   const row = $("tutor-actions-row");
   if (row) row.hidden = currentMode !== "tutor";
-}
-// §92 (part C): send the composer input through a TOOL
-// (translate / summarize) instead of the current mode. The
-// user bubble is stamped with the CURRENT mode and the
-// thread keeps its badge; only the /agent/chat request
-// carries the tool's chat_mode (askAgentChat opts.toolMode).
-// Text only — no file handling here.
-async function sendComposerTool(toolMode, extra) {
-  const threadId = chatId;
-  if (busyThreads.has(threadId)) return;
-  const input = $("chat-input");
-  const text = input.value.trim();
-  if (!text) return;
-  busyThreads.add(threadId);
-  refreshSendButton();
-  refreshComposerTools();
-  savePendingSend({ threadId, text, mode: currentMode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
-  addChatMsg("user", text, { mode: currentMode, threadId });
-  input.value = "";
-  refreshComposerTools();
-  const typing = addChatTyping(threadId);
-  try {
-    // §91: no handleNeedsDocuments — a tool input is pasted
-    // text, not a library question, so a needs_documents
-    // answer takes askAgentChat's one plain retry (no
-    // document flags) and then the honest error, never a
-    // silent empty chat or a library search.
-    await askAgentChat(text, Object.assign({ mode: currentMode, toolMode, threadId }, extra || {}));
-  } catch (e) {
-    typing.remove();
-    addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId });
-  } finally {
-    typing.remove();
-    busyThreads.delete(threadId);
-    clearPendingSend(threadId);
-    refreshSendButton();
-    refreshComposerTools();
-  }
 }
 async function sendTutorAction(kind) {
   if (currentMode !== "tutor") return;
@@ -7631,26 +8985,14 @@ async function sendListenSummary() {
     btn.disabled = false;
   }
 }
-const _toolTranslateBtn = $("tool-translate-btn");
-if (_toolTranslateBtn) _toolTranslateBtn.addEventListener("click", () => { sendComposerTool("translate"); });
-const _toolSummarizeBtn = $("tool-summarize-btn");
-if (_toolSummarizeBtn) _toolSummarizeBtn.addEventListener("click", () => {
-  if (summarizeToolLevel === "simple") sendComposerTool("simplify", { simplifyLevel: "simple" });
-  else sendComposerTool("summarize");
-});
-document.querySelectorAll("#summarize-tool-levels .simplify-level-btn").forEach((b) =>
-  b.addEventListener("click", () => setSummarizeToolLevel(b.dataset.level)));
 const _tutorQuizBtn = $("tutor-quiz-btn");
 if (_tutorQuizBtn) _tutorQuizBtn.addEventListener("click", () => { sendTutorAction("quiz"); });
 const _tutorPlanBtn = $("tutor-plan-btn");
 if (_tutorPlanBtn) _tutorPlanBtn.addEventListener("click", () => { sendTutorAction("plan"); });
 const _docListenBtn = $("doc-listen-btn");
 if (_docListenBtn) _docListenBtn.addEventListener("click", () => { sendListenSummary(); });
-const _chatInputTools = $("chat-input");
-if (_chatInputTools) _chatInputTools.addEventListener("input", () => { refreshComposerTools(); });
-applySummarizeToolLevelUI();
-refreshComposerTools();
 refreshTutorActions();
+refreshScrollBottomBtns();
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
 $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!chatBusy) $("chat-send-btn").click(); } });
 const pillDt = $("pill-deepthink");
@@ -7676,8 +9018,16 @@ document.addEventListener("click", (ev) => {
   if (pill && pill.contains(ev.target)) return;
   closeEffortPicker();
 });
+document.addEventListener("click", (ev) => {
+  const menu = $("chat-mic-menu");
+  if (!menu || menu.hidden) return;
+  if (menu.contains(ev.target)) return;
+  const split = $("mic-split");
+  if (split && split.contains(ev.target)) return;
+  closeMicMenu();
+});
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") closeEffortPicker();
+  if (ev.key === "Escape") { closeEffortPicker(); closeMicMenu(true); closeAddSourceSheet(true); }
 });
 // §92: the source selector segments pick the one source for
 // the next message (a disabled segment cannot be picked —

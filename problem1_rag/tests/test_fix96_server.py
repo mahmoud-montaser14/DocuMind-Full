@@ -88,6 +88,7 @@ def nb_env(monkeypatch):
     monkeypatch.setattr("problem1_rag.app._sb", sb)
     monkeypatch.setattr("problem1_rag.notebooks._sb", sb)
     monkeypatch.setattr("problem1_rag.deep_research._sb", sb)
+    monkeypatch.setattr("problem1_rag.library_meta._sb", sb)
     monkeypatch.setattr("problem1_rag.chat_sync._sb", sb)
     monkeypatch.setenv("SUPABASE_URL", "https://fake.supabase.co")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-key")

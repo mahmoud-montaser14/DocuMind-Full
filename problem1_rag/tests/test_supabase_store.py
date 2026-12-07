@@ -236,6 +236,15 @@ class FakeSupabase:
                 self.objects[name] = (bytes(request.content),
                                       request.headers.get("Content-Type", ""))
                 return httpx.Response(200, json={"Key": name})
+            if method == "GET":
+                # §97: opening a saved output downloads its
+                # stored bytes — the verbatim text, not chunks.
+                if name not in self.objects:
+                    return httpx.Response(404, json={"message": "not found"})
+                data, mime = self.objects[name]
+                return httpx.Response(
+                    200, content=data,
+                    headers={"Content-Type": mime})
             if method == "DELETE":
                 if name not in self.objects:
                     return httpx.Response(404, json={"message": "not found"})

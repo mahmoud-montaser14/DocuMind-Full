@@ -69,15 +69,28 @@ def test_coverage_unknown_notebook_404(ao_env):
 
 
 def test_coverage_notebook_scoped(ao_env):
-    """Notebook scope: covered only by that notebook's
-    documents, not the wider library."""
+    """Notebook scope: covered by that notebook's documents, not
+    the wider library. §97 (item 4): generation for a notebook
+    reads the WHOLE notebook, so the topic retrieval gate must
+    not gate the pre-check — a notebook with documents is
+    covered for ANY topic (even one nothing in it covers: the
+    generation still succeeds, from the notebook's documents),
+    and an empty notebook is uncovered even when the wider
+    library covers the topic."""
     nb_id = _seed_notebook(A)
     r = _coverage(A, "annual leave", notebook_id=nb_id)
     assert r.status_code == 200, r.text
     assert r.json()["covered"] is True
     r = _coverage(A, "quantum entanglement", notebook_id=nb_id)
     assert r.status_code == 200, r.text
-    assert r.json()["covered"] is False
+    assert r.json()["covered"] is True, r.json()
+    # An empty notebook is uncovered, even though the library
+    # (leave.txt, uploaded by _seed_notebook) covers the topic.
+    from problem1_rag.tests.test_audio_overview import _mk_notebook
+    empty_id = _mk_notebook(A, "Empty")["id"]
+    r = _coverage(A, "annual leave", notebook_id=empty_id)
+    assert r.status_code == 200, r.text
+    assert r.json()["covered"] is False, r.json()
 
 
 def test_coverage_cross_user_notebook_404(ao_env):

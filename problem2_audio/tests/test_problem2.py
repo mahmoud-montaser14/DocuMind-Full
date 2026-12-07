@@ -350,7 +350,7 @@ def test_groq_asr_falls_back_to_local_on_failure(monkeypatch):
     local = {"transcript": "local transcript", "segments": [],
              "transcription_time_s": 0.5, "model": "faster-whisper-small"}
     monkeypatch.setattr("problem2_audio.asr.transcribe_file",
-                        lambda path, threshold=None: local)
+                        lambda path, threshold=None, language=None: local)
     result = asr.transcribe(str(SAMPLES_2 / "dialogue.wav"))
     assert result == local, result
 
@@ -364,7 +364,7 @@ def test_no_groq_config_uses_local(monkeypatch):
     local = {"transcript": "local transcript", "segments": [],
              "transcription_time_s": 0.5, "model": "faster-whisper-small"}
     monkeypatch.setattr("problem2_audio.asr.transcribe_file",
-                        lambda path, threshold=None: local)
+                        lambda path, threshold=None, language=None: local)
 
     def _must_not_run(*args, **kwargs):
         raise AssertionError("Groq must not be called")

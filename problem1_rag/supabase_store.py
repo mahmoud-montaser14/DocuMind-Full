@@ -245,6 +245,19 @@ class SupabaseStore:
                 return
             raise
 
+    def get_object(self, name: str, user_id=None, token=None) -> bytes:
+        """Download a Storage object's raw bytes (§97: opening a
+        saved Studio/research output returns its saved text
+        verbatim — the chunks are overlapping and newline-
+        collapsed, so they cannot reconstruct it; the object
+        written at ingest is the only verbatim source). A
+        missing object raises SupabaseError (404), like every
+        other store read failure."""
+        key = f"{user_id}/{name}" if user_id else name
+        path = f"/storage/v1/object/{BUCKET}/{quote(key, safe='')}"
+        resp = self._request("GET", path, token=token)
+        return resp.content
+
     def ingest(self, doc_id, saved_name, original_name, mime,
                size_bytes, chunks: list[dict],
                user_id=None, token=None) -> None:

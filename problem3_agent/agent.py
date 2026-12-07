@@ -192,6 +192,24 @@ class AgentState(TypedDict, total=False):
     # this turn (DeepThink only), surfaced to the UI in a
     # collapsible block; None otherwise.
     thinking: str | None
+    # §97 (3a): the signed-in library user for this turn, as
+    # plain strings (a Principal object is not checkpoint-safe):
+    # the agent's free node answers a library-meta question
+    # from the real library only when these are set — they come
+    # from the request's Bearer token, resolved in
+    # problem3_agent/app.py. Transient, supplied fresh each
+    # turn; None on an anonymous turn. Declared here so
+    # LangGraph keeps the values (an undeclared key is dropped
+    # from the graph input, decision 81).
+    library_user_id: str | None
+    library_token: str | None
+    # §97 (3a): True when this turn's reply is a deterministic
+    # answer built from quoted document text (the library-meta
+    # answer) — handle_message skips the foreign-slip repair
+    # for it, or the repair would "fix" real document titles
+    # into translations. Set fresh (False) in invoke_input
+    # every turn; only the meta node sets it True.
+    skip_slip_repair: bool
     # Fix round 10: True when this turn's DeepThink reply was
     # rewritten by the clean default model (see
     # _rewrite_deepthink_answer). handle_message reads it to
@@ -4650,6 +4668,66 @@ def _node_simplify(state: dict, trace: "_Trace") -> dict:
             "trace": trace.steps}
 
 
+def _library_meta_reply(state: dict, trace: "_Trace",
+                        clean: str) -> dict | None:
+    """The library-meta answer for the free node (§97, 3a), or
+    None when this turn is not one. A question about the
+    library itself ("summarize what's in my documents") is
+    answered from the REAL library inventory — titles + opening
+    chunks, cited — whatever source the message carries
+    (Documents mode + source بحث used to run the web-search
+    branch and the model asked the user to send the documents
+    the library already holds). Only when the caller resolved
+    a signed-in user (state carries library_user_id): an
+    anonymous turn, a failed sync, or an empty library returns
+    None and the turn falls through to the old behaviour —
+    never a 500, never an invented inventory. The reply is
+    deterministic (no LLM call), so skip_slip_repair is set:
+    the foreign-slip repair would "fix" real document titles
+    into translations. The citations ride in
+    data.free_chat.citations and the mode marker in
+    data.free_chat.mode ("library-meta") for the client; the
+    top-level grounding (built by handle_message from
+    free_chat) reads grounded True, source "library"."""
+    from problem1_rag.library_meta import is_library_meta_question
+    if not is_library_meta_question(clean):
+        return None
+    user_id = state.get("library_user_id")
+    if not user_id:
+        return None
+    try:
+        from problem1_rag.app import (
+            _library_meta_answer, _store_for, _sync_supabase)
+        from problem1_rag.auth import Principal
+        user = Principal(user_id=user_id,
+                         token=state.get("library_token"))
+        _sync_supabase(user)
+        meta = _library_meta_answer(user, _store_for(user), clean)
+    except Exception:  # noqa: BLE001 - fail-open to the old path
+        return None
+    if meta is None:
+        return None
+    answer, citations, _retrieved = meta
+    trace.add("library_meta",
+              "the message asks about the library itself, so it "
+              "is answered from the real inventory (titles + "
+              "opening chunks, cited) instead of a web search "
+              "or a free answer")
+    return {
+        "tool": "free_chat",
+        "mode": "free",
+        "data": {"free_chat": {
+            "grounded": True, "verified": True,
+            "source": "library", "mode": "library-meta",
+            "citations": citations, "needs_documents": False}},
+        "reply": answer,
+        "router": "keyword",
+        "thinking": None,
+        "trace": trace.steps,
+        "skip_slip_repair": True,
+    }
+
+
 def _node_free(state: dict) -> dict:
     """Free chat and the unified prompt modes: answer the message
     directly with one LLM call — no verification, no
@@ -4779,6 +4857,18 @@ def _node_free(state: dict) -> dict:
         trace.add("free_router",
                   f"intent={free_route['intent']}: "
                   f"{free_route['reason']} ({free_route['by']})")
+    # §97 (3a, live): a library-meta question is answered from
+    # the real library HERE, before the documents early return
+    # and before any search/free answer — Documents mode +
+    # source بحث used to reach the web-search branch below
+    # (search_wins skips the documents return) and the model
+    # asked the user to send the documents. A meta question is
+    # never a memory intent, so this runs before those paths
+    # too; when it returns None (not a meta question, anonymous
+    # turn, empty library) the turn continues exactly as before.
+    meta_reply = _library_meta_reply(state, trace, clean)
+    if meta_reply is not None:
+        return meta_reply
     # Decision 81: the main chat must not search the library
     # unless the user asks. When the caller asked to check
     # (check_documents) and the router says the message is
@@ -6184,7 +6274,18 @@ def _node_explain(state: dict) -> dict:
             "reply": reply,
             "trace": trace.steps,
         }
-        if state.get("chat_mode") == "tutor":
+        # §97 (3d, live): a free question mid-quiz ("what is the
+        # capital of France?" at fractions Q2, score 1/10) used
+        # to append a fresh 1-question check quiz on the free
+        # topic and OVERWRITE current_quiz — the fractions quiz
+        # was lost, never resumed, and the next answer graded
+        # the Paris quiz instead. A check question is only added
+        # when NO quiz is active: while one runs, the
+        # explanation stands alone and the active quiz survives
+        # the turn untouched (the next answer still grades it,
+        # at its own index and score).
+        if state.get("chat_mode") == "tutor" \
+                and not _quiz_active(state):
             quiz = _tutor_check_question(topic, note, clean, trace)
             if quiz is not None and quiz.get("questions"):
                 quiz_state = {"topic": quiz["topic"],
@@ -6204,6 +6305,11 @@ def _node_explain(state: dict) -> dict:
                           "the explanation ends with one check "
                           "question, and a 1-question quiz is now "
                           "active in the session state")
+        elif state.get("chat_mode") == "tutor":
+            trace.add("tutor_check_question_skipped",
+                      "a quiz is already active, so no check "
+                      "question is added — the active quiz "
+                      "survives this free answer")
         return updates
     except ToolError as exc:
         return {"tool": "explain_topic", **_graceful_error(trace, exc)}
@@ -6598,7 +6704,9 @@ def handle_message(session_id: str, message: str, free: bool = False,
                    check_documents: bool = False,
                    mode: str | None = None,
                    scope: dict | None = None,
-                   simplify_level: str | None = None) -> dict:
+                   simplify_level: str | None = None,
+                   library_user_id: str | None = None,
+                   library_token: str | None = None) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -6732,6 +6840,14 @@ def handle_message(session_id: str, message: str, free: bool = False,
             "use_documents": use_documents,
             "check_documents": check_documents,
             "simplify_level": simplify_level,
+            # §97 (3a): the signed-in library user for this turn
+            # (plain strings — a Principal is not
+            # checkpoint-safe); None on an anonymous turn.
+            # skip_slip_repair is reset fresh every turn; only
+            # the library-meta node sets it True.
+            "library_user_id": library_user_id,
+            "library_token": library_token,
+            "skip_slip_repair": False,
             "thinking": None,
             "deepthink_status": None,
             "deepthink_verified": False,
@@ -6809,7 +6925,13 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # (أنت فقط انظر مرة)", live 0e30086). A rewritten answer
     # is already clean; a failed rewrite keeps the draft, and
     # the repair still runs for that case as the backstop.
-    if not final.get("deepthink_rewritten"):
+    # §97 (3a): a deterministic library-meta reply (quoted
+    # document titles + excerpts) skips the slip repair too —
+    # the repair would "fix" real titles into translations.
+    # final carries the node's flag (reset fresh every turn in
+    # invoke_input, so a stale True can never leak across).
+    if not final.get("deepthink_rewritten") and not final.get(
+            "skip_slip_repair"):
         # §96 (P1-12): the repair's JSON calls draw on the same
         # turn deadline as the graph turn above (a fresh 55 s
         # window here — the graph turn already spent its own).

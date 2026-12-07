@@ -91,7 +91,31 @@ def unclear_logprob(model: str | None = None) -> float:
     return UNCLEAR_LOGPROB_BY_MODEL["small"]
 
 
-# --- Auto-calibration of the unclear threshold -------------------
+# --- STT language hint (§97, task 2) --------------------------------
+# The live failure: the user spoke Arabic ("السلام عليكم، كيف
+# شخبارك...") and the app heard Latin transliteration ("Salaamu
+# alaikum, kíf shagbarak..."). Root cause: no language ever
+# reached the transcriber — the client sent only the file, the
+# endpoints accepted no language, and both providers ran
+# auto-detect. Whisper's auto-detect can misread Arabic speech
+# as transliterated Latin when the audio is short or noisy, and
+# nothing downstream can repair the script (the transcript is
+# never relabelled or post-edited — the language hint only
+# steers the recogniser). The hint is optional and fail-open:
+# absent or invalid -> None -> auto-detect, exactly today's
+# behaviour.
+_LANGUAGE_RE = re.compile(r"^[a-z]{2}$")
+
+
+def validate_language(value: str | None) -> str | None:
+    """A 2-letter ISO-639-1 code ("ar", "en"), lowercased, or
+    None when absent / blank / not a 2-letter code — the caller
+    then transcribes with auto-detect, as before. Never raises:
+    a bad hint must not fail an upload."""
+    if value is None:
+        return None
+    code = (value or "").strip().lower()
+    return code if _LANGUAGE_RE.match(code) else None
 # Calibration clip: the first 30 s of the clear meeting, shipped
 # in this folder. 30 s, not 10 s: faster-whisper decodes in ~30 s
 # windows, and a 10 s clip scores differently from the same audio
@@ -393,7 +417,8 @@ def _word_confidence(probability: float | None) -> float:
     return round(max(0.0, min(1.0, float(probability))), 2)
 
 
-def transcribe_file(path: str, threshold: float | None = None) -> dict:
+def transcribe_file(path: str, threshold: float | None = None,
+                    language: str | None = None) -> dict:
     """Transcribe an audio file with the real ASR model.
 
     Returns {"transcript": str, "segments": [...],
@@ -406,13 +431,21 @@ def transcribe_file(path: str, threshold: float | None = None) -> dict:
     (separated audio uses its own measured threshold — see
     separate.py); None means the active threshold
     (auto-calibrated, else the per-model table).
+    `language` is the optional 2-letter ISO-639-1 hint (§97):
+    it is passed to faster-whisper's `language` parameter, so
+    the recogniser decodes in that language instead of
+    auto-detecting; None (absent/invalid) keeps auto-detect.
+    The hint only steers recognition — the transcript's script
+    is never relabelled or post-edited.
     """
     model = _load_model()
     threshold = active_threshold() if threshold is None else threshold
+    language = validate_language(language)
     t0 = time.monotonic()
     try:
         segments_iter, _info = model.transcribe(
-            path, beam_size=1, word_timestamps=True)
+            path, beam_size=1, word_timestamps=True,
+            language=language)
         segments = []
         parts = []
         for seg in segments_iter:
@@ -448,7 +481,8 @@ def transcribe_file(path: str, threshold: float | None = None) -> dict:
 
 
 def transcribe_via_groq(path: str, config: dict | None = None,
-                        threshold: float | None = None) -> dict:
+                        threshold: float | None = None,
+                        language: str | None = None) -> dict:
     """Transcribe one file with Groq's /audio/transcriptions
     (OpenAI-compatible). Returns the same shape as transcribe_file:
     {"transcript", "segments", "transcription_time_s", "model"} with
@@ -462,22 +496,30 @@ def transcribe_via_groq(path: str, config: dict | None = None,
     has no confidence to report, so nothing is invented. Raises
     RuntimeError on any failure; the caller (transcribe) falls back
     to the local model.
+    `language` is the optional 2-letter ISO-639-1 hint (§97):
+    it rides as the `language` form field, so Groq decodes in
+    that language instead of auto-detecting; None (absent or
+    invalid) omits the field and keeps auto-detect.
     """
     if config is None:
         config = groq_asr_config()
     if config is None:
         raise RuntimeError("Groq ASR is not configured.")
     threshold = active_threshold() if threshold is None else threshold
+    language = validate_language(language)
     mime = _GROQ_AUDIO_MIME.get(Path(path).suffix.lower(),
                                 "application/octet-stream")
     t0 = time.monotonic()
+    data = {"model": config["model"],
+            "response_format": "verbose_json"}
+    if language is not None:
+        data["language"] = language
     with open(path, "rb") as fh:
         resp = httpx.post(
             f"{config['base_url']}/audio/transcriptions",
             headers={"Authorization": f"Bearer {config['api_key']}"},
             files={"file": (Path(path).name, fh, mime)},
-            data={"model": config["model"],
-                  "response_format": "verbose_json"},
+            data=data,
             timeout=120.0)
     try:
         resp.raise_for_status()
@@ -508,19 +550,25 @@ def transcribe_via_groq(path: str, config: dict | None = None,
             "model": f"groq-{config['model']}"}
 
 
-def transcribe(path: str, threshold: float | None = None) -> dict:
+def transcribe(path: str, threshold: float | None = None,
+               language: str | None = None) -> dict:
     """Transcribe one file, preferring Groq's whisper-large-v3-turbo
     when the Groq API is configured, else the local faster-whisper
     model (WHISPER_MODEL, default small). A Groq failure falls back
     to local — the upload never fails just because the API is down.
+    `language` is the optional 2-letter ISO-639-1 hint (§97):
+    it is passed to whichever provider runs, so Arabic speech is
+    decoded as Arabic instead of auto-detected (which misread it
+    as Latin transliteration live); None keeps auto-detect.
     """
     config = groq_asr_config()
     if config is not None:
         try:
-            return transcribe_via_groq(path, config, threshold)
+            return transcribe_via_groq(path, config, threshold,
+                                       language)
         except Exception:
             pass
-    return transcribe_file(path, threshold)
+    return transcribe_file(path, threshold, language)
 
 
 def _normalise(text: str) -> list[str]:

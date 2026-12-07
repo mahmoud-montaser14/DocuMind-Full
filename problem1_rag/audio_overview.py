@@ -80,10 +80,11 @@ from pydantic import BaseModel
 
 from . import llm
 from .auth import Principal, require_account_user
+from .library_meta import is_library_meta_question
 from .orpheus_budget import budget_exhausted_note, try_consume
 from .notebooks import (
     _LANG_NAMES, _coverage_for_topic, _library_context_for_topic,
-    _notebook_context,
+    _library_context_whole, _notebook_context,
     NO_LLM_DETAIL)
 
 logger = logging.getLogger(__name__)
@@ -230,6 +231,16 @@ def _overview_response(text: str, lang: str,
         "voice_engine": audio["voice_engine"] if audio else "client",
         "voice_model": audio["voice_model"] if audio else None,
         "voice_name": audio["voice_name"] if audio else None,
+        # §97 (3e): WHY the fallback spoke, when it did. When
+        # Orpheus failed and gTTS spoke instead, audio_error
+        # stays None — §91 pins that (the fallback worked, so
+        # there is no failure to report) — but the user still
+        # needs to see why this is not the Orpheus voice they
+        # asked for. voice_note carries the Orpheus cause in
+        # that case, and is None when Orpheus spoke (or when
+        # no server audio exists — then audio_error carries
+        # the causes instead).
+        "voice_note": audio.get("voice_note") if audio else None,
     }
 
 
@@ -304,6 +315,13 @@ def audio_overview_topic(req: TopicOverviewRequest,
     notebook_id = (req.notebook_id or "").strip() or None
     if notebook_id is not None:
         text, _truncated = _notebook_context(user, notebook_id)
+    elif is_library_meta_question(topic):
+        # §97 (item 4): a meta question / whole-scope overview
+        # ("summarize my documents") is grounded in the WHOLE
+        # library — the topic retrieval gate has no topic to
+        # match, and the coverage pre-check promises this
+        # generates. The script is still documents-only.
+        text, _truncated = _library_context_whole(user)
     else:
         text, _truncated = _library_context_for_topic(user, topic)
     # The script's language follows the request (the topic),
@@ -387,6 +405,16 @@ ORPHEUS_MAX_INPUT_CHARS = 200
 # gTTS when Orpheus fails late.
 ORPHEUS_BUDGET_SECONDS = 25.0
 ORPHEUS_CHUNK_TIMEOUT_SECONDS = 10.0
+# Groq caps Orpheus at 10 requests/min per model (live-read
+# 2026-12-06). Chunks fire back-to-back, so a script needing
+# more than 10 chunks can NEVER complete inside the 25 s
+# budget: the 11th request inside the rolling minute 429s and
+# the whole attempt is abandoned — after burning up to 10
+# requests of the shared 100/day budget (which then starves
+# the 1-chunk live-voice replies too). §97 (3e): fail fast
+# instead — skip Orpheus with an honest reason and let gTTS
+# speak the whole script, without spending any budget.
+ORPHEUS_RPM_LIMIT = 10
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\u061f])\s+")
 
@@ -519,6 +547,16 @@ def _synthesize_orpheus(script: str, lang: str) \
     chunks = _split_orpheus_chunks(script)
     if not chunks:
         return None, "orpheus_failed: empty script"
+    if len(chunks) > ORPHEUS_RPM_LIMIT:
+        # §97 (3e): a script this long cannot complete on
+        # Orpheus inside the RPM window and the 25 s budget —
+        # the 11th chunk would 429 mid-script and abandon the
+        # attempt after burning the daily budget. Say so
+        # honestly and let gTTS speak it, spending nothing.
+        return None, ("orpheus_failed: script needs "
+                      f"{len(chunks)} Orpheus requests but Groq "
+                      "allows 10/min per model, so a full Orpheus "
+                      "read cannot finish inside the 25 s budget")
     started = time.monotonic()
     audio_chunks: list[bytes] = []
     for i, chunk in enumerate(chunks):
@@ -606,7 +644,11 @@ def _synthesize(script: str, lang: str) \
     error) when neither produced audio (or the wait ran out).
     §91: the error is the honest cause — Orpheus's reason plus
     gTTS's — so the endpoint can report the failure instead of
-    silently handing the script to the browser voice."""
+    silently handing the script to the browser voice. §97 (3e):
+    when Orpheus failed and gTTS spoke instead, the result
+    also carries "voice_note" with the Orpheus cause — the
+    audio still succeeded (error stays None, per §91), but
+    the user can see why this is not the Orpheus voice."""
     result: list = []
     errors: list = []
 
@@ -628,10 +670,20 @@ def _synthesize(script: str, lang: str) \
             audio = _synthesize_gtts(script, lang)
             if audio:
                 logger.info("Audio overview voice path=gtts")
-                result.append({
+                entry = {
                     "audio": audio[0], "mime": audio[1],
                     "voice_path": "gtts",
-                    **_audio_label("gtts", lang)})
+                    **_audio_label("gtts", lang)}
+                if errors:
+                    # §97 (3e): the fallback worked, but the
+                    # user asked for Orpheus — say why it did
+                    # not speak instead of silently serving
+                    # gTTS audio under no note at all.
+                    entry["voice_note"] = (
+                        "Orpheus did not speak ("
+                        + "; ".join(errors)
+                        + "); this audio is gTTS.")
+                result.append(entry)
                 return
             errors.append("gtts_failed: no audio produced")
         except ImportError:

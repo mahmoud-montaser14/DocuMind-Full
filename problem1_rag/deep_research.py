@@ -46,7 +46,6 @@ import json
 import re
 import secrets
 import time
-from collections import Counter
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -321,24 +320,32 @@ def _library_context_best_effort(
     claim the library had nothing (it could not tell); an empty
     or irrelevant library reads fine and returns ("", [], True).
 
-    Relevance (§96, P1-10 + E3, live): a chunk counts only when
-    it is genuinely ABOUT the topic, never on one incidental
-    mention — live, an off-topic "surfing" report cited an
-    AI-in-education document that merely said "surfing the
-    web". Token-set matching with word boundaries (see
+    Relevance (§96, P1-10 + E3, live; §97, 3b): a chunk counts
+    only when it is genuinely ABOUT the topic, never on one
+    incidental mention — live, an off-topic "surfing" report
+    cited an AI-in-education document that merely said "surfing
+    the web". Token-set matching with word boundaries (see
     _topic_tokens; "art" never matches "part"), and a chunk
     counts when EITHER it shares at least 2 distinct topic
     tokens, OR it shares 1 topic token AND one of: the token
     recurs in the chunk (3+ occurrences — the chunk is about
-    it), the document is titled on the topic, or the chunk
-    discusses at least 2 distinctive aspects of the topic
-    (content words of the planned sub-questions, minus the
-    topic's own tokens; a word counts as distinctive only
-    when it is rare across the library — in one document, or
-    in fewer than half of them — so a word in every document
-    like "best" or "learn" in an education library proves
-    nothing). A single-token topic therefore needs real
-    evidence, not one stray word."""
+    it), the document is titled on the topic, or the token
+    recurs (2+ occurrences) AND the chunk discusses at least 3
+    distinctive aspects of the topic (content words of the
+    planned sub-questions, minus the topic's own tokens; a word
+    counts as distinctive only when it is in exactly ONE
+    document of the library — a word in two or more is library
+    background vocabulary, not topic evidence, so "best" or
+    "techniques" in an education library proves nothing).
+    §97: the aspect clause alone no longer rescues a single
+    incidental mention — live, the surfing report cited TWO
+    other irrelevant docs on one stray mention plus generic
+    aspect words ("best", "techniques") that happened to be
+    rare in a small library. A single-token topic therefore
+    needs the token to recur, not one stray word; the aspects
+    only corroborate a token that already recurs. A chunk that
+    shares no topic token never counts, however many aspects
+    it shares."""
     try:
         rows = _sb.live_documents(user.user_id, user.token)
     except SupabaseError:
@@ -363,20 +370,18 @@ def _library_context_best_effort(
     support -= topic_set
     # Document frequency across the library, for
     # distinctiveness: a support word is distinctive only when
-    # it is rare — in exactly one document, or in fewer than
-    # half of them.
+    # it is in exactly ONE document (§97: the old "fewer than
+    # half" let a word in 2 of 5 docs count as distinctive —
+    # in a small personal library that is background
+    # vocabulary, and it is what let generic aspect words
+    # rescue an off-topic chunk).
     doc_tokens: dict[str, set[str]] = {}
     for row in chunks:
         doc_tokens.setdefault(row["doc_id"], set()).update(
             tokenize(row.get("text") or ""))
-    n_docs = len(doc_tokens) or 1
-    df: Counter = Counter()
-    for toks in doc_tokens.values():
-        for t in toks:
-            df[t] += 1
     distinctive_support = {t for t in support
-                           if df.get(t, 0) == 1
-                           or df.get(t, 0) * 2 < n_docs}
+                           if sum(1 for toks in doc_tokens.values()
+                                  if t in toks) == 1}
     title_tokens = {doc_id: set(tokenize(names.get(doc_id, doc_id)))
                     for doc_id in names}
     parts: list[str] = []
@@ -393,11 +398,19 @@ def _library_context_best_effort(
         elif shared:
             # One topic token only: demand real evidence that
             # the chunk is about the topic, not a stray mention.
+            # §97: the aspect clause can no longer rescue a
+            # single incidental mention ("surf the web" + two
+            # generic aspect words cited an irrelevant doc
+            # live) — the token must recur, and the aspects
+            # only corroborate a recurring token.
             tok = next(iter(shared))
-            counts = (chunk_tokens.count(tok) >= 3
+            occurrences = chunk_tokens.count(tok)
+            counts = (occurrences >= 3
                       or tok in title_tokens.get(row["doc_id"],
                                                  set())
-                      or len(chunk_set & distinctive_support) >= 2)
+                      or (occurrences >= 2
+                          and len(chunk_set
+                                  & distinctive_support) >= 3))
         else:
             counts = False
         if not counts:

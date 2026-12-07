@@ -98,6 +98,7 @@ def nb_env(monkeypatch):
     monkeypatch.setattr("problem1_rag.app._sb", sb)
     monkeypatch.setattr("problem1_rag.notebooks._sb", sb)
     monkeypatch.setattr("problem1_rag.deep_research._sb", sb)
+    monkeypatch.setattr("problem1_rag.library_meta._sb", sb)
     monkeypatch.setenv("SUPABASE_URL", "https://fake.supabase.co")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-key")
     monkeypatch.setenv("SUPABASE_ANON_KEY", "test-anon-key")
@@ -386,10 +387,14 @@ def _ask_with_stubbed_llm(monkeypatch, free_answer):
 def test_free_fallback_meta_question_names_the_documents(nb_env,
                                                          monkeypatch):
     """The live failure: "what's in my documents" in Documents
-    mode came back "I have no access to your documents". Now
-    the free-fallback prompt carries the real inventory, so
-    the answer names the actual documents from the store —
-    with the marker, and no access refusal anywhere."""
+    mode came back "I have no access to your documents". §95
+    fixed it with the inventory in the free-fallback prompt;
+    §96 (F7) supersedes that for a meta question: the answer is
+    now the deterministic library-meta listing — the ACTUAL
+    documents, titled and cited — never the free fallback, so
+    no LLM call runs at all and no access refusal is possible.
+    §97: the detector now recognises this phrasing as meta (the
+    contraction fragment "s" in "what's" used to break it)."""
     _fake, _sb = nb_env
     _upload(A, "roadmap.txt", ROADMAP_TEXT)
     _upload(A, "leave.txt", LEAVE_TEXT)
@@ -400,18 +405,17 @@ def test_free_fallback_meta_question_names_the_documents(nb_env,
         "question": "what's in my documents", "free_fallback": True})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["free_fallback"] is True, body
+    assert body["mode"] == "library-meta", body
+    assert body["free_fallback"] is False, body
     assert body["abstained"] is False, body
-    assert body["answer"].startswith(FREE_FALLBACK_MARKER + "\n\n")
+    assert body["citations"], body
     assert "roadmap.txt" in body["answer"], body
     assert "leave.txt" in body["answer"], body
     dumped = json.dumps(body).lower()
     assert "no access" not in dumped
     assert "cannot access" not in dumped
-    # The inventory rode along in the prompt the model saw.
-    assert calls, calls
-    assert "roadmap.txt" in calls[0][0], calls[0][0]
-    assert "leave.txt" in calls[0][0], calls[0][0]
+    # Deterministic: the LLM was never called for this answer.
+    assert not calls, calls
 
 
 def test_free_fallback_content_question_keeps_marker(nb_env,
@@ -440,11 +444,14 @@ def test_free_fallback_content_question_keeps_marker(nb_env,
 
 
 def test_free_fallback_inventory_is_notebook_scoped(nb_env,
-                                                    monkeypatch):
-    """Notebook scope: the inventory lists only the notebook's
-    documents — a library doc outside the notebook is not
-    named, so the model cannot leak it as if it were in
-    scope."""
+                                                     monkeypatch):
+    """Notebook scope: the library-meta answer lists only the
+    notebook's documents — a library doc outside the notebook
+    is not named, so the model cannot leak it as if it were in
+    scope. (§95 pinned this through the free-fallback prompt;
+    §96 F7 answers meta questions deterministically from the
+    scoped inventory instead — the scoping property is the
+    same, and §97's detector now recognises the phrasing.)"""
     _fake, _sb = nb_env
     _upload(A, "roadmap.txt", ROADMAP_TEXT)
     _upload(A, "leave.txt", LEAVE_TEXT)
@@ -458,9 +465,8 @@ def test_free_fallback_inventory_is_notebook_scoped(nb_env,
         "scope": {"type": "notebook", "notebook_id": nb_id}})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["free_fallback"] is True, body
+    assert body["mode"] == "library-meta", body
     assert "roadmap.txt" in body["answer"], body
     assert "leave.txt" not in body["answer"], body
-    assert calls, calls
-    assert "roadmap.txt" in calls[0][0], calls[0][0]
-    assert "leave.txt" not in calls[0][0], calls[0][0]
+    # Deterministic: the LLM was never called for this answer.
+    assert not calls, calls

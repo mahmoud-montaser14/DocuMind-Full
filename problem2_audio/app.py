@@ -239,7 +239,8 @@ def _process_saved(saved_path: Path, name: str, saved_name: str,
                    audio_format: str, duration_s: float | None,
                    is_silent: bool, file_size_bytes: int,
                    participants: list[str] | None = None,
-                   speaker_names: dict[str, str] | None = None) -> dict:
+                   speaker_names: dict[str, str] | None = None,
+                   language: str | None = None) -> dict:
     """Transcribe + summarise an already-saved, already-validated
     file and build the response body. Shared by the synchronous
     /audio/upload endpoint and the async /audio/jobs worker, so
@@ -250,7 +251,12 @@ def _process_saved(saved_path: Path, name: str, saved_name: str,
     (canonicalises misheard owner names); `speaker_names` maps
     diarization labels (SPEAKER_01, ...) to real names when the
     caller knows who spoke — diarization itself only ever knows
-    voices, not names."""
+    voices, not names. `language` is the optional 2-letter
+    ISO-639-1 hint (§97): it rides into the transcription call
+    (Groq or local — see asr.transcribe), so speech in that
+    language is decoded as that language instead of
+    auto-detected; None keeps auto-detect, and the response
+    echoes the effective hint (None = auto-detected)."""
     trace_id = new_trace_id()
     total_start = time.monotonic()
 
@@ -282,7 +288,7 @@ def _process_saved(saved_path: Path, name: str, saved_name: str,
                 if separate.available():
                     try:
                         sresult = separate.transcribe_separated(
-                            str(saved_path))
+                            str(saved_path), language=language)
                     except Exception as exc:
                         separation = {
                             "enabled": True, "available": True,
@@ -314,7 +320,8 @@ def _process_saved(saved_path: Path, name: str, saved_name: str,
                                   "plain transcription used."}
             if not separated:
                 try:
-                    result = asr.transcribe(str(saved_path))
+                    result = asr.transcribe(str(saved_path),
+                                            language=language)
                 except asr.ASRUnavailableError as exc:
                     _drop_saved()
                     raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -398,6 +405,7 @@ def _process_saved(saved_path: Path, name: str, saved_name: str,
                    "speech, nothing was invented.")
     return {"trace_id": trace_id, "filename": name, "saved_as": saved_name,
             "mode": mode, "asr_model": asr_model,
+            "language": language,
             "audio_format": audio_format,
             "duration_s": duration_s, "duration_source": duration_source,
             "file_size_bytes": file_size_bytes,
@@ -432,7 +440,7 @@ def _run_job(job_id: str) -> None:
             saved_path, job["filename"], job["saved_as"],
             job["audio_format"], job["duration_s"], job["is_silent"],
             job["file_size_bytes"], job.get("participants"),
-            job.get("speaker_names"))
+            job.get("speaker_names"), job.get("language"))
     except HTTPException as exc:
         with _JOBS_LOCK:
             job["status"] = "failed"
@@ -471,7 +479,8 @@ async def _accept_upload(file: UploadFile) -> tuple[str, str, str, float | None,
 @router.post("/upload")
 async def upload(file: UploadFile = File(...),
                  participants: str | None = Form(None),
-                 speaker_names: str | None = Form(None)):
+                 speaker_names: str | None = Form(None),
+                 language: str | None = Form(None)):
     """Upload one audio file and get transcript + notes back.
     Optional form fields (JSON strings): `participants`, a list of
     the people in the meeting (e.g. '["Sara", "Omar"]') — misheard
@@ -479,9 +488,14 @@ async def upload(file: UploadFile = File(...),
     `speaker_names`, an object mapping diarization labels to names
     (e.g. '{"SPEAKER_01": "Sara"}') — diarization only knows
     voices, so the name mapping is the caller's, applied when
-    DIARIZE=1."""
+    DIARIZE=1. `language` is the optional 2-letter ISO-639-1
+    hint (§97, e.g. 'ar'): it steers the recogniser to decode
+    in that language instead of auto-detecting — the live fix
+    for Arabic speech heard as Latin transliteration. Absent
+    or invalid keeps auto-detect (fail-open, never a 400)."""
     roster = _parse_json_field(participants, "participants", "list")
     names = _parse_json_field(speaker_names, "speaker_names", "dict")
+    lang = asr.validate_language(language)
     name, saved_name, audio_format, duration_s, is_silent, data = \
         await _accept_upload(file)
     saved_path = _saved_upload_path(saved_name)
@@ -491,13 +505,14 @@ async def upload(file: UploadFile = File(...),
     # to be a document.
     return _process_saved(saved_path, name, saved_name, audio_format,
                           duration_s, is_silent, len(data),
-                          roster, names)
+                          roster, names, lang)
 
 
 @router.post("/jobs", status_code=202)
 async def create_job(file: UploadFile = File(...),
                      participants: str | None = Form(None),
-                     speaker_names: str | None = Form(None)):
+                     speaker_names: str | None = Form(None),
+                     language: str | None = Form(None)):
     """Asynchronous upload: same validation and saving as
     /audio/upload, but returns 202 with a job_id immediately and
     processes in the background. Poll GET /audio/jobs/{job_id} for
@@ -505,7 +520,12 @@ async def create_job(file: UploadFile = File(...),
     of holding the /audio/upload request open. Jobs are persisted
     to disk (job_store/), so they survive a server restart.
     Accepts the same optional `participants` and `speaker_names`
-    form fields as /audio/upload. With AUDIO_SYNC=1 the job is
+    form fields as /audio/upload, plus the optional `language`
+    2-letter ISO-639-1 hint (§97, e.g. 'ar'): it steers the
+    recogniser to decode in that language instead of
+    auto-detecting — the live fix for Arabic speech heard as
+    Latin transliteration. Absent or invalid keeps auto-detect
+    (fail-open, never a 400). With AUDIO_SYNC=1 the job is
     transcribed in this request instead (serverless hosts freeze
     the function after the response, so the background thread
     would never run there) and the finished job is returned with
@@ -513,6 +533,7 @@ async def create_job(file: UploadFile = File(...),
     "failed" status with an error when transcription fails."""
     roster = _parse_json_field(participants, "participants", "list")
     names = _parse_json_field(speaker_names, "speaker_names", "dict")
+    lang = asr.validate_language(language)
     name, saved_name, audio_format, duration_s, is_silent, data = \
         await _accept_upload(file)
     job_id = uuid.uuid4().hex
@@ -520,7 +541,8 @@ async def create_job(file: UploadFile = File(...),
            "saved_as": saved_name, "audio_format": audio_format,
            "duration_s": duration_s, "is_silent": is_silent,
            "file_size_bytes": len(data), "result": None, "error": None,
-           "participants": roster, "speaker_names": names}
+           "participants": roster, "speaker_names": names,
+           "language": lang}
     with _JOBS_LOCK:
         _JOBS[job_id] = job
     _save_job(job)

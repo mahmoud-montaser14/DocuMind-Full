@@ -7,7 +7,7 @@ in-memory only (see agent.py).
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
 from .agent import _DEEPTHINK_EFFORTS, handle_message
@@ -105,13 +105,41 @@ def modes():
 
 
 @router.post("/chat")
-def chat(req: ChatRequest):
+def chat(req: ChatRequest, request: Request):
     if not req.message or not req.message.strip():
         raise HTTPException(status_code=400,
                             detail="message must not be empty.")
     if not req.session_id or not req.session_id.strip():
         raise HTTPException(status_code=400,
                             detail="session_id must not be empty.")
+    # §97 (3a): the signed-in library user for this turn — the
+    # browser attaches its Supabase Bearer token to every api()
+    # call, including /agent/chat. Verified against GoTrue
+    # (problem1_rag.auth.verify_token); any failure — no token,
+    # bad token, Supabase unconfigured or unreachable — is
+    # anonymous, and the turn runs exactly as before (the
+    # library-meta answer simply does not fire). The user id +
+    # token ride into handle_message as plain strings (a
+    # Principal object is not checkpoint-safe); they are never
+    # persisted to the Supabase tutor row (only the persistent
+    # tutor fields are saved there).
+    library_user_id: str | None = None
+    library_token: str | None = None
+    auth_header = (request.headers.get("authorization") or "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            try:
+                from problem1_rag.auth import (
+                    auth_enabled, verify_token)
+                if auth_enabled():
+                    principal = verify_token(token)
+                    if not principal.anonymous:
+                        library_user_id = principal.user_id
+                        library_token = token
+            except Exception:  # noqa: BLE001 - fail-open, anonymous
+                library_user_id = None
+                library_token = None
     # `chat_mode` is the contract field; `mode` is the legacy
     # alias. When both arrive they agree (the client sends
     # both); chat_mode wins when they do not.
@@ -160,7 +188,9 @@ def chat(req: ChatRequest):
                               use_documents=req.use_documents,
                               check_documents=req.check_documents,
                               mode=mode, scope=scope,
-                              simplify_level=simplify_level)
+                              simplify_level=simplify_level,
+                              library_user_id=library_user_id,
+                              library_token=library_token)
 
 
 @router.post("/upload")

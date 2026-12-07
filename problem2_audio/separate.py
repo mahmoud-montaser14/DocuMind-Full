@@ -216,7 +216,7 @@ def separate_file(path: str, out_dir: str | None = None) -> list[str]:
     return tracks
 
 
-def transcribe_separated(path: str) -> dict:
+def transcribe_separated(path: str, language: str | None = None) -> dict:
     """Separate one file and transcribe each track with the real
     ASR model. Returns an asr-shaped dict (transcript, segments,
     transcription_time_s, model) plus separation_time_s and
@@ -224,7 +224,11 @@ def transcribe_separated(path: str) -> dict:
     1) and carry a speaker label per track (SPEAKER_01 /
     SPEAKER_02) — the tracks are the speakers. The transcript is
     the two streams concatenated in track order (see the module
-    docstring for why it is not interleaved by time)."""
+    docstring for why it is not interleaved by time).
+    `language` is the optional 2-letter ISO-639-1 hint (§97):
+    it rides into each track's local transcription, like the
+    plain path — the separated path uses the local model only,
+    so the Groq hint does not apply here."""
     from . import asr
 
     # Separated tracks are scored against the separated-audio
@@ -241,7 +245,8 @@ def transcribe_separated(path: str) -> dict:
     model_label = ""
     try:
         for i, track in enumerate(tracks):
-            result = asr.transcribe_file(track, threshold=threshold)
+            result = asr.transcribe_file(track, threshold=threshold,
+                                         language=language)
             transcription_time_s += result["transcription_time_s"]
             model_label = result["model"]
             speaker = f"SPEAKER_{i + 1:02d}"

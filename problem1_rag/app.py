@@ -29,6 +29,19 @@ from . import llm
 from .auth import Principal, auth_enabled, require_library_user
 from .chunking import chunk_text
 from .embeddings import ARABIC_STOPWORDS, STOPWORDS, VectorStore, tokenize
+# §97: the library-meta detector + answer live in library_meta.py
+# (shared by /qa/ask, the audio-overview pre-check and the
+# agent's free node); the private names below are aliases so
+# existing callers and tests keep working.
+from .library_meta import (
+    _META_EXCERPT_CHARS,
+    _META_MAX_DOCS,
+    doc_names as _doc_names,
+    is_library_meta_question as _is_library_meta_question,
+    library_inventory as _library_inventory,
+    library_meta_answer as _library_meta_answer,
+    question_language as _question_language,
+)
 from .links import (_clean_link_url, _fetch_link_content, _link_doc_id,
                     _transcript_header)
 from .logging_config import Timer, logger, new_trace_id
@@ -637,18 +650,6 @@ def _rewrite_names_single_policy(rewrite: str, prev_question: str,
 # language and retry retrieval once. No static word lists, no
 # hardcoded question patterns — the LLM does the translation,
 # so it generalises to any question.
-_ARABIC_LETTER = re.compile(
-    r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff"
-    r"\ufb50-\ufdff\ufe70-\ufeff]")
-
-
-def _question_language(question: str) -> str:
-    """'ar' when the question contains Arabic letters, else 'en'.
-
-    Script detection, not a word list: any Arabic letter makes
-    the question Arabic (a mixed question such as "ما هي roadmap؟"
-    is Arabic — its topic tokens are Arabic)."""
-    return "ar" if _ARABIC_LETTER.search(question) else "en"
 
 
 def _translate_question(question: str,
@@ -759,135 +760,6 @@ def _free_fallback_marker(question: str) -> str:
     return (FREE_FALLBACK_MARKER_AR
             if _question_language(question) == "ar"
             else FREE_FALLBACK_MARKER)
-
-
-def _doc_names(user: Principal) -> dict[str, str]:
-    """doc_id -> original_name from Supabase (§95 inventory
-    naming). Fail-open like list_documents: a Supabase failure
-    returns {}, never an error."""
-    if _sb.enabled() and user.user_id:
-        try:
-            return {r["doc_id"]: r.get("original_name") or r["doc_id"]
-                    for r in _sb.live_documents(user.user_id,
-                                                user.token)}
-        except SupabaseError:
-            return {}
-    return {}
-
-
-def _library_inventory(user: Principal, user_store,
-                       doc_ids: set | None = None) -> str:
-    """The scoped document inventory as one text block (§95):
-    the titles of the documents in scope (the notebook's, when
-    scoped, else the whole library), one per line. Names come
-    from Supabase (original_name) when signed in, else the
-    doc_id itself — which is the filename for uploads. Fail-open
-    like list_documents: a Supabase failure returns the plain
-    doc_ids, never an error. "" when the scope holds no
-    documents. Capped at 50 titles: the inventory is context
-    for a meta question, not a dump of the library."""
-    docs = user_store.documents()
-    if doc_ids is not None:
-        docs = [d for d in docs if d["doc_id"] in doc_ids]
-    if not docs:
-        return ""
-    names = _doc_names(user)
-    shown = docs[:50]
-    lines = [f"- {names.get(d['doc_id']) or d['doc_id']}"
-             for d in shown]
-    if len(docs) > len(shown):
-        lines.append(f"- ... and {len(docs) - len(shown)} more "
-                     "documents")
-    return "\n".join(lines)
-
-
-# Library-meta detection (§96, F7): the tokens that name the
-# user's own library, and the tokens that ask about its
-# contents in aggregate — both computed through the shared
-# tokenizer, so stemming and stopwords match on both sides
-# ("مستنداتي" does not stem to "مستند", so the possessives
-# ride along explicitly; "لخص" stems to "خص" on both sides).
-_LIBRARY_TOKENS = set(tokenize(
-    "مستندات مستنداتي مستند مكتبة مكتبتي ملفات ملفاتي ملف "
-    "documents document library libraries files file"))
-_META_QUESTION_TOKENS = set(tokenize(
-    "key points point main important summary summarize "
-    "summarise list overview contents cover "
-    "أهم نقاط نقطة ملخص لخص تلخيص قائمة محتوى موجود فيها عندي"))
-_META_MAX_DOCS = 5
-_META_EXCERPT_CHARS = 300
-
-
-def _is_library_meta_question(question: str) -> bool:
-    """True when the question is about the library itself, not
-    about a topic in it (§96, F7): it names the user's own
-    library/documents, and nothing is left after removing the
-    library tokens and the aggregate-asking tokens — the
-    question has no topic of its own ("ما أهم النقاط في
-    مستنداتي؟", "summarize my documents"). A topic question
-    that merely mentions a document ("what does my document
-    say about photosynthesis?") keeps its topic tokens and is
-    NOT meta — it falls through to retrieval / the free
-    fallback as before."""
-    tokens = set(tokenize(question or ""))
-    if not tokens or not (tokens & _LIBRARY_TOKENS):
-        return False
-    return not (tokens - _LIBRARY_TOKENS - _META_QUESTION_TOKENS)
-
-
-def _library_meta_answer(user: Principal, user_store,
-                         question: str, doc_ids: set | None = None):
-    """The library-meta answer (§96, F7, live): the question is
-    about the library itself ("what are the key points in my
-    documents?"), so the answer lists the ACTUAL documents in
-    scope — each with its title and its opening chunk — grounded
-    and cited, never the generic free fallback and never the
-    abstention. Returns (answer, citations, retrieved), or None
-    when the scope holds no documents (the caller then falls
-    through to the free fallback / abstention as before).
-    Deterministic: no LLM call — the inventory and the opening
-    chunks ARE the answer. Citations carry score 1.0: the cited
-    chunk is the document's opening, quoted directly — a direct
-    citation, not a similarity score."""
-    docs = user_store.documents()
-    if doc_ids is not None:
-        docs = [d for d in docs if d["doc_id"] in doc_ids]
-    if not docs:
-        return None
-    names = _doc_names(user)
-    lang = _question_language(question)
-    shown = docs[:_META_MAX_DOCS]
-    lines = []
-    citations = []
-    retrieved = []
-    for d in shown:
-        chunks = user_store.chunks_for_doc(d["doc_id"], limit=1)
-        if not chunks:
-            continue
-        ch = chunks[0]
-        title = names.get(d["doc_id"]) or d["doc_id"]
-        excerpt = (ch["text"] or "").strip()
-        if len(excerpt) > _META_EXCERPT_CHARS:
-            excerpt = excerpt[:_META_EXCERPT_CHARS].rstrip() + "…"
-        lines.append(f"• {title}: {excerpt}" if excerpt
-                     else f"• {title}")
-        citations.append({"chunk_id": ch["chunk_id"],
-                          "doc_id": d["doc_id"], "score": 1.0})
-        retrieved.append({"doc_id": d["doc_id"],
-                          "chunk_id": ch["chunk_id"], "score": 1.0,
-                          "text": ch["text"]})
-    if not lines:
-        return None
-    if lang == "ar":
-        intro = "إليك ما في مستنداتك:"
-        more = f"…و {len(docs) - len(shown)} مستندات أخرى."
-    else:
-        intro = "Here is what is in your documents:"
-        more = f"…and {len(docs) - len(shown)} more documents."
-    answer = intro + "\n\n" + "\n\n".join(lines)
-    if len(docs) > len(shown):
-        answer += "\n\n" + more
-    return answer, citations, retrieved
 
 
 def _free_fallback_answer(question: str,
@@ -1408,6 +1280,39 @@ async def ask(req: AskRequest,
                 status_code=400,
                 detail="This notebook has no documents yet.")
         doc_ids = set(doc_ids)
+    # §97 (3a): a question about the library ITSELF is answered
+    # from the real inventory BEFORE retrieval — retrieval must
+    # never pre-empt it. Live, "ممكن تلخصلي مستنداتي؟" retrieved
+    # an AI-education chunk (score 0.159) and came back as an
+    # extractive answer about AI in education, because the meta
+    # check lived only in the abstention branch below. A meta
+    # question has no topic to retrieve for; when the scope
+    # holds no documents the answer is None and the turn
+    # continues exactly as before (including the empty-library
+    # handling below). The abstention-branch check stays for
+    # the rewritten follow-up case (a follow-up that rewrites
+    # INTO a meta question).
+    if _is_library_meta_question(question):
+        meta = _library_meta_answer(user, user_store, question,
+                                    doc_ids)
+        if meta is not None:
+            meta_answer, meta_citations, meta_retrieved = meta
+            user_history = _history_for(user, notebook_id)
+            user_history.append({"question": question,
+                                 "answer": meta_answer})
+            return {"trace_id": trace_id,
+                    "answer": meta_answer,
+                    "abstained": False, "free_fallback": False,
+                    "best_score": 0.0,
+                    "citations": meta_citations,
+                    "mode": "library-meta",
+                    "notebook_id": notebook_id,
+                    "scope": {"type": scope_type,
+                              "notebook_id": notebook_id},
+                    "question": question,
+                    "retrieved": meta_retrieved,
+                    "rewritten_question": None,
+                    "translated_question": None}
     # §96 (P1-5): the empty-library 400 lives AFTER the
     # follow-up rewrite below, not here — with the Documents
     # pill ON an empty library is a free answer, not an error.
