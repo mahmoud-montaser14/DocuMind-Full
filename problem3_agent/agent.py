@@ -51,7 +51,8 @@ from . import llm
 from . import tutor_store
 from .free_router import route_free_chat, select_memories
 from .logging_config import Timer, logger, new_trace_id
-from .modes import MODE_MARKERS, normalize_mode, pills_allowed
+from .modes import (MODE_MARKERS, deepthink_allowed, normalize_mode,
+                    search_allowed)
 from .retrieval import retrieve_note
 from .search import (SNIPPET_ONLY_PROVIDERS, fallback_search,
                      fetch_page_text, format_results, gemini_config,
@@ -5033,10 +5034,12 @@ def _node_free(state: dict) -> dict:
         return _node_study_plan(plan_state)
     # §86: prompt-injection pre-filter — the Groq prompt-guard
     # scores the user message BEFORE any LLM call in this node
-    # (router fallback, grounding, main model). Threshold 0.5:
-    # legit Arabic questions scored ≤0.001 live, injections
-    # ≥0.985. A flagged message is refused politely, with no
-    # mention of the filter. guard_score returns None when the
+    # (router fallback, grounding, main model). Threshold 0.97
+    # (§100, was 0.5): the benign live question "اي ال forward
+    # Deploying engineering" scored 0.948 locally, injections
+    # ≥0.985 live — the midpoint of that thin window. A flagged
+    # message is refused politely, with no mention of the
+    # filter. guard_score returns None when the
     # guard is unavailable or its call fails — fail OPEN, so a
     # guard failure never breaks chat. The guard is a CHEAP
     # FILTER, not a security guarantee (a DAN-style Arabic
@@ -5133,11 +5136,15 @@ def _node_free(state: dict) -> dict:
     # memories and the conversation only, never searched (decision
     # 74-fix) — forcing a search there would repeat the exact bug
     # the smart router was built to fix.
-    # Unified modes: the pills are honoured ONLY in free,
-    # documents and deep_research (modes.pills_allowed) — a
-    # pill flag sent with any other mode is ignored, so
-    # DeepThink can never reach the tutor (strictness) or a
-    # prompt mode, and Search can never change their behaviour.
+    # Unified modes: Search and DeepThink are gated SEPARATELY
+    # (modes.search_allowed / modes.deepthink_allowed) — the
+    # tutor and writing allow Search since §100 Items 4/5 but
+    # DeepThink stays off there (strictness), so the old single
+    # `pills` value (True only where BOTH applied) can no longer
+    # express the split. A pill flag sent with a mode that does
+    # not allow it is ignored, so DeepThink can never reach the
+    # tutor (strictness) or a prompt mode, and Search can never
+    # change the behaviour of a mode that does not allow it.
     # §91: this is computed BEFORE the two library early-returns
     # below, because Search WINS over Documents (§86 design):
     # with both pills ON the answer comes from web search, not
@@ -5145,8 +5152,9 @@ def _node_free(state: dict) -> dict:
     # the use_documents return, so both-on silently ran the
     # library instead. search_wins is the guard the two returns
     # check.
-    pills = pills_allowed(chat_mode)
-    force_search = bool(state.get("force_search")) and pills
+    search_pills = search_allowed(chat_mode)
+    deepthink_pills = deepthink_allowed(chat_mode)
+    force_search = bool(state.get("force_search")) and search_pills
     search_wins = force_search and free_route["intent"] not in (
         "profile_lookup", "conversation_recall", "memory_update")
     if search_wins:
@@ -5217,7 +5225,7 @@ def _node_free(state: dict) -> dict:
     # high). Low means the default model, minimal reasoning —
     # effectively DeepThink off, so it takes the plain path
     # below and no reasoning model is ever called for it.
-    deepthink_requested = bool(state.get("deepthink")) and pills
+    deepthink_requested = bool(state.get("deepthink")) and deepthink_pills
     effort = _normalize_deepthink_effort(
         state.get("deepthink_effort"))
     deepthink = deepthink_requested and effort != "low"
@@ -5764,7 +5772,8 @@ def _node_free(state: dict) -> dict:
                         _DEEPTHINK_REASONING_TIMEOUT_S,
                         max(_FREE_TURN_MIN_TIMEOUT_S,
                             _remaining_s())),
-                    max_attempts=1)
+                    max_attempts=1,
+                    **_sticky_kwargs(), deadline=deadline)
                 trace.add("deepthink_reasoning" if used
                           else "deepthink_fallback",
                           "reasoning model answered" if used else
@@ -6397,7 +6406,42 @@ def _node_explain(state: dict) -> dict:
         # The note is only used on the LLM path — the fallback
         # template has its own (consistent) facts, so the trace
         # must not claim the template came from the note.
-        note = _retrieve_grounding(state, topic)
+        # §100 (Item 4, user request 2026-12-07): Search forced
+        # in tutor mode grounds the explanation in WEB results
+        # instead of the document/note. The web note reuses the
+        # _llm_explain note contract (prompt + verification both
+        # run against it), so the answer is grounded in the
+        # search results with their sources, not in model memory.
+        # A failed or empty search falls back to the normal note
+        # path — an ungrounded explanation beats no answer.
+        web_note = None
+        web_search = None
+        if state.get("force_search") and state.get("chat_mode") == "tutor":
+            try:
+                fb = fallback_search(clean)
+                if fb.get("provider") is not None and fb.get("results"):
+                    web_note = {"key": "web search",
+                                "text": format_results(fb["results"]),
+                                "doc_id": ""}
+                    web_search = {
+                        "used": True, "query": clean,
+                        "provider": fb["provider"],
+                        "sources": [{"title": r["title"],
+                                     "link": r["link"]}
+                                    for r in fb["results"]]}
+                    trace.add("tutor_search_used",
+                              f"{len(fb['results'])} web results from "
+                              f"{fb['provider']} ground this explanation")
+                else:
+                    trace.add("tutor_search_empty",
+                              "forced web search returned no results; "
+                              "falling back to the normal grounding")
+            except Exception as exc:  # noqa: BLE001 - fall back to the note
+                trace.add("tutor_search_failed",
+                          f"forced web search failed ({exc}); falling "
+                          "back to the normal grounding")
+        note = web_note if web_note is not None \
+            else _retrieve_grounding(state, topic)
         # Cache key: the canonical topic plus the note it was
         # grounded in (the note is derived from the topic, but the
         # key makes the grounding explicit) plus the document id,
@@ -6431,9 +6475,12 @@ def _node_explain(state: dict) -> dict:
                           "the explanation comes from the model's "
                           "memory and is not verified")
             # A verified explanation for this topic is cached: a
-            # repeat costs no LLM call at all.
+            # repeat costs no LLM call at all. Web-grounded
+            # explanations are never cached: the search results
+            # are live, and a cached answer would serve stale
+            # web facts.
             cached = _EXPLAIN_CACHE.get(cache_key) \
-                if note is not None else None
+                if note is not None and web_note is None else None
             if cached is not None:
                 exp = dict(cached)
                 exp["key_points"] = list(cached["key_points"])
@@ -6476,10 +6523,13 @@ def _node_explain(state: dict) -> dict:
                                 f"the '{note['key']}' note: "
                                 f"{exp['dropped']} unsupported "
                                 "sentence(s) dropped, the rest verified")
-                            if len(_EXPLAIN_CACHE) >= _EXPLAIN_CACHE_MAX:
-                                _EXPLAIN_CACHE.pop(next(iter(_EXPLAIN_CACHE)))
-                            _EXPLAIN_CACHE[cache_key] = dict(
-                                exp, key_points=list(exp["key_points"]))
+                            # Web-grounded explanations are never
+                            # cached (live results go stale).
+                            if web_note is None:
+                                if len(_EXPLAIN_CACHE) >= _EXPLAIN_CACHE_MAX:
+                                    _EXPLAIN_CACHE.pop(next(iter(_EXPLAIN_CACHE)))
+                                _EXPLAIN_CACHE[cache_key] = dict(
+                                    exp, key_points=list(exp["key_points"]))
                         except _CoreDroppedError as exc:
                             if note.get("doc_id"):
                                 # The explanation was generated FROM
@@ -6581,6 +6631,17 @@ def _node_explain(state: dict) -> dict:
                       "a quiz is already active, so no check "
                       "question is added — the active quiz "
                       "survives this free answer")
+        if web_search is not None and exp.get("grounded"):
+            # The client renders web sources from
+            # data.free_chat.search (the free node's shape) and
+            # the grounded badge from the top-level grounding
+            # (derived from data.explanation by the entry point)
+            # — no client change needed for the tutor to show
+            # them. Only attached when the explanation actually
+            # stayed grounded: a verification failure that fell
+            # back to the template must not wear the search
+            # badge.
+            updates["data"]["free_chat"] = {"search": web_search}
         return updates
     except ToolError as exc:
         return {"tool": "explain_topic", **_graceful_error(trace, exc)}

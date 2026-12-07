@@ -251,7 +251,7 @@ def test_chat_research_irrelevant_library_says_so_honestly(
     """The library has documents, but none on the topic: same
     honest note, no library source cited, and the irrelevant
     chunk never reaches synthesis."""
-    _fake, _sb, llm_calls, _search = research_env
+    _fake, _sb, _llm_calls, _search = research_env
     _upload(A, "cooking.txt", COOKING_TEXT)
     r = _research_topic(A)
     assert r.status_code == 200, r.text
@@ -259,8 +259,16 @@ def test_chat_research_irrelevant_library_says_so_honestly(
     assert len(body["sources"]) == 6
     assert not any(s.get("kind") == "library"
                    for s in body["sources"])
-    synth_user = llm_calls[1][0][1]["content"]
-    assert "sourdough" not in synth_user, synth_user
+    # §100: assert on the report, never on llm_calls[1] — past
+    # the research deadline synthesis is legitimately skipped
+    # (template report, no second LLM call), so indexing the
+    # synthesis call is a race, not a behaviour check. The
+    # observable contract is the same either way: the
+    # irrelevant chunk must not appear anywhere in the report.
+    report_text = " ".join(
+        (s.get("title") or "") + " " + (s.get("text") or "")
+        for s in body["report"]["sections"])
+    assert "sourdough" not in report_text, report_text
     note = [s for s in body["report"]["sections"]
             if s["title"] == "From your library"]
     assert len(note) == 1

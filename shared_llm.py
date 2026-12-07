@@ -101,6 +101,12 @@ OTPM_MAX_WAIT_S = 65.0
 # A plain (non-OTPM) 429 gets at most this one short wait before
 # the provider is abandoned for the next one (§88).
 MAX_429_WAIT_S = 10.0
+# Minimum per-attempt timeout inside a deadline-bounded chain
+# walk (§100, N-13): the same 2 s floor as
+# problem3_agent.agent._chain_walk_timeout — a walk that cannot
+# afford even that never starts (the caller checks the deadline
+# first).
+CHAIN_WALK_MIN_TIMEOUT_S = 2.0
 
 
 class OTPMExhausted(RuntimeError):
@@ -491,10 +497,33 @@ def call_provider(provider: dict, messages: list[dict],
 # --- chain walk ---------------------------------------------------------------
 
 
+def chain_walk_timeout(cap: float, deadline: float | None,
+                       providers_left: int, attempts: int = 1) -> float:
+    """The per-attempt timeout for one provider inside a chain
+    walk that must fit inside an overall deadline (§100, N-13):
+    the time left on the deadline divided by the providers still
+    to try (and by the attempts each gets), capped by `cap`,
+    floored at CHAIN_WALK_MIN_TIMEOUT_S. No deadline keeps the
+    plain cap. This is the shared form of
+    problem3_agent.agent._chain_walk_timeout — with attempts=1
+    (the bounded callers' value) the formula is exactly its
+    own (remaining / chain length, floor 2 s); dividing by
+    attempts as well keeps the deadline a true bound when a
+    provider retries instead of failing over at once. `deadline`
+    is an absolute time.monotonic() timestamp."""
+    if deadline is None:
+        return cap
+    remaining = deadline - time.monotonic()
+    divisor = max(1, providers_left) * max(1, attempts)
+    return max(CHAIN_WALK_MIN_TIMEOUT_S,
+               min(cap, remaining / divisor))
+
+
 def run_chain(chain: list[dict], messages: list[dict], *,
               call_fn, guard_fn,
               temperature: float = 0.0, max_tokens: int | None = None,
               timeout_s: float | None = None,
+              deadline: float | None = None,
               max_attempts: int | None = None,
               min_interval: float | None = None,
               min_interval_for=None, call_kwargs_for=None,
@@ -528,25 +557,51 @@ def run_chain(chain: list[dict], messages: list[dict], *,
     max_tokens=None (the default) sends no cap, so the model
     is free in reply length; pass a value only for calls
     whose output must stay short (JSON, single-question
-    rewrites, translations)."""
+    rewrites, translations).
+
+    `deadline` (§100, N-13) is an absolute time.monotonic()
+    timestamp for the WHOLE walk: each provider's per-attempt
+    timeout is recomputed from the time left divided by the
+    providers still to try (see chain_walk_timeout — the same
+    formula as agent._chain_walk_timeout, floor 2 s), capped
+    by `timeout_s`, and a provider is never started past the
+    deadline. Without it the walk reuses `timeout_s` per
+    provider, so a hung chain of N providers can take N x
+    `timeout_s` — past the caller's overall budget. None (the
+    default) keeps that old per-provider behaviour exactly."""
     log = logger or logging.getLogger(__name__)
     if not chain:
         raise RuntimeError(no_key_message)
     messages = guard_fn(messages)
     errors: list[str] = []
     attempted = 0
-    for i, provider in enumerate(chain):
-        if exclude and provider["name"] in exclude:
-            continue
-        if provider["name"] == GROQ_FAILOVER_NAME and not groq_failover:
-            continue
+    # §100 (N-13): the providers this walk will actually try —
+    # excluded names and the skipped Groq failover entry never
+    # count towards the chain length the deadline is divided
+    # by. The original chain index is kept for the hooks
+    # (p1's call_kwargs_for throttles index 0 only).
+    to_try = [(i, p) for i, p in enumerate(chain)
+              if not (exclude and p["name"] in exclude)
+              and not (p["name"] == GROQ_FAILOVER_NAME
+                       and not groq_failover)]
+    attempts = MAX_RETRIES + 1 if max_attempts is None else max_attempts
+    cap = TIMEOUT_S if timeout_s is None else timeout_s
+    for pos, (i, provider) in enumerate(to_try):
+        if deadline is not None and time.monotonic() >= deadline:
+            # A pass past the deadline never starts.
+            errors.append(f"{provider['name']}: overall deadline "
+                          "spent before attempt")
+            break
         mi = (min_interval_for(i, attempted)
               if min_interval_for is not None else min_interval)
         extra = (call_kwargs_for(i, attempted)
                  if call_kwargs_for is not None else {})
+        per_provider_timeout = chain_walk_timeout(
+            cap, deadline, len(to_try) - pos, attempts)
         try:
             content = call_fn(provider, messages, temperature,
-                              max_tokens, timeout_s=timeout_s,
+                              max_tokens,
+                              timeout_s=per_provider_timeout,
                               max_attempts=max_attempts,
                               min_interval=mi, **extra)
         except OTPMExhausted as exc:

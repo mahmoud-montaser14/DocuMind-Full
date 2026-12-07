@@ -254,7 +254,8 @@ def chat(messages: list[dict], temperature: float = 0.0,
          max_tokens: int | None = None,
          timeout_s: float | None = None,
          max_attempts: int | None = None,
-         min_interval: float | None = None) -> str:
+         min_interval: float | None = None,
+         deadline: float | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -271,6 +272,13 @@ def chat(messages: list[dict], temperature: float = 0.0,
     max_tokens=None (the default) sends no cap, so the model is free
     in reply length; pass a value only for calls whose output must
     stay short (JSON, single-question rewrites, translations).
+
+    `deadline` (§100, N-13) is an absolute time.monotonic()
+    timestamp for the whole walk — see shared_llm.run_chain:
+    the time left is divided by the providers still to try
+    (floor 2 s per attempt), so a hung chain fits inside the
+    caller's budget instead of multiplying `timeout_s` per
+    provider. None (the default) keeps the old behaviour.
     """
     global _last_provider
     chain = resolve_llm_chain()
@@ -278,6 +286,7 @@ def chat(messages: list[dict], temperature: float = 0.0,
         chain, messages, call_fn=_call_provider,
         guard_fn=_guard_prompt_size, temperature=temperature,
         max_tokens=max_tokens, timeout_s=timeout_s,
+        deadline=deadline,
         max_attempts=max_attempts, min_interval=min_interval,
         no_key_message="No LLM API key is set "
                        "(set LLM_API_KEY or OPENAI_API_KEY).",

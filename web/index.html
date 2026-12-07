@@ -382,9 +382,13 @@
   .tutor-actions-row { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: wrap; }
   .tutor-actions-row[hidden] { display: none; }
   /* §86: DeepThink effort picker — a small popover above the
-     pill row, anchored to the (relative) pill row so it stays
-     inside the composer on 360px mobile RTL. The caret inside
-     the DeepThink pill opens it without toggling the pill. */
+     composer, anchored to the (positioned) composer box
+     (.composer is position: sticky) so it stays inside the
+     composer on 360px mobile RTL. §100 bug 1: it must NOT
+     live inside .composer-pills — that row scrolls
+     horizontally (overflow-x: auto), which clips anything
+     opening above it. The caret inside the DeepThink pill
+     opens it without toggling the pill. */
   .composer-pills { position: relative; }
   .pill-caret { font-size: .7rem; line-height: 1; margin-inline-start: -2px; }
   /* §97 (item 6): floating scroll-to-bottom button (↓) above
@@ -757,7 +761,6 @@
       <button type="button" class="secondary" id="chat-attach-remove" data-i18n="chat_remove">Remove</button>
     </div>
     <div class="tutor-upload-row" id="tutor-upload-row" hidden>
-      <button class="secondary" id="tutor-upload-btn" type="button" data-i18n="tut_upload">Upload a PDF to study from</button>
       <input type="file" id="tutor-file" accept=".pdf" hidden>
       <span id="tutor-doc" class="muted"></span>
       <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
@@ -791,19 +794,6 @@
       </div>
     <div class="composer-pills" id="chat-pills">
       <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false" aria-label="DeepThink"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span id="pill-deepthink-label" data-i18n="pill_deepthink">DeepThink</span><span class="pill-caret" id="pill-deepthink-caret" aria-hidden="true">▾</span></button>
-      <!-- §86: DeepThink effort picker — Low / Medium / High /
-           Ultra + Off. Choosing a level turns DeepThink on at
-           that level; Off turns it off. The picker opens when
-           the pill is turned on, or from the caret, and closes
-           on a choice, on Escape, or on a click outside. -->
-      <div class="effort-picker" id="deepthink-effort-picker" hidden role="menu" aria-label="DeepThink effort">
-        <div class="effort-picker-title" data-i18n="effort_title">Thinking effort</div>
-        <button type="button" data-effort="low" role="menuitem"><span data-i18n="effort_low">Low</span><small data-i18n="effort_low_desc">Fast, concise — default model</small></button>
-        <button type="button" data-effort="medium" role="menuitem"><span data-i18n="effort_medium">Medium</span><small data-i18n="effort_medium_desc">Reasoning model, brief thinking</small></button>
-        <button type="button" data-effort="high" role="menuitem"><span data-i18n="effort_high">High</span><small data-i18n="effort_high_desc">Reasoning model, full thinking + rewrite</small></button>
-        <button type="button" data-effort="ultra" role="menuitem"><span data-i18n="effort_ultra">Ultra</span><small data-i18n="effort_ultra_desc">Full thinking + rewrite + verification</small></button>
-        <button type="button" data-effort="off" role="menuitem"><span data-i18n="effort_off">Off</span><small data-i18n="effort_off_desc">DeepThink off</small></button>
-      </div>
       <!-- §92: the source selector — ONE three-way control
            (الموديل | بحث | المستندات) replacing the two
            independent Search + Documents pills. Exactly one
@@ -813,6 +803,29 @@
         <button type="button" class="composer-pill source-seg" id="src-search" role="radio" aria-checked="false" data-source="search"><span data-i18n="source_search">بحث</span></button>
         <button type="button" class="composer-pill source-seg" id="src-documents" role="radio" aria-checked="false" data-source="documents"><span data-i18n="source_documents">المستندات</span></button>
       </div>
+    </div>
+    <!-- §100 bug 1: the DeepThink effort picker used to live
+         INSIDE #chat-pills, but that row scrolls horizontally
+         (overflow-x: auto, §98 F-15) — per CSS that forces
+         overflow-y to auto too, so the picker opening ABOVE
+         the row was clipped by the row's box and invisible
+         in every mode (reported in deep_research: the pill
+         only toggled on/off, the menu never opened). It now
+         lives here, a direct child of .composer-main (which
+         is positioned — .composer is position: sticky), so it
+         opens above the whole composer, follows it on mobile,
+         and is never clipped by the scrolling row. Choosing a
+         level turns DeepThink on at that level; Off turns it
+         off. The picker opens when the pill is turned on, or
+         from the caret, and closes on a choice, on Escape, or
+         on a click outside. -->
+    <div class="effort-picker" id="deepthink-effort-picker" hidden role="menu" aria-label="DeepThink effort">
+      <div class="effort-picker-title" data-i18n="effort_title">Thinking effort</div>
+      <button type="button" data-effort="low" role="menuitem"><span data-i18n="effort_low">Low</span><small data-i18n="effort_low_desc">Fast, concise — default model</small></button>
+      <button type="button" data-effort="medium" role="menuitem"><span data-i18n="effort_medium">Medium</span><small data-i18n="effort_medium_desc">Reasoning model, brief thinking</small></button>
+      <button type="button" data-effort="high" role="menuitem"><span data-i18n="effort_high">High</span><small data-i18n="effort_high_desc">Reasoning model, full thinking + rewrite</small></button>
+      <button type="button" data-effort="ultra" role="menuitem"><span data-i18n="effort_ultra">Ultra</span><small data-i18n="effort_ultra_desc">Full thinking + rewrite + verification</small></button>
+      <button type="button" data-effort="off" role="menuitem"><span data-i18n="effort_off">Off</span><small data-i18n="effort_off_desc">DeepThink off</small></button>
     </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
@@ -1890,6 +1903,7 @@ const I18N = {
     tutor_quiz_me: "Quiz me",
     tutor_study_plan: "Study plan",
     listen_summary: "Listen to the summary",
+    audio_whole_library_topic: "summarize my documents",
     scroll_bottom: "Scroll to bottom",
     chat_chip_explain: "Explain a topic",
     chat_chip_explain_text: "Explain photosynthesis",
@@ -1966,7 +1980,6 @@ const I18N = {
     tut_desc: "A study assistant: ask it to explain a topic, make a quiz, or build a study plan. Upload a PDF and its answers are grounded in it. Sessions are kept on the server, so a quiz continues across messages.",
     tut_session: "Session:",
     tut_new: "New session",
-    tut_upload: "Upload a PDF to study from",
     tut_doc_remove: "Remove",
     tut_doc_loaded: "Studying from “{name}” ({pages} pages)",
     tut_doc_removed: "Document removed — answers are back to the built-in notes.",
@@ -2361,6 +2374,7 @@ const I18N = {
     tutor_quiz_me: "اختبرني",
     tutor_study_plan: "خطة مذاكرة",
     listen_summary: "اسمع الملخص",
+    audio_whole_library_topic: "لخّص لي باختصار ما الموجود في مستنداتي",
     scroll_bottom: "الانتقال إلى الأسفل",
     chat_chip_explain: "اشرح لي موضوعاً",
     chat_chip_explain_text: "اشرح لي التمثيل الضوئي",
@@ -2438,7 +2452,6 @@ const I18N = {
     tut_desc: "مساعد للدراسة: اطلب منه شرح موضوع أو إعداد اختبار أو بناء خطة دراسة. ارفع PDF وستكون إجاباته مبنية عليه. الجلسات محفوظة على الخادم، فيستمر الاختبار عبر الرسائل.",
     tut_session: "الجلسة:",
     tut_new: "جلسة جديدة",
-    tut_upload: "ارفع PDF عشان تذاكر منه",
     tut_doc_remove: "إزالة",
     tut_doc_loaded: "بتذاكر من «{name}» ({pages} صفحة)",
     tut_doc_removed: "اتشال المستند — الردود رجعت للملاحظات المدمجة.",
@@ -2689,7 +2702,7 @@ $("account-theme-dark").addEventListener("click", () => applyTheme("dark"));
 
 
 async function api(path, options) {
-  const isAuthed = /^\/(qa|chat|memory|notebooks|quota)(\/|$)/.test(path);
+  const isAuthed = /^\/(qa|chat|memory|notebooks|quota|agent)(\/|$)/.test(path);
   // §94 (item 6): whether a session was live when this call
   // started. A 401 for a user who was ALREADY signed out (no
   // session at all) must not wipe the open thread — there is
@@ -2790,7 +2803,7 @@ function fetchWithAuth(path, options) {
   // the HTTP cache — a stale cached GET /memory made a deleted
   // memory reappear in the UI until a fresh app load.
   opts.cache = "no-store";
-  if (/^\/(qa|chat|memory|notebooks|quota)(\/|$)/.test(path)) {
+  if (/^\/(qa|chat|memory|notebooks|quota|agent)(\/|$)/.test(path)) {
     const s = authSession();
     if (s && s.access_token) {
       opts.headers = Object.assign({}, opts.headers, { "Authorization": "Bearer " + s.access_token });
@@ -3402,11 +3415,14 @@ function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10
 // --- Tutor, merged into the unified chat ------------------------
 // The separate #tool-tutor screen is retired: the tutor is now a
 // MODE of the main composer (mode "tutor"), strict as before —
-// no pills, no memories, no free-chat fallback. Its document
-// upload lives in the main chat (shown only in tutor mode) and
-// is keyed by the chat thread's session (chatTutorSession, via
-// syncTutorSession), not by a standalone session. Tutor messages
-// render through the unified chat log.
+// no DeepThink, no memories, no free-chat fallback (Search IS
+// allowed, §100 Items 4/5). Its document upload button was
+// removed (§100 Item 3, user request 2026-12-07): the row below
+// only ever shows a previously uploaded doc (fetched per thread
+// by refreshTutorDoc) with its remove button — the hidden file
+// input and the upload-chunk flow stay in place but are
+// unreachable from the UI. Tutor messages render through the
+// unified chat log.
 let sessionId = newSessionId();
 $("tutor-session").textContent = sessionId;
 function syncTutorSession() {
@@ -3427,6 +3443,11 @@ function renderTutorDoc() {
     line.textContent = "";
     rm.hidden = true;
   }
+  // §100 (Item 3): the upload button is gone — the row only
+  // exists to show a previously uploaded doc (and remove it),
+  // so it shows only when one is loaded.
+  const row = $("tutor-upload-row");
+  if (row) row.hidden = !(currentMode === "tutor" && tutorDoc);
 }
 async function refreshTutorDoc() {
   try {
@@ -3435,7 +3456,6 @@ async function refreshTutorDoc() {
   } catch (e) { tutorDoc = null; }
   renderTutorDoc();
 }
-$("tutor-upload-btn").addEventListener("click", () => { $("tutor-file").click(); });
 $("tutor-file").addEventListener("change", async () => {
   const f = $("tutor-file").files[0];
   if (!f) return;
@@ -4669,7 +4689,7 @@ const MODE_FALLBACK = [
     greeting_en: "Ask me anything about your documents.", greeting_ar: "اسألني أي شيء عن مستنداتك.",
     chips_en: ["How many days of annual leave?", "Summarize my documents", "What are the key points?"],
     chips_ar: ["كم يوم إجازة سنوية؟", "لخّص لي مستنداتي", "ما النقاط الأساسية؟"] },
-  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: ["documents"],
+  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: ["documents", "search"],
     placeholder_en: "Ask your tutor…", placeholder_ar: "اسأل المدرّس…",
     greeting_en: null, greeting_ar: null,
     chips_en: ["Explain mitosis", "Quiz me on photosynthesis", "Make a study plan for physics"],
@@ -4679,7 +4699,7 @@ const MODE_FALLBACK = [
     greeting_en: "What should I research in depth?", greeting_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
     chips_en: ["Research black holes", "The future of AI in medicine", "Compare YOLO and R-CNN"],
     chips_ar: ["ابحث في الثقوب السوداء", "مستقبل الذكاء الاصطناعي في الطب", "قارن بين YOLO و R-CNN"] },
-  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: ["documents"],
+  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: ["documents", "search"],
     placeholder_en: "What should we write?", placeholder_ar: "ماذا نكتب؟",
     greeting_en: "What should we write together?", greeting_ar: "ماذا نكتب معاً؟",
     chips_en: ["Help me draft a cover letter", "Write an email about the meeting"],
@@ -4847,13 +4867,20 @@ function modePills(id) {
   }
   return Array.isArray(d.pills) ? d.pills : [];
 }
+// §100 (Items 4/5): Search and DeepThink are gated separately
+// now — Search is allowed in tutor and writing too (user
+// request 2026-12-07), DeepThink stays off there (strictness).
+// pillsAllowed is the DeepThink gate; searchAllowed is the
+// Search gate.
 function pillsAllowed(id) { return ["free", "documents", "deep_research"].includes(id); }
+function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
 // §86: the Documents pill is allowed in EVERY mode (unlike
 // Search/DeepThink, which stay in free/documents/deep_research
 // only) — documents-first with a free fallback is a property
 // of the message, not of the mode.
 function pillEnabled(id, pill) {
   if (pill === "documents") return true;
+  if (pill === "search") return searchAllowed(id) && modePills(id).includes(pill);
   return pillsAllowed(id) && modePills(id).includes(pill);
 }
 // §86 (old-history badges): the badge derives from the
@@ -4975,11 +5002,30 @@ let _modeSliderKey = null;
 function renderModeSlider() {
   const track = $("mode-slider-track");
   if (!track) return;
-  const key = allModes().map((m) => m.id).join(",") + "|" + uiLang;
+  // §100 bug 2: exactly one pill per mode id — first
+  // occurrence wins, registry order kept. Mahmoud saw
+  // tutor twice in one screenshot and free chat twice in
+  // another on his phone, the duplicate changing as the
+  // row scrolled; the server returns 5 unique modes
+  // (verified live against GET /agent/modes) and the
+  // full-interaction harness probe (check 437) keeps 5,
+  // so no double-render path was reproducible here — the
+  // render already clears first (innerHTML = "") and has
+  // a single writer and a single track. This dedupe is a
+  // structural guarantee that a duplicated id in the list
+  // can never reach the slider as two pills; the live
+  // re-verify on his phone after the push is still the
+  // confirmation step.
+  const modes = [];
+  const seenModeIds = new Set();
+  allModes().forEach((m) => {
+    if (m && m.id && !seenModeIds.has(m.id)) { seenModeIds.add(m.id); modes.push(m); }
+  });
+  const key = modes.map((m) => m.id).join(",") + "|" + uiLang;
   if (key === _modeSliderKey && track.children.length) return;
   _modeSliderKey = key;
   track.innerHTML = "";
-  allModes().forEach((m) => {
+  modes.forEach((m) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "mode-chip";
@@ -5071,7 +5117,10 @@ function applyModeUI() {
     if (nb) badge.textContent = "▤ " + nb.title;
   }
   const tutRow = $("tutor-upload-row");
-  if (tutRow) tutRow.hidden = currentMode !== "tutor";
+  // §100 (Item 3): the upload button is gone — the row shows
+  // only when a previously uploaded doc is loaded (see
+  // renderTutorDoc, same rule).
+  if (tutRow) tutRow.hidden = !(currentMode === "tutor" && tutorDoc);
   const top = $("topbar-title");
   if (top && chatActive) top.textContent = modeLabel(currentMode);
 }
@@ -5152,13 +5201,14 @@ try {
 // "search"/"documents" also counts as explicit (only a click
 // or a migration-on could have written it); a stored "model"
 // with no marker is a fresh default, NOT an explicit pick.
-// The rule: an explicit stored choice wins in every mode; with
-// no explicit choice the per-mode default governs (documents
-// in Documents mode, model elsewhere) — so a fresh user in
-// Documents mode still gets المستندات, while a user who
-// explicitly picked الموديل in Documents mode gets a free
-// answer there. "model" on its own is the no-forced-source
-// value, never a stored override.
+// The rule: an explicit stored choice wins in every mode
+// EXCEPT Documents mode, which is always documents-first
+// (§100 Fix 2 — the selector is hidden there, so no stored
+// pick may silently force a free answer); with no explicit
+// choice the per-mode default governs (documents in Documents
+// mode, model elsewhere) — so a fresh user in Documents mode
+// still gets المستندات. "model" on its own is the
+// no-forced-source value, never a stored override.
 // pillSearch/pillDocuments below are DERIVED from the effective
 // source for the current mode — routeText and askAgentChat read
 // them, nothing toggles them directly any more.
@@ -5189,15 +5239,21 @@ function effectiveSourceFor(mode) {
   // Deep research never takes a forced source: research always
   // uses web + library by design, and the selector is hidden.
   if (mode === "deep_research") return "model";
-  // Tutor and writing never search: the server deliberately
-  // ignores forced search there (pills_allowed in
-  // problem3_agent/modes.py) — the stored preference is kept
-  // and restored when leaving the mode.
-  // Explicit pick wins everywhere; otherwise the per-mode
-  // default governs (documents in Documents mode, model else).
-  let s = sourceExplicit ? sourceSel : (mode === "documents" ? "documents" : "model");
-  if (s === "search" && (mode === "tutor" || mode === "writing")) return "model";
-  return s;
+  // §100 (Fix 2, live 2026-12-07): Documents mode is always
+  // documents-first — the selector is hidden there, so a stored
+  // explicit model pick can no longer silently force free
+  // answers with no visible control. This supersedes the §92
+  // exception ("explicit الموديل in Documents mode gets a free
+  // answer"). The stored pick is kept and still applies in
+  // other modes.
+  if (mode === "documents") return "documents";
+  // §100 (Items 4/5): tutor and writing DO search now (user
+  // request 2026-12-07) — the old "never search" rule is gone
+  // for them; only DeepThink stays off there (pillsAllowed in
+  // problem3_agent/modes.py is now the DeepThink gate).
+  // Explicit pick wins everywhere else; otherwise the per-mode
+  // default governs (model everywhere except Documents mode).
+  return sourceExplicit ? sourceSel : "model";
 }
 function refreshSource() {
   const eff = effectiveSourceFor(currentMode);
@@ -5206,11 +5262,11 @@ function refreshSource() {
 }
 function setSource(v) {
   if (!SOURCE_VALUES.includes(v)) return;
-  // A disabled segment can never be chosen.
-  if (v === "search" && (currentMode === "tutor" || currentMode === "writing")) return;
   sourceSel = v;
   // Every click is an explicit pick — it wins in every mode
-  // from now on, including الموديل in Documents mode.
+  // from now on, except Documents mode, which is always
+  // documents-first (§100 Fix 2); the pick still applies
+  // everywhere else.
   sourceExplicit = true;
   try {
     localStorage.setItem("documind-source", sourceSel);
@@ -5235,16 +5291,18 @@ function applyPills() {
   if (dt) dt.setAttribute("aria-pressed", pillDeepthink ? "true" : "false");
   // §92: the source selector shows the EFFECTIVE source for the
   // current mode — never a disabled segment as selected. Hidden
-  // in deep_research; the بحث segment is disabled in
-  // tutor/writing (the stored preference is kept and restored
-  // when leaving the mode).
+  // in deep_research and in Documents mode (§100 Fix 2: the
+  // user asked for no source buttons there — Documents mode is
+  // always documents-first). No segment is disabled any more:
+  // search is allowed in every mode now (§100 Items 4/5), so
+  // the stored preference is never lost, only hidden.
   const eff = effectiveSourceFor(currentMode);
   const sel = $("source-selector");
-  if (sel) sel.hidden = currentMode === "deep_research";
+  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents";
   document.querySelectorAll("#source-selector .source-seg").forEach((b) => {
     const v = b.dataset.source;
-    b.disabled = v === "search" && (currentMode === "tutor" || currentMode === "writing");
-    b.setAttribute("aria-checked", (!b.disabled && v === eff) ? "true" : "false");
+    b.disabled = false;
+    b.setAttribute("aria-checked", v === eff ? "true" : "false");
   });
   // §86: the DeepThink pill shows the chosen level while it is
   // on; off it shows the plain label.
@@ -7004,6 +7062,16 @@ async function runUnifiedFlashcards(topic, threadId, notebookId) {
 }
 async function runUnifiedAudio(topic, threadId, notebookId) {
   const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
+  // §100 (live fix, same class as the Studio audio card): the
+  // topic may be empty — a fresh chat has no title yet — and
+  // the server 400s "topic must not be empty". Fall back to
+  // the notebook title when one is scoped, else to the
+  // whole-library meta question, which the server grounds in
+  // the library (the coverage pre-check mirrors this exactly).
+  if (!topic || !String(topic).trim()) {
+    const nb = nbId ? notebooks.find((n) => n.id === nbId) : null;
+    topic = (nb && nb.title) || t("audio_whole_library_topic");
+  }
   // §88 item 5: an uncovered topic is told up front — no
   // generation starts, so the user never waits minutes for a
   // rejection. A failed check fails open (generation runs).
@@ -7752,7 +7820,12 @@ async function runNotebookAudio() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    const d = await postNotebookAudio(currentNotebook, null);
+    // Live fix (§100): the Studio button posted no topic and the
+    // server answered "topic must not be empty" — the notebook
+    // title is the topic when the user did not give one (same
+    // fix as runNotebookFlashcards).
+    const nb = notebooks.find((n) => n.id === currentNotebook);
+    const d = await postNotebookAudio(currentNotebook, (nb && nb.title) || null);
     typing.remove();
     addNotebookMsg("bot", d.script || t("tut_no_reply"), audioMsgOpts(d));
   } catch (e) {
@@ -8063,7 +8136,11 @@ function buildMessageNode(m, opts) {
   // an explicit §90 ungrounded deck). A quiz answer's
   // grounded:false just means "no RAG retrieval ran" —
   // stamping it "not verified" is the same mis-badge.
-  const showUngrounded = g && g.grounded === false &&
+  // §100 (guard badge): a prompt-guard refusal is not a model
+  // answer — the badge claims "from the model's knowledge",
+  // so it never renders on a guard-refused message. The mode
+  // badge above still renders (thread's mode, not a claim).
+  const showUngrounded = g && g.grounded === false && !m.guardRefused &&
     (effMode === "free" || effMode === "documents" || m.kind === "flashcards" || m.source === "rag");
   if (src || g || (m.citations && m.citations.length) || (m.sources && m.sources.length)) {
     html += '<div class="src-row">';
@@ -8536,6 +8613,73 @@ function ragContext(d) {
     (r.doc_id || "").replace(/^\d+_/, "")).filter(Boolean))].join(", ");
   return { text, source: source || null };
 }
+// §100 (F-07): a derived number in a GROUNDED chat answer
+// must carry the "unsourced" mark — §98 tagged only Studio
+// tables/charts, so a number the LLM computed in free text
+// (live: 49.38% from a 120/85/200 table) rendered with no
+// mark at all, while sourced numbers carried [doc#c0] only.
+// The server already returns the retrieved chunks
+// (d.retrieved[].text) — the exact context the answer was
+// generated from — so the check runs here, at the grounded
+// /qa/ask render sites, with the same verbatim rule as the
+// server's _number_sourced: a number counts as sourced only
+// when it appears verbatim (digit-boundary match) in that
+// context. No retrieved context (free fallback, abstention,
+// an old server) means no check — the text returns
+// unchanged, never a mark on every number. Fenced/inline
+// code and [doc#...] citations are never marked; a
+// line-start "1." / "1)" ordinal is structure, not a value
+// (a mid-line "Total 7." IS a value and is marked), and a
+// version-like "1.2.3" is never marked. The mark is plain
+// text, so it survives md() and a page text search, like the
+// server's saved .txt mark. The server mirrors this in Python
+// (_mark_unsourced_numbers) for the notebook actions.
+function numberSourcedInText(canonical, contextText) {
+  if (!contextText) return false;
+  const flat = contextText.replace(/,/g, "").replace(/٬/g, "");
+  const variants = new Set([canonical]);
+  const num = Number(canonical);
+  if (Number.isFinite(num)) {
+    if (Number.isInteger(num)) variants.add(String(Math.trunc(num)));
+    variants.add(num.toFixed(1));
+  }
+  for (const v of variants) {
+    const escV = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp("(?<!\\d)" + escV + "(?!\\d)").test(flat)) return true;
+  }
+  return false;
+}
+function markUnsourcedNumbers(answer, retrieved) {
+  if (!answer) return answer;
+  const chunks = Array.isArray(retrieved) ? retrieved : [];
+  const contextText = chunks.map((r) => (r && r.text) || "").filter(Boolean).join("\n\n");
+  if (!contextText) return answer;
+  const mark = t("nb_unsourced");
+  const parts = String(answer).split(/(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\])/);
+  const numRe = /(?<![\d.])\d[\d,]*(?:\.\d+)?%?(?!\d)/g;
+  for (let i = 0; i < parts.length; i += 2) {
+    const part = parts[i];
+    parts[i] = part.replace(numRe, function (tok, offset, str) {
+      const after = str.slice(offset + tok.length);
+      if (after.startsWith(" (" + mark + ")") || after.startsWith(" (غير موثّق)") || after.startsWith(" (Unsourced)")) return tok;
+      const lineStart = str.lastIndexOf("\n", offset - 1) + 1;
+      const atLineStart = /^\s*$/.test(str.slice(lineStart, offset));
+      if (after.charAt(0) === ".") {
+        // "1.2.3" is version-like; a line-start "1." is a
+        // list ordinal — neither is a value. A mid-line
+        // "Total 7." is a sentence-final value and falls
+        // through to the sourced check.
+        if ((after.length > 1 && /\d/.test(after.charAt(1))) || atLineStart) return tok;
+      }
+      // Line-start "1)" ordinal: structure, not a value.
+      if (tok.indexOf(".") === -1 && tok.indexOf("%") === -1 && after.charAt(0) === ")" && atLineStart) return tok;
+      const canonical = tok.replace(/,/g, "").replace(/%$/, "");
+      if (numberSourcedInText(canonical, contextText)) return tok;
+      return tok + " (" + mark + ")";
+    });
+  }
+  return parts.join("");
+}
 function quizQuestionText(q) {
   if (!q) return "";
   if (typeof q === "string") return q;
@@ -8611,7 +8755,7 @@ async function askAgentChat(text, opts) {
   // free-fallback mechanism, not a composer tool, and keeps
   // its flags.
   const isComposerTool = !!opts.toolMode && opts.toolMode !== "free";
-  if (!isComposerTool && effSource === "search" && pillsAllowed(mode)) body.force_search = true;
+  if (!isComposerTool && effSource === "search" && searchAllowed(mode)) body.force_search = true;
   if (pillDeepthink && pillEnabled(mode, "deepthink")) {
     body.deepthink = true;
     // §86: the chosen effort rides with the message; the
@@ -8698,6 +8842,14 @@ async function askAgentChat(text, opts) {
   const deepthinkSent = !!(pillDeepthink && pillEnabled(mode, "deepthink"));
   const serverDeepthinkNote = d.deepthink_note || d.thinking_note ||
     (d.data && d.data.free_chat && (d.data.free_chat.deepthink_note || d.data.free_chat.thinking_note)) || null;
+  // §100 (guard badge): a prompt-guard refusal is not a model
+  // answer at all — the trace action `prompt_guard_blocked`
+  // is emitted only by the two guard refusals (handle_message
+  // and _node_free), so it marks one precisely. Detected from
+  // the trace, never the mode: "rule-based-fallback" also
+  // covers simplify / mode-marker / graceful-error replies.
+  const guardBlocked = Array.isArray(d.trace) &&
+    d.trace.some((s) => s && s.action === "prompt_guard_blocked");
   const msgOpts = {
     // §88 (item 5): the reply belongs to the thread the send
     // started in, even if the user has switched threads since.
@@ -8710,6 +8862,10 @@ async function askAgentChat(text, opts) {
     // their own mode instead.
     source: (opts.toolMode && opts.toolMode !== "free") ? null : ((search && search.used) ? "web" : (storedMode === "tutor" ? "tutor" : (storedMode === "documents" ? "rag" : (storedMode === "simplify" ? "simplify" : (storedMode === "free" ? "free" : null))))),
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
+    // §100 (guard badge): the refusal is not model knowledge —
+    // the renderer suppresses the "غير موثّق" badge for it
+    // (see showUngrounded). The mode badge above still renders.
+    guardRefused: guardBlocked,
     sources: searchSources,
     thinking: thinking,
     deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
@@ -8863,14 +9019,23 @@ async function routeText(text, opts) {
     // when the message itself is about the user's documents
     // (the server's smart router decides; askAgentChat sends
     // check_documents and reports needsDocuments).
-    const checked = await askAgentChat(text, { mode: "free", checkDocuments: true, threadId: tid, handleNeedsDocuments: true });
+    // §100 (Fix 1, live 2026-12-07): an EXPLICIT model pick
+    // wins over the router — with الموديل explicitly selected
+    // the message is never routed to RAG, so no check_documents
+    // rides on it and the router cannot override the pick. A
+    // fresh / default user (no explicit pick) keeps the
+    // Decision 81 behaviour below.
+    const explicitModel = sourceExplicit && sourceSel === "model";
+    const checked = await askAgentChat(text, { mode: "free", checkDocuments: !explicitModel, threadId: tid, handleNeedsDocuments: true });
     if (checked && checked.needsDocuments) {
       await routeDocuments(text, { mode: "free", notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
     }
     return;
   }
   if (mode === "tutor") {
-    // Strict tutor: no pills, no memories, no free fallback.
+    // Strict tutor: no DeepThink, no memories, no free fallback.
+    // Search IS allowed (§100 Item 4) — the pick rides as
+    // force_search via askAgentChat below.
     // §86: the one exception is the Documents pill, which the
     // server cannot honour in the tutor (it never reaches the
     // free node) — so the client runs the documents-first call
@@ -9021,9 +9186,16 @@ async function routeDocuments(text, opts) {
         return d.answer;
       }
       if (!isRagAbstention(d)) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
+        // §100 (F-07): a derived number in this grounded
+        // answer carries the "unsourced" mark (checked
+        // against the retrieved chunks it was generated
+        // from). The free-fallback branch above is NOT
+        // marked — it is labelled model knowledge, not a
+        // grounded answer.
+        const marked = markUnsourcedNumbers(d.answer, d.retrieved);
+        addChatMsg("bot", marked, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
         maybeExtractMemories(text);
-        return d.answer;
+        return marked;
       }
       // §86: with the pill ON the abstention is NEVER shown —
       // not even in a notebook scope (check 28b's "the
@@ -9146,7 +9318,10 @@ async function sendChat() {
         const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: text }) });
         if (!isRagAbstention(d)) {
-          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: currentMode, threadId });
+          // §100 (F-07): see routeDocuments — a derived
+          // number in a grounded answer carries the
+          // "unsourced" mark.
+          addChatMsg("bot", markUnsourcedNumbers(d.answer, d.retrieved), { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: currentMode, threadId });
         } else {
           // §91: plain free fallback after a documents attempt
           // — no use_documents (see routeDocuments).
@@ -9267,8 +9442,9 @@ async function sendTutorAction(kind) {
 // "اسمع الملخص" (Documents mode): the audio overview for the
 // current scope — the notebook when one is scoped, else the
 // whole library. The topic is the conversation title when
-// there is one, else the whole-scope overview (topic null,
-// same as the Studio audio card).
+// there is one; runUnifiedAudio falls back to the notebook
+// title, else the whole-library meta question (§100 — a null
+// topic 400s on the server).
 async function sendListenSummary() {
   const btn = $("doc-listen-btn");
   if (!btn || btn.disabled) return;

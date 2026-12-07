@@ -538,6 +538,14 @@ def _generate(user: Principal, notebook_id: str, kind: str,
         table = _plan_table_from_json(reply, lang)
         if table is not None:
             return {"kind": kind, "text": table}
+    if kind == "summary":
+        # §100 (F-07): the summary is free-text factual prose
+        # about the documents, rendered into the chat log — a
+        # derived number in it needs the same "غير موثّق" mark
+        # as a chat answer. Quiz stems are questions (premises,
+        # not claims) and plan numbers are schedule
+        # allocations, so neither kind is marked.
+        reply = _mark_unsourced_numbers(reply, text)
     return {"kind": kind, "text": reply}
 
 
@@ -1190,6 +1198,70 @@ def _number_sourced(canonical: str, context_text: str) -> bool:
                      flat):
             return True
     return False
+
+
+# §100 (F-07): the same verbatim rule as _number_sourced,
+# for FREE TEXT — the live chat failure: the LLM computed
+# 49.38% from a 120/85/200 table and the chat answer showed
+# it with no mark at all, because §98 tagged only Studio
+# tables/charts. Never marked: fenced/inline code, [doc#...]
+# citations (the digit in "c0" is not a value), a line-start
+# "1." / "1)" ordinal (structure, not a value — a mid-line
+# "Total 7." IS a value and is marked), and a version-like
+# "1.2.3". The mark is the same plain text
+# _render_studio_text uses, so it survives markdown rendering
+# and a page text search alike.
+_UNSOURCED_MARK = " (غير موثّق)"
+_SKIP_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\])")
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<!\d)(?<!\.)\d[\d,]*(?:\.\d+)?%?(?!\d)")
+
+
+def _mark_unsourced_numbers(text: str, context_text: str) -> str:
+    """Return `text` with every number the context never
+    states verbatim carrying the "غير موثّق" mark. No context
+    means no check — the text returns unchanged, never a mark
+    on every number (a free answer is labelled model
+    knowledge elsewhere). Already-marked numbers are left
+    alone, so marking is idempotent. The client mirrors this
+    function in JS (markUnsourcedNumbers) for the /qa/ask
+    chat answers, whose context the server returns as
+    `retrieved` — this helper covers the notebook actions
+    (_generate) whose context never leaves the server."""
+    if not text or not context_text:
+        return text
+    marks = (_UNSOURCED_MARK, " (Unsourced)")
+    parts = _SKIP_SPAN_RE.split(text)
+    for i in range(0, len(parts), 2):
+        part = parts[i]
+
+        def _mark_match(m, _part=part):
+            tok = m.group(0)
+            end = m.end()
+            after = _part[end:]
+            if any(after.startswith(mark) for mark in marks):
+                return tok
+            line_start = _part.rfind("\n", 0, m.start()) + 1
+            at_line_start = _part[line_start:m.start()].strip() == ""
+            if after.startswith("."):
+                # "1.2.3" is version-like; a line-start "1."
+                # is a list ordinal — neither is a value. A
+                # mid-line "Total 7." is a sentence-final
+                # value and falls through to the sourced check.
+                if (len(after) > 1 and after[1].isdigit()) \
+                        or at_line_start:
+                    return tok
+            # Line-start "1)" ordinal: structure, not a value.
+            if "." not in tok and "%" not in tok \
+                    and after.startswith(")") and at_line_start:
+                return tok
+            canonical = tok.replace(",", "").rstrip("%")
+            if _number_sourced(canonical, context_text):
+                return tok
+            return tok + _UNSOURCED_MARK
+
+        parts[i] = _NUMBER_TOKEN_RE.sub(_mark_match, part)
+    return "".join(parts)
 
 
 def _clean_datatable(data, context_text: str = "") -> tuple[list[dict], list[dict]]:

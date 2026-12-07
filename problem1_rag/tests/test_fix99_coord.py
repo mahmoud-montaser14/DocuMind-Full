@@ -30,9 +30,12 @@ NEW migration file):
   INSERT, which raises unique_violation and the handler returns
   again. Same body in both files (fix round 2 re-created it);
   the live function is the fix-round-2 one. Live but latent (the
-  caller reads the first row); the fix is a §100 follow-up: a NEW
-  migration file adding a bare ``RETURN;`` after the if-branch
-  ``RETURN QUERY``.
+  caller reads the first row); fixed in §100 by a NEW migration
+  file (``supabase_schema_fix_100_memory_enabled_return_2026-12-07.sql``)
+  adding a bare ``RETURN;`` after the if-branch ``RETURN QUERY``.
+  The two old files keep their counts here as documented
+  history — they are applied files, never edited; the live
+  function is the §100 definition once that file runs.
 
 Limitations (documented, not hidden): the checker works on the
 comment-stripped body text and skips ``END IF`` / ``END LOOP`` /
@@ -134,3 +137,20 @@ def test_fix_file_has_bare_return_after_every_early_return_query():
     follow: no fall-through at all."""
     path = SQL_DIR / "supabase_schema_fix_99_orpheus_return_2026-12-07.sql"
     assert _fallthroughs(_strip_comments(path.read_text())) == []
+
+
+# Every RETURN QUERY fall-through fix file: each must scan clean.
+# Add a new fix file here when one is written — the guard test
+# above pins the historical violations in the applied files, this
+# one pins that every fix file actually fixes its function.
+FIX_FILES = [
+    "supabase_schema_fix_99_orpheus_return_2026-12-07.sql",
+    "supabase_schema_fix_100_memory_enabled_return_2026-12-07.sql",
+]
+
+
+def test_fix_files_have_no_return_query_fallthrough():
+    for name in FIX_FILES:
+        path = SQL_DIR / name
+        assert path.exists(), f"fix file missing: {name}"
+        assert _fallthroughs(_strip_comments(path.read_text())) == [], name

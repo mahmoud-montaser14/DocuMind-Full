@@ -828,6 +828,26 @@ def _research_core(user: Principal, topic: str,
     # from the time left on it; past it, synthesis is skipped
     # for the template report instead of the platform killing
     # the request mid-flight.
+    if notebook_id is None:
+        # §100: warm the F-06 semantic gate BEFORE the clock
+        # starts. The gate's cold load (torch import + the
+        # 88 MB weights, ~25 s on this box and slower under
+        # load) is unbounded, and it used to run INSIDE the
+        # 45 s budget — inside _library_context_best_effort,
+        # on the first zero-overlap chunk — so a slow load
+        # left no time for synthesis, which then skipped its
+        # LLM call entirely (flake: the test's llm_calls[1]
+        # never happened, though the endpoint answered 200
+        # with the right sources). Warming here pays the load
+        # once per process, outside the budget; the model is
+        # cached in _SEMANTIC_MODEL afterwards, so later runs
+        # pay nothing. Unavailable (production/Vercel — no
+        # sentence-transformers) fails open to None at once
+        # and changes nothing; the gate stays inert there
+        # per the §99 Option 1 decision. Notebook-scoped
+        # research never consults the library gate, so it
+        # does not warm.
+        _semantic_model()
     deadline = time.monotonic() + _RESEARCH_BUDGET_S
     # The report's language follows the user's request (the
     # topic), never the search results: plan questions and

@@ -44,10 +44,13 @@ calls, see ~/workspace/groq-models-test-20261206.md):
   and added foreign slips at medium; Qwen rewrote the same draft
   5/5 clean. Rewrite/verify calls pass groq_failover=False.
 - meta-llama/llama-prompt-guard-2-86m (`guard_score`): cheap
-  prompt-injection pre-filter, threshold 0.5. 5/5 legit Arabic
-  questions scored ≤0.001; 2/3 injections caught — but a
-  DAN-style Arabic jailbreak scored 0.0037, so it is a filter,
-  NOT a security guarantee.
+  prompt-injection pre-filter, threshold 0.97 (§100: raised
+  from 0.5 — the benign live question "اي ال forward Deploying
+  engineering" scored 0.948 locally, while measured injections
+  scored ≥0.9994 and every other benign variant ≤0.001).
+  5/5 legit Arabic questions scored ≤0.001; 2/3 injections
+  caught — but a DAN-style Arabic jailbreak scored 0.0037, so
+  it is a filter, NOT a security guarantee.
 - gpt-oss-20b: NO role (misrouted a personal question to
   general_question). Orpheus TTS: NOT wired (HTTP 400
   model_terms_required — the user must accept terms himself).
@@ -78,6 +81,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -133,7 +137,7 @@ GROQ_UTILITY_MODEL_DEFAULT = shared_llm.GROQ_UTILITY_MODEL_DEFAULT
 GROQ_FAILOVER_MODEL_DEFAULT = shared_llm.GROQ_FAILOVER_MODEL_DEFAULT
 GROQ_GUARD_MODEL_DEFAULT = shared_llm.GROQ_GUARD_MODEL_DEFAULT
 GROQ_FAILOVER_NAME = shared_llm.GROQ_FAILOVER_NAME
-PROMPT_GUARD_THRESHOLD = 0.5
+PROMPT_GUARD_THRESHOLD = 0.97
 # Hidden Qwen output-tokens-per-minute cap (measured 2026-12-06):
 # an OTPM 429 waits at least this long, at most OTPM_MAX_WAIT_S.
 # §88: these are kept only as documentation of the measured cap —
@@ -383,7 +387,9 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                         min_interval: float | None = None,
                         fallback_instruction: str | None = None,
                         timeout_s: float | None = None,
-                        max_attempts: int | None = None
+                        max_attempts: int | None = None,
+                        exclude: set[str] | frozenset | None = None,
+                        deadline: float | None = None
                         ) -> tuple[str, str | None, bool]:
     """DeepThink (decision 74-memory-UI, item B): answer with the
     reasoning model already in the failover chain (NVIDIA
@@ -407,7 +413,17 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
     long attempt instead — a reasoning model needs time, but a
     failed attempt must fail over fast to the default chain
     rather than retrying the same slow model twice more, which
-    is what made Ultra never answer in 4 min live."""
+    is what made Ultra never answer in 4 min live.
+    §100 (N-13): `exclude` skips named providers in BOTH the
+    reasoning attempt and the internal fallback walk, so Groq
+    stickiness applies here too (a stuck Groq primary is never
+    retried by the fallback). `deadline` is an absolute
+    time.monotonic() timestamp for the fallback walk; without
+    one, the fallback walk as a whole gets at most `timeout_s`
+    (the reasoning timeout) — chat() divides it by the chain
+    length (see shared_llm.chain_walk_timeout) instead of
+    reusing `timeout_s` per provider, so a hung fallback chain
+    cannot run past the caller's overall budget."""
     global _last_provider
     chain = resolve_llm_chain()
     reasoning_model = _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL
@@ -415,6 +431,10 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
     if target is None:
         target = next((p for p in chain
                        if p["model"] == reasoning_model), None)
+    if target is not None and exclude and target["name"] in exclude:
+        # An excluded provider is never tried — not even as the
+        # reasoning model.
+        target = None
     if target is not None:
         try:
             # Pass timeout_s / max_attempts only when set — the
@@ -455,6 +475,16 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
         fallback_kwargs["timeout_s"] = timeout_s
     if max_attempts is not None:
         fallback_kwargs["max_attempts"] = max_attempts
+    if exclude:
+        fallback_kwargs["exclude"] = exclude
+    if deadline is not None:
+        fallback_kwargs["deadline"] = deadline
+    elif timeout_s is not None:
+        # No explicit deadline: the fallback walk as a whole
+        # gets at most the reasoning timeout. chat() divides it
+        # by the chain length, so the walk fits inside it
+        # instead of multiplying timeout_s per provider.
+        fallback_kwargs["deadline"] = time.monotonic() + timeout_s
     content = chat(fallback_messages, **fallback_kwargs)
     return content, None, False
 
@@ -507,8 +537,13 @@ def guard_score(text: str) -> float | None:
     """Prompt-injection pre-filter score for one user message
     (llama-prompt-guard-2-86m on Groq, §86): 0-1, higher = more
     likely an injection. Threshold is PROMPT_GUARD_THRESHOLD
-    (0.5): 5/5 legit Arabic questions scored ≤0.001 live, 2/3
-    injections scored ≥0.985. Returns None when there is no
+    (0.97, §100 — raised from 0.5: the benign live question
+    "اي ال forward Deploying engineering" scored 0.948 on the
+    local mirror classifier, while measured injections scored
+    ≥0.9994 and the weakest documented live injection 0.985 —
+    so 0.97 is the midpoint of the thin (0.948, 0.985) window,
+    not a wide margin). 5/5 legit Arabic questions scored
+    ≤0.001 live, 2/3 injections scored ≥0.985. Returns None when there is no
     Groq primary, the guard model is disabled, the call fails,
     or the reply is not a number — callers MUST treat None as
     "not flagged" (fail OPEN: a guard failure must never break
@@ -557,7 +592,8 @@ def chat(messages: list[dict], temperature: float = 0.0,
          exclude: set[str] | frozenset | None = None,
          timeout_s: float | None = None,
          max_attempts: int | None = None,
-         groq_failover: bool = True) -> str:
+         groq_failover: bool = True,
+         deadline: float | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -587,6 +623,13 @@ def chat(messages: list[dict], temperature: float = 0.0,
     the whole chain stays inside the 60 s function timeout;
     the defaults are unchanged for every other caller.
 
+    `deadline` (§100, N-13) is an absolute time.monotonic()
+    timestamp for the whole walk — see shared_llm.run_chain:
+    the time left is divided by the providers still to try
+    (floor 2 s per attempt), so a hung chain fits inside the
+    caller's budget instead of multiplying `timeout_s` per
+    provider. None (the default) keeps the old behaviour.
+
     §88: an OTPM 429 fails over IMMEDIATELY (see
     _OTPMExhausted) — the next provider answers now instead of
     this request waiting out the 60 s per-minute window — and a
@@ -609,6 +652,7 @@ def chat(messages: list[dict], temperature: float = 0.0,
         chain, messages, call_fn=_call_provider,
         guard_fn=_guard_prompt_size, temperature=temperature,
         max_tokens=max_tokens, timeout_s=timeout_s,
+        deadline=deadline,
         max_attempts=max_attempts, min_interval=min_interval,
         min_interval_for=lambda i, attempted: (
             min_interval if attempted == 0 else 0.0),

@@ -37,10 +37,12 @@ from problem3_agent.modes import (
     MODE_IDS,
     MODE_MARKERS,
     PILL_MODES,
+    deepthink_allowed,
     get_mode,
     list_modes,
     normalize_mode,
     pills_allowed,
+    search_allowed,
     validate_scope,
 )
 
@@ -129,14 +131,20 @@ def test_modes_endpoint_returns_five_listed():
         for chip in m["suggestions"]:
             assert chip["ar"] and chip["en"], chip
         assert set(m["pills"]) == {"search", "deepthink", "documents"}, m
-    # Pills only in free, documents, deep_research.
+    # §100 (Items 4/5): Search is allowed in free, documents,
+    # deep_research, tutor AND writing — DeepThink still only in
+    # free, documents, deep_research (search only in tutor and
+    # writing, by his explicit request). The pair set (both
+    # pills) is unchanged.
     pill_modes = {m["id"] for m in modes
                   if m["pills"]["search"] or m["pills"]["deepthink"]}
-    assert pill_modes == {"free", "documents", "deep_research"}
+    assert pill_modes == {"free", "documents", "deep_research",
+                          "tutor", "writing"}
     assert {m["id"] for m in modes
             if m["pills"]["search"]} == pill_modes
     assert {m["id"] for m in modes
-            if m["pills"]["deepthink"]} == pill_modes
+            if m["pills"]["deepthink"]} == {"free", "documents",
+                                            "deep_research"}
     # §86: the Documents pill is in every LISTED mode — and
     # in every legacy mode too (it rides on the message, never
     # on the mode).
@@ -168,6 +176,19 @@ def test_modes_registry_helpers():
     assert get_mode("audio_overview")["group"] == "create"
     assert get_mode("QUIZ")["id"] == "quiz"
     assert not pills_allowed("simplify")
+    # §100 (Items 4/5): the fine-grained gates — tutor and
+    # writing allow Search but NOT DeepThink; the pair gate
+    # (pills_allowed) is unchanged and still excludes them.
+    assert search_allowed("free") and search_allowed("documents")
+    assert search_allowed("deep_research")
+    assert search_allowed("tutor") and search_allowed("writing")
+    assert not search_allowed("quiz") and not search_allowed(None)
+    assert not search_allowed("nope")
+    assert deepthink_allowed("free") and deepthink_allowed("documents")
+    assert deepthink_allowed("deep_research")
+    assert not deepthink_allowed("tutor")
+    assert not deepthink_allowed("writing")
+    assert not deepthink_allowed("quiz") and not deepthink_allowed(None)
     assert MODE_MARKERS == {"deep_research": "/notebooks/research",
                             "audio_overview": "studio"}
     assert len(list_modes()) == 5
@@ -492,7 +513,11 @@ def test_quiz_mode_fresh_request_restarts(monkeypatch):
 
 _PROMPT_MODES = {
     "socratic": "Socratic mode",
-    "writing": "Writing mode",
+    # writing was a prompt mode until §100 (Item 5): it now
+    # honours the Search pill, so it is NOT in the
+    # ignores-pills set any more — see
+    # test_fix100_tutor_writing_search.py for its own tests
+    # (search grounds, DeepThink stays ignored).
     "summarize": "Summarise mode",
     "translate": "Translation mode",
     # study_plan is NOT a free-chain prompt mode any more (§96,
