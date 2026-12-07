@@ -1116,6 +1116,97 @@ def _llm_json(prompt: str, min_interval: float | None = None,
     raise RuntimeError(f"LLM JSON failed after 1 retry: {last_exc}")
 
 
+def _llm_json_reasoning(prompt: str, min_interval: float | None = None,
+                        exclude: set[str] | frozenset | None = None
+                        ) -> tuple[dict, str | None, bool]:
+    """§101: the DeepThink twin of _llm_json — one LLM call
+    returning parsed JSON, generated through the reasoning
+    model. Returns (data, thinking, used_reasoning_model).
+    Attempt 1 is llm.chat_with_reasoning (one long attempt, the
+    §88 DeepThink rule — the reasoning model needs time, but a
+    failed attempt fails over fast instead of retrying the same
+    slow model); attempt 2 is the plain default chain, exactly
+    like _llm_json's retry — so a reasoning failure still
+    yields an answer, with used=False and no thinking. Both
+    attempts draw on the same DeepThink budget as _node_free
+    (one 45 s reasoning timeout, 50 s overall, shrunk to the
+    turn's remaining time). Raises RuntimeError after both
+    fail, like _llm_json. The thinking is the reasoning field
+    plus any <think> tags in the content (the fallback chain
+    is asked with the think instruction, so its content can
+    carry them) — the JSON content itself is cleaned of them
+    before parsing, so no think tag can ever break the parse
+    or leak into a field value."""
+    messages = [
+        {"role": "system",
+         "content": "Answer with valid JSON only. No markdown fences, "
+                    "no extra text. Temperature 0."},
+        {"role": "user", "content": prompt},
+    ]
+
+    def _timeout_for() -> float:
+        cap = _DEEPTHINK_REASONING_TIMEOUT_S
+        deadline = _TURN_DEADLINE.get()
+        if deadline is None:
+            return cap
+        remaining = deadline - time.monotonic()
+        if remaining <= _FREE_TURN_MIN_TIMEOUT_S:
+            raise _TurnTimeoutError(
+                "turn deadline spent before the LLM JSON call")
+        return min(cap, remaining)
+
+    def _deadline_for() -> float:
+        budget_end = time.monotonic() + _DEEPTHINK_BUDGET_S
+        deadline = _TURN_DEADLINE.get()
+        return min(deadline, budget_end) if deadline is not None \
+            else budget_end
+
+    def _parse(raw: str) -> dict:
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+        data = json.loads(cleaned)
+        if not isinstance(data, dict):
+            raise ValueError("LLM returned JSON that is not an object")
+        return data
+
+    merged_exclude = (set(exclude) | _sticky_exclude()) \
+        if exclude else _sticky_exclude()
+    last_exc: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            kwargs: dict = {"temperature": 0.0, "max_tokens": 1024,
+                            "min_interval": min_interval,
+                            "timeout_s": _timeout_for(),
+                            "max_attempts": 1}
+            if merged_exclude:
+                kwargs["exclude"] = merged_exclude
+            if attempt == 1:
+                raw, reasoning, used = llm.chat_with_reasoning(
+                    messages, fallback_instruction=_THINK_INSTRUCTION,
+                    deadline=_deadline_for(), **kwargs)
+                clean, extracted = _split_thinking(raw)
+                thinking = "\n\n".join(
+                    t for t in (reasoning, extracted) if t) or None
+                data = _parse(clean)
+                _note_llm_outcome(True)
+                return data, thinking, used
+            raw = llm.chat(messages, **kwargs)
+            _note_llm_outcome(True)
+            clean, _extracted = _split_thinking(raw)
+            return _parse(clean), None, False
+        except _TurnTimeoutError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - retry once, then raise
+            last_exc = exc
+            if attempt == 1:
+                continue
+    _note_llm_outcome(False)
+    raise RuntimeError(
+        f"LLM JSON (reasoning) failed after 1 retry: {last_exc}")
+
+
 # When the production model's training data ends (decision 57).
 # Default is the Qwen3 cutoff reported by the provider (31 March
 # 2025, OpenRouter); override with LLM_KNOWLEDGE_CUTOFF when the
@@ -1153,14 +1244,21 @@ def _lang_instruction(lang: str, noun: str) -> str:
 
 
 def _llm_explain(topic: str, note: dict | None = None,
-                 message: str = "") -> dict:
+                 message: str = "", reasoning: bool = False) -> dict:
     """Explain a topic with the LLM. When a source note is given,
     the prompt includes it and forbids inventing facts beyond it —
     the explanation is grounded in the note, not in the model's
     memory. Returns the explanation with 'grounded' (bool) and
     'source' (note key or None). `message` is the student's raw
     message: when the topic is empty (the document itself is the
-    topic), the reply language follows it, not the empty topic."""
+    topic), the reply language follows it, not the empty topic.
+    §101: `reasoning=True` generates the explanation through
+    the reasoning model (_llm_json_reasoning) and adds
+    'thinking', 'deepthink_status' ("ok" / "no_thinking" /
+    "reasoning_failed", the _node_free semantics) and
+    'deepthink_used' — the tutor's DeepThink path. The prompt
+    is identical either way, so the explanation's content does
+    not depend on which model wrote it."""
     # Reply language: for a session document the question's
     # language decides (the user asked in Arabic about an
     # English CV, so the summary is Arabic); for a curated note
@@ -1202,7 +1300,12 @@ def _llm_explain(topic: str, note: dict | None = None,
             "invent facts you are unsure of; keep it short. "
             f"{_lang_instruction(lang, 'explanation')}\n"
             f"Topic: {topic}")
-    data = _llm_json(prompt)
+    thinking: str | None = None
+    deepthink_used = False
+    if reasoning:
+        data, thinking, deepthink_used = _llm_json_reasoning(prompt)
+    else:
+        data = _llm_json(prompt)
     for key in ("definition", "key_points", "example", "common_mistake"):
         if key not in data:
             raise ValueError(f"LLM explanation is missing key '{key}'")
@@ -1212,12 +1315,19 @@ def _llm_explain(topic: str, note: dict | None = None,
     # topic), the heading names the file instead of being blank.
     display_topic = topic or (note["key"] if note is not None
                               and note.get("doc_id") else "")
-    return {"topic": display_topic, "definition": data["definition"],
-            "key_points": [str(p) for p in data["key_points"]],
-            "example": data["example"],
-            "common_mistake": data["common_mistake"],
-            "grounded": note is not None,
-            "source": note["key"] if note is not None else None}
+    out = {"topic": display_topic, "definition": data["definition"],
+           "key_points": [str(p) for p in data["key_points"]],
+           "example": data["example"],
+           "common_mistake": data["common_mistake"],
+           "grounded": note is not None,
+           "source": note["key"] if note is not None else None}
+    if reasoning:
+        out["thinking"] = thinking
+        out["deepthink_used"] = deepthink_used
+        out["deepthink_status"] = (
+            "ok" if deepthink_used and thinking else
+            "no_thinking" if deepthink_used else "reasoning_failed")
+    return out
 
 
 def _llm_plan(topic: str, note: dict, days: int, level: str,
@@ -5137,14 +5247,15 @@ def _node_free(state: dict) -> dict:
     # 74-fix) — forcing a search there would repeat the exact bug
     # the smart router was built to fix.
     # Unified modes: Search and DeepThink are gated SEPARATELY
-    # (modes.search_allowed / modes.deepthink_allowed) — the
-    # tutor and writing allow Search since §100 Items 4/5 but
-    # DeepThink stays off there (strictness), so the old single
-    # `pills` value (True only where BOTH applied) can no longer
-    # express the split. A pill flag sent with a mode that does
-    # not allow it is ignored, so DeepThink can never reach the
-    # tutor (strictness) or a prompt mode, and Search can never
-    # change the behaviour of a mode that does not allow it.
+    # (modes.search_allowed / modes.deepthink_allowed) — since
+    # §101 both apply in tutor and writing too (user request
+    # 2026-12-07: DeepThink works there normally, reversing the
+    # §100 "search only" reading), so the old single `pills`
+    # value (True only where BOTH applied) can no longer express
+    # the split. A pill flag sent with a mode that does not allow
+    # it is ignored, so DeepThink can never reach a prompt mode,
+    # and Search can never change the behaviour of a mode that
+    # does not allow it.
     # §91: this is computed BEFORE the two library early-returns
     # below, because Search WINS over Documents (§86 design):
     # with both pills ON the answer comes from web search, not
@@ -6351,8 +6462,29 @@ def _retrieve_grounding(state: dict, topic: str) -> dict | None:
     return retrieve_note(topic)
 
 
+# §101: words that cite sources in a check question (Arabic
+# and English). A question may only reference sources the
+# answer actually used — an ungrounded explanation used none,
+# so a question carrying one of these is dropped for the
+# deterministic bank (source-free by construction: the bank
+# holds study-method questions, verified by test — no bank
+# question matches this pattern).
+_SOURCE_REFERENCE_RE = re.compile(
+    r"المصادر|المصدر|وفقًا|وفقا|حسب النص|في النص|المذكورة|المذكور"
+    r"|according to the sources|according to the text"
+    r"|the sources (above|mentioned)|the passage|the text above",
+    re.IGNORECASE)
+
+
+def _question_cites_sources(text: str) -> bool:
+    """Whether a check-question text references sources — the
+    rule §101 enforces on ungrounded tutor turns."""
+    return bool(_SOURCE_REFERENCE_RE.search(text or ""))
+
+
 def _tutor_check_question(topic: str, note: dict | None,
-                          message: str, trace: "_Trace") -> dict | None:
+                          message: str, trace: "_Trace",
+                          grounded: bool = False) -> dict | None:
     """§91: the ONE check question a tutor explanation ends with.
     Teach a small piece, then ask exactly one question — the
     live failure was an explanation with zero questions, so the
@@ -6361,7 +6493,15 @@ def _tutor_check_question(topic: str, note: dict | None,
     back to the deterministic bank, which always produces one.
     Returns the quiz dict, or None when even the bank fails —
     the explanation is then returned on its own (a lecture
-    beats no answer), and the trace says so."""
+    beats no answer), and the trace says so.
+    §101: `grounded` names whether the explanation the question
+    follows actually used sources. When it did not (template /
+    model memory), the question is generated WITHOUT a source
+    note — the LLM must not be handed sources the answer never
+    used — and a generated question that still cites sources is
+    dropped for the bank instead (the trace says why). A
+    grounded explanation keeps the old behaviour: the question
+    may reference the sources the answer used."""
     try:
         if llm.available():
             try:
@@ -6374,15 +6514,36 @@ def _tutor_check_question(topic: str, note: dict | None,
                               f"({exc}); keeping the generated question "
                               "unverified")
                 if quiz.get("questions"):
-                    return quiz
-                trace.add("tutor_quiz_llm_dropped",
-                          "verification dropped the tutor's only "
-                          "check question; using the bank instead")
+                    if not grounded and _question_cites_sources(
+                            quiz["questions"][0].get("question") or ""):
+                        trace.add("tutor_quiz_sources_dropped",
+                                  "the generated check question cited "
+                                  "sources the ungrounded explanation "
+                                  "never used; using the deterministic "
+                                  "bank instead")
+                    else:
+                        return quiz
+                else:
+                    trace.add("tutor_quiz_llm_dropped",
+                              "verification dropped the tutor's only "
+                              "check question; using the bank instead")
             except Exception as exc:  # noqa: BLE001 - bank below
                 trace.add("tutor_quiz_llm_failed",
                           f"tutor check-question LLM call failed ({exc}); "
                           "using the deterministic bank instead")
-        return generate_quiz(topic, 1)
+        quiz = generate_quiz(topic, 1)
+        if not grounded and quiz.get("questions") and \
+                _question_cites_sources(
+                    quiz["questions"][0].get("question") or ""):
+            # Defence in depth: the bank is source-free by
+            # construction, so this should never fire — but a
+            # bank question citing sources must never reach an
+            # ungrounded answer either.
+            trace.add("tutor_quiz_bank_sources_dropped",
+                      "even the deterministic bank question cited "
+                      "sources; the explanation stands alone")
+            return None
+        return quiz
     except Exception as exc:  # noqa: BLE001 - explanation alone
         trace.add("tutor_quiz_failed",
                   f"no check question could be made ({exc}); the "
@@ -6460,6 +6621,21 @@ def _node_explain(state: dict) -> dict:
                      note["key"] if note is not None else "",
                      note.get("doc_id", "") if note is not None else "",
                      cache_lang)
+        # §101: DeepThink in the tutor (user request 2026-12-07 —
+        # DeepThink works in tutor and writing normally, reversing
+        # §100). Same gate as _node_free: the mode must allow it
+        # (modes.deepthink_allowed) and the effort must not be
+        # "low" — low is the plain path, no reasoning model ever
+        # runs for it. thinking / deepthink_status are surfaced
+        # on the reply like _node_free does, so the client can
+        # show real DeepThink behaviour, not just the button.
+        deepthink_requested = bool(state.get("deepthink")) and \
+            deepthink_allowed(state.get("chat_mode"))
+        effort = _normalize_deepthink_effort(
+            state.get("deepthink_effort"))
+        deepthink = deepthink_requested and effort != "low"
+        thinking: str | None = None
+        deepthink_status: str | None = None
         if llm.available():
             trace.add("llm_enrich",
                       "LLM key is present, so I try one LLM call "
@@ -6478,9 +6654,13 @@ def _node_explain(state: dict) -> dict:
             # repeat costs no LLM call at all. Web-grounded
             # explanations are never cached: the search results
             # are live, and a cached answer would serve stale
-            # web facts.
+            # web facts. A DeepThink explanation is never cached
+            # either: the thinking is per-turn, and a cached
+            # answer would surface a DeepThink reply with no
+            # thinking behind it.
             cached = _EXPLAIN_CACHE.get(cache_key) \
-                if note is not None and web_note is None else None
+                if note is not None and web_note is None \
+                and not deepthink else None
             if cached is not None:
                 exp = dict(cached)
                 exp["key_points"] = list(cached["key_points"])
@@ -6491,8 +6671,21 @@ def _node_explain(state: dict) -> dict:
                           "reused with no LLM call")
             else:
                 try:
-                    exp = _llm_explain(topic, note, message=clean)
+                    exp = _llm_explain(topic, note, message=clean,
+                                       reasoning=deepthink)
                     mode = "llm"
+                    thinking = exp.get("thinking")
+                    deepthink_status = exp.get("deepthink_status")
+                    if deepthink:
+                        trace.add(
+                            "deepthink_reasoning"
+                            if deepthink_status == "ok"
+                            else "deepthink_fallback",
+                            "tutor explanation generated through the "
+                            "reasoning model"
+                            if deepthink_status == "ok" else
+                            "reasoning model did not yield a DeepThink "
+                            f"answer ({deepthink_status})")
                 except Exception:  # noqa: BLE001 - retry inside, then fallback
                     trace.add("llm_fallback",
                               "LLM call failed or returned invalid JSON "
@@ -6503,6 +6696,12 @@ def _node_explain(state: dict) -> dict:
                         lambda: explain_topic(topic), force_error)
                     exp = dict(exp, grounded=False, source=None,
                                verified=False, dropped=0)
+                    if deepthink:
+                        # The reasoning path produced nothing
+                        # usable at all — the template is not a
+                        # DeepThink answer, and the reply says so
+                        # below (the _node_free honesty note).
+                        deepthink_status = "reasoning_failed"
                 else:
                     if note is not None:
                         # Post-generation verification: one LLM call
@@ -6524,8 +6723,10 @@ def _node_explain(state: dict) -> dict:
                                 f"{exp['dropped']} unsupported "
                                 "sentence(s) dropped, the rest verified")
                             # Web-grounded explanations are never
-                            # cached (live results go stale).
-                            if web_note is None:
+                            # cached (live results go stale), and
+                            # neither are DeepThink ones (the
+                            # thinking is per-turn).
+                            if web_note is None and not deepthink:
                                 if len(_EXPLAIN_CACHE) >= _EXPLAIN_CACHE_MAX:
                                     _EXPLAIN_CACHE.pop(next(iter(_EXPLAIN_CACHE)))
                                 _EXPLAIN_CACHE[cache_key] = dict(
@@ -6547,6 +6748,31 @@ def _node_explain(state: dict) -> dict:
                                     "kept unverified instead of the "
                                     "template, which says nothing "
                                     "about the document")
+                                exp = dict(exp, verified=False, dropped=0)
+                            elif web_note is not None:
+                                # §101 (live 2026-12-07): the same
+                                # rule as the document branch, for
+                                # the web note — the explanation was
+                                # generated FROM the search results,
+                                # and the template knows nothing
+                                # about them. Dropping to the
+                                # template here was the live tutor+
+                                # search failure: a generic
+                                # ungrounded answer wearing no badge
+                                # and no sources, although a search
+                                # had run and grounded the draft.
+                                # The kept explanation is grounded
+                                # but NOT verified (verified=False),
+                                # and the search evidence still
+                                # rides on the reply below.
+                                trace.add(
+                                    "llm_verify_dropped_core_web",
+                                    "verification dropped a core part "
+                                    f"of the explanation ({exc}); the "
+                                    "web-grounded explanation is kept "
+                                    "unverified instead of the "
+                                    "template, which says nothing "
+                                    "about the searched topic")
                                 exp = dict(exp, verified=False, dropped=0)
                             else:
                                 trace.add(
@@ -6575,6 +6801,11 @@ def _node_explain(state: dict) -> dict:
                 lambda: explain_topic(topic), force_error)
             exp = dict(exp, grounded=False, source=None,
                        verified=False, dropped=0)
+            if deepthink:
+                # No LLM key at all — the reasoning model could
+                # not run either; the template is not a DeepThink
+                # answer (honesty note below).
+                deepthink_status = "reasoning_failed"
         # §91: a tutor must actually tutor — teach a small piece,
         # then ask exactly ONE question, and START a quiz in the
         # persisted state, so the follow-up answer is graded
@@ -6585,7 +6816,35 @@ def _node_explain(state: dict) -> dict:
         # so the quiz survives a cold start exactly like a quiz
         # the student asked for. When no question could be made,
         # the explanation stands alone (trace says why).
+        # §101: DeepThink honesty — the _node_free rule, for the
+        # tutor: when DeepThink was requested but the reasoning
+        # model never answered, or answered with no usable
+        # thinking, the reply above is a default-model answer
+        # after a long wait (or the template). Say so in the
+        # reply itself, not silently.
         reply = _format_explanation(exp)
+        if deepthink and deepthink_status in ("reasoning_failed",
+                                              "no_thinking"):
+            ar = is_arabic(clean)
+            if deepthink_status == "reasoning_failed":
+                dt_note = ("ملاحظة: التفكير العميق لم يعمل هذه المرة — "
+                           "نموذج الاستدلال لم يرد، فهذه إجابة عادية "
+                           "وليست إجابة تفكير عميق." if ar else
+                           "Note: DeepThink did not run this time — the "
+                           "reasoning model did not answer, so this is a "
+                           "standard answer, not a DeepThink answer.")
+            else:
+                dt_note = ("ملاحظة: التفكير العميق لم يعمل هذه المرة — "
+                           "نموذج الاستدلال رد دون أي تفكير، فهذه إجابة "
+                           "عادية وليست إجابة تفكير عميق." if ar else
+                           "Note: DeepThink did not run this time — the "
+                           "reasoning model answered without any thinking, "
+                           "so this is a standard answer, not a DeepThink "
+                           "answer.")
+            reply = reply.rstrip() + "\n\n— " + dt_note
+            trace.add("deepthink_failed",
+                      f"DeepThink requested but {deepthink_status}; "
+                      "the reply says so honestly")
         updates: dict = {
             "tool": "explain_topic",
             "mode": mode,
@@ -6593,6 +6852,16 @@ def _node_explain(state: dict) -> dict:
             "last_tool": "explain_topic",
             "data": {"explanation": exp},
             "reply": reply,
+            # Thinking trace: only DeepThink surfaces it (the
+            # _node_free shape, so the client badges it the
+            # same way); effort is the level actually used for
+            # this message, None when DeepThink was not
+            # requested for it.
+            "thinking": thinking if deepthink else None,
+            "deepthink_effort":
+                effort if deepthink_requested else None,
+            "deepthink_status": deepthink_status,
+            "deepthink_verified": False,
             "trace": trace.steps,
         }
         # §97 (3d, live): a free question mid-quiz ("what is the
@@ -6607,7 +6876,14 @@ def _node_explain(state: dict) -> dict:
         # at its own index and score).
         if state.get("chat_mode") == "tutor" \
                 and not _quiz_active(state):
-            quiz = _tutor_check_question(topic, note, clean, trace)
+            # §101: the check question may only reference sources
+            # the answer actually used — an ungrounded explanation
+            # (template / model memory) used none, so it gets no
+            # source note at all, and _tutor_check_question drops
+            # any question that still cites sources.
+            quiz = _tutor_check_question(
+                topic, note if exp.get("grounded") else None,
+                clean, trace, grounded=bool(exp.get("grounded")))
             if quiz is not None and quiz.get("questions"):
                 quiz_state = {"topic": quiz["topic"],
                               "questions": quiz["questions"],

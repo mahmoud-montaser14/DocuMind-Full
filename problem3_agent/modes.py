@@ -15,13 +15,13 @@ get_mode() / normalize_mode() resolve both lists; list_modes()
 returns the 5 listed modes only.
 
 Groups: learn (تعلّم), search (بحث), create (إنشاء), chat
-(محادثة). Pills (Search + DeepThink) are allowed only in free,
-documents and deep_research — EXCEPT Search, which the tutor
-and writing also allow (§100 Items 4/5, user request
-2026-12-07): DeepThink is NOT allowed in tutor or writing
-(strictness). The Documents pill (§86, documents-first with
-a free fallback) is allowed in EVERY mode: it rides on the
-message, never on the mode.
+(محادثة). Pills (Search + DeepThink) are allowed in free,
+documents, deep_research, tutor and writing (§101, user
+request 2026-12-07: DeepThink works in tutor and writing
+normally — this reverses the §100 "search only, DeepThink
+stays off there" reading). The Documents pill (§86,
+documents-first with a free fallback) is allowed in EVERY
+mode: it rides on the message, never on the mode.
 """
 from __future__ import annotations
 
@@ -32,18 +32,16 @@ MODE_GROUPS = {
     "chat": {"label_ar": "محادثة", "label_en": "Chat"},
 }
 
-# Pills allowed per mode: Search + DeepThink only in free,
-# documents and deep_research — except Search, which tutor and
-# writing also allow (§100 Items 4/5, user request 2026-12-07;
-# DeepThink stays off there). Every other mode: no Search /
-# DeepThink. The Documents pill (§86) is in EVERY mode — on in
-# documents mode by default, off everywhere else (the client
-# owns the per-mode default; the server only honours the flag
-# the message carries).
+# Pills allowed per mode: Search + DeepThink in free,
+# documents, deep_research, tutor and writing (§101: tutor
+# and writing allow both since 2026-12-07, user request —
+# DeepThink works there normally, reversing §100 Items 4/5).
+# Every other mode: no Search / DeepThink. The Documents pill
+# (§86) is in EVERY mode — on in documents mode by default,
+# off everywhere else (the client owns the per-mode default;
+# the server only honours the flag the message carries).
 _PILLS_FULL = {"search": True, "deepthink": True, "documents": True}
 _PILLS_CHAT = {"search": False, "deepthink": False, "documents": True}
-_PILLS_SEARCH_NO_DEEPTHINK = {"search": True, "deepthink": False,
-                              "documents": True}
 
 
 def _s(ar: str, en: str) -> dict:
@@ -97,7 +95,7 @@ MODES = [
                "Make a study plan for algebra over 3 days"),
             _s("اختبرني في الكسور", "Quiz me on fractions"),
         ],
-        "pills": dict(_PILLS_SEARCH_NO_DEEPTHINK),
+        "pills": dict(_PILLS_FULL),
     },
     {
         "id": "deep_research",
@@ -131,7 +129,7 @@ MODES = [
             _s("حسّن هذا النص", "Improve this text"),
             _s("اكتب إيميل رسمي", "Write a formal email"),
         ],
-        "pills": dict(_PILLS_SEARCH_NO_DEEPTHINK),
+        "pills": dict(_PILLS_FULL),
     },
 ]
 
@@ -387,9 +385,9 @@ MODE_MARKERS = {
 }
 
 # Modes that may use the Search / DeepThink pills TOGETHER
-# (the pair). Search and DeepThink are gated separately below
-# — tutor and writing allow Search but not DeepThink, so the
-# pair set no longer equals either single-pill set.
+# (the pair). Search and DeepThink are still gated separately
+# below — the pair set is the modes where BOTH apply, which
+# since §101 is every listed mode.
 PILL_MODES = frozenset(
     m["id"] for m in MODES
     if m["pills"]["search"] and m["pills"]["deepthink"])
@@ -406,8 +404,9 @@ def search_allowed(mode_id: str | None) -> bool:
 
 def deepthink_allowed(mode_id: str | None) -> bool:
     """Whether the DeepThink pill applies in this mode — the
-    registry's own pills.deepthink (still off in tutor and
-    writing: search only, §100 Items 4/5)."""
+    registry's own pills.deepthink (on in tutor and writing
+    too since §101, user request 2026-12-07, reversing the
+    §100 "search only" reading)."""
     entry = get_mode(mode_id)
     return bool(entry is not None
                 and entry["pills"].get("deepthink") is True)

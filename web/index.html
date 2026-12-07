@@ -3415,8 +3415,8 @@ function newSessionId() { return "web-" + Math.random().toString(16).slice(2, 10
 // --- Tutor, merged into the unified chat ------------------------
 // The separate #tool-tutor screen is retired: the tutor is now a
 // MODE of the main composer (mode "tutor"), strict as before —
-// no DeepThink, no memories, no free-chat fallback (Search IS
-// allowed, §100 Items 4/5). Its document upload button was
+// no memories, no free-chat fallback (Search IS allowed, §100
+// Items 4/5, and DeepThink IS allowed, §101 item 2).
 // removed (§100 Item 3, user request 2026-12-07): the row below
 // only ever shows a previously uploaded doc (fetched per thread
 // by refreshTutorDoc) with its remove button — the hidden file
@@ -4689,7 +4689,7 @@ const MODE_FALLBACK = [
     greeting_en: "Ask me anything about your documents.", greeting_ar: "اسألني أي شيء عن مستنداتك.",
     chips_en: ["How many days of annual leave?", "Summarize my documents", "What are the key points?"],
     chips_ar: ["كم يوم إجازة سنوية؟", "لخّص لي مستنداتي", "ما النقاط الأساسية؟"] },
-  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: ["documents", "search"],
+  { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", pills: ["deepthink", "documents", "search"],
     placeholder_en: "Ask your tutor…", placeholder_ar: "اسأل المدرّس…",
     greeting_en: null, greeting_ar: null,
     chips_en: ["Explain mitosis", "Quiz me on photosynthesis", "Make a study plan for physics"],
@@ -4699,7 +4699,7 @@ const MODE_FALLBACK = [
     greeting_en: "What should I research in depth?", greeting_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
     chips_en: ["Research black holes", "The future of AI in medicine", "Compare YOLO and R-CNN"],
     chips_ar: ["ابحث في الثقوب السوداء", "مستقبل الذكاء الاصطناعي في الطب", "قارن بين YOLO و R-CNN"] },
-  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: ["documents", "search"],
+  { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", pills: ["deepthink", "documents", "search"],
     placeholder_en: "What should we write?", placeholder_ar: "ماذا نكتب؟",
     greeting_en: "What should we write together?", greeting_ar: "ماذا نكتب معاً؟",
     chips_en: ["Help me draft a cover letter", "Write an email about the meeting"],
@@ -4867,17 +4867,20 @@ function modePills(id) {
   }
   return Array.isArray(d.pills) ? d.pills : [];
 }
-// §100 (Items 4/5): Search and DeepThink are gated separately
-// now — Search is allowed in tutor and writing too (user
-// request 2026-12-07), DeepThink stays off there (strictness).
+// §101 (item 2, requirement change 2026-12-07): DeepThink
+// works in tutor and writing too now — Mahmoud asked for it
+// explicitly ("انا عايز التفكير العميق يشتغل مع المدرس
+// والكتابة عادي"), reversing the §100 "search only,
+// DeepThink stays OFF" reading. Search and DeepThink are
+// gated separately — both gates now cover all five modes.
 // pillsAllowed is the DeepThink gate; searchAllowed is the
 // Search gate.
-function pillsAllowed(id) { return ["free", "documents", "deep_research"].includes(id); }
+function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
 function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
-// §86: the Documents pill is allowed in EVERY mode (unlike
-// Search/DeepThink, which stay in free/documents/deep_research
-// only) — documents-first with a free fallback is a property
-// of the message, not of the mode.
+// §86: the Documents pill is allowed in EVERY mode —
+// documents-first with a free fallback is a property of the
+// message, not of the mode. (Search and DeepThink used to be
+// restricted per mode; since §100/§101 both cover all five.)
 function pillEnabled(id, pill) {
   if (pill === "documents") return true;
   if (pill === "search") return searchAllowed(id) && modePills(id).includes(pill);
@@ -5095,8 +5098,8 @@ function applyModeUI() {
   if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
   // §92: the pill row is never hidden now — the source selector
   // is in every mode except deep_research (where DeepThink still
-  // shows), and DeepThink is in every mode except tutor/writing
-  // (where the selector shows). Switching modes also refreshes
+  // shows), and DeepThink is in every mode (§101 item 2: tutor
+  // and writing included). Switching modes also refreshes
   // the source's effective state (stored choice, else the
   // per-mode default).
   refreshSource();
@@ -5248,11 +5251,12 @@ function effectiveSourceFor(mode) {
   // other modes.
   if (mode === "documents") return "documents";
   // §100 (Items 4/5): tutor and writing DO search now (user
-  // request 2026-12-07) — the old "never search" rule is gone
-  // for them; only DeepThink stays off there (pillsAllowed in
-  // problem3_agent/modes.py is now the DeepThink gate).
-  // Explicit pick wins everywhere else; otherwise the per-mode
-  // default governs (model everywhere except Documents mode).
+  // request 2026-12-07), and DeepThink works there too (§101
+  // item 2, his requirement change the same day). The old
+  // "never search" rule is gone for them, and so is the
+  // "DeepThink stays off" rule. Explicit pick wins everywhere
+  // else; otherwise the per-mode default governs (model
+  // everywhere except Documents mode).
   return sourceExplicit ? sourceSel : "model";
 }
 function refreshSource() {
@@ -8742,10 +8746,8 @@ async function askAgentChat(text, opts) {
   // source for this mode. model sets NEITHER flag; search sets
   // force_search (only where the mode allows search); documents
   // sets use_documents (where the pill is enabled). Exactly one
-  // flag ever rides on a message, never both. DeepThink stays
-  // its own composable pill in free, documents and
-  // deep_research ONLY — never in the tutor (strictness) or
-  // the other modes.
+  // flag ever rides on a message, never both. DeepThink is its
+  // own composable pill in all five modes (§101 item 2).
   const effSource = effectiveSourceFor(mode);
   // §96 (Group F item 3): a composer tool (translate /
   // summarize / simplify) answers from the pasted text only —
@@ -9033,9 +9035,9 @@ async function routeText(text, opts) {
     return;
   }
   if (mode === "tutor") {
-    // Strict tutor: no DeepThink, no memories, no free fallback.
-    // Search IS allowed (§100 Item 4) — the pick rides as
-    // force_search via askAgentChat below.
+    // Strict tutor: no memories, no free fallback. Search IS
+    // allowed (§100 Item 4) and DeepThink IS allowed (§101
+    // item 2) — both picks ride via askAgentChat below.
     // §86: the one exception is the Documents pill, which the
     // server cannot honour in the tutor (it never reaches the
     // free node) — so the client runs the documents-first call

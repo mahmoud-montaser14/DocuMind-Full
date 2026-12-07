@@ -1,16 +1,20 @@
 """§100 (Items 4/5, user requests 2026-12-07): web search in
-TUTOR and WRITING modes — search ON, DeepThink still OFF.
+TUTOR and WRITING modes — search ON.
 
 Tutor: a forced search grounds the explanation in web results
 (the note contract is reused, so prompt + verification both
 run against the search results); an empty/failed search falls
-back to the normal note path; DeepThink never reaches the
-reasoning model; without force_search no search runs at all.
+back to the normal note path; without force_search no search
+runs at all.
 
 Writing: a forced search appends the web results to the
 writing system prompt and the answer carries the search data;
-DeepThink never reaches the reasoning model; the writing
-system-prompt marker still holds with no pills.
+the writing system-prompt marker still holds with no pills.
+
+§101 (user request 2026-12-07, reversing §100): DeepThink
+works in tutor and writing normally — the two tests that
+asserted it NEVER reaches the reasoning model now assert it
+DOES (they encoded the reversed decision, not a regression).
 
 No LLM key needed: the model and the search are stubbed.
 """
@@ -194,27 +198,36 @@ def test_tutor_force_search_failure_falls_back_to_note(monkeypatch):
     assert "tutor_search_failed" in _actions(body), body["trace"]
 
 
-def test_tutor_deepthink_still_never_reaches_reasoning(monkeypatch):
-    """DeepThink in tutor stays OFF (§100 Items 4/5: search
-    only): a deepthink flag must never call the reasoning
-    model, even with force_search on."""
+def test_tutor_deepthink_now_reaches_reasoning(monkeypatch):
+    """§101: DeepThink in tutor works normally now (user request
+    2026-12-07, reversing §100): a deepthink flag routes the
+    explanation through the reasoning model and surfaces its
+    thinking — while the search itself still grounds it."""
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
                         _search(RESULTS))
     _fake_llm(monkeypatch)
-
-    def _must_not_run(*args, **kwargs):
-        raise AssertionError("chat_with_reasoning must not run "
-                             "in tutor mode")
-
-    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
-                        _must_not_run)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: (json.dumps({
+            "definition": "Photosynthesis converts sunlight "
+                          "into chemical energy.",
+            "key_points": [
+                "Plants use chlorophyll to capture light.",
+                "Water and carbon dioxide are the inputs."],
+            "example": "A leaf in sunlight makes glucose.",
+            "common_mistake": "Photosynthesis does not happen "
+                              "in the dark."}),
+                         "reasoning about photosynthesis", True))
     body = _chat("tw-4", "explain photosynthesis",
                  mode="tutor", force_search=True, deepthink=True)
     assert body["intent"] == "explain_topic", body
-    assert body["thinking"] is None, body
-    # ... while the search itself still ran.
+    assert body["thinking"] == "reasoning about photosynthesis", body
+    assert body["deepthink_effort"] == "high", body
+    assert body["deepthink_status"] == "ok", body
+    # ... while the search itself still ran and grounded it.
     assert body["data"]["explanation"]["grounded"] is True, body
     assert body["data"]["explanation"]["source"] == "web search", body
+    assert body["data"]["free_chat"]["search"]["used"] is True, body
 
 
 def test_tutor_without_force_search_never_searches(monkeypatch):
@@ -290,27 +303,26 @@ def test_writing_force_search_grounds_answer(monkeypatch):
         "Photosynthesis — Wikipedia", "Photosynthesis — Britannica"]
 
 
-def test_writing_deepthink_still_never_reaches_reasoning(monkeypatch):
-    """DeepThink in writing stays OFF (§100 Item 5: search
-    only): a deepthink flag must never call the reasoning
-    model."""
+def test_writing_deepthink_now_reaches_reasoning(monkeypatch):
+    """§101: DeepThink in writing works normally now (user
+    request 2026-12-07, reversing §100 Item 5): a deepthink
+    flag routes the writing answer through the reasoning model
+    and surfaces its thinking."""
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
                         _search({"provider": None, "results": [],
                                  "failed": []}))
-
-    def _must_not_run(*args, **kwargs):
-        raise AssertionError("chat_with_reasoning must not run "
-                             "in writing mode")
-
-    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
-                        _must_not_run)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: ("Mode answer.", "api reasoning", True))
     monkeypatch.setattr("problem3_agent.agent.llm.chat",
                         lambda *a, **k: "Mode answer.")
     body = _chat("tw-8", "Write an introduction about AI",
                  mode="writing", deepthink=True)
     assert body["chat_mode"] == "writing", body
     assert body["reply"] == "Mode answer.", body
-    assert body["thinking"] is None, body
+    assert body["thinking"] == "api reasoning", body
+    assert body["deepthink_effort"] == "high", body
+    assert body["deepthink_status"] == "ok", body
 
 
 def test_writing_mode_constrained_system_prompt(monkeypatch):

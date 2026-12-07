@@ -8,6 +8,7 @@ rewrite path (rewritten flag + repair skip).
 
 No LLM key needed: the model and the search are stubbed.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -131,11 +132,10 @@ def test_modes_endpoint_returns_five_listed():
         for chip in m["suggestions"]:
             assert chip["ar"] and chip["en"], chip
         assert set(m["pills"]) == {"search", "deepthink", "documents"}, m
-    # §100 (Items 4/5): Search is allowed in free, documents,
-    # deep_research, tutor AND writing — DeepThink still only in
-    # free, documents, deep_research (search only in tutor and
-    # writing, by his explicit request). The pair set (both
-    # pills) is unchanged.
+    # §101 (reverses §100 Items 4/5): Search AND DeepThink are
+    # allowed in free, documents, deep_research, tutor AND
+    # writing — DeepThink works in tutor and writing normally
+    # now, by his explicit request.
     pill_modes = {m["id"] for m in modes
                   if m["pills"]["search"] or m["pills"]["deepthink"]}
     assert pill_modes == {"free", "documents", "deep_research",
@@ -144,7 +144,8 @@ def test_modes_endpoint_returns_five_listed():
             if m["pills"]["search"]} == pill_modes
     assert {m["id"] for m in modes
             if m["pills"]["deepthink"]} == {"free", "documents",
-                                            "deep_research"}
+                                            "deep_research", "tutor",
+                                            "writing"}
     # §86: the Documents pill is in every LISTED mode — and
     # in every legacy mode too (it rides on the message, never
     # on the mode).
@@ -158,10 +159,11 @@ def test_modes_registry_helpers():
     assert MODE_IDS == KEPT_IDS
     assert LEGACY_MODE_IDS == LEGACY_IDS
     assert MODE_IDS & LEGACY_MODE_IDS == set()
-    assert PILL_MODES == {"free", "documents", "deep_research"}
+    assert PILL_MODES == {"free", "documents", "deep_research",
+                          "tutor", "writing"}
     assert pills_allowed("free") and pills_allowed("documents")
     assert pills_allowed("deep_research")
-    assert not pills_allowed("tutor")
+    assert pills_allowed("tutor") and pills_allowed("writing")
     assert not pills_allowed("quiz")
     assert not pills_allowed(None)
     assert get_mode("tutor")["group"] == "learn"
@@ -176,9 +178,9 @@ def test_modes_registry_helpers():
     assert get_mode("audio_overview")["group"] == "create"
     assert get_mode("QUIZ")["id"] == "quiz"
     assert not pills_allowed("simplify")
-    # §100 (Items 4/5): the fine-grained gates — tutor and
-    # writing allow Search but NOT DeepThink; the pair gate
-    # (pills_allowed) is unchanged and still excludes them.
+    # §101 (reverses §100 Items 4/5): the fine-grained gates —
+    # tutor and writing allow Search AND DeepThink; the pair gate
+    # (pills_allowed) now includes them too.
     assert search_allowed("free") and search_allowed("documents")
     assert search_allowed("deep_research")
     assert search_allowed("tutor") and search_allowed("writing")
@@ -186,8 +188,7 @@ def test_modes_registry_helpers():
     assert not search_allowed("nope")
     assert deepthink_allowed("free") and deepthink_allowed("documents")
     assert deepthink_allowed("deep_research")
-    assert not deepthink_allowed("tutor")
-    assert not deepthink_allowed("writing")
+    assert deepthink_allowed("tutor") and deepthink_allowed("writing")
     assert not deepthink_allowed("quiz") and not deepthink_allowed(None)
     assert MODE_MARKERS == {"deep_research": "/notebooks/research",
                             "audio_overview": "studio"}
@@ -317,22 +318,51 @@ def test_tutor_mode_uses_tutor_nodes(monkeypatch):
     assert "photosynthesis" in body["reply"].lower(), body
 
 
-def test_tutor_mode_deepthink_never_reaches_reasoning(monkeypatch):
-    """DeepThink is NOT allowed in tutor (strictness): a
-    deepthink flag sent with mode=tutor must never call the
-    reasoning model."""
-    _no_llm(monkeypatch)
+def test_tutor_mode_deepthink_reaches_reasoning(monkeypatch):
+    """§101: DeepThink IS allowed in tutor (user request
+    2026-12-07, reversing §100): a deepthink flag sent with
+    mode=tutor routes the explanation through the reasoning
+    model and surfaces its thinking — the client button already
+    toggles, and now the server honours it."""
+    monkeypatch.setattr("problem3_agent.agent.llm.available",
+                        lambda: True)
+    monkeypatch.setattr("problem3_agent.agent.gemini_config",
+                        lambda: None)
+    monkeypatch.setattr(
+        "problem3_agent.agent.fallback_search",
+        lambda q, **kwargs: {"provider": None, "results": [],
+                             "failed": []})
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat_with_reasoning",
+        lambda *a, **k: (json.dumps({
+            "definition": "Photosynthesis converts sunlight "
+                          "into chemical energy.",
+            "key_points": [
+                "Plants use chlorophyll to capture light.",
+                "Water and carbon dioxide are the inputs."],
+            "example": "A leaf in sunlight makes glucose.",
+            "common_mistake": "Photosynthesis does not happen "
+                              "in the dark."}),
+                         "reasoning about photosynthesis", True))
 
-    def _must_not_run(*args, **kwargs):
-        raise AssertionError("chat_with_reasoning must not run "
-                             "in tutor mode")
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None, exclude=None, **kwargs):
+        text = "\n".join(m["content"] for m in messages)
+        if "For each numbered sentence below" in text:
+            after = text.split("Sentences:", 1)[1]
+            lines = [ln for ln in after.splitlines()
+                     if ln.split(".")[0].strip().isdigit()]
+            return json.dumps({"verdicts": [True] * len(lines)})
+        raise AssertionError("unexpected LLM call: " + text[:120])
 
-    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
-                        _must_not_run)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
     body = _chat("m-tut-2", "explain photosynthesis",
                  mode="tutor", deepthink=True)
     assert body["intent"] == "explain_topic", body
-    assert body["thinking"] is None, body
+    assert body["thinking"] == "reasoning about photosynthesis", body
+    assert body["deepthink_effort"] == "high", body
+    assert body["deepthink_status"] == "ok", body
+    assert "Photosynthesis converts sunlight" in body["reply"], body
 
 
 def test_tutor_state_preserved_across_switch(monkeypatch):
@@ -413,8 +443,9 @@ def test_tutor_upload_keyed_by_chat_thread(monkeypatch):
                         lambda: True)
     seen = {}
 
-    def _fake_explain(topic, note=None, message=""):
+    def _fake_explain(topic, note=None, message="", reasoning=False):
         seen["note"] = note
+        seen["reasoning"] = reasoning
         return {"topic": topic or "notes.pdf",
                 "definition": "Photosynthesis is how plants make food.",
                 "key_points": ["Plants use sunlight.",

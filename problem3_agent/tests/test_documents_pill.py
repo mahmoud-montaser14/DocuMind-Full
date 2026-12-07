@@ -130,8 +130,9 @@ def test_use_documents_on_prompt_mode_routes_too(_stubbed):
 def test_documents_pill_allowed_in_every_mode():
     """The registry: every one of the 5 listed modes (§92)
     allows the Documents pill, and so does every legacy mode —
-    while PILL_MODES (the Search/DeepThink gate) is unchanged
-    — free, documents, deep_research only."""
+    while PILL_MODES (the Search/DeepThink gate) is all 5
+    listed modes since §101 (tutor and writing allow both
+    pills now)."""
     assert len(MODES) == 5
     assert all(m["pills"].get("documents") is True for m in MODES), \
         [m["id"] for m in MODES if not m["pills"].get("documents")]
@@ -141,4 +142,5 @@ def test_documents_pill_allowed_in_every_mode():
         [m["id"] for m in LEGACY_MODES
          if not m["pills"].get("documents")]
     assert PILL_MODES == frozenset({"free", "documents",
-                                    "deep_research"})
+                                    "deep_research", "tutor",
+                                    "writing"})
