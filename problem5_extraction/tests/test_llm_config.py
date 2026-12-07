@@ -214,7 +214,7 @@ def _install_fake(monkeypatch, calls, plan):
     """Route httpx.post per plan and neutralise all waits (throttle
     and retry backoff are stubbed out)."""
     monkeypatch.setattr(llm.httpx, "post", _routed_post(calls, plan))
-    monkeypatch.setattr(llm, "_throttle", lambda: None)
+    monkeypatch.setattr(llm, "_throttle", lambda *a, **kw: None)
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
 

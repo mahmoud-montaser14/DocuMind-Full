@@ -94,9 +94,10 @@ _MIN_INTERVAL_S = 7.0
 _last_call_at = 0.0
 
 
-def _throttle() -> None:
+def _throttle(min_interval: float | None = None) -> None:
     global _last_call_at
-    wait = _MIN_INTERVAL_S - (time.monotonic() - _last_call_at)
+    interval = _MIN_INTERVAL_S if min_interval is None else min_interval
+    wait = interval - (time.monotonic() - _last_call_at)
     if wait > 0:
         time.sleep(wait)
     _last_call_at = time.monotonic()
@@ -298,7 +299,10 @@ def _payload(provider: dict, messages: list[dict],
 
 
 def _call_provider(provider: dict, messages: list[dict],
-                   temperature: float, max_tokens: int | None) -> str:
+                   temperature: float, max_tokens: int | None,
+                   timeout_s: float | None = None,
+                   max_attempts: int | None = None,
+                   min_interval: float | None = None) -> str:
     """One provider, with the existing bounded retries. Returns the
     reply content; raises on failure. A 429 (rate limit) gets a much
     longer backoff than other errors. A None/blank reply counts as
@@ -306,15 +310,17 @@ def _call_provider(provider: dict, messages: list[dict],
     caller that expects a string. max_tokens=None sends no cap,
     so the reply length is the provider's default (free reply
     length); callers whose output must stay short pass a value."""
+    attempts = MAX_RETRIES + 1 if max_attempts is None else max_attempts
+    timeout = TIMEOUT_S if timeout_s is None else timeout_s
     last_exc: Exception | None = None
-    for attempt in range(MAX_RETRIES + 1):
+    for attempt in range(attempts):
         try:
-            _throttle()
+            _throttle(min_interval)
             resp = httpx.post(
                 f"{provider['base_url']}/chat/completions",
                 headers={"Authorization": f"Bearer {provider['api_key']}"},
                 json=_payload(provider, messages, temperature, max_tokens),
-                timeout=TIMEOUT_S,
+                timeout=timeout,
             )
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]
@@ -323,7 +329,7 @@ def _call_provider(provider: dict, messages: list[dict],
             return content
         except Exception as exc:  # timeout / 5xx / rate limit
             last_exc = exc
-            if attempt < MAX_RETRIES:
+            if attempt < attempts - 1:
                 # Retry-After header, when the provider sends one;
                 # otherwise 10s/20s for a 429, 1s/2s for anything else.
                 wait = 2 ** attempt
@@ -345,11 +351,14 @@ def _call_provider(provider: dict, messages: list[dict],
         except Exception:  # noqa: BLE001 - body is best-effort only
             body = ""
     suffix = f" | provider response body: {body}" if body else ""
-    raise RuntimeError(f"LLM call failed after {MAX_RETRIES + 1} attempts: {last_exc}{suffix}")
+    raise RuntimeError(f"LLM call failed after {attempts} attempts: {last_exc}{suffix}")
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
-         max_tokens: int | None = None) -> str:
+         max_tokens: int | None = None,
+         timeout_s: float | None = None,
+         max_attempts: int | None = None,
+         min_interval: float | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -379,7 +388,9 @@ def chat(messages: list[dict], temperature: float = 0.0,
     for provider in chain:
         try:
             content = _call_provider(provider, messages, temperature,
-                                     max_tokens)
+                                     max_tokens, timeout_s=timeout_s,
+                                     max_attempts=max_attempts,
+                                     min_interval=min_interval)
         except Exception as exc:
             errors.append(f"{provider['name']}: {exc}")
             logger.info("LLM provider %s failed (%s); trying next provider",

@@ -215,7 +215,14 @@ def extract_topic(message: str) -> str:
 
 
 def extract_days(message: str) -> int:
-    m = re.search(r"(\d+)\s*(?:days?|day|أيام|يوم)",
+    # §96 (F5, live): a duration comes ONLY from an explicit
+    # duration phrase — a number next to a days word. The number
+    # must START at a word boundary: a digit glued to a preceding
+    # word ("اختبار95", "خطة95 يوم") is a test id / label, never
+    # a duration — without the boundary "خطة95 يوم" read 95 as
+    # 95 days (clamped to 14). "5 أيام" and "5-day plan" still
+    # read as 5; a bare "95" with no days word never did.
+    m = re.search(r"(?<!\w)(\d+)[\s-]*(?:days?|day|أيام|يوم)",
                   (message or "").lower())
     if m:
         return max(1, min(int(m.group(1)), 14))

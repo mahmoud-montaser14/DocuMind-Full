@@ -190,9 +190,15 @@ _MIN_INTERVAL_S = 7.0
 _last_call_at = 0.0
 
 
-def _throttle() -> None:
+def _throttle(min_interval: float | None = None) -> None:
+    """Space LLM calls by `min_interval` (default _MIN_INTERVAL_S).
+    §96: intra-request calls pass 0.0 — a request that chains
+    several calls must not pay 7 s of throttle per call on top
+    of model time, or the throttle alone eats the request
+    deadline."""
     global _last_call_at
-    wait = _MIN_INTERVAL_S - (time.monotonic() - _last_call_at)
+    interval = _MIN_INTERVAL_S if min_interval is None else min_interval
+    wait = interval - (time.monotonic() - _last_call_at)
     if wait > 0:
         time.sleep(wait)
     _last_call_at = time.monotonic()
@@ -386,7 +392,8 @@ def _call_provider(provider: dict, messages: list[dict],
                    temperature: float, max_tokens: int | None,
                    timeout_s: float | None = None,
                    max_attempts: int | None = None,
-                   throttle: bool = True) -> str:
+                   throttle: bool = True,
+                   min_interval: float | None = None) -> str:
     """One provider, with the existing bounded retries. Returns the
     reply content; raises on failure. A 429 (rate limit) gets a much
     longer backoff than other errors. A None/blank reply counts as
@@ -418,7 +425,7 @@ def _call_provider(provider: dict, messages: list[dict],
     for attempt in range(attempts):
         try:
             if attempt == 0 and throttle:
-                _throttle()
+                _throttle(min_interval)
             resp = httpx.post(
                 f"{provider['base_url']}/chat/completions",
                 headers={"Authorization": f"Bearer {provider['api_key']}"},
@@ -473,7 +480,10 @@ def _call_provider(provider: dict, messages: list[dict],
 
 
 def chat_utility(messages: list[dict], temperature: float = 0.0,
-                 max_tokens: int | None = None) -> str:
+                 max_tokens: int | None = None,
+                 timeout_s: float | None = None,
+                 max_attempts: int | None = None,
+                 min_interval: float | None = None) -> str:
     """One SMALL utility call on the Groq utility model
     (allam-2-7b, §86): memory extraction here (router JSON /
     simplification live in problem3_agent) — 6/6 passed live,
@@ -497,7 +507,8 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
         try:
             content = _call_provider(
                 provider, _guard_prompt_size(messages), temperature,
-                max_tokens)
+                max_tokens, timeout_s=timeout_s,
+                max_attempts=max_attempts, min_interval=min_interval)
         except Exception as exc:  # noqa: BLE001 - fall back
             logger.info("Groq utility model %s failed (%s); using "
                         "default chain", utility_model, exc)
@@ -506,13 +517,16 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
             logger.info("LLM answered via Groq utility model %s",
                         utility_model)
             return content
-    return chat(messages, temperature, max_tokens)
+    return chat(messages, temperature, max_tokens,
+                timeout_s=timeout_s, max_attempts=max_attempts,
+                min_interval=min_interval)
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
          max_tokens: int | None = None,
          timeout_s: float | None = None,
-         max_attempts: int | None = None) -> str:
+         max_attempts: int | None = None,
+         min_interval: float | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -538,6 +552,9 @@ def chat(messages: list[dict], temperature: float = 0.0,
     max_tokens=None (the default) sends no cap, so the model is free
     in reply length; pass a value only for calls whose output must
     stay short (JSON, single-question rewrites, translations).
+    `min_interval` overrides the 7 s throttle for this call —
+    intra-request calls pass 0.0 (§96) so the throttle cannot
+    eat the request deadline.
     """
     global _last_provider
     chain = resolve_llm_chain()
@@ -553,7 +570,8 @@ def chat(messages: list[dict], temperature: float = 0.0,
                                      max_tokens,
                                      timeout_s=timeout_s,
                                      max_attempts=max_attempts,
-                                     throttle=(i == 0))
+                                     throttle=(i == 0),
+                                     min_interval=min_interval)
         except _OTPMExhausted as exc:
             errors.append(f"{provider['name']}: {exc}")
             logger.info("LLM provider %s hit its OTPM cap; failing "

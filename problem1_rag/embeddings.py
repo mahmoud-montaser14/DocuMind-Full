@@ -279,6 +279,20 @@ class VectorStore:
         return [{"doc_id": doc_id, "chunks": n}
                 for doc_id, n in sorted(counts.items())]
 
+    def chunks_for_doc(self, doc_id: str, limit: int = 1) -> list[dict]:
+        """The first `limit` chunks of one document, in insertion
+        order (the first chunk is the document's opening text).
+        Used for library-meta answers, which quote each
+        document's opening instead of retrieving by topic."""
+        out = []
+        for cid, (d, text, _vec) in self._items.items():
+            if d == doc_id:
+                out.append({"chunk_id": cid, "doc_id": d,
+                            "text": text})
+                if len(out) >= limit:
+                    break
+        return out
+
     def search(self, query: str, top_k: int = 5,
                doc_ids: set | None = None) -> list[dict]:
         """Top-k chunks by dense cosine score.

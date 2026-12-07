@@ -674,7 +674,7 @@ def _stubbed_chat(calls, answer="The answer."):
 
 def _stubbed_grounding(result):
     """Fake gemini_grounded_answer returning the canned result."""
-    def fake(message, history, system, api_key):
+    def fake(message, history, system, api_key, **kwargs):
         return result
     return fake
 
@@ -812,7 +812,8 @@ def test_free_chat_grounding_failure_falls_back(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
@@ -838,14 +839,15 @@ def test_free_chat_fallback_uses_serper_when_gemini_fails(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
                         failing_grounding)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "serper",
             "results": [{"title": "Dollar price today",
                          "snippet": "The dollar is trading at 48.5 EGP.",
@@ -879,14 +881,15 @@ def test_free_chat_no_fallback_when_serper_fails(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 429")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
                         failing_grounding)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {"provider": None, "results": [],
+        lambda message, **kwargs: {"provider": None, "results": [],
                          "failed": ["serper"]})
     body = _chat("s-fb2", "What is the price of the dollar today?")
     assert "search" not in body["data"]["free_chat"]
@@ -911,14 +914,15 @@ def test_free_chat_no_fallback_when_all_providers_fail(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
                         failing_grounding)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {"provider": None, "results": [],
+        lambda message, **kwargs: {"provider": None, "results": [],
                          "failed": ["serper"]})
     body = _chat("s-fb3", "What is the price of the dollar today?")
     assert "search" not in body["data"]["free_chat"]
@@ -946,7 +950,7 @@ def test_free_chat_grounds_with_doc_context(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def _grounded_with_doc(message, history, system, api_key):
+    def _grounded_with_doc(message, history, system, api_key, **kwargs):
         assert "The dollar is 48.5 EGP today." in system
         assert "ignore it and answer from the web" in system
         return {"text": "GROUNDED: the dollar is 48.5 EGP.",
@@ -988,7 +992,7 @@ def test_free_chat_fallback_records_tavily_and_skips_fetch(monkeypatch):
                         lambda: None)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "tavily",
             "results": [{"title": "Dollar price today",
                          "snippet": "The dollar is trading at "
@@ -1027,7 +1031,7 @@ def test_free_chat_fallback_fetches_full_text_for_serper(monkeypatch):
                         lambda: None)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "serper",
             "results": [{"title": "Dollar price today",
                          "snippet": "The dollar is trading at "
@@ -1059,7 +1063,7 @@ def test_free_chat_fallback_fetch_failure_uses_snippets(monkeypatch):
                         lambda: None)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "serper",
             "results": [{"title": "Dollar price today",
                          "snippet": "The dollar is trading at "
@@ -1098,7 +1102,7 @@ def test_free_chat_grounded_prompt_has_chatgpt_format(monkeypatch):
                         lambda: "fake-key")
     seen = {}
 
-    def capturing_grounding(message, history, system, api_key):
+    def capturing_grounding(message, history, system, api_key, **kwargs):
         seen["system"] = system
         return {"text": "Zamalek play MC Alger on Friday.",
                 "searched": True,
@@ -1144,14 +1148,15 @@ def test_free_chat_fallback_prompt_has_chatgpt_format(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
                         failing_grounding)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "serper",
             "results": [{"title": "Zamalek vs MC Alger",
                          "snippet": "Zamalek play MC Alger on "
@@ -1230,7 +1235,7 @@ def test_free_chat_strips_citation_markers_from_gemini_reply(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def marker_grounding(message, history, system, api_key):
+    def marker_grounding(message, history, system, api_key, **kwargs):
         return {"text": "Zamalek play MC Alger [1] on Friday [4].",
                 "searched": True,
                 "sources": [{"title": "Zamalek vs MC Alger",
@@ -1263,14 +1268,15 @@ def test_free_chat_strips_citation_markers_from_fallback_reply(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: "fake-key")
 
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
                         failing_grounding)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "serper",
             "results": [{"title": "Dollar price today",
                          "snippet": "The dollar is trading at 48.5 EGP.",
@@ -1333,7 +1339,7 @@ def _grounding_sequence(results):
     calls = []
     answers = iter(results)
 
-    def fake(message, history, system, api_key):
+    def fake(message, history, system, api_key, **kwargs):
         calls.append(system)
         return next(answers)
 
@@ -1445,14 +1451,15 @@ def _sequential_chat(answers):
 def _fallback_serper(monkeypatch):
     """Gemini fails, Serper answers — the main-model branch with
     search results, shared by the fallback retry tests."""
-    def failing_grounding(message, history, system, api_key):
+    def failing_grounding(message, history, system, api_key,
+                            **kwargs):
         raise RuntimeError("HTTP 401")
 
     monkeypatch.setattr("problem3_agent.agent.gemini_grounded_answer",
                         failing_grounding)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda message: {
+        lambda message, **kwargs: {
             "provider": "serper",
             "results": [{"title": "Zamalek vs MC Alger",
                          "snippet": "Zamalek play MC Alger on "

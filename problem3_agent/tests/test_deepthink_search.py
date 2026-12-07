@@ -74,7 +74,7 @@ def _no_search(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
 
 
@@ -320,7 +320,7 @@ def test_force_search_runs_search_router_would_skip(monkeypatch):
     calls = []
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda q: calls.append(q) or {
+        lambda q, **kwargs: calls.append(q) or {
             "provider": "tavily",
             "results": [{"title": "Paris", "link": "https://example.com/paris",
                          "snippet": "Paris is the capital.",
@@ -913,7 +913,7 @@ def test_chat_with_reasoning_fallback_gets_think_instruction(monkeypatch):
     seen = {}
 
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
-                   min_interval=None):
+                   min_interval=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
         return "default answer"

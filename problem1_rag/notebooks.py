@@ -29,6 +29,8 @@ the notebook's chunks).
 """
 from __future__ import annotations
 
+import json
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -57,9 +59,13 @@ _SUMMARY_SYSTEM = (
     "3–5 most important points as a short list, then a concise "
     "paragraph per document. Only use facts from the documents.")
 _PLAN_SYSTEM = (
-    "Build a study plan from the documents below in {lang}: "
-    "ordered topics, what to learn in each, and one check (a "
-    "question the student should be able to answer) per topic. "
+    "Build a study plan from the documents below in {lang}. "
+    "Each day's topic must come from what is actually in the "
+    "documents — do not invent topics the documents do not "
+    "cover. Return JSON with keys topic (string), days "
+    "(number), level (string), plan (a list of one object per "
+    "day, each with day (number), topic (string), activities "
+    "(a list of 3 strings), review (string)), tip (string). "
     "Only use facts from the documents.")
 _QUIZ_SYSTEM = (
     "Write 5 quiz questions from the documents below in {lang}, "
@@ -244,10 +250,104 @@ def _library_context_for_topic(user: Principal,
     return "\n\n".join(parts), truncated
 
 
+def _format_notebook_plan(topic: str, days: int, level: str,
+                          plan_days: list, tip: str,
+                          lang: str) -> str:
+    """Render a notebook study plan as a markdown table (§96,
+    E2/F2: the notebook plan path returned the model's free
+    text — headings and bullets, no table — while the tutor
+    path renders a real table from structured data. The table
+    is produced HERE from the structured JSON plan, never by
+    asking the model for markdown — same columns as the
+    tutor's _format_plan, اليوم | الموضوع | المهمة in Arabic,
+    Day | Topic | Task in English, one row per activity plus a
+    review row per day; a "|" inside cell text becomes ｜ so
+    a cell can never split the table)."""
+    def cell(value) -> str:
+        return str(value or "").replace("|", "｜").replace(
+            "\n", " ").strip()
+
+    if lang == "ar":
+        level_name = {"beginner": "مبتدئ",
+                      "intermediate": "متوسط",
+                      "advanced": "متقدم"}.get(level, level)
+        lines = [f"إليك خطة الدراسة لـ {topic} لمدة {days} أيام "
+                 f"(مستوى {level_name}):",
+                 "",
+                 "| اليوم | الموضوع | المهمة |",
+                 "| --- | --- | --- |"]
+        for day in plan_days:
+            for act in day["activities"]:
+                lines.append(f"| {day.get('day', '')} "
+                             f"| {cell(day['topic'])} "
+                             f"| {cell(act)} |")
+            lines.append(f"| {day.get('day', '')} "
+                         f"| {cell(day['topic'])} "
+                         f"| مراجعة: {cell(day.get('review', ''))} |")
+        lines.append("")
+        if tip:
+            lines.append(f"نصيحة: {tip}")
+        return "\n".join(lines)
+    lines = [f"Here is your {days}-day study plan for {topic} "
+             f"({level} level):",
+             "",
+             "| Day | Topic | Task |",
+             "| --- | --- | --- |"]
+    for day in plan_days:
+        for act in day["activities"]:
+            lines.append(f"| {day.get('day', '')} "
+                         f"| {cell(day['topic'])} "
+                         f"| {cell(act)} |")
+        lines.append(f"| {day.get('day', '')} "
+                     f"| {cell(day['topic'])} "
+                     f"| Review: {cell(day.get('review', ''))} |")
+    lines.append("")
+    if tip:
+        lines.append(f"Tip: {tip}")
+    return "\n".join(lines)
+
+
+def _plan_table_from_json(reply: str, lang: str) -> str | None:
+    """A notebook plan reply parsed as structured JSON and
+    rendered as a markdown table (§96, E2/F2). Returns None
+    when the reply is not usable JSON in the plan shape — the
+    caller then returns the raw text, so a bad JSON never
+    fails the action (the plan is still a plan, just not a
+    table). The model sometimes wraps JSON in ``` fences;
+    those are stripped before parsing."""
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = text.lstrip("`").lstrip()
+        if text.lower().startswith("json"):
+            text = text[4:].lstrip()
+        if text.endswith("```"):
+            text = text[:-3].rstrip()
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    plan_days = data.get("plan")
+    if (not isinstance(plan_days, list) or not plan_days
+            or any(not isinstance(d, dict) or not d.get("topic")
+                   or not isinstance(d.get("activities"), list)
+                   or not d["activities"] for d in plan_days)):
+        return None
+    topic = str(data.get("topic") or "").strip() or "study plan"
+    level = str(data.get("level") or "beginner")
+    tip = str(data.get("tip") or "").strip()
+    return _format_notebook_plan(topic, len(plan_days), level,
+                                 plan_days, tip, lang)
+
+
 def _generate(user: Principal, notebook_id: str, kind: str,
               system_template: str, lang: str) -> dict:
     """One LLM call for one action. No LLM -> 503 (never a
-    fake summary). The text is returned, not stored."""
+    fake summary). The text is returned, not stored. The plan
+    action's reply is structured JSON rendered as a markdown
+    table here (§96, E2/F2); an unusable JSON falls back to
+    the raw text."""
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
     text, truncated = _notebook_context(user, notebook_id)
@@ -259,9 +359,14 @@ def _generate(user: Principal, notebook_id: str, kind: str,
         reply = llm.chat(
             [{"role": "system", "content": system},
              {"role": "user", "content": user_prompt}],
-            temperature=0.0)
+            temperature=0.0,
+            timeout_s=25.0, max_attempts=1, min_interval=0.0)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if kind == "plan":
+        table = _plan_table_from_json(reply, lang)
+        if table is not None:
+            return {"kind": kind, "text": table}
     return {"kind": kind, "text": reply}
 
 

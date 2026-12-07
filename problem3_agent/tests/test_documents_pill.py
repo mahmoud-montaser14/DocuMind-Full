@@ -67,7 +67,7 @@ def _stubbed(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
     return calls
 

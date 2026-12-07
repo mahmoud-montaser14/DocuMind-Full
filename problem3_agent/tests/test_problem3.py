@@ -238,7 +238,10 @@ def test_scenario2_quiz_clarification():
 
 # --- Scenario 3: forced tool error -> retry -> graceful error ------
 
-def test_scenario3_forced_tool_error():
+def test_scenario3_forced_tool_error(monkeypatch):
+    # §96 (P1-13): the hook is gated behind the env var — the
+    # test opts in explicitly.
+    monkeypatch.setenv("DOCUMIND_ENABLE_FORCE_ERROR", "1")
     body = _chat("s3", "Make a study plan for photosynthesis over 3 days "
                        "[force-tool-error]")
     assert body["intent"] == "study_plan"
@@ -619,14 +622,16 @@ def test_llm_quiz_verification_drops_wrong_answer(monkeypatch):
     quiz = body["data"]["quiz"]
     # §88: one question dropped by verification, so the quiz
     # holds 9 of 10 — but data.quiz.questions carries only the
-    # current one.
+    # current one. §96 (F1): the dropped question is topped back
+    # up from the deterministic bank, so the quiz holds 10 again.
     assert len(quiz["questions"]) == 1, quiz
-    assert quiz["total_questions"] == 9, quiz
+    assert quiz["total_questions"] == 10, quiz
     assert quiz["verified"] == 9
     assert quiz["dropped"] == 1
+    assert quiz["topped_up"] == 1
     assert quiz["bank"] == "llm"
     assert "llm_verify" in [t["action"] for t in body["trace"]]
-    assert "9 questions" in body["reply"]
+    assert "10 questions" in body["reply"]
 
 
 def test_llm_quiz_verification_all_dropped_falls_back(monkeypatch):
@@ -1433,7 +1438,7 @@ def test_free_chat_with_doc_context_is_grounded(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
     r = client.post("/agent/chat", json={
         "session_id": "ctx-1", "message": "اي رايك في دا",
@@ -1460,7 +1465,7 @@ def test_free_chat_with_doc_context_still_searches_live_facts(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {
+                        lambda q, **kwargs: {
                             "provider": "tavily",
                             "results": [{"title": "Dollar rate today",
                                          "link": "https://example.com/dollar",
@@ -1505,7 +1510,7 @@ def test_free_chat_with_doc_context_answers_date_from_prompt(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
 
     def _fake_date_chat(messages, temperature=0.0, max_tokens=1024,

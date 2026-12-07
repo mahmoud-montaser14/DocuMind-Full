@@ -17,14 +17,11 @@ The report's `sources` list is built server-side from the real
 search results (title + URL, deduplicated) — never from the
 LLM — so a source URL in the response is always one the
 search actually returned. The notebook's documents have no
-URL, so they are NOT in `sources`: they feed the synthesis as
-an extra evidence block and are cited by file name in the
-section text. A chat deep-research (no notebook) DOES list
-the library documents it used as sources — with
-``kind: "library"`` and their doc_id, and no URL — so the UI
-can show them as library sources; when the library has
-nothing relevant on the topic the report says so honestly
-instead of citing nothing or inventing a section. A failed
+URL, so they are listed with ``kind: "notebook"`` and their
+doc_id, like the library documents (``kind: "library"``) —
+they feed the synthesis as an extra evidence block and are
+cited by file name in the section text, and the saved report's
+"Sources:" list names them too (§96, P1-3). A failed
 search never fails the research (that sub-question is skipped);
 only when there is no evidence at all — no search results AND
 no notebook documents AND no relevant library documents —
@@ -48,6 +45,8 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import time
+from collections import Counter
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -57,6 +56,7 @@ from problem3_agent.search import fallback_search
 from . import llm
 from .app import ingest_text_document
 from .auth import Principal, require_account_user
+from .embeddings import tokenize
 from .notebooks import _LANG_NAMES, _notebook_or_404
 from .supabase_store import SupabaseError, supabase as _sb
 
@@ -139,7 +139,28 @@ class ResearchRequest(BaseModel):
     topic: str = ""
 
 
-def _plan_questions(topic: str, lang: str = "en") -> list[str]:
+# §96 (P0-2/P1-1): one deadline per research run (45 s from
+# _research_core entry, inside the ~60 s function timeout).
+# Plan, each search and synthesis draw from the time left on
+# it; past the deadline synthesis is skipped for the template
+# report instead of the platform killing the request.
+_RESEARCH_BUDGET_S = 45.0
+
+
+def _remaining_s(deadline: float | None, cap: float) -> float:
+    """Timeout for the next call: time left on the deadline,
+    capped, never below 2 s."""
+    if deadline is None:
+        return cap
+    return max(2.0, min(cap, deadline - time.monotonic()))
+
+
+def _deadline_spent(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _plan_questions(topic: str, lang: str = "en",
+                    deadline: float | None = None) -> list[str]:
     """One LLM call -> 3-5 sub-questions (capped at 5).
 
     Any failure — the call itself, unusable JSON, an empty list
@@ -157,7 +178,9 @@ def _plan_questions(topic: str, lang: str = "en") -> list[str]:
                   "{lang}", _LANG_NAMES[lang]).replace(
                       "{terms}", _language_terms(lang))},
              {"role": "user", "content": topic}],
-            temperature=0.0, max_tokens=512).strip()
+            temperature=0.0, max_tokens=512,
+            timeout_s=_remaining_s(deadline, 15.0),
+            max_attempts=1, min_interval=0.0).strip()
     except Exception:  # noqa: BLE001 - plan failure degrades, never fails
         return [topic]
     try:
@@ -175,7 +198,9 @@ def _plan_questions(topic: str, lang: str = "en") -> list[str]:
     return cleaned[:MAX_QUESTIONS]
 
 
-def _run_searches(questions: list[str]) -> list[tuple[str, list[dict]]]:
+def _run_searches(questions: list[str],
+                  deadline: float | None = None) \
+        -> list[tuple[str, list[dict]]]:
     """One `fallback_search` call per question (at most 5 total).
 
     A failed search is skipped, never fatal — the provider
@@ -183,12 +208,19 @@ def _run_searches(questions: list[str]) -> list[tuple[str, list[dict]]]:
     that raises (a dead provider) is treated the same way.
     Returns [(question, results)] with results deduplicated by
     URL across all questions, so the evidence numbering matches
-    the returned `sources` list exactly."""
+    the returned `sources` list exactly. Each search gets the
+    time left on the research deadline (never more than the
+    chain's own 20 s), so five searches can never sum past it."""
     seen: set[str] = set()
     per_question: list[tuple[str, list[dict]]] = []
     for question in questions:
+        if _deadline_spent(deadline):
+            per_question.append((question, []))
+            continue
         try:
-            out = fallback_search(question)
+            budget = None if deadline is None else max(
+                0.0, min(20.0, deadline - time.monotonic()))
+            out = fallback_search(question, budget_s=budget)
         except Exception:  # noqa: BLE001 - one dead search skips
             per_question.append((question, []))
             continue
@@ -214,24 +246,37 @@ def _sources_from(per_question: list[tuple[str, list[dict]]]) \
 
 
 def _notebook_context_best_effort(user: Principal,
-                                  notebook_id: str) -> str:
-    """The notebook's chunks as one text (chunk order, capped
-    at MAX_CONTEXT_CHARS). Best-effort: any store failure or an
-    empty notebook yields "" — the notebook is an extra source,
+                                  notebook_id: str) \
+        -> tuple[str, list[dict]]:
+    """(text, docs) — the notebook's chunks as one text (chunk
+    order, capped at MAX_CONTEXT_CHARS), plus the documents
+    that contributed them as {"doc_id", "title"} (§96, P1-3:
+    the old version returned text only and the doc list was
+    discarded, so a notebook research report never cited its
+    own documents). Best-effort: any store failure or an empty
+    notebook yields ("", []) — the notebook is an extra source,
     never a requirement. Unlike notebooks._notebook_context it
     never raises 400/404/502."""
     try:
         doc_ids = _sb.list_notebook_documents(
             notebook_id, user.user_id, user.token)
     except SupabaseError:
-        return ""
+        return "", []
     if not doc_ids:
-        return ""
+        return "", []
     try:
         rows = _sb.chunks_for(doc_ids, user.user_id, user.token)
     except SupabaseError:
-        return ""
+        return "", []
+    names: dict[str, str] = {}
+    try:
+        names = {r["doc_id"]: r.get("original_name") or r["doc_id"]
+                 for r in _sb.live_documents(user.user_id, user.token)}
+    except SupabaseError:
+        names = {}
     parts: list[str] = []
+    docs: list[dict] = []
+    seen: set[str] = set()
     total = 0
     for row in rows:
         piece = f"--- {row['doc_id']} ---\n{row['text']}"
@@ -239,41 +284,61 @@ def _notebook_context_best_effort(user: Principal,
             break
         parts.append(piece)
         total += len(piece) + 2
-    return "\n\n".join(parts)
+        if row["doc_id"] not in seen:
+            seen.add(row["doc_id"])
+            docs.append({"doc_id": row["doc_id"],
+                         "title": names.get(row["doc_id"],
+                                            row["doc_id"])})
+    return "\n\n".join(parts), docs
 
 
 def _topic_tokens(topic: str) -> list[str]:
     """The topic's content words, for best-effort library
-    relevance: word tokens of 3+ letters (either language),
-    case-folded. A topic with no such token ("AI") falls back
-    to the whole topic string, so a short topic can still
-    match. No stopword list: a shared word is weak evidence
-    on its own, but the synthesis prompt — use only what
-    covers the topic, say when it does not — is the final
-    judge, and a document is cited only when one of its
-    chunks shared a topic word."""
-    tokens = [t for t in re.findall(r"[\w\u0600-\u06FF]+",
-                                    (topic or "").casefold())
-              if len(t) >= 3]
+    relevance: the shared tokeniser (embeddings.tokenize —
+    same normalisation, stemming and stopword removal as the
+    indexed chunks), so "the"/"and"/"how" never qualify and
+    matching is on whole tokens with word boundaries, never
+    substrings (§96, P1-10: "art" used to match "part"). A
+    topic with no such token ("AI") falls back to the whole
+    topic string, so a short topic can still match."""
+    tokens = tokenize(topic or "")
     if tokens:
-        return tokens
+        return sorted(set(tokens))
     whole = (topic or "").strip().casefold()
     return [whole] if whole else []
 
 
 def _library_context_best_effort(
-        user: Principal, topic: str) -> tuple[str, list[dict], bool]:
+        user: Principal, topic: str,
+        questions: list[str] | None = None) -> tuple[str, list[dict], bool]:
     """(text, docs, read_ok) — the library chunks RELEVANT to
     the topic, best-effort, following the notebook pattern:
     list the user's documents, fetch their chunks, cap at
-    MAX_CONTEXT_CHARS. A chunk counts when it shares a topic
-    word (see _topic_tokens); `docs` names only the documents
-    that contributed a chunk, in first-seen order, as
-    {"doc_id", "title"} for the `sources` list. read_ok is
-    False when the store could not be read at all — the
-    caller must then NOT claim the library had nothing (it
-    could not tell); an empty or irrelevant library reads
-    fine and returns ("", [], True)."""
+    MAX_CONTEXT_CHARS. `docs` names only the documents that
+    contributed a chunk, in first-seen order, as {"doc_id",
+    "title"} for the `sources` list. read_ok is False when the
+    store could not be read at all — the caller must then NOT
+    claim the library had nothing (it could not tell); an empty
+    or irrelevant library reads fine and returns ("", [], True).
+
+    Relevance (§96, P1-10 + E3, live): a chunk counts only when
+    it is genuinely ABOUT the topic, never on one incidental
+    mention — live, an off-topic "surfing" report cited an
+    AI-in-education document that merely said "surfing the
+    web". Token-set matching with word boundaries (see
+    _topic_tokens; "art" never matches "part"), and a chunk
+    counts when EITHER it shares at least 2 distinct topic
+    tokens, OR it shares 1 topic token AND one of: the token
+    recurs in the chunk (3+ occurrences — the chunk is about
+    it), the document is titled on the topic, or the chunk
+    discusses at least 2 distinctive aspects of the topic
+    (content words of the planned sub-questions, minus the
+    topic's own tokens; a word counts as distinctive only
+    when it is rare across the library — in one document, or
+    in fewer than half of them — so a word in every document
+    like "best" or "learn" in an education library proves
+    nothing). A single-token topic therefore needs real
+    evidence, not one stray word."""
     try:
         rows = _sb.live_documents(user.user_id, user.token)
     except SupabaseError:
@@ -289,14 +354,53 @@ def _library_context_best_effort(
     tokens = _topic_tokens(topic)
     if not tokens:
         return "", [], True
+    topic_set = set(tokens)
+    # The aspects the report will cover: content words of the
+    # planned sub-questions, minus the topic's own tokens.
+    support: set[str] = set()
+    for q in questions or []:
+        support |= set(tokenize(q))
+    support -= topic_set
+    # Document frequency across the library, for
+    # distinctiveness: a support word is distinctive only when
+    # it is rare — in exactly one document, or in fewer than
+    # half of them.
+    doc_tokens: dict[str, set[str]] = {}
+    for row in chunks:
+        doc_tokens.setdefault(row["doc_id"], set()).update(
+            tokenize(row.get("text") or ""))
+    n_docs = len(doc_tokens) or 1
+    df: Counter = Counter()
+    for toks in doc_tokens.values():
+        for t in toks:
+            df[t] += 1
+    distinctive_support = {t for t in support
+                           if df.get(t, 0) == 1
+                           or df.get(t, 0) * 2 < n_docs}
+    title_tokens = {doc_id: set(tokenize(names.get(doc_id, doc_id)))
+                    for doc_id in names}
     parts: list[str] = []
     docs: list[dict] = []
     seen: set[str] = set()
     total = 0
     for row in chunks:
         text = (row.get("text") or "")
-        folded = text.casefold()
-        if not any(tok in folded for tok in tokens):
+        chunk_tokens = tokenize(text)
+        chunk_set = set(chunk_tokens)
+        shared = topic_set & chunk_set
+        if len(shared) >= 2:
+            counts = True
+        elif shared:
+            # One topic token only: demand real evidence that
+            # the chunk is about the topic, not a stray mention.
+            tok = next(iter(shared))
+            counts = (chunk_tokens.count(tok) >= 3
+                      or tok in title_tokens.get(row["doc_id"],
+                                                 set())
+                      or len(chunk_set & distinctive_support) >= 2)
+        else:
+            counts = False
+        if not counts:
             continue
         doc_id = row["doc_id"]
         piece = (f"--- {names.get(doc_id, doc_id)} ---\n{text}")
@@ -377,15 +481,22 @@ def _template_report(topic: str,
 def _synthesize(topic: str,
                 per_question: list[tuple[str, list[dict]]],
                 notebook_text: str, lang: str = "en",
-                library_text: str = "") -> dict:
+                library_text: str = "",
+                deadline: float | None = None) -> dict:
     """One LLM call -> {"title", "sections": [...]}.
 
     The reply must be JSON with a non-empty title and at least
     one section carrying a title and text; anything else falls
     back to the deterministic template report. The report is
     written in the topic's language (the user's request),
-    never in the search results' language."""
+    never in the search results' language. §96 (P1-1): past
+    the research deadline there is no synthesis call at all —
+    the template report answers instead, so the request is
+    never killed mid-synthesis."""
     evidence = _format_evidence(per_question, notebook_text,
+                                library_text)
+    if _deadline_spent(deadline):
+        return _template_report(topic, per_question, notebook_text,
                                 library_text)
     try:
         # .replace, not .format: the system text carries JSON
@@ -398,7 +509,9 @@ def _synthesize(topic: str,
                       "{terms}", _language_terms(lang))},
              {"role": "user",
               "content": f"Topic: {topic}\n\nSources:\n{evidence}"}],
-            temperature=0.0).strip()
+            temperature=0.0,
+            timeout_s=_remaining_s(deadline, 25.0),
+            max_attempts=1, min_interval=0.0).strip()
         parsed = json.loads(reply)
     except Exception:  # noqa: BLE001 - bad call/JSON -> template
         return _template_report(topic, per_question, notebook_text,
@@ -449,6 +562,10 @@ def _render_report_text(report: dict, sources: list[dict]) -> str:
         if source.get("kind") == "library":
             # A library document has no URL — never invent one.
             lines.append(f"[{i}] {source['title']} — your library "
+                         "document")
+        elif source.get("kind") == "notebook":
+            # §96 (P1-3): a notebook document has no URL either.
+            lines.append(f"[{i}] {source['title']} — your notebook "
                          "document")
         else:
             lines.append(f"[{i}] {source['title']} — {source['url']}")
@@ -503,14 +620,25 @@ def _research_core(user: Principal, topic: str,
         _notebook_or_404(user, notebook_id)
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    # §96 (P1-1): one deadline for the whole research run
+    # (45 s from here). Plan, searches and synthesis all draw
+    # from the time left on it; past it, synthesis is skipped
+    # for the template report instead of the platform killing
+    # the request mid-flight.
+    deadline = time.monotonic() + _RESEARCH_BUDGET_S
     # The report's language follows the user's request (the
     # topic), never the search results: plan questions and
     # synthesis both run in it.
     lang = _topic_language(topic)
-    questions = _plan_questions(topic, lang)
-    per_question = _run_searches(questions)
-    notebook_text = (_notebook_context_best_effort(user, notebook_id)
-                     if notebook_id is not None else "")
+    questions = _plan_questions(topic, lang, deadline=deadline)
+    # When time is already short, fewer sub-questions: three
+    # searches still fit, five do not.
+    if deadline - time.monotonic() < 25.0:
+        questions = questions[:3]
+    per_question = _run_searches(questions, deadline=deadline)
+    notebook_text, notebook_docs = (
+        _notebook_context_best_effort(user, notebook_id)
+        if notebook_id is not None else ("", []))
     # §95: a chat deep-research (no notebook) was web-only by
     # design — live, a report came back with ~25 web sources
     # and none from the library. The whole library is
@@ -520,8 +648,12 @@ def _research_core(user: Principal, topic: str,
     # are its evidence, not the library.
     library_text, library_docs, library_read = "", [], False
     if notebook_id is None:
+        # §96 (E3): the planned sub-questions ride along so
+        # the relevance gate can tell a chunk that merely
+        # mentions the topic word once from one that discusses
+        # its aspects.
         library_text, library_docs, library_read = \
-            _library_context_best_effort(user, topic)
+            _library_context_best_effort(user, topic, questions)
     if not any(results for _q, results in per_question) \
             and not notebook_text and not library_text:
         if notebook_id is not None:
@@ -537,6 +669,14 @@ def _research_core(user: Principal, topic: str,
                       "this topic.")
         raise HTTPException(status_code=502, detail=detail)
     sources = _sources_from(per_question)
+    # §96 (P1-3): notebook-scoped research cites its own
+    # documents, same shape as the library ones (kind +
+    # doc_id, no URL) — the saved report's "Sources:" list
+    # renders them too. Only documents that contributed a
+    # chunk are listed — never the whole notebook.
+    sources.extend({"title": doc["title"], "url": "",
+                    "kind": "notebook", "doc_id": doc["doc_id"]}
+                   for doc in notebook_docs)
     # Library documents have no URL: they are listed with
     # library provenance (kind + doc_id) after the web
     # sources, so the [n] numbering of the web sources is
@@ -547,7 +687,7 @@ def _research_core(user: Principal, topic: str,
                     "kind": "library", "doc_id": doc["doc_id"]}
                    for doc in library_docs)
     report = _synthesize(topic, per_question, notebook_text, lang,
-                         library_text)
+                         library_text, deadline=deadline)
     if notebook_id is None and library_read and not library_text:
         # The library was read and has nothing relevant on this
         # topic: say so honestly, in the report's language — a

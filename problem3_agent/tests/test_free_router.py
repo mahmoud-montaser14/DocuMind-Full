@@ -74,7 +74,7 @@ def _stubbed_grounding(result):
     recording the system prompt it was given."""
     systems = []
 
-    def fake(message, history, system, api_key):
+    def fake(message, history, system, api_key, **kwargs):
         systems.append(system)
         return result
 
@@ -652,7 +652,7 @@ def test_agent_chat_check_documents_returns_needs_documents(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
     body = _chat("doc-srv-1", "لخص لي الورق اللي رفعته امبارح",
                  check_documents=True)
@@ -687,7 +687,7 @@ def test_agent_chat_general_question_with_library_is_free(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
     body = _chat("doc-srv-2", "اشرح لي التعلم العميق",
                  check_documents=True)

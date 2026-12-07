@@ -178,7 +178,8 @@ def today_str() -> str:
 
 def gemini_grounded_answer(message: str, history: list,
                            system: str, api_key: str,
-                           http_post=None) -> dict:
+                           http_post=None,
+                           timeout: float | None = None) -> dict:
     """One grounded Gemini call. `history` is the chat history
     (list of {"role", "content"} as the app keeps it); the last
     six turns plus the message become the contents, `system` is
@@ -208,7 +209,7 @@ def gemini_grounded_answer(message: str, history: list,
     resp = post(_GENERATE_URL, json=body,
                 headers={"x-goog-api-key": api_key,
                          "Content-Type": "application/json"},
-                timeout=30.0)
+                timeout=30.0 if timeout is None else timeout)
     resp.raise_for_status()
     data = resp.json()
     candidates = data.get("candidates") or []
@@ -491,7 +492,7 @@ _FALLBACK_BUDGET_S = 20.0
 
 
 def fallback_search(message: str, http_post=None,
-                    http_get=None) -> dict:
+                    http_get=None, budget_s: float | None = None) -> dict:
     """The fallback, used when Gemini grounding is out (no key,
     bad key, quota, empty answer). Tries the configured
     providers in order — Serper, Tavily, Exa, Firecrawl,
@@ -502,9 +503,12 @@ def fallback_search(message: str, http_post=None,
     bounded by _FALLBACK_BUDGET_S from its start — a provider
     that would run past the budget is skipped, so a turn that
     searches can never eat the whole function timeout before
-    the answer call starts."""
+    the answer call starts. §96: `budget_s` overrides that
+    budget with the caller's remaining time (deep research
+    passes its shrinking overall budget here)."""
     failed = []
-    deadline = time.monotonic() + _FALLBACK_BUDGET_S
+    deadline = time.monotonic() + (
+        _FALLBACK_BUDGET_S if budget_s is None else max(0.0, budget_s))
     for name, config_fn, search_fn in _PROVIDERS:
         credential = config_fn()
         if credential is None:

@@ -185,7 +185,8 @@ def _generate_cards_from_text(text: str, truncated: bool,
         reply = llm.chat(
             [{"role": "system", "content": system},
              {"role": "user", "content": user_prompt}],
-            temperature=0.0, max_tokens=4096)
+            temperature=0.0, max_tokens=4096,
+            timeout_s=25.0, max_attempts=1, min_interval=0.0)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     cards = _parse_cards(reply)
@@ -193,7 +194,10 @@ def _generate_cards_from_text(text: str, truncated: bool,
         raise HTTPException(
             status_code=502,
             detail="The model did not return usable flashcards.")
-    return cards
+    # §96 (P2-8): the requested count is enforced — a model
+    # that returns 30 cards for a 10-card request no longer
+    # inflates the deck (or the stored rows).
+    return cards[:count]
 
 
 def _generate_cards_general_knowledge(topic: str, count: int) \
@@ -222,7 +226,8 @@ def _generate_cards_general_knowledge(topic: str, count: int) \
         reply = llm.chat(
             [{"role": "system", "content": system},
              {"role": "user", "content": f"Topic: {topic}"}],
-            temperature=0.0, max_tokens=4096)
+            temperature=0.0, max_tokens=4096,
+            timeout_s=25.0, max_attempts=1, min_interval=0.0)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     cards = _parse_cards(reply)
@@ -230,7 +235,9 @@ def _generate_cards_general_knowledge(topic: str, count: int) \
         raise HTTPException(
             status_code=502,
             detail="The model did not return usable flashcards.")
-    return cards
+    # §96 (P2-8): see _generate_cards_from_text — the count
+    # is enforced here too, on the general-knowledge path.
+    return cards[:count]
 
 
 @router.post("/notebooks/flashcards")

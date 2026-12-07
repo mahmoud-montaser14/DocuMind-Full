@@ -34,6 +34,7 @@ deterministic rules decided, "llm" when the LLM router decided.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -88,12 +89,13 @@ _ROUTER_CACHE: dict = {}
 _ROUTER_CACHE_MAX = 200
 
 # Exact-match cache for verified LLM explanations, keyed by
-# (canonical topic, note key): a repeated explanation for a common
-# topic costs no LLM call. Only grounded explanations that passed
-# post-generation verification are cached — an unverified or
-# ungrounded explanation is generated fresh each time. In-memory
-# only, capped at 50 entries (oldest dropped); a cache miss is
-# never an error, it just calls the LLM. Cleared with the sessions.
+# (canonical topic, note key, doc_id, reply language): a repeated
+# explanation for a common topic costs no LLM call. Only grounded
+# explanations that passed post-generation verification are cached
+# — an unverified or ungrounded explanation is generated fresh
+# each time. In-memory only, capped at 50 entries (oldest
+# dropped); a cache miss is never an error, it just calls the
+# LLM. Cleared with the sessions.
 _EXPLAIN_CACHE: dict = {}
 _EXPLAIN_CACHE_MAX = 50
 
@@ -280,23 +282,29 @@ _PERSISTENT_SESSION_FIELDS = (
     "last_topic", "pending_clarification", "updated_at")
 
 
-def _restore_tutor_state(session_id: str) -> dict | None:
-    """The Supabase-saved persistent state for this session, or
-    None when Supabase is unconfigured, the session was never
-    saved, the saved state expired, or the read failed."""
+def _restore_tutor_state_with_status(
+        session_id: str) -> tuple[dict | None, bool]:
+    """(state, read_ok) — the Supabase-saved persistent state
+    for this session, plus whether the read succeeded.
+    read_ok is False ONLY when the store is enabled and the
+    read itself raised: then the caller cannot tell what the
+    remote row holds, and must NOT persist over it (see
+    handle_message). A missing or expired row is a successful
+    read of nothing (read_ok True, state None) — as is a
+    disabled store, whose persist is a no-op anyway."""
     if not tutor_store.enabled():
-        return None
+        return None, True
     try:
         row = tutor_store.get_tutor_session(session_id)
     except Exception as exc:  # noqa: BLE001 - fail open
         logger.info("tutor state restore failed (fail-open): %s", exc)
-        return None
+        return None, False
     if row is None:
-        return None
+        return None, True
     state = row.get("state") or {}
     updated_at = state.get("updated_at") or 0
     if time.time() - updated_at > SESSION_TTL_SECONDS:
-        return None  # expired: the caller starts fresh
+        return None, True  # expired: the caller starts fresh
     restored = {k: state[k] for k in _PERSISTENT_SESSION_FIELDS
                 if k in state}
     if restored:
@@ -305,7 +313,14 @@ def _restore_tutor_state(session_id: str) -> dict | None:
                     session_id,
                     bool((restored.get("current_quiz") or {}).get(
                         "questions")))
-    return restored or None
+    return (restored or None), True
+
+
+def _restore_tutor_state(session_id: str) -> dict | None:
+    """The Supabase-saved persistent state for this session, or
+    None when Supabase is unconfigured, the session was never
+    saved, the saved state expired, or the read failed."""
+    return _restore_tutor_state_with_status(session_id)[0]
 
 
 def _persist_tutor_state(session_id: str, final: dict) -> None:
@@ -378,13 +393,20 @@ def clear_sessions() -> None:
         _SAVER.conn.close()
     except Exception:  # noqa: BLE001 - the connection may already be closed
         pass
-    try:
-        _CHECKPOINT_PATH.unlink(missing_ok=True)
-        for suffix in ("-wal", "-shm"):
-            _CHECKPOINT_PATH.with_name(_CHECKPOINT_PATH.name + suffix).unlink(
-                missing_ok=True)
-    except OSError:
-        pass
+    # §96 (P2-13): _open_saver tries the project path first and
+    # falls back to /tmp when it is not writable — so the saver
+    # may live on EITHER path, and unlinking only the project
+    # one left a stale /tmp checkpoint behind (a wiped session
+    # resurrected on the next open). Unlink both, with their
+    # WAL sidecars.
+    for _path in (_CHECKPOINT_PATH, _TMP_CHECKPOINT_PATH):
+        try:
+            _path.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):
+                _path.with_name(_path.name + suffix).unlink(
+                    missing_ok=True)
+        except OSError:
+            pass
     _SAVER = _open_saver()
     _GRAPH = _build_graph()
 
@@ -393,7 +415,16 @@ def clear_sessions() -> None:
 # agent retries once, and then returns a graceful error. The token is
 # stripped from the user-visible message. It only affects tool calls
 # (greetings / clarifications have no tool to fail).
+# §96 (P1-13): the hook is GATED behind the environment — an
+# unauthenticated caller must not be able to force tool failures
+# in production. DOCUMIND_ENABLE_FORCE_ERROR=1 turns it on (the
+# test suite opts in per test); off by default. Read per call so
+# tests can enable it with monkeypatch.setenv.
 FORCE_ERROR_TOKEN = "[force-tool-error]"
+
+
+def _force_error_enabled() -> bool:
+    return os.environ.get("DOCUMIND_ENABLE_FORCE_ERROR", "") == "1"
 
 _GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon",
               "good evening", "salam", "hiya", "yo",
@@ -545,9 +576,14 @@ def _requested_quiz_count(message: str) -> int:
     if re.search(r"\bسؤالين\b|\bسؤالان\b", norm):
         return 2
     # A digit next to a count noun, either order ("3 أسئلة",
-    # "questions 5").
-    match = (re.search(r"(\d{1,2})\s*" + nouns, norm)
-             or re.search(nouns + r"\s*(\d{1,2})", norm))
+    # "questions 5"). §96 (F5): the digit must not be glued to
+    # a preceding word, and a noun must be separated from a
+    # following digit by whitespace — "أسئلة95" / "اختبار95"
+    # is a test id / label, never a count ("5أسئلة" still reads
+    # as 5: the digit starts at a boundary and the noun
+    # follows it).
+    match = (re.search(r"(?<!\w)(\d{1,2})\s*" + nouns, norm)
+             or re.search(nouns + r"\s+(\d{1,2})", norm))
     if match:
         return max(1, min(_QUIZ_MAX_COUNT, int(match.group(1))))
     # An English number word next to a count noun.
@@ -810,6 +846,31 @@ def _llm_classify(message: str, session: dict) -> tuple:
     return intent, (topic or "").strip()
 
 
+# §96 (P1-12): the per-turn deadline, set by handle_message
+# (55 s from turn entry) and read by _llm_json: every JSON
+# call in the turn draws on the same clock, so a slow router
+# call cannot leave the quiz generation with no time. None
+# outside a turn (direct node calls, tests) — then the plain
+# per-call defaults apply.
+_TURN_DEADLINE: contextvars.ContextVar[float | None] = \
+    contextvars.ContextVar("documind_turn_deadline", default=None)
+
+# §96 (P1-2): one total-turn deadline for the free node (~50 s
+# from node entry): the search phase, the reasoning call, the
+# rewrite/verification and the plain call all draw on it, so
+# the SUM stays inside the ~60 s function timeout instead of
+# each leg being bounded alone.
+_FREE_TURN_BUDGET_S = 50.0
+_FREE_TURN_MIN_TIMEOUT_S = 2.0
+
+
+class _TurnTimeoutError(RuntimeError):
+    """Raised when the turn's deadline is spent before an LLM
+    call may start — the caller answers honestly ("the model
+    did not answer in time") instead of letting the platform
+    kill the request."""
+
+
 def _llm_json(prompt: str, min_interval: float | None = None,
               exclude: set[str] | frozenset | None = None,
               utility: bool = False) -> dict:
@@ -834,13 +895,35 @@ def _llm_json(prompt: str, min_interval: float | None = None,
     7 s default. A 2 s generation throttle was tried and rejected
     as unproven: the live run that tested it coincided with the
     shared key's daily quota being exhausted (see evaluation.md),
-    so no clean measurement exists and the known-good 7 s stays."""
+    so no clean measurement exists and the known-good 7 s stays.
+    §96 (P1-12): every call is bounded — timeout_s 15 s for a
+    utility call, 25 s for a content call, max_attempts=1 at the
+    LLM layer — and when a turn deadline is set (handle_message)
+    the timeout SHRINKS to what the turn has left; past the
+    deadline the call never starts (RuntimeError), so the caller
+    falls back instead of the platform killing the request.
+    The JSON-level retry (attempt 2) runs only while the turn
+    still has time for it."""
     messages = [
         {"role": "system",
          "content": "Answer with valid JSON only. No markdown fences, "
                     "no extra text. Temperature 0."},
         {"role": "user", "content": prompt},
     ]
+
+    def _timeout_for() -> float:
+        # The per-call cap, shrunk to the turn's remaining
+        # budget when one is set.
+        cap = 15.0 if utility else 25.0
+        deadline = _TURN_DEADLINE.get()
+        if deadline is None:
+            return cap
+        remaining = deadline - time.monotonic()
+        if remaining <= _FREE_TURN_MIN_TIMEOUT_S:
+            raise _TurnTimeoutError(
+                "turn deadline spent before the LLM JSON call")
+        return min(cap, remaining)
+
     last_exc: Exception | None = None
     for attempt in (1, 2):
         try:
@@ -849,7 +932,9 @@ def _llm_json(prompt: str, min_interval: float | None = None,
             # (the router, the verification calls) must keep
             # working with stubs that do not take the kwarg.
             kwargs: dict = {"temperature": 0.0, "max_tokens": 1024,
-                            "min_interval": min_interval}
+                            "min_interval": min_interval,
+                            "timeout_s": _timeout_for(),
+                            "max_attempts": 1}
             if exclude:
                 kwargs["exclude"] = exclude
             if utility and attempt == 1:
@@ -864,6 +949,10 @@ def _llm_json(prompt: str, min_interval: float | None = None,
             if not isinstance(data, dict):
                 raise ValueError("LLM returned JSON that is not an object")
             return data
+        except _TurnTimeoutError:
+            # The turn's deadline — never retried, never wrapped:
+            # the caller falls back on it directly.
+            raise
         except Exception as exc:  # noqa: BLE001 - retry once, then fallback
             last_exc = exc
             if attempt == 1:
@@ -1128,15 +1217,21 @@ def _verify_quiz(quiz: dict, note: dict | None = None) -> dict:
     """Verify an LLM-generated quiz by asking the LLM to answer its
     own questions independently — one call for all questions, no
     hint of the stored answers — then dropping any question whose
-    stored correct answer disagrees with the fresh answer. Returns
-    the quiz with 'verified' (kept count) and 'dropped' counts.
-    When a source note is given, the re-answer is grounded in the
-    same note, so a question whose key contradicts the note is
-    dropped too. Raises when the verification answer itself is
-    invalid (the caller keeps the generated quiz unverified). The
-    same model checking itself cannot catch a fact it consistently
-    believes, so this catches slips and mismatched keys, not all
-    factual errors — see the evaluation for the honest limit."""
+    stored correct answer disagrees with the fresh answer, or
+    which has NO correct option at all (§96, F4: a question whose
+    options do not include the true answer cannot be fixed by
+    re-answering — the fresh answer must still pick one, so the
+    key can look right while the question is wrong. The verifier
+    therefore also judges, per question, whether any option is
+    actually correct). Returns the quiz with 'verified' (kept
+    count) and 'dropped' counts. When a source note is given, the
+    re-answer is grounded in the same note, so a question whose
+    key contradicts the note is dropped too. Raises when the
+    verification answer itself is invalid (the caller keeps the
+    generated quiz unverified). The same model checking itself
+    cannot catch a fact it consistently believes, so this catches
+    slips and mismatched keys, not all factual errors — see the
+    evaluation for the honest limit."""
     questions = quiz["questions"]
     lines = []
     for i, q in enumerate(questions):
@@ -1148,16 +1243,29 @@ def _verify_quiz(quiz: dict, note: dict | None = None) -> dict:
         + (" using ONLY the source notes below"
            f"\nSource notes ({note['key']}):\n{note['text']}"
            if note is not None else "")
-        + ". Return JSON only: {\"answers\": [index, ...]} with one "
-          "0-based index per question, in order.\n" + "\n".join(lines),
+        + ". Also judge, for each question, whether any of its "
+          "options is actually correct — a question whose options "
+          "do not include the right answer has none. Return JSON "
+          "only: {\"answers\": [index, ...], \"has_correct\": "
+          "[true/false, ...]} with one 0-based index and one "
+          "boolean per question, in order.\n" + "\n".join(lines),
         min_interval=2.0)
     answers = data.get("answers")
     if (not isinstance(answers, list) or len(answers) != len(questions)
             or any(a not in (0, 1, 2, 3) for a in answers)):
         raise ValueError("LLM quiz verification has the wrong shape")
+    # has_correct is new (§96, F4): an older verification stub
+    # that returns only "answers" is treated as "every question
+    # has a correct option" — the check is fail-open, never a
+    # reason to drop a question on a stale answer shape.
+    has_correct = data.get("has_correct")
+    if (not isinstance(has_correct, list)
+            or len(has_correct) != len(questions)
+            or any(v not in (True, False) for v in has_correct)):
+        has_correct = [True] * len(questions)
     kept, dropped = [], 0
-    for q, a in zip(questions, answers):
-        if a == q["correct"]:
+    for q, a, ok in zip(questions, answers, has_correct):
+        if a == q["correct"] and ok:
             kept.append(q)
         else:
             dropped += 1
@@ -1411,13 +1519,17 @@ def _node_route(state: dict) -> dict:
                         "trace": trace.steps}
         norm = _norm_ar(routed.lower())
         quiz_topic = extract_topic(clean) or ""
-        current = state.get("current_quiz") or {}
+        # §96 (P2-2): an explicit quiz-request phrase ALWAYS wins
+        # over grading — even on the same topic as the active
+        # quiz. A student re-asking "اختبرني في الكسور" mid-quiz
+        # wants a fresh quiz, not to have the request graded as
+        # an answer; the old same-topic condition swallowed the
+        # request and graded it instead.
         fresh_request = (
             (any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
              or _QUIZ_REQUEST_RE_EN.search(routed.lower()) is not None
              or _QUIZ_REQUEST_RE_AR.search(norm) is not None)
-            and bool(quiz_topic)
-            and quiz_topic != (current.get("topic") or ""))
+            and bool(quiz_topic))
         if _quiz_active(state) and not fresh_request:
             trace.add("router",
                       "quiz mode: a quiz is active and the message "
@@ -3543,6 +3655,62 @@ def _language_mismatch(question: str, reply: str) -> bool:
             and question_script != reply_script)
 
 
+# Access-refusal markers (§96, P1-11): the short phrases a model
+# uses when it refuses for lack of document access, in both
+# languages — the same set as problem1_rag/app.py (one guard,
+# two call sites). A refusal guard, not a question classifier:
+# it only ever inspects an answer the model already produced.
+_ACCESS_REFUSAL_MARKERS = (
+    "can't access", "cannot access", "couldn't access",
+    "could not access", "don't have access", "do not have access",
+    "no access to", "not able to access", "unable to access",
+    "i don't have access", "i cannot access",
+    "لا يمكنني الوصول", "لا أستطيع الوصول", "لا استطيع الوصول",
+    "ليس لدي وصول", "لا يمكنني الاطلاع", "لا أستطيع الاطلاع",
+    "لا استطيع الاطلاع", "ليس لدي صلاحية", "لا أملك صلاحية",
+    "لا املك صلاحية", "لا يمكنني الوصول إلى مستنداتك",
+    "لا يمكنني الوصول الى مستنداتك",
+)
+
+
+def _is_access_refusal(answer: str) -> bool:
+    """True when the answer refuses on the grounds of document
+    access (mirrors problem1_rag/app.py, tightened §96).
+    Normalised matching only: the answer AND the markers are
+    lowercased with punctuation stripped, so a refusal with
+    different punctuation still matches. Anchored, not bare
+    substring: a refusal marker counts when it opens the answer
+    (after a leading apology, e.g. "Sorry, I don't have
+    access…"), or — anywhere in the text — when it names the
+    user's OWN documents/files ("…your documents",
+    "…مستنداتك"). A genuine answer that merely mentions access
+    in another sense ("you have no access to that setting
+    because…") matches neither rule and is not a refusal."""
+    def _norm(text: str) -> str:
+        text = re.sub(r"[^\w\s\u0600-\u06ff]", " ", text.lower())
+        return re.sub(r"\s+", " ", text).strip()
+
+    text = _norm(answer or "")
+    if not text:
+        return False
+    for prefix in ("sorry", "i m sorry", "unfortunately",
+                   "عذرا", "للاسف", "للأسف"):
+        if text.startswith(prefix + " "):
+            text = text[len(prefix):].strip(" ,:")
+            break
+    markers = [_norm(marker) for marker in _ACCESS_REFUSAL_MARKERS]
+    if any(text.startswith(marker) for marker in markers):
+        return True
+    # Markers that name the user's own documents/files count
+    # anywhere: a refusal buried mid-answer still refuses.
+    _own_doc_keys = ("your document", "your file",
+                     "personal document", "مستندات", "ملفات",
+                     "الوثائق", "صلاحية")
+    specific = [m for m in markers
+                if any(key in m for key in _own_doc_keys)]
+    return any(marker in text for marker in specific)
+
+
 def _language_retry_note(question_is_arabic: bool) -> str:
     """The language rule, repeated for a retry — explicit and
     absolute, naming the required language. The Arabic case
@@ -3886,34 +4054,44 @@ def _count_bullet_lines(reply: str) -> int:
 def _check_translation(reply: str, source: str) -> bool:
     """Is this reply a translation of `source`? A translation
     is about the input's size (at most ~2.5x its characters,
-    with a 120-char floor for a short phrase), and carries no
-    explainer structure at all: no bullets, no headings, no
-    fenced code, no display formula. Anything longer or
-    structured is an explanation, not a translation."""
+    with a 40-char floor for a short phrase — §96: the old
+    120-char floor let a short explainer of a short phrase
+    pass), carries no explainer structure at all: no bullets,
+    no headings, no fenced code, no display formula — and is
+    written in the TARGET script (§96: an Arabic source is
+    translated into English, an English source into Arabic, so
+    a reply dominated by the source script is an explanation,
+    not a translation). A reply with no letters at all (a bare
+    number) cannot be judged on script and passes that leg."""
     text = (reply or "").strip()
     if not text:
         return False
     if _count_bullet_lines(text) or _HEADER_LINE_RE.search(text) \
             or _FENCE_RE.search(text) or _DISPLAY_MATH_RE.search(text):
         return False
-    bound = max(120, int(2.5 * len(source or "")))
+    target = "latin" if is_arabic(source or "") else "arabic"
+    script = _dominant_script(text)
+    if script is not None and script != target:
+        return False
+    bound = max(40, int(2.5 * len(source or "")))
     return len(text) <= bound
 
 
 def _check_prose(reply: str) -> bool:
     """Is this reply written prose? Prose is paragraphs of
     sentences: at least one paragraph line (not a bullet, not
-    a heading), and no explainer shape — fewer than 2 bullet
-    lines, no display formula, fewer than 2 headings. A
-    bulleted explainer with formulas fails, whatever it says.
-    A short plain sentence IS prose — the check rejects the
-    explainer shape, not short answers (§91 follow-up: the
-    modes tests stub "Mode answer.", 12 chars of plain prose,
-    and a 60-char bar rejected it)."""
+    a heading), and no explainer shape — NO bullet lines at
+    all (§96: the old rule allowed one, so a one-bullet
+    explainer passed as prose), no display formula, fewer than
+    2 headings. A bulleted explainer with formulas fails,
+    whatever it says. A short plain sentence IS prose — the
+    check rejects the explainer shape, not short answers (§91
+    follow-up: the modes tests stub "Mode answer.", 12 chars
+    of plain prose, and a 60-char bar rejected it)."""
     text = (reply or "").strip()
     if not text:
         return False
-    if _count_bullet_lines(text) >= 2 \
+    if _count_bullet_lines(text) >= 1 \
             or _DISPLAY_MATH_RE.search(text) \
             or len(_HEADER_LINE_RE.findall(text)) >= 2:
         return False
@@ -4513,6 +4691,19 @@ def _node_free(state: dict) -> dict:
     clean = state["message"]
     ar = is_arabic(clean)
     chat_mode = state.get("chat_mode") or "free"
+    # §96 (P1-2): one total-turn deadline (~50 s) for this node:
+    # the search phase, the reasoning call, the rewrite /
+    # verification and the plain call all draw on it, so the SUM
+    # stays inside the ~60 s function timeout instead of each
+    # leg being bounded alone. Each leg's timeout shrinks to
+    # what the turn has left; past the deadline a leg never
+    # starts and the caller answers honestly instead of the
+    # platform killing the request.
+    turn_deadline = time.monotonic() + _FREE_TURN_BUDGET_S
+
+    def _remaining_s() -> float:
+        return turn_deadline - time.monotonic()
+
     if chat_mode in MODE_MARKERS:
         # Marker mode (deep_research / audio_overview): no LLM
         # call, no hallucinated report — a redirect reply.
@@ -4521,6 +4712,19 @@ def _node_free(state: dict) -> dict:
         # Simplify mode (Problem 4 engine): the message is the
         # passage — no router, no search, no RAG.
         return _node_simplify(state, trace)
+    if chat_mode == "study_plan":
+        # §96 (F2, live): a study-plan request must always
+        # render a real table — the legacy prompt mode used to
+        # run the free LLM chain, which writes a numbered list
+        # of timed steps. The tutor's plan node is the one
+        # table path for every plan (deterministic template, or
+        # the document-grounded LLM plan — both rendered by
+        # _format_plan), so the legacy mode goes through it too.
+        # The router never classified this message (free mode),
+        # so the topic is extracted here first.
+        plan_state = dict(state)
+        plan_state["topic"] = extract_topic(clean) or ""
+        return _node_study_plan(plan_state)
     # §86: prompt-injection pre-filter — the Groq prompt-guard
     # scores the user message BEFORE any LLM call in this node
     # (router fallback, grounding, main model). Threshold 0.5:
@@ -4871,7 +5075,11 @@ def _node_free(state: dict) -> dict:
                                          prompt_memories)
         try:
             result = gemini_grounded_answer(
-                clean, history, grounded_system, gemini_key)
+                clean, history, grounded_system, gemini_key,
+                # §96 (P1-2): the Gemini leg draws on the turn
+                # deadline — min(30 s, what the turn has left).
+                timeout=min(30.0, max(_FREE_TURN_MIN_TIMEOUT_S,
+                                      _remaining_s())))
         except Exception as exc:  # noqa: BLE001 - fall back
             trace.add("grounding_failed",
                       f"Gemini grounding failed ({exc}); answering "
@@ -4891,19 +5099,23 @@ def _node_free(state: dict) -> dict:
             # a retry happens, so a separate "mismatch" step
             # would push the outcome out.
             if _language_mismatch(clean, grounded["text"]):
-                # §91: the retry is a second 30 s Gemini call —
-                # it only runs when the first call was fast, so
-                # the search phase stays inside its budget. Past
-                # that, the first reply is kept and the skip is
-                # recorded.
-                if time.monotonic() - search_started < 10.0:
+                # §96 (P1-2): the retry reuses the same turn
+                # deadline — it only runs while the turn still
+                # has time for it, and its timeout shrinks to
+                # what is left. Past the deadline the first
+                # reply is kept and the skip is recorded.
+                if _remaining_s() > _FREE_TURN_MIN_TIMEOUT_S:
                     retry = None
                     try:
                         retry = gemini_grounded_answer(
                             clean, history,
                             grounded_system + "\n"
                             + _language_retry_note(ar),
-                            gemini_key)
+                            gemini_key,
+                            timeout=min(
+                                30.0, max(
+                                    _FREE_TURN_MIN_TIMEOUT_S,
+                                    _remaining_s())))
                     except Exception as exc:  # noqa: BLE001 - keep first
                         trace.add("language_retry_failed",
                                   f"grounded reply came back in the "
@@ -4958,7 +5170,12 @@ def _node_free(state: dict) -> dict:
         # the turn. When the budget is spent, fallback stays
         # None and the pill-forced error below (or the
         # no-live-data answer) handles it.
-        fallback = fallback_search(clean)
+        # §96 (P1-2): the fallback chain draws on the turn
+        # deadline too — its budget is what the turn has left,
+        # capped at the 20 s chain budget.
+        fallback = fallback_search(
+            clean, budget_s=min(20.0, max(_FREE_TURN_MIN_TIMEOUT_S,
+                                          _remaining_s())))
         for name in fallback["failed"]:
             trace.add("search_failed",
                       f"fallback search provider {name} failed; "
@@ -5092,6 +5309,19 @@ def _node_free(state: dict) -> dict:
     # callers can rely on it instead of reading an absent key.
     free_data["needs_documents"] = False
     if grounded is not None:
+        # §96 (P1-11): the model was GIVEN the document context —
+        # an access refusal from it is a refusal, not an answer:
+        # drop the grounded answer and let the main model answer
+        # from the same context instead (its own post-check
+        # below catches a second refusal).
+        if context is not None and _is_access_refusal(grounded["text"]):
+            trace.add("grounding_access_refusal",
+                      "the grounded answer refused on document "
+                      "access although the document context was "
+                      "supplied; answering with the main model "
+                      "instead")
+            grounded = None
+    if grounded is not None:
         # The answer is already in hand from Gemini — no call to
         # the main model at all. Decision 65: strip any [n]
         # citation markers the model slipped in anyway. Fix
@@ -5125,13 +5355,21 @@ def _node_free(state: dict) -> dict:
     # needs the question as well as the draft.
     clean_message = clean
 
-    def _generate(msgs: list[dict]) -> tuple[
+    def _generate(msgs: list[dict],
+                  allow_reasoning: bool = True) -> tuple[
             str, str | None, bool, str | None, bool]:
         # §88: the turn's DeepThink budget — the reasoning call,
         # the rewrite and the verification all draw on it, and a
         # pass past the deadline never starts. The draft is kept
         # whenever a pass is skipped, so the answer is never lost
         # to the budget.
+        # §96 (P1-2): the DeepThink budget is the EARLIER of the
+        # turn deadline and the 50 s DeepThink budget — one
+        # clock for the whole turn. allow_reasoning=False is the
+        # language retry: it reuses the kept draft's default
+        # chain only and must NEVER re-run the reasoning model.
+        # Past the turn deadline the call never starts
+        # (_TurnTimeoutError — the caller answers honestly).
         # §91: the return is (answer, thinking, rewritten,
         # deepthink_status, deepthink_verified). deepthink_status
         # is None when DeepThink is off; "ok" when the reasoning
@@ -5142,9 +5380,13 @@ def _node_free(state: dict) -> dict:
         # default chain answered instead. The last two are NOT
         # silent: the caller says so in the reply. verified is
         # True only when Ultra's verification pass accepted.
-        deadline = (time.monotonic() + _DEEPTHINK_BUDGET_S
+        if _remaining_s() <= _FREE_TURN_MIN_TIMEOUT_S:
+            raise _TurnTimeoutError(
+                "free-turn deadline spent before the model call")
+        deadline = (min(turn_deadline,
+                        time.monotonic() + _DEEPTHINK_BUDGET_S)
                     if deepthink else None)
-        if deepthink:
+        if deepthink and allow_reasoning:
             used = False
             try:
                 # Fix round 7: the reasoning model gets the
@@ -5158,10 +5400,15 @@ def _node_free(state: dict) -> dict:
                 # over fast to the default chain instead of
                 # retrying the same slow model, which is what
                 # made Ultra never answer live in 4 min.
+                # §96 (P1-2): the reasoning timeout shrinks to
+                # what the turn has left.
                 content, reasoning, used = llm.chat_with_reasoning(
                     msgs, temperature=0.0,
                     fallback_instruction=_THINK_INSTRUCTION,
-                    timeout_s=_DEEPTHINK_REASONING_TIMEOUT_S,
+                    timeout_s=min(
+                        _DEEPTHINK_REASONING_TIMEOUT_S,
+                        max(_FREE_TURN_MIN_TIMEOUT_S,
+                            _remaining_s())),
                     max_attempts=1)
                 trace.add("deepthink_reasoning" if used
                           else "deepthink_fallback",
@@ -5180,9 +5427,12 @@ def _node_free(state: dict) -> dict:
                         m["content"] = (m.get("content") or "") + "\n" \
                             + _THINK_INSTRUCTION
                         break
-                content = llm.chat(fallback_msgs, temperature=0.0,
-                                   timeout_s=_DEEPTHINK_PASS_TIMEOUT_S,
-                                   max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
+                content = llm.chat(
+                    fallback_msgs, temperature=0.0,
+                    timeout_s=min(_DEEPTHINK_PASS_TIMEOUT_S,
+                                  max(_FREE_TURN_MIN_TIMEOUT_S,
+                                      _remaining_s())),
+                    max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
                 reasoning = None
             # Decision 82: the reasoning model may echo its
             # planning as raw untagged text at the start of the
@@ -5278,10 +5528,16 @@ def _node_free(state: dict) -> dict:
         # single free-chat turn run 3-5 min before a 504. A
         # provider that cannot produce in 25 s fails over; a
         # slow-but-working provider usually answers well inside
-        # it, and the failover still answers.
+        # it, and the failover still answers. §96 (P1-2): the
+        # timeout shrinks to what the turn has left, and the
+        # throttle is skipped for this intra-request call
+        # (min_interval=0.0) so the throttle alone cannot eat
+        # the budget.
         clean, _extracted = _split_thinking(
             llm.chat(msgs, temperature=0.0,
-                     timeout_s=25.0, max_attempts=1))
+                     timeout_s=min(25.0, max(
+                         _FREE_TURN_MIN_TIMEOUT_S, _remaining_s())),
+                     max_attempts=1, min_interval=0.0))
         return _strip_citation_markers(clean), None, False, None, False
 
     if deepthink:
@@ -5302,6 +5558,23 @@ def _node_free(state: dict) -> dict:
                   "one direct LLM call, no verification")
         reply, thinking, rewritten, deepthink_status, \
             deepthink_verified = _generate(messages)
+    except _TurnTimeoutError as exc:  # noqa: BLE001 - honest timeout
+        # §96 (P1-2): the turn deadline ran out — say so
+        # plainly instead of letting the platform kill the
+        # request with no answer at all.
+        trace.add("free_timed_out",
+                  f"the free turn deadline ran out ({exc}); "
+                  "saying so instead of inventing an answer")
+        reply = ("النموذج لم يرد في الوقت المحدد — جرّب تاني.") \
+            if ar else \
+            ("The model did not answer in time — please try again.")
+        return {"tool": "free_chat", "mode": "rule-based-fallback",
+                "data": {"free_chat": free_data}, "reply": reply,
+                "router": free_route["by"],
+                "thinking": None,
+                "deepthink_status": None,
+                "deepthink_verified": False,
+                "trace": trace.steps}
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
                   f"the free LLM call failed ({exc}); saying so "
@@ -5322,42 +5595,58 @@ def _node_free(state: dict) -> dict:
     # If it still mismatches, the first reply is kept; no loop.
     # One trace step (the outcome) only — see the Gemini branch
     # for why the trace cap leaves no room for a separate
-    # "mismatch" step.
+    # "mismatch" step. §96 (P1-2): the retry reuses the same
+    # turn deadline and must NOT re-run the reasoning model —
+    # it retries the kept draft with the default chain only
+    # (allow_reasoning=False); past the deadline it is skipped
+    # and the first reply is kept.
     if _language_mismatch(clean, reply):
-        retry_messages = ([{"role": "system",
-                            "content": system + "\n"
-                            + _language_retry_note(ar)}]
-                          + [{"role": h.get("role", "user"),
-                              "content": h.get("content", "")}
-                             for h in history]
-                          + [{"role": "user", "content": clean}])
-        retry_reply = None
-        retry_thinking = None
-        retry_rewritten = False
-        retry_status = None
-        retry_verified = False
-        try:
-            retry_reply, retry_thinking, retry_rewritten, \
-                retry_status, retry_verified = \
-                _generate(retry_messages)
-        except Exception as exc:  # noqa: BLE001 - keep first reply
-            trace.add("language_retry_failed",
-                      f"free reply came back in the wrong language; "
-                      f"retry failed ({exc}); keeping the first reply")
-        if retry_reply and not _language_mismatch(clean, retry_reply):
-            reply = retry_reply
-            thinking = retry_thinking
-            rewritten = retry_rewritten
-            deepthink_status = retry_status
-            deepthink_verified = retry_verified
-            trace.add("language_retry_used",
-                      "free reply came back in the wrong language; "
-                      "retry answered in the right language")
+        # §96 (P1-2): past the turn deadline the retry is
+        # skipped outright — the first reply is kept and the
+        # skip is recorded, instead of starting a call the turn
+        # has no time for.
+        if _remaining_s() <= _FREE_TURN_MIN_TIMEOUT_S:
+            trace.add("language_retry_skipped",
+                      "free reply came back in the wrong language, "
+                      "but the turn deadline is spent; keeping the "
+                      "first reply")
+            retry_reply = None
         else:
-            trace.add("language_retry_kept",
-                      "free reply came back in the wrong language "
-                      "and the retry still mismatched or was empty; "
-                      "keeping the first reply")
+            retry_messages = ([{"role": "system",
+                                "content": system + "\n"
+                                + _language_retry_note(ar)}]
+                              + [{"role": h.get("role", "user"),
+                                  "content": h.get("content", "")}
+                                 for h in history]
+                              + [{"role": "user", "content": clean}])
+            retry_reply = None
+            retry_thinking = None
+            retry_rewritten = False
+            retry_status = None
+            retry_verified = False
+            try:
+                retry_reply, retry_thinking, retry_rewritten, \
+                    retry_status, retry_verified = \
+                    _generate(retry_messages, allow_reasoning=False)
+            except Exception as exc:  # noqa: BLE001 - keep first reply
+                trace.add("language_retry_failed",
+                          f"free reply came back in the wrong language; "
+                          f"retry failed ({exc}); keeping the first reply")
+            if retry_reply and not _language_mismatch(clean,
+                                                      retry_reply):
+                reply = retry_reply
+                thinking = retry_thinking
+                rewritten = retry_rewritten
+                deepthink_status = retry_status
+                deepthink_verified = retry_verified
+                trace.add("language_retry_used",
+                          "free reply came back in the wrong language; "
+                          "retry answered in the right language")
+            else:
+                trace.add("language_retry_kept",
+                          "free reply came back in the wrong language "
+                          "and the retry still mismatched or was empty; "
+                          "keeping the first reply")
     # §91: output-kind enforcement, on the final reply after the
     # language retry (a retry must not smuggle a wrong-kind reply
     # back in). Summarize: the 40% length bound. Translate /
@@ -5372,32 +5661,46 @@ def _node_free(state: dict) -> dict:
         ok = (kind_check(reply, clean) if chat_mode == "translate"
               else kind_check(reply))
         if not ok:
-            trace.add("mode_kind_repair",
-                      f"{chat_mode} mode returned the wrong kind of "
-                      "output (an explainer); one constrained "
-                      "re-generation to fix the kind")
-            repaired = None
-            try:
-                repaired = llm.chat(
-                    [{"role": "system",
-                      "content": _mode_kind_repair_prompt(
-                          chat_mode, clean, ar)},
-                     {"role": "user", "content": clean}],
-                    temperature=0.0, timeout_s=25.0, max_attempts=1)
-            except Exception as exc:  # noqa: BLE001 - honest note
-                trace.add("mode_kind_repair_failed",
-                          f"the {chat_mode} repair call failed ({exc})")
-            if repaired:
-                repaired = _strip_citation_markers(
-                    _split_thinking(repaired)[0]).strip()
-                ok = (kind_check(repaired, clean)
-                      if chat_mode == "translate"
-                      else kind_check(repaired))
-                if ok:
-                    reply = repaired
-                    trace.add("mode_kind_repaired",
-                              f"the repair returned a {chat_mode}-kind "
-                              "reply, which is used")
+            # §96 (P1-2): the repair retry only runs while the
+            # turn still has time for it — its timeout shrinks
+            # to what is left, and the throttle is skipped for
+            # this intra-request call. Past the deadline the
+            # honest note below is used instead.
+            if _remaining_s() <= 5.0:
+                trace.add("mode_kind_repair_skipped",
+                          f"the {chat_mode} repair is skipped: the "
+                          "turn deadline is spent")
+            else:
+                trace.add("mode_kind_repair",
+                          f"{chat_mode} mode returned the wrong kind "
+                          "of output (an explainer); one constrained "
+                          "re-generation to fix the kind")
+                repaired = None
+                try:
+                    repaired = llm.chat(
+                        [{"role": "system",
+                          "content": _mode_kind_repair_prompt(
+                              chat_mode, clean, ar)},
+                         {"role": "user", "content": clean}],
+                        temperature=0.0,
+                        timeout_s=min(25.0, max(
+                            _FREE_TURN_MIN_TIMEOUT_S, _remaining_s())),
+                        max_attempts=1, min_interval=0.0)
+                except Exception as exc:  # noqa: BLE001 - honest note
+                    trace.add("mode_kind_repair_failed",
+                              f"the {chat_mode} repair call failed "
+                              f"({exc})")
+                if repaired:
+                    repaired = _strip_citation_markers(
+                        _split_thinking(repaired)[0]).strip()
+                    ok = (kind_check(repaired, clean)
+                          if chat_mode == "translate"
+                          else kind_check(repaired))
+                    if ok:
+                        reply = repaired
+                        trace.add("mode_kind_repaired",
+                                  f"the repair returned a {chat_mode}-kind "
+                                  "reply, which is used")
             if not ok:
                 reply = _mode_kind_honest_note(chat_mode, ar)
                 trace.add("mode_kind_failed",
@@ -5421,6 +5724,52 @@ def _node_free(state: dict) -> dict:
                       "voice reply was longer than the speakable "
                       "budget; kept the first complete sentences "
                       "within it")
+    # §96 (P1-11): access-refusal post-check on the explicit-
+    # context path — the model was GIVEN the document, so an
+    # answer claiming it cannot access the documents is a
+    # refusal, not a fact. One regeneration with the default
+    # chain only (never the reasoning model, and only while
+    # the turn has time); a second refusal — or a retry the
+    # turn cannot afford — becomes an honest declined note,
+    # never the refusal text itself.
+    if context is not None and _is_access_refusal(reply):
+        trace.add("access_refusal_retry",
+                  "the free answer refused on document access "
+                  "although the document context was supplied; "
+                  "regenerating once with the default chain")
+        retried = None
+        if _remaining_s() > _FREE_TURN_MIN_TIMEOUT_S:
+            try:
+                retried, retry_thinking, _retry_rewritten, \
+                    _retry_status, _retry_verified = _generate(
+                        messages, allow_reasoning=False)
+            except Exception as exc:  # noqa: BLE001 - declined note
+                trace.add("access_refusal_retry_failed",
+                          f"the refusal retry failed ({exc})")
+        if retried and not _is_access_refusal(retried):
+            reply = _strip_citation_markers(retried)
+            thinking = None
+            rewritten = False
+            deepthink_status = None
+            deepthink_verified = False
+            trace.add("access_refusal_retried",
+                      "the regeneration answered from the document "
+                      "instead of refusing")
+        else:
+            reply = ("عذراً — لم أتمكن من استخدام المستند المرفق "
+                     "للإجابة عن سؤالك، رغم أنه متوفر لدي."
+                     if ar else
+                     "Sorry — I couldn't use the attached document "
+                     "to answer your question, even though it was "
+                     "provided.")
+            thinking = None
+            rewritten = False
+            deepthink_status = None
+            deepthink_verified = False
+            trace.add("access_refusal_declined",
+                      "the answer refused twice on document access; "
+                      "saying so honestly instead of returning the "
+                      "refusal")
     # §91: DeepThink honesty — when DeepThink was requested but
     # the reasoning model never answered, or answered with no
     # usable thinking, the reply above is a default-model answer
@@ -5692,10 +6041,20 @@ def _node_explain(state: dict) -> dict:
         # grounded in (the note is derived from the topic, but the
         # key makes the grounding explicit) plus the document id,
         # so a re-uploaded file with the same name never serves a
-        # stale explanation from another document.
+        # stale explanation from another document — plus the
+        # REPLY language (§96 P1-7): the same topic asked in
+        # Arabic and in English gets two different explanations,
+        # and the cache must never serve the Arabic one to an
+        # English question (or the reverse). The language is the
+        # one _llm_explain uses for the reply (the message's
+        # language when a note exists, the topic's otherwise).
+        cache_lang = ("ar" if is_arabic(clean or topic) else "en"
+                      if note is not None else
+                      "ar" if is_arabic(topic) else "en")
         cache_key = (canonical_topic(topic),
                      note["key"] if note is not None else "",
-                     note.get("doc_id", "") if note is not None else "")
+                     note.get("doc_id", "") if note is not None else "",
+                     cache_lang)
         if llm.available():
             trace.add("llm_enrich",
                       "LLM key is present, so I try one LLM call "
@@ -5850,6 +6209,79 @@ def _node_explain(state: dict) -> dict:
         return {"tool": "explain_topic", **_graceful_error(trace, exc)}
 
 
+def _quiz_state_usable(quiz: object) -> bool:
+    """Whether a persisted quiz state can be graded (§96 P2-3):
+    a dict with a non-empty list of question dicts and a
+    current_index inside it. A restored or resumed state that
+    fails this — empty questions, a missing list, an index past
+    the end (or negative) — is not a quiz at all: the grader
+    must say "no active quiz" instead of indexing into it."""
+    if not isinstance(quiz, dict):
+        return False
+    questions = quiz.get("questions")
+    if not isinstance(questions, list) or not questions:
+        return False
+    if not all(isinstance(q, dict) for q in questions):
+        return False
+    idx = quiz.get("current_index", 0)
+    return isinstance(idx, int) and not isinstance(idx, bool) \
+        and 0 <= idx < len(questions)
+
+
+def _no_active_quiz(trace: "_Trace", clean: str) -> dict:
+    """The no-active-quiz reply (§94 wording, message language)
+    — the safe answer whenever grading is asked for a quiz
+    state that is not usable."""
+    return {
+        "tool": "evaluate_answer",
+        # §94: the reply follows the message's language
+        # (decision 85) — same wording as _node_unknown.
+        "reply": ("مفيش اختبار شغال دلوقتي. اطلب اختبار "
+                  "جديد — مثلاً: 'اختبرني في التمثيل الضوئي' "
+                  "— وبعدها جاوب بحرف الإجابة.")
+                 if is_arabic(clean) else
+                 ("There is no active quiz right now. Ask me "
+                  "for a quiz first, for example 'Quiz me on "
+                  "photosynthesis', then answer its questions."),
+        "data": {"evaluation": None},
+        "trace": trace.steps,
+    }
+
+
+def _top_up_quiz(quiz: dict, topic: str, count: int,
+                 trace: "_Trace") -> dict:
+    """Top a verified quiz back up to the requested count (§96,
+    F1, live): verification drops shrink a 10-question quiz to
+    5 — the student asked for 10 and the header said 5. The
+    top-up comes from the deterministic bank (the same padding
+    the §91 bank uses), never from another LLM call, and never
+    duplicates a question already in the quiz. A quiz already
+    at the requested count is returned unchanged."""
+    questions = list(quiz.get("questions") or [])
+    if len(questions) >= count:
+        return quiz
+    seen = {q.get("question") for q in questions}
+    bank = generate_quiz(topic, count)
+    added = 0
+    for q in bank.get("questions") or []:
+        if len(questions) >= count:
+            break
+        if q.get("question") in seen:
+            continue
+        questions.append(dict(q))
+        seen.add(q.get("question"))
+        added += 1
+    if added:
+        trace.add("quiz_top_up",
+                  "verification dropped questions below the "
+                  f"requested {count}; topped up with {added} "
+                  "deterministic bank question(s)")
+    quiz = dict(quiz)
+    quiz["questions"] = questions
+    quiz["topped_up"] = added
+    return quiz
+
+
 def _node_quiz(state: dict) -> dict:
     trace = _new_trace(state)
     topic = state.get("topic") or ""
@@ -5934,6 +6366,18 @@ def _node_quiz(state: dict) -> dict:
                 trace, "generate_quiz",
                 lambda: generate_quiz(topic, count), force_error)
             quiz = dict(quiz, grounded=False, source=None)
+        # §96 (F1, live): verification drops shrink the quiz
+        # below the requested count — top it back up from the
+        # deterministic bank, so a 10-question request is a
+        # 10-question quiz even when half the LLM questions
+        # fail verification.
+        quiz = _top_up_quiz(quiz, topic, count, trace)
+        # §96 (P2-3): a generated quiz with no questions is not
+        # a quiz — the reply below indexes questions[0], so an
+        # empty list would crash the turn. Fail honestly instead.
+        if not isinstance(quiz.get("questions"), list) \
+                or not quiz["questions"]:
+            raise ValueError("generated quiz has no questions")
         quiz_state = {"topic": quiz["topic"],
                       "questions": quiz["questions"],
                       "current_index": 0, "score": 0,
@@ -5948,9 +6392,10 @@ def _node_quiz(state: dict) -> dict:
         # student read it as "3 questions, 2 missing". The
         # header now names the question actually shown AND the
         # quiz's real size ("Question 1 of 3"), where the size
-        # is the count AFTER verification drops (never the
-        # requested count), so the header number always equals
-        # the number of questions the quiz actually holds.
+        # is the count AFTER verification drops and the §96
+        # top-up (never the requested count), so the header
+        # number always equals the number of questions the quiz
+        # actually holds.
         total = len(quiz["questions"])
         quiz_for_client = dict(quiz)
         quiz_for_client["questions"] = quiz["questions"][:1]
@@ -5975,7 +6420,10 @@ def _node_quiz(state: dict) -> dict:
                       + _format_question(quiz["questions"][0], 1),
             "trace": trace.steps,
         }
-    except ToolError as exc:
+    except Exception as exc:  # noqa: BLE001 - honest failure, no crash
+        # §96 (P2-3): any failure in the quiz node — a bad tool
+        # call, an empty generation, a corrupt state — is a
+        # graceful error, never a 500.
         return {"tool": "generate_quiz", **_graceful_error(trace, exc)}
 
 
@@ -5988,21 +6436,13 @@ def _node_grade(state: dict) -> dict:
         trace.add("evaluate_answer",
                   "a quiz is active and the message looks like an "
                   "answer, so I grade it against the current question")
-        if not quiz:
-            return {
-                "tool": "evaluate_answer",
-                # §94: the reply follows the message's language
-                # (decision 85) — same wording as _node_unknown.
-                "reply": ("مفيش اختبار شغال دلوقتي. اطلب اختبار "
-                          "جديد — مثلاً: 'اختبرني في التمثيل الضوئي' "
-                          "— وبعدها جاوب بحرف الإجابة.")
-                         if is_arabic(clean) else
-                         ("There is no active quiz right now. Ask me "
-                          "for a quiz first, for example 'Quiz me on "
-                          "photosynthesis', then answer its questions."),
-                "data": {"evaluation": None},
-                "trace": trace.steps,
-            }
+        # §96 (P2-3): validate the quiz state FIRST — a missing
+        # or empty question list, a non-dict question, or an
+        # index outside the questions is not a quiz at all, and
+        # grading it would index past the end (or into the wrong
+        # question). Route it to the no-active-quiz message.
+        if not _quiz_state_usable(quiz):
+            return _no_active_quiz(trace, clean)
         # Letter/number answers go through the deterministic
         # grader. Anything else is a free-text answer: the LLM
         # grades it when a key is present; without one (or if
@@ -6096,7 +6536,9 @@ def _node_grade(state: dict) -> dict:
             "reply": reply,
             "trace": trace.steps,
         }
-    except ToolError as exc:
+    except Exception as exc:  # noqa: BLE001 - honest failure, no crash
+        # §96 (P2-3): any failure in the grade node is a graceful
+        # error, never a 500.
         return {"tool": "evaluate_answer", **_graceful_error(trace, exc)}
 
 
@@ -6183,35 +6625,87 @@ def handle_message(session_id: str, message: str, free: bool = False,
     each message; the server never splits a session by mode."""
     trace_id = new_trace_id()
     raw = message or ""
-    force_error = FORCE_ERROR_TOKEN in raw
+    # §96 (P1-13): the test hook only fires when the env gate is
+    # on — otherwise the token is just stripped text.
+    force_error = _force_error_enabled() and FORCE_ERROR_TOKEN in raw
     clean = raw.replace(FORCE_ERROR_TOKEN, "").strip()
     chat_mode = normalize_mode(mode, free)
     # The tutor is the only mode that does NOT take the free
     # shortcut in the router: `free` is derived from the mode,
     # so a caller cannot ask for tutor + free at once.
     free = chat_mode != "tutor"
+    # §96 (P2-12): the prompt-guard check lives HERE, before the
+    # graph runs, so it covers every mode — the tutor and the
+    # prompt modes never reached _node_free's own check. Same
+    # fail-open semantics as _node_free: guard_score None
+    # (unavailable, or its call failed) never blocks, and the
+    # refusal is the same polite text with no mention of the
+    # filter. _node_free keeps its own check for direct node
+    # callers. A refused turn runs no node, writes no history
+    # and persists nothing.
+    guard = llm.guard_score(clean)
+    if guard is not None and guard >= llm.PROMPT_GUARD_THRESHOLD:
+        ar = is_arabic(clean)
+        reply = ("عذراً، مش قادر أساعد في الطلب ده.") if ar else \
+            ("Sorry, I can't help with that request.")
+        # §96 (P2-12): the trace records the block, same action
+        # and reason as _node_free's own check — a refused turn
+        # is visible in the trace, not a silent empty one.
+        return {
+            "trace_id": trace_id,
+            "session_id": session_id,
+            "intent": "",
+            "router": "keyword",
+            "tool": "free_chat",
+            "mode": "rule-based-fallback",
+            "chat_mode": chat_mode,
+            "scope": scope,
+            "reply": reply,
+            "message": reply,
+            "thinking": None,
+            "deepthink_effort": None,
+            "deepthink_status": None,
+            "deepthink_verified": False,
+            "trace": [{"step": 1, "action": "prompt_guard_blocked",
+                       "reason": (
+                           f"prompt-guard score {guard:.3f} is at or "
+                           f"above the {llm.PROMPT_GUARD_THRESHOLD} "
+                           "threshold; refusing without calling any "
+                           "model")}],
+            "steps": 1,
+            "max_steps": MAX_STEPS,
+            "data": {"free_chat": {"grounded": False,
+                                   "verified": False,
+                                   "needs_documents": False}},
+            "grounding": {"grounded": False, "source": None,
+                          "verified": False,
+                          "language": "ar" if ar else "en"},
+            **({"voice_excerpt_truncated": False,
+                "speakable_chars": len(reply)}
+               if chat_mode == "voice" else {}),
+        }
     config = {"configurable": {"thread_id": session_id}}
 
     with Timer("agent", trace_id):
         saved = _GRAPH.get_state(config).values or {}
-        # §95: the local checkpointer is per-instance on Vercel,
-        # so a NON-empty local state can still be STALE — a turn
-        # served by another instance since this one last ran has
-        # a newer quiz in Supabase, and restoring only when the
-        # local checkpointer is empty (the §88 rule) rewinds the
-        # quiz to the stale copy: live, a second "b" re-graded
-        # Q1 verbatim with the score stuck at (1/10) and Q3
-        # never appearing. The Supabase row is the source of
-        # truth: on a turn that can read tutor state (tutor/quiz
-        # mode — free turns never touch it), read it and take
-        # whichever copy is newer, by updated_at. Fail-open,
-        # inside the helper: a failed read keeps the local state.
+        # §96 (P0-1): the local checkpointer is per-instance on
+        # Vercel, so a NON-empty local state can still be STALE
+        # — a turn served by another instance since this one
+        # last ran has a newer quiz in Supabase, and restoring
+        # only in tutor/quiz mode (§95) let a FREE turn on a
+        # fresh/stale instance persist its empty local state
+        # over the newer remote quiz: live data loss. The
+        # Supabase row is the source of truth, so it is read on
+        # EVERY mode now, and the newer copy (by updated_at)
+        # seeds the turn. Fail-open, inside the helper: a
+        # failed read keeps the local state — but then the turn
+        # must NOT persist (below), because persisting a state
+        # that never saw the remote row could clobber it.
         # The restored fields seed the invoke input below, which
         # overwrites the stale local fields for this turn (and
         # the turn's persist then heals the local checkpoint).
-        restored = None
-        if chat_mode in ("tutor", "quiz"):
-            restored = _restore_tutor_state(session_id)
+        restored, restore_ok = \
+            _restore_tutor_state_with_status(session_id)
         use_restored = (
             restored is not None
             and (restored.get("updated_at") or 0)
@@ -6258,11 +6752,34 @@ def handle_message(session_id: str, message: str, free: bool = False,
         # remote must never overwrite a fresher local state.
         if use_restored:
             invoke_input.update(restored)
-        final = _GRAPH.invoke(invoke_input, config)
+        # §96 (P1-12): one per-turn deadline (55 s) for every
+        # LLM JSON call in this turn — router, explain/plan/
+        # quiz/grade, verify — so a slow early call cannot
+        # leave a later one with no time (see _TURN_DEADLINE).
+        # The token is reset in the finally: a leaked deadline
+        # would poison later turns on this thread.
+        _deadline_token = _TURN_DEADLINE.set(
+            time.monotonic() + 55.0)
+        try:
+            final = _GRAPH.invoke(invoke_input, config)
+        finally:
+            _TURN_DEADLINE.reset(_deadline_token)
     # §88: persist the turn's state to Supabase, so the next
     # turn — on whatever instance it lands on — resumes the
     # quiz instead of losing it. Fail-open, inside the helper.
-    _persist_tutor_state(session_id, final)
+    # §96 (P0-1) persist-only-when-winner: the persist is
+    # skipped when the restore read FAILED (the remote row is
+    # unknown — persisting a state that never saw it could
+    # clobber a newer quiz), and when the turn's mode never
+    # touches tutor state, no restore was done, and the local
+    # state was empty (a free turn on a fresh instance has
+    # nothing to preserve — persisting would only create a
+    # row holding that free turn). A free turn that DID
+    # restore a newer remote quiz persists it back (seeded
+    # above), so the quiz survives the turn.
+    if restore_ok and (chat_mode in ("tutor", "quiz")
+                       or use_restored or bool(saved)):
+        _persist_tutor_state(session_id, final)
 
     # Grounding summary for the UI badge: whether this turn's
     # explanation, quiz, or plan came from a verified source note
@@ -6293,7 +6810,15 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # is already clean; a failed rewrite keeps the draft, and
     # the repair still runs for that case as the backstop.
     if not final.get("deepthink_rewritten"):
-        reply = _repair_foreign_slips(reply, clean)
+        # §96 (P1-12): the repair's JSON calls draw on the same
+        # turn deadline as the graph turn above (a fresh 55 s
+        # window here — the graph turn already spent its own).
+        _repair_token = _TURN_DEADLINE.set(
+            time.monotonic() + 55.0)
+        try:
+            reply = _repair_foreign_slips(reply, clean)
+        finally:
+            _TURN_DEADLINE.reset(_repair_token)
     # §91: the summarize bound, applied once more at the single
     # place every reply leaves the agent — the repair above can
     # only shrink a reply, but a reply that never passed through
@@ -6317,11 +6842,31 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # long voice answer. Idempotent: a reply already within
     # budget is unchanged, and an empty excerpt leaves it
     # as-is.
+    # §96 (P2-10): the voice fields for the response — whether
+    # the returned reply is a truncated excerpt of a longer
+    # answer, and how many of its characters are speakable.
+    # Captured HERE, at the trim, because after the trim the
+    # original length is gone.
+    voice_truncated = False
     if chat_mode == "voice" and len(reply) > _VOICE_MAX_CHARS:
         excerpt, _trimmed = _voice_speakable_excerpt(
             reply, _VOICE_MAX_CHARS)
         if excerpt:
             reply = excerpt
+            voice_truncated = bool(_trimmed)
+    if chat_mode == "voice" and not voice_truncated:
+        # The node may already have trimmed (its own
+        # "voice_trimmed" trace step) before the reply reached
+        # here — that is a truncation too. Best-effort: the
+        # trace caps at MAX_STEPS, so a dropped step is missed.
+        voice_truncated = any(
+            isinstance(step, dict)
+            and step.get("action") == "voice_trimmed"
+            for step in (final.get("trace") or []))
+    voice_speakable_chars = None
+    if chat_mode == "voice":
+        voice_speakable_chars = len(
+            _voice_speakable_excerpt(reply, _VOICE_MAX_CHARS)[0])
     data = final.get("data", {}) or {}
     src = data.get("explanation") or data.get("quiz") \
         or data.get("plan") or data.get("free_chat") or {}
@@ -6355,4 +6900,11 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "max_steps": MAX_STEPS,
         "data": data,
         "grounding": grounding,
+        # §96 (P2-10): voice mode only — whether the reply is a
+        # truncated excerpt of a longer answer, and how many of
+        # its characters are speakable (0 when no sentence fits
+        # the budget). Other modes carry neither key.
+        **({"voice_excerpt_truncated": voice_truncated,
+            "speakable_chars": voice_speakable_chars}
+           if chat_mode == "voice" else {}),
     }

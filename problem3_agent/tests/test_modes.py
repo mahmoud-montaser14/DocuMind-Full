@@ -76,7 +76,7 @@ def _no_search(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
 
 
@@ -339,7 +339,7 @@ def test_tutor_state_preserved_across_switch(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
     monkeypatch.setattr(
         "problem3_agent.agent.llm.chat",
@@ -495,7 +495,9 @@ _PROMPT_MODES = {
     "writing": "Writing mode",
     "summarize": "Summarise mode",
     "translate": "Translation mode",
-    "study_plan": "Study-plan mode",
+    # study_plan is NOT a free-chain prompt mode any more (§96,
+    # F2): it renders a deterministic table through the tutor's
+    # plan node — see test_study_plan_mode_renders_table below.
     "voice": "Voice mode",
     "flashcards": "Flashcards mode",
 }
@@ -514,13 +516,46 @@ def test_prompt_mode_constrained_system_prompt(monkeypatch, mode, marker):
                    min_interval=None, exclude=None, **kwargs):
         seen["system"] = "\n".join(
             m["content"] for m in messages if m["role"] == "system")
+        # The translate kind-check (§96, P2-9) requires the
+        # reply in the target script: the stub answers in
+        # Arabic for the translation mode, "Mode answer." else.
+        if "Translation mode" in seen["system"]:
+            return "التمثيل الضوئي."
         return "Mode answer."
 
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
     body = _chat("m-prompt", "photosynthesis", mode=mode)
     assert body["chat_mode"] == mode, body
-    assert body["reply"] == "Mode answer.", body
+    if mode == "translate":
+        assert body["reply"] == "التمثيل الضوئي.", body
+    else:
+        assert body["reply"] == "Mode answer.", body
     assert marker in seen["system"], seen
+
+
+def test_study_plan_mode_renders_table_deterministically(monkeypatch):
+    """§96 (F2, live): the legacy study-plan mode renders a real
+    table through the tutor's plan node — never the free LLM
+    chain's numbered list of timed steps. The LLM is never
+    called, and search / DeepThink pills are ignored like any
+    other prompt mode."""
+    _no_search(monkeypatch)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("no LLM call may run for a study plan")
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
+                        _must_not_run)
+    monkeypatch.setattr(
+        "problem3_agent.agent.llm.chat", _must_not_run)
+    monkeypatch.setattr("problem3_agent.agent.fallback_search",
+                        _must_not_run)
+    body = _chat("m-plan", "photosynthesis", mode="study_plan",
+                 force_search=True, deepthink=True)
+    assert body["chat_mode"] == "study_plan", body
+    assert "| Day | Topic | Task |" in body["reply"], body
+    assert body["data"]["plan"]["topic"] == "photosynthesis", body
+    assert body["thinking"] is None, body
 
 
 @pytest.mark.parametrize("mode", sorted(_PROMPT_MODES))
@@ -539,20 +574,31 @@ def test_prompt_mode_ignores_pills(monkeypatch, mode):
     monkeypatch.setattr("problem3_agent.agent.llm.chat_with_reasoning",
                         _must_not_run)
 
-    def _must_not_search(q):
+    def _must_not_search(q, **kwargs):
         raise AssertionError("fallback_search must not run in a "
                              "prompt mode")
 
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
                         _must_not_search)
-    monkeypatch.setattr(
-        "problem3_agent.agent.llm.chat",
-        lambda messages, temperature=0.0, max_tokens=None,
-        min_interval=None, exclude=None, **kwargs: "Mode answer.")
+
+    def _fake_chat(messages, temperature=0.0, max_tokens=None,
+                   min_interval=None, exclude=None, **kwargs):
+        # The translate kind-check (§96, P2-9) requires the
+        # reply in the target script — see the test above.
+        system = "\n".join(
+            m["content"] for m in messages if m["role"] == "system")
+        if "Translation mode" in system:
+            return "التمثيل الضوئي."
+        return "Mode answer."
+
+    monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
     body = _chat("m-pill", "Explain photosynthesis",
                  mode=mode, force_search=True, deepthink=True)
     assert body["chat_mode"] == mode, body
-    assert body["reply"] == "Mode answer.", body
+    if mode == "translate":
+        assert body["reply"] == "التمثيل الضوئي.", body
+    else:
+        assert body["reply"] == "Mode answer.", body
     assert body["thinking"] is None, body
     assert body["data"]["free_chat"].get("search") is None, body
 
@@ -873,7 +919,7 @@ def _llm_on(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
     monkeypatch.setattr(
         "problem3_agent.free_router._llm_json",

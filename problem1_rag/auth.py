@@ -3,8 +3,9 @@
 The server never trusts a client-sent user_id. A request is
 authenticated by asking GoTrue itself: GET {SUPABASE_URL}
 /auth/v1/user with the anon key + the caller's Bearer token.
-The result is cached 5 minutes keyed by SHA-256(token) — the
-token itself is never logged, only the first 8 hex of its hash.
+The result is cached 60 seconds keyed by SHA-256(token) —
+bounded at 1000 entries, LRU-evicted — the token itself is
+never logged, only the first 8 hex of its hash.
 
 Unconfigured Supabase -> anonymous principal, behaviour
 byte-identical to today. Fail-closed: a GoTrue 5xx / network
@@ -27,10 +28,16 @@ from fastapi import HTTPException, Request
 from .logging_config import logger
 from .supabase_store import _real_env, _real_url
 
-_CACHE_TTL = 300.0  # seconds
+_CACHE_TTL = 60.0  # seconds (§96, P2-5: was 300 — a revoked
+# token stayed valid for 5 minutes; 60 s is the accepted
+# window, and the GoTrue round-trip it saves is cheap)
+_CACHE_MAX = 1000  # entries (§96, P2-5: was unbounded — the
+# dict grew forever on a long-lived instance; oldest evicted)
 _TIMEOUT = 10.0
 
 # token-hash -> (Principal, expires_at_monotonic). Tests clear this.
+# Insertion-ordered: the oldest entry is evicted first (LRU
+# by last use — a hit re-inserts the key at the end).
 _cache: dict[str, tuple["Principal", float]] = {}
 # Injectable HTTP client (tests point it at the fake Supabase);
 # otherwise one is created lazily against SUPABASE_URL.
@@ -71,16 +78,25 @@ def _http_client() -> httpx.Client:
 
 
 def verify_token(token: str, client=None) -> Principal:
-    """GoTrue userinfo, cached 5 min per token.
+    """GoTrue userinfo, cached 60 s per token (bounded LRU).
 
     Raises AuthUnavailable on 5xx / network error / malformed
     response; returns an anonymous Principal on 401 (bad or
     expired token). Never logs the token — only its hash prefix.
-    """
+    The 60 s window is accepted explicitly (§96, P2-5): a
+    revoked token can work for up to a minute after logout,
+    the same trade-off as before at 5 minutes, now shorter."""
     key = hashlib.sha256(token.encode()).hexdigest()
     cached = _cache.get(key)
     if cached is not None and cached[1] > time.monotonic():
+        # LRU touch: a hit moves the entry to the end, so the
+        # eviction below drops the least-recently-used key.
+        _cache[key] = _cache.pop(key)
         return cached[0]
+    if cached is not None:
+        # Expired entry: drop it instead of letting it linger
+        # until an eviction happens to pick it.
+        del _cache[key]
     anon_key = _real_env("SUPABASE_ANON_KEY")
     http = client if client is not None else _http_client()
     try:
@@ -109,6 +125,8 @@ def verify_token(token: str, client=None) -> Principal:
             "Could not verify your session. Please try again.") from exc
     principal = Principal(user_id=user_id,
                           email=data.get("email"), token=token)
+    if len(_cache) >= _CACHE_MAX:
+        _cache.pop(next(iter(_cache)))
     _cache[key] = (principal, time.monotonic() + _CACHE_TTL)
     return principal
 

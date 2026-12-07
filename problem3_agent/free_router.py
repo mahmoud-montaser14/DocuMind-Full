@@ -90,7 +90,7 @@ import json
 import re
 
 from . import llm
-from .search import rule_says_no_search
+from .search import _WHOLE_NO_SEARCH, rule_says_no_search
 
 FREE_INTENTS = frozenset({"profile_lookup", "conversation_recall",
                           "memory_update", "general_question",
@@ -501,11 +501,14 @@ def route_free_chat(message: str, check_documents: bool = False) -> dict:
     Decision 81: with check_documents=True the result also
     carries needs_documents — whether the message asks about
     the user's own uploaded documents. The constrained LLM
-    classifier judges every message (no intent is short-
-    circuited first — a possessive document question such as
-    'ايه اللي مكتوب في الـ PDF بتاعي؟' reads as a personal
-    question to the keyword signals, yet it IS about a file);
-    the classifier's prompt says questions about the user are
+    classifier judges every message that could be one (§96
+    P2-11: only an empty message, a whole-message greeting /
+    thanks, or a single word with no document noun is
+    short-circuited to False first — a possessive document
+    question such as 'ايه اللي مكتوب في الـ PDF بتاعي؟' reads
+    as a personal question to the keyword signals, yet it IS
+    about a file, so no intent is short-circuited); the
+    classifier's prompt says questions about the user are
     NOT document questions, so personal questions still come
     back False. Any failure — or no LLM at all — fails closed
     to False: the main chat's default is the free answer, and
@@ -514,7 +517,7 @@ def route_free_chat(message: str, check_documents: bool = False) -> dict:
     no extra call is made, so existing callers are untouched."""
     (intent, keys, need_history, need_web,
      reason) = _keyword_classify(message)
-    needs_documents = (_needs_documents(message)
+    needs_documents = (_needs_documents(message, intent)
                        if check_documents else False)
     if intent != "unknown" or not llm.available():
         return {"intent": intent, "memory_keys": keys,
@@ -522,7 +525,11 @@ def route_free_chat(message: str, check_documents: bool = False) -> dict:
                 "need_web_search": need_web,
                 "needs_documents": needs_documents, "by": "keyword",
                 "reason": reason}
-    cache_key = _norm((message or "").strip().lower())
+    # §96 (P2-11): the LLM-decision cache is keyed by (message,
+    # router intent) — the decision depends on the intent the
+    # keyword stage reached, so two turns with the same text
+    # but a different intent never share one.
+    cache_key = (_norm((message or "").strip().lower()), intent)
     cached = _LLM_CACHE.get(cache_key)
     if cached is not None:
         c_intent, c_keys, c_history, c_web = cached
@@ -601,7 +608,41 @@ def _llm_needs_documents(message: str) -> bool:
     return needs
 
 
-def _needs_documents(message: str) -> bool:
+# Document nouns (both languages) — the only words that can make
+# a one-word message a document question ("الملف", "my file").
+# Mirrors agent._DOC_WORDS, kept separate because agent imports
+# this module and cannot be imported back.
+_DOC_REF_TOKENS = {"ملف", "الملف", "مستند", "المستند", "مستندات",
+                   "ملفات", "مرفق", "المرفق", "كتاب", "الكتاب",
+                   "file", "files", "document", "documents", "pdf",
+                   "doc", "docs"}
+
+
+def _needs_documents_short_circuit(message: str) -> bool | None:
+    """False when the message CANNOT be a document question, so
+    no LLM call is spent — None when the classifier must judge
+    (§96 P2-11). Empty, a whole-message greeting/thanks ("hi",
+    "تمام"), or a single word with no document noun ("2+2",
+    "ok") can never ask about the user's files. A one-word
+    document reference ("الملف", "PDF") still reaches the
+    classifier, and so does any two-word message ("لخص لي" may
+    mean the uploaded file in context) — the short-circuit is
+    deliberately narrow, and the fail-closed default (False)
+    covers the rest."""
+    text = (message or "").strip()
+    if not text:
+        return False
+    norm = _norm(text.lower())
+    stripped = re.sub(r"[^\w\s\u0600-\u06FF]", "", norm).strip()
+    if stripped in _WHOLE_NO_SEARCH:
+        return False
+    words = _tokens(norm)
+    if len(words) <= 1 and not (words & _DOC_REF_TOKENS):
+        return False
+    return None
+
+
+def _needs_documents(message: str, intent: str | None = None) -> bool:
     """The document question (decision 81): True only when the
     message asks about the user's uploaded documents. The LLM
     classifier is the only judge — no intent is short-circuited
@@ -615,10 +656,16 @@ def _needs_documents(message: str) -> bool:
     document questions, so they come back False and are answered
     from memory as before, decision 74-fix intact.) Any failure
     — or no LLM at all — fails closed to False, the main chat's
-    default. Cached per message."""
+    default. Cached per (message, router intent) (§96 P2-11):
+    the decision depends on the intent the keyword stage
+    reached, so the same text under a different intent never
+    shares one."""
+    short = _needs_documents_short_circuit(message)
+    if short is not None:
+        return short
     if not llm.available():
         return False
-    cache_key = _norm((message or "").strip().lower())
+    cache_key = (_norm((message or "").strip().lower()), intent)
     cached = _DOC_CACHE.get(cache_key)
     if cached is not None:
         return cached

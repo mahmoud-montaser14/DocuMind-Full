@@ -104,7 +104,7 @@ def test_live_exchange_grounded_path_carries_history_and_rule(
     grounded_calls = []
     answer_calls = []
 
-    def fake_grounded(message, history, system, api_key):
+    def fake_grounded(message, history, system, api_key, **kwargs):
         grounded_calls.append({"message": message,
                                "history": list(history),
                                "system": system})
@@ -161,7 +161,7 @@ def test_live_exchange_main_model_path_carries_history_and_rule(
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda query: {"provider": None,
+                        lambda query, **kwargs: {"provider": None,
                                        "results": [], "failed": []})
     monkeypatch.setattr("problem3_agent.agent.retrieve_note",
                         lambda topic: None)
@@ -199,7 +199,7 @@ def test_unlisted_case_other_domain_same_assembly(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda query: {"provider": None,
+                        lambda query, **kwargs: {"provider": None,
                                        "results": [], "failed": []})
     monkeypatch.setattr("problem3_agent.agent.retrieve_note",
                         lambda topic: None)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import secrets
 import tempfile
+import time
 from pathlib import Path
 
 import httpx
@@ -40,6 +41,39 @@ from .supabase_store import SupabaseError, supabase as _sb
 router = APIRouter(prefix="/qa", tags=["problem1-rag"])
 store = VectorStore()
 _history: list[dict] = []  # last Q/A pair, for follow-up questions
+
+# §96 (P0-2): one deadline per /qa/ask request (45 s from entry,
+# inside the ~60 s function timeout). Every LLM call in the
+# request draws its timeout from the time REMAINING on this
+# clock and runs a single attempt with no throttle spacing, so
+# translate + rewrite + generate + retry + free-fallback can
+# never sum past the platform kill — the request answers
+# honestly ("the model did not answer in time") instead of
+# dying as a 504 with nothing.
+_QA_REQUEST_BUDGET_S = 45.0
+_QA_MIN_TIMEOUT_S = 2.0
+
+
+def _request_deadline(seconds: float = _QA_REQUEST_BUDGET_S) -> float:
+    """Monotonic deadline for one request, `seconds` from now."""
+    return time.monotonic() + seconds
+
+
+def _remaining_timeout(deadline: float | None,
+                       cap: float = 25.0) -> float:
+    """Timeout for the next LLM call: the time left on the
+    request deadline, capped, never below the floor. A spent
+    deadline still yields the floor — the call itself fails
+    fast instead of the caller guessing."""
+    if deadline is None:
+        return cap
+    return max(_QA_MIN_TIMEOUT_S,
+               min(cap, deadline - time.monotonic()))
+
+
+def _deadline_spent(deadline: float | None) -> bool:
+    """True when the request deadline is already past."""
+    return deadline is not None and time.monotonic() >= deadline
 
 # Decision 70: per-user partitions. The module-level store /
 # _history / _loaded_files above are the ANONYMOUS partition
@@ -473,7 +507,8 @@ def _is_follow_up(question: str, history=None) -> bool:
     return not topic_tokens
 
 
-def _rewrite_follow_up(question: str, history=None, user_store=None):
+def _rewrite_follow_up(question: str, history=None, user_store=None,
+                       deadline: float | None = None):
     """Rewrite a follow-up into a standalone question for retrieval.
 
     LLM path (temperature 0): resolve the reference against the previous
@@ -522,7 +557,9 @@ def _rewrite_follow_up(question: str, history=None, user_store=None):
                     f"Previous question: {prev['question']}\n"
                     f"Previous answer: {prev['answer']}\n"
                     f"Follow-up question: {question}")},
-            ], max_tokens=128).strip()
+            ], max_tokens=128,
+               timeout_s=_remaining_timeout(deadline, cap=15.0),
+               max_attempts=1, min_interval=0.0).strip()
             # A sane rewrite is one short question; anything else is a
             # model slip — fall through to the deterministic expansion.
             if rewritten and len(rewritten.split()) <= 25 and "?" in rewritten:
@@ -614,7 +651,8 @@ def _question_language(question: str) -> str:
     return "ar" if _ARABIC_LETTER.search(question) else "en"
 
 
-def _translate_question(question: str) -> str | None:
+def _translate_question(question: str,
+                        deadline: float | None = None) -> str | None:
     """Translate the question to the other language (ar <-> en).
 
     Only called when the first retrieval abstained. Returns the
@@ -648,7 +686,10 @@ def _translate_question(question: str) -> str | None:
     translated = None
     for call in (llm.chat_utility, llm.chat):
         try:
-            translated = call(messages, max_tokens=128).strip()
+            translated = call(
+                messages, max_tokens=128,
+                timeout_s=_remaining_timeout(deadline, cap=15.0),
+                max_attempts=1, min_interval=0.0).strip()
             break
         except Exception as exc:  # LLM error: try the next call
             logger.info("question translation via %s failed: %s",
@@ -720,6 +761,20 @@ def _free_fallback_marker(question: str) -> str:
             else FREE_FALLBACK_MARKER)
 
 
+def _doc_names(user: Principal) -> dict[str, str]:
+    """doc_id -> original_name from Supabase (§95 inventory
+    naming). Fail-open like list_documents: a Supabase failure
+    returns {}, never an error."""
+    if _sb.enabled() and user.user_id:
+        try:
+            return {r["doc_id"]: r.get("original_name") or r["doc_id"]
+                    for r in _sb.live_documents(user.user_id,
+                                                user.token)}
+        except SupabaseError:
+            return {}
+    return {}
+
+
 def _library_inventory(user: Principal, user_store,
                        doc_ids: set | None = None) -> str:
     """The scoped document inventory as one text block (§95):
@@ -736,14 +791,7 @@ def _library_inventory(user: Principal, user_store,
         docs = [d for d in docs if d["doc_id"] in doc_ids]
     if not docs:
         return ""
-    names: dict[str, str] = {}
-    if _sb.enabled() and user.user_id:
-        try:
-            names = {r["doc_id"]: r.get("original_name") or r["doc_id"]
-                     for r in _sb.live_documents(user.user_id,
-                                                 user.token)}
-        except SupabaseError:
-            names = {}
+    names = _doc_names(user)
     shown = docs[:50]
     lines = [f"- {names.get(d['doc_id']) or d['doc_id']}"
              for d in shown]
@@ -753,8 +801,98 @@ def _library_inventory(user: Principal, user_store,
     return "\n".join(lines)
 
 
+# Library-meta detection (§96, F7): the tokens that name the
+# user's own library, and the tokens that ask about its
+# contents in aggregate — both computed through the shared
+# tokenizer, so stemming and stopwords match on both sides
+# ("مستنداتي" does not stem to "مستند", so the possessives
+# ride along explicitly; "لخص" stems to "خص" on both sides).
+_LIBRARY_TOKENS = set(tokenize(
+    "مستندات مستنداتي مستند مكتبة مكتبتي ملفات ملفاتي ملف "
+    "documents document library libraries files file"))
+_META_QUESTION_TOKENS = set(tokenize(
+    "key points point main important summary summarize "
+    "summarise list overview contents cover "
+    "أهم نقاط نقطة ملخص لخص تلخيص قائمة محتوى موجود فيها عندي"))
+_META_MAX_DOCS = 5
+_META_EXCERPT_CHARS = 300
+
+
+def _is_library_meta_question(question: str) -> bool:
+    """True when the question is about the library itself, not
+    about a topic in it (§96, F7): it names the user's own
+    library/documents, and nothing is left after removing the
+    library tokens and the aggregate-asking tokens — the
+    question has no topic of its own ("ما أهم النقاط في
+    مستنداتي؟", "summarize my documents"). A topic question
+    that merely mentions a document ("what does my document
+    say about photosynthesis?") keeps its topic tokens and is
+    NOT meta — it falls through to retrieval / the free
+    fallback as before."""
+    tokens = set(tokenize(question or ""))
+    if not tokens or not (tokens & _LIBRARY_TOKENS):
+        return False
+    return not (tokens - _LIBRARY_TOKENS - _META_QUESTION_TOKENS)
+
+
+def _library_meta_answer(user: Principal, user_store,
+                         question: str, doc_ids: set | None = None):
+    """The library-meta answer (§96, F7, live): the question is
+    about the library itself ("what are the key points in my
+    documents?"), so the answer lists the ACTUAL documents in
+    scope — each with its title and its opening chunk — grounded
+    and cited, never the generic free fallback and never the
+    abstention. Returns (answer, citations, retrieved), or None
+    when the scope holds no documents (the caller then falls
+    through to the free fallback / abstention as before).
+    Deterministic: no LLM call — the inventory and the opening
+    chunks ARE the answer. Citations carry score 1.0: the cited
+    chunk is the document's opening, quoted directly — a direct
+    citation, not a similarity score."""
+    docs = user_store.documents()
+    if doc_ids is not None:
+        docs = [d for d in docs if d["doc_id"] in doc_ids]
+    if not docs:
+        return None
+    names = _doc_names(user)
+    lang = _question_language(question)
+    shown = docs[:_META_MAX_DOCS]
+    lines = []
+    citations = []
+    retrieved = []
+    for d in shown:
+        chunks = user_store.chunks_for_doc(d["doc_id"], limit=1)
+        if not chunks:
+            continue
+        ch = chunks[0]
+        title = names.get(d["doc_id"]) or d["doc_id"]
+        excerpt = (ch["text"] or "").strip()
+        if len(excerpt) > _META_EXCERPT_CHARS:
+            excerpt = excerpt[:_META_EXCERPT_CHARS].rstrip() + "…"
+        lines.append(f"• {title}: {excerpt}" if excerpt
+                     else f"• {title}")
+        citations.append({"chunk_id": ch["chunk_id"],
+                          "doc_id": d["doc_id"], "score": 1.0})
+        retrieved.append({"doc_id": d["doc_id"],
+                          "chunk_id": ch["chunk_id"], "score": 1.0,
+                          "text": ch["text"]})
+    if not lines:
+        return None
+    if lang == "ar":
+        intro = "إليك ما في مستنداتك:"
+        more = f"…و {len(docs) - len(shown)} مستندات أخرى."
+    else:
+        intro = "Here is what is in your documents:"
+        more = f"…and {len(docs) - len(shown)} more documents."
+    answer = intro + "\n\n" + "\n\n".join(lines)
+    if len(docs) > len(shown):
+        answer += "\n\n" + more
+    return answer, citations, retrieved
+
+
 def _free_fallback_answer(question: str,
-                          inventory: str = "") -> str | None:
+                          inventory: str = "",
+                          deadline: float | None = None) -> str | None:
     """A free answer from general knowledge for a question the
     documents do not cover (§86, Documents pill ON).
 
@@ -808,7 +946,9 @@ def _free_fallback_answer(question: str,
     try:
         answer = llm.chat(
             [{"role": "system", "content": system},
-             {"role": "user", "content": question}]).strip()
+             {"role": "user", "content": question}],
+            timeout_s=_remaining_timeout(deadline, cap=20.0),
+            max_attempts=1, min_interval=0.0).strip()
     except Exception as exc:  # LLM error: never fail the ask
         logger.info("free fallback failed, answering without a "
                     "model: %s", exc)
@@ -826,7 +966,9 @@ def _free_fallback_answer(question: str,
                       "general knowledge. Do not refuse on the "
                       "grounds that you cannot access the user's "
                       "documents or files.")},
-                 {"role": "user", "content": question}]).strip()
+                 {"role": "user", "content": question}],
+                timeout_s=_remaining_timeout(deadline, cap=20.0),
+                max_attempts=1, min_interval=0.0).strip()
         except Exception as exc:  # LLM error: never fail the ask
             logger.info("free fallback refusal retry failed: %s", exc)
             return None
@@ -860,17 +1002,59 @@ _ACCESS_REFUSAL_MARKERS = (
 
 def _is_access_refusal(answer: str) -> bool:
     """True when the answer refuses on the grounds of document
-    access (§88). Normalised matching only: the answer AND the
-    markers are lowercased with punctuation stripped, so a
-    refusal with different punctuation still matches, while an
-    answer that merely mentions access in another sense does
-    not."""
+    access (§88, tightened §96). Normalised matching only: the
+    answer AND the markers are lowercased with punctuation
+    stripped, so a refusal with different punctuation still
+    matches. Anchored, not bare substring: a refusal marker
+    counts when it opens the answer (after a leading apology,
+    e.g. "Sorry, I don't have access…"), or — anywhere in the
+    text — when it names the user's OWN documents/files
+    ("…your documents", "…مستنداتك"). A genuine answer that
+    merely mentions access in another sense ("you have no
+    access to that setting because…") matches neither rule and
+    is not a refusal."""
     def _norm(text: str) -> str:
         text = re.sub(r"[^\w\s\u0600-\u06ff]", " ", text.lower())
         return re.sub(r"\s+", " ", text).strip()
 
     text = _norm(answer or "")
-    return any(_norm(marker) in text for marker in _ACCESS_REFUSAL_MARKERS)
+    if not text:
+        return False
+    for prefix in ("sorry", "i m sorry", "unfortunately",
+                   "عذرا", "للاسف", "للأسف"):
+        if text.startswith(prefix + " "):
+            text = text[len(prefix):].strip(" ,:")
+            break
+    markers = [_norm(marker) for marker in _ACCESS_REFUSAL_MARKERS]
+    if any(text.startswith(marker) for marker in markers):
+        return True
+    # Markers that name the user's own documents/files count
+    # anywhere: a refusal buried mid-answer still refuses.
+    _own_doc_keys = ("your document", "your file",
+                     "personal document", "مستندات", "ملفات",
+                     "الوثائق", "صلاحية")
+    specific = [m for m in markers
+                if any(key in m for key in _own_doc_keys)]
+    return any(marker in text for marker in specific)
+
+
+def _generation_failed_text(question: str, timed_out: bool = False) -> str:
+    """Honest note when answerable retrieval could not be turned
+    into an answer (§96, P1-4/P0-2): the model failed or the
+    request deadline ran out. Localised like the abstention
+    text; never the bare 500 the generation call used to raise."""
+    if _question_language(question) == "ar":
+        if timed_out:
+            return ("وجدت مستندات ذات صلة بسؤالك، لكن النموذج لم "
+                    "يرد في الوقت المتاح — جرّب مرة أخرى.")
+        return ("وجدت مستندات ذات صلة بسؤالك، لكن لم أتمكن من "
+                "توليد إجابة منها — جرّب مرة أخرى.")
+    if timed_out:
+        return ("I found documents relevant to your question, but "
+                "the model did not answer in time — please try again.")
+    return ("I found documents relevant to your question, but "
+            "could not generate an answer from them — please try "
+            "again.")
 
 
 def _free_fallback_declined_text(question: str) -> str:
@@ -1158,6 +1342,9 @@ async def ask(req: AskRequest,
         user = Principal()
     user_store, _user_history, _loaded = _context_for(user)
     trace_id = new_trace_id()
+    # §96 (P0-2): the request deadline — every LLM call below
+    # draws its timeout from the time left on it.
+    deadline = _request_deadline()
     question = req.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is empty.")
@@ -1221,8 +1408,9 @@ async def ask(req: AskRequest,
                 status_code=400,
                 detail="This notebook has no documents yet.")
         doc_ids = set(doc_ids)
-    elif len(user_store) == 0:
-        raise HTTPException(status_code=400, detail="No documents uploaded yet.")
+    # §96 (P1-5): the empty-library 400 lives AFTER the
+    # follow-up rewrite below, not here — with the Documents
+    # pill ON an empty library is a free answer, not an error.
     # §95: the free-fallback prompt carries the scoped library
     # inventory (titles only), so a meta question ("what's in
     # my documents") is answered from the real list instead of
@@ -1241,10 +1429,37 @@ async def ask(req: AskRequest,
     retrieval_question = question
     if _is_follow_up(question, user_history):
         rewritten_question = _rewrite_follow_up(question, user_history,
-                                                user_store)
+                                                user_store,
+                                                deadline=deadline)
         retrieval_question = rewritten_question
         logger.info("trace=%s follow-up rewrite: %r -> %r",
                     trace_id, question, rewritten_question)
+    # §96 (P1-5): an empty library with the Documents pill ON
+    # goes straight to the free answer with an empty inventory
+    # — the pill promises general knowledge when the documents
+    # do not cover the question, and an empty library covers
+    # nothing. Without the pill the 400 stands.
+    if doc_ids is None and len(user_store) == 0:
+        if not req.free_fallback:
+            raise HTTPException(
+                status_code=400,
+                detail="No documents uploaded yet.")
+        free_answer = _free_fallback_answer(retrieval_question, "",
+                                            deadline=deadline)
+        if free_answer is None:
+            free_answer = _free_fallback_no_model_text(question)
+        return {"trace_id": trace_id,
+                "answer": _free_fallback_marker(question)
+                          + "\n\n" + free_answer,
+                "abstained": False, "free_fallback": True,
+                "best_score": 0.0,
+                "citations": [], "mode": "free-fallback",
+                "notebook_id": notebook_id,
+                "scope": {"type": scope_type,
+                          "notebook_id": notebook_id},
+                "retrieved": [],
+                "rewritten_question": rewritten_question,
+                "translated_question": None}
     with Timer("retrieve", trace_id):
         results = retrieve(user_store, retrieval_question, top_k=5,
                            doc_ids=doc_ids)
@@ -1260,7 +1475,8 @@ async def ask(req: AskRequest,
     # abstention below. Normal questions pay no extra call.
     translated_question = None
     if not is_answerable(results):
-        translated_question = _translate_question(retrieval_question)
+        translated_question = _translate_question(retrieval_question,
+                                                  deadline=deadline)
         if translated_question:
             # Decision 66-fix-2b: the model may translate a
             # borrowed compound as two words ("I want a road map")
@@ -1295,8 +1511,37 @@ async def ask(req: AskRequest,
         # The retrieved chunks ride along (text included) as
         # before, for transparency; the answer itself carries
         # no citations, because no chunk grounds it.
+        # §96 (F7, live): a question about the library ITSELF —
+        # "what are the key points in my documents?" — is
+        # answered from the actual documents in scope (titles +
+        # opening chunks, cited), never the generic free
+        # fallback and never the abstention. Retrieval abstains
+        # on it because no chunk matches "key points in my
+        # documents" as content — the question is about the
+        # library, not a topic in it.
+        if _is_library_meta_question(retrieval_question):
+            meta = _library_meta_answer(user, user_store, question,
+                                        doc_ids)
+            if meta is not None:
+                meta_answer, meta_citations, meta_retrieved = meta
+                user_history.append({"question": question,
+                                     "answer": meta_answer})
+                return {"trace_id": trace_id,
+                        "answer": meta_answer,
+                        "abstained": False, "free_fallback": False,
+                        "best_score": round(best, 3),
+                        "citations": meta_citations,
+                        "mode": "library-meta",
+                        "notebook_id": notebook_id,
+                        "scope": {"type": scope_type,
+                                  "notebook_id": notebook_id},
+                        "question": question,
+                        "retrieved": meta_retrieved,
+                        "rewritten_question": rewritten_question,
+                        "translated_question": translated_question}
         if req.free_fallback:
-            free_answer = _free_fallback_answer(question, free_inventory)
+            free_answer = _free_fallback_answer(
+                retrieval_question, free_inventory, deadline=deadline)
             if free_answer is None:
                 free_answer = _free_fallback_no_model_text(question)
             marker = _free_fallback_marker(question)
@@ -1336,7 +1581,14 @@ async def ask(req: AskRequest,
 
     citations = [{"chunk_id": r["chunk_id"], "doc_id": r["doc_id"],
                   "score": round(r["combined_score"], 3)} for r in results]
+    retrieved = [{"doc_id": r["doc_id"],
+                  "chunk_id": r["chunk_id"],
+                  "score": round(r["combined_score"], 3),
+                  "text": r["text"]} for r in results]
     generation_retried = False
+    generation_failed = False
+    generation_timed_out = False
+    failed_answer: str | None = None
     if llm.available():
         # Generate from the rewritten question, not the ambiguous
         # original: "the second one" on its own led the LLM to
@@ -1350,46 +1602,147 @@ async def ask(req: AskRequest,
                 p = (f"Previous question: {user_history[-1]['question']}\n"
                      f"Previous answer: {user_history[-1]['answer']}\n\n" + p)
             return p
-        with Timer("generate", trace_id):
-            answer = llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
-                               {"role": "user", "content": _gen_prompt(retrieval_question)}])
-            # Decision 66-fix-2c: the model can abstain on the
-            # cross-lingual generation prompt even though retrieval
-            # found the answer — live, it output the abstention
-            # sentence with the chunk cited, twice, while a
-            # capable model answers the identical prompt grounded.
-            # Retry generation ONCE with the question in the
-            # documents' language (the translated question that
-            # made retrieval answerable), keeping the original
-            # question and an answer-language instruction. The
-            # retry fires only on a model abstention after a
-            # translated retry — normal generation is untouched,
-            # and a second abstention (or a failed call) keeps the
-            # honest abstention. At temperature 0 a same-prompt
-            # retry would abstain again, so the prompt must differ.
-            if (answer.strip() == ABSTENTION_TEXT
-                    and translated_question is not None):
-                try:
-                    retry_answer = llm.chat(
+        # §96 (P1-4/P0-2): generation is bounded by the request
+        # deadline and guarded — a provider failure after
+        # answerable retrieval used to propagate as a bare 500.
+        # Past the deadline there is no time to generate at all:
+        # the honest timeout note below answers instead.
+        if _deadline_spent(deadline):
+            generation_failed = True
+            generation_timed_out = True
+            answer = ""
+        else:
+            try:
+                with Timer("generate", trace_id):
+                    answer = llm.chat(
                         [{"role": "system", "content": SYSTEM_PROMPT},
-                         {"role": "user", "content": _gen_prompt(
-                             _generation_retry_question(
-                                 translated_question, question,
-                                 _question_language(question)))}])
-                except Exception as exc:
-                    logger.info("trace=%s generation retry failed: %s",
-                                trace_id, exc)
-                    retry_answer = None
-                if retry_answer and retry_answer.strip() != ABSTENTION_TEXT:
-                    answer = retry_answer
-                    generation_retried = True
-                    logger.info("trace=%s generation retry answered "
-                                "after model abstention", trace_id)
+                         {"role": "user",
+                          "content": _gen_prompt(retrieval_question)}],
+                        timeout_s=_remaining_timeout(deadline, cap=25.0),
+                        max_attempts=1, min_interval=0.0)
+                    # Decision 66-fix-2c: the model can abstain on the
+                    # cross-lingual generation prompt even though retrieval
+                    # found the answer — live, it output the abstention
+                    # sentence with the chunk cited, twice, while a
+                    # capable model answers the identical prompt grounded.
+                    # Retry generation ONCE with the question in the
+                    # documents' language (the translated question that
+                    # made retrieval answerable), keeping the original
+                    # question and an answer-language instruction. The
+                    # retry fires only on a model abstention after a
+                    # translated retry — normal generation is untouched,
+                    # and a second abstention (or a failed call) keeps the
+                    # honest abstention. At temperature 0 a same-prompt
+                    # retry would abstain again, so the prompt must differ.
+                    if (answer.strip() == ABSTENTION_TEXT
+                            and translated_question is not None
+                            and not _deadline_spent(deadline)):
+                        try:
+                            retry_answer = llm.chat(
+                                [{"role": "system",
+                                  "content": SYSTEM_PROMPT},
+                                 {"role": "user", "content": _gen_prompt(
+                                     _generation_retry_question(
+                                         translated_question, question,
+                                         _question_language(question)))}],
+                                timeout_s=_remaining_timeout(deadline,
+                                                             cap=20.0),
+                                max_attempts=1, min_interval=0.0)
+                        except Exception as exc:
+                            logger.info("trace=%s generation retry failed: %s",
+                                        trace_id, exc)
+                            retry_answer = None
+                        if retry_answer and retry_answer.strip() != ABSTENTION_TEXT:
+                            answer = retry_answer
+                            generation_retried = True
+                            logger.info("trace=%s generation retry answered "
+                                        "after model abstention", trace_id)
+            except RuntimeError as exc:
+                # §96 (P1-4): never a bare 500 — the honest-error
+                # payload below answers instead (free fallback
+                # when the pill is ON).
+                logger.info("trace=%s generation failed: %s",
+                            trace_id, exc)
+                generation_failed = True
+                generation_timed_out = _deadline_spent(deadline)
+                answer = ""
+        # §96 (P1-11): the access-refusal guard also covers the
+        # grounded generation answer, not only the free fallback.
+        # One retry with the instruction repeated explicitly; a
+        # second refusal is an honest declined note, never a
+        # refusal passed off as a grounded answer.
+        if not generation_failed and _is_access_refusal(answer):
+            logger.info("trace=%s generation refused on document "
+                        "access; retrying once", trace_id)
+            try:
+                retry_answer = llm.chat(
+                    [{"role": "system",
+                      "content": SYSTEM_PROMPT + (
+                          "\nAnswer the question from the documents "
+                          "above. Do not refuse on the grounds that "
+                          "you cannot access the user's documents or "
+                          "files.")},
+                     {"role": "user",
+                      "content": _gen_prompt(retrieval_question)}],
+                    timeout_s=_remaining_timeout(deadline, cap=20.0),
+                    max_attempts=1, min_interval=0.0)
+            except Exception as exc:  # noqa: BLE001 - honest note
+                logger.info("trace=%s generation refusal retry "
+                            "failed: %s", trace_id, exc)
+                retry_answer = None
+            if retry_answer and not _is_access_refusal(retry_answer):
+                answer = retry_answer
+            else:
+                answer = _free_fallback_declined_text(question)
+                failed_answer = answer
+                generation_failed = True
         mode = "llm-grounded"
     else:
         # No API key: extractive fallback, clearly labelled — never invented.
         answer = results[0]["text"][:800]
         mode = "extractive-fallback (no LLM_API_KEY)"
+    if generation_failed:
+        # §96 (P1-4): the honest-error payload, same shape as the
+        # other returns (answer + abstained + citations + mode +
+        # retrieved) — never a bare 500. With the pill ON the
+        # free fallback answers instead; without it the note
+        # says the generation failed (or timed out).
+        if req.free_fallback:
+            free_answer = _free_fallback_answer(
+                retrieval_question, free_inventory, deadline=deadline)
+            if free_answer is None:
+                free_answer = _free_fallback_no_model_text(question)
+            return {"trace_id": trace_id,
+                    "answer": _free_fallback_marker(question)
+                              + "\n\n" + free_answer,
+                    "abstained": False, "free_fallback": True,
+                    "best_score": round(best, 3),
+                    "citations": [], "mode": "free-fallback",
+                    "notebook_id": notebook_id,
+                    "scope": {"type": scope_type,
+                              "notebook_id": notebook_id},
+                    "question": question,
+                    "retrieved": retrieved,
+                    "rewritten_question": rewritten_question,
+                    "translated_question": translated_question,
+                    "generation_retried": generation_retried}
+        return {"trace_id": trace_id,
+                "answer": (failed_answer
+                           if failed_answer is not None
+                           else _generation_failed_text(
+                               question,
+                               timed_out=generation_timed_out)),
+                "abstained": False, "free_fallback": False,
+                "best_score": round(best, 3),
+                "citations": citations, "mode": "generation-failed",
+                "notebook_id": notebook_id,
+                "scope": {"type": scope_type,
+                          "notebook_id": notebook_id},
+                "question": question,
+                "retrieved": retrieved,
+                "rewritten_question": rewritten_question,
+                "translated_question": translated_question,
+                "generation_retried": generation_retried}
     user_history.append({"question": question, "answer": answer})
     # A model abstention that survived the retry is still an
     # abstention: the answer is localised like the retrieval
@@ -1403,7 +1756,8 @@ async def ask(req: AskRequest,
     model_abstained = answer.strip() == ABSTENTION_TEXT
     free_fallback_used = False
     if model_abstained and req.free_fallback:
-        free_answer = _free_fallback_answer(question, free_inventory)
+        free_answer = _free_fallback_answer(
+            retrieval_question, free_inventory, deadline=deadline)
         if free_answer is None:
             free_answer = _free_fallback_no_model_text(question)
         answer = _free_fallback_marker(question) + "\n\n" + free_answer
@@ -1420,6 +1774,11 @@ async def ask(req: AskRequest,
             "notebook_id": notebook_id,
             "scope": {"type": scope_type, "notebook_id": notebook_id},
             "question": question,
+            # §96 (P2-1): the grounded return carries the same
+            # retrieved list as both abstention branches, so
+            # clients render retrieved chunks without
+            # special-casing the success path.
+            "retrieved": retrieved,
             "rewritten_question": rewritten_question,
             "translated_question": translated_question,
             "generation_retried": generation_retried}

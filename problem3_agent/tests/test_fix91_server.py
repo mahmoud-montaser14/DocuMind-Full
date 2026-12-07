@@ -80,7 +80,7 @@ def _no_search(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent.gemini_config",
                         lambda: None)
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
-                        lambda q: {"provider": None, "results": [],
+                        lambda q, **kwargs: {"provider": None, "results": [],
                                    "failed": []})
 
 
@@ -133,9 +133,11 @@ def _two_arabic_questions():
 
 def test_header_matches_shown_count_when_llm_returns_fewer(
         monkeypatch):
-    """§91: the model is asked for 10 and returns 2 — the
-    header must name the 2 the quiz actually holds (after
-    verification), never the 10 that were requested."""
+    """§91: the model is asked for 10 and returns 2 — the header
+    must name the count the quiz actually holds. §96 (F1): the
+    quiz is topped back up to the requested 10 from the
+    deterministic bank, so the header now names 10 — the
+    student asked for 10 and the quiz holds 10."""
     _no_search(monkeypatch)
 
     def _llm_quiz(topic, note, message=None, count=10):
@@ -153,10 +155,9 @@ def test_header_matches_shown_count_when_llm_returns_fewer(
     body = _chat("qh", "Give me 10 questions on machine learning",
                  mode="tutor")
     assert body["intent"] == "generate_quiz", body
-    assert body["data"]["quiz"]["total_questions"] == 2, body
+    assert body["data"]["quiz"]["total_questions"] == 10, body
     assert len(body["data"]["quiz"]["questions"]) == 1, body
-    assert "السؤال 1 من 2 أسئلة" in body["reply"], body
-    assert "10 أسئلة" not in body["reply"], body
+    assert "السؤال 1 من 10 أسئلة" in body["reply"], body
 
 
 # --- tutor (§91 item 3) ------------------------------------------------
@@ -433,7 +434,7 @@ def test_search_pill_all_providers_down_is_honest(monkeypatch):
     _no_search(monkeypatch)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda q: {"provider": None, "results": [],
+        lambda q, **kwargs: {"provider": None, "results": [],
                    "failed": ["serper", "tavily"]})
     prompts = []
 
@@ -468,7 +469,7 @@ def test_search_pill_one_provider_working_is_grounded(monkeypatch):
     _no_search(monkeypatch)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda q: {"provider": "tavily",
+        lambda q, **kwargs: {"provider": "tavily",
                    "results": [{"title": "Deep learning",
                                 "link": "https://example.com/dl",
                                 "snippet": "Deep learning is a "
@@ -497,7 +498,7 @@ def test_search_wins_over_documents(monkeypatch):
     _no_search(monkeypatch)
     monkeypatch.setattr(
         "problem3_agent.agent.fallback_search",
-        lambda q: {"provider": "tavily",
+        lambda q, **kwargs: {"provider": "tavily",
                    "results": [{"title": "Deep learning",
                                 "link": "https://example.com/dl",
                                 "snippet": "Deep learning is a "

@@ -152,7 +152,7 @@ def test_math_rule_in_grounded_system_prompt(monkeypatch):
     _llm_on(monkeypatch)
     seen = {}
 
-    def _fake_grounded(question, history, system, key):
+    def _fake_grounded(question, history, system, key, **kwargs):
         seen["system"] = system
         return {"text": "Grounded answer.", "searched": False,
                 "sources": []}

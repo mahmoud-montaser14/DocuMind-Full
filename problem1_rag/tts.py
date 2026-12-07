@@ -60,6 +60,7 @@ from .audio_overview import (
     ORPHEUS_MAX_INPUT_CHARS, _has_arabic, _orpheus_config,
     _orpheus_request_chunk, _synthesize_gtts)
 from .auth import Principal, require_account_user
+from .orpheus_budget import budget_exhausted_note, try_consume
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,14 @@ def _synthesize_short_orpheus(text: str, lang: str) \
     if cfg is None:
         return None, ("orpheus_unavailable: the LLM endpoint is "
                       "not Groq, so no shared key exists for voice")
+    # §96 (P1-9): one unit of the per-day per-model budget,
+    # consumed BEFORE the request goes out — once the cap is
+    # reached this returns the honest budget note and the
+    # caller falls back to gTTS instead of spending a request
+    # the day cannot afford.
+    if not try_consume(cfg["model"]):
+        return None, ("orpheus_failed: "
+                      + budget_exhausted_note(lang))
     try:
         data = _orpheus_request_chunk(
             cfg["api_key"], cfg["model"], cfg["voice"], text,

@@ -77,12 +77,12 @@
   .notebooks[hidden] { display: none; }
   .notebooks h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
-  .notebook-row { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; }
+  .notebook-row { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; width: 100%; border: none; background: transparent; color: var(--sidebar-text); font: inherit; text-align: start; }
   .notebook-row:hover { background: rgba(13,13,13,.05); }
   .notebook-row.active { background: var(--nav-active); font-weight: 600; }
   .notebook-row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .notebook-row .count { color: var(--sidebar-muted); font-size: .8rem; white-space: nowrap; }
-  .notebook-row .mini-btn { border: none; background: transparent; color: var(--sidebar-muted); cursor: pointer; padding: 2px 5px; border-radius: 6px; font-size: .9rem; line-height: 1; }
+  .notebook-row .mini-btn { border: none; background: transparent; color: var(--sidebar-muted); cursor: pointer; padding: 6px 10px; min-height: 32px; border-radius: 6px; font-size: .9rem; line-height: 1; }
   .notebook-row .mini-btn:hover { background: rgba(13,13,13,.08); color: var(--text); }
   .notebook-row .mini-btn.armed { background: #FCE8E6; color: #B3261E; font-weight: 600; }
   .notebook-new { margin: 4px 10px 0; text-align: start; }
@@ -115,6 +115,7 @@
   .nb-chip { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 9px 14px; cursor: pointer; font-size: .95rem; color: var(--text); }
   .nb-chip:disabled { opacity: .55; cursor: default; }
   .nb-studio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 400px) { .nb-studio-grid { grid-template-columns: 1fr; } }
   .nb-studio-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; cursor: pointer; text-align: start; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
   .nb-studio-card:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
   .nb-studio-card:disabled { opacity: .6; cursor: default; }
@@ -143,12 +144,14 @@
   label { display: block; font-weight: 600; margin: 16px 0 6px; font-size: .95rem; }
   input[type="text"], textarea, select { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; font-family: inherit; background: var(--surface); color: var(--text); }
   input[type="text"]:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13,13,13,.12); }
+  html.dark input[type="text"]:focus, html.dark textarea:focus, html.dark select:focus { box-shadow: 0 0 0 3px rgba(56,189,248,.45); }
   input[type="file"] { font-size: .95rem; }
   textarea { min-height: 110px; resize: vertical; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   .primary { background: var(--accent); color: var(--accent-text); border: none; padding: 10px 18px; border-radius: 10px; cursor: pointer; font-size: 1rem; font-weight: 700; }
   .primary:hover { background: var(--accent-hover); opacity: 0.95; }
   button.primary:disabled { opacity: .55; cursor: default; }
+  button.secondary:disabled, .icon-btn:disabled { opacity: .55; cursor: default; }
   button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 9px 14px; border-radius: 10px; cursor: pointer; font-size: .95rem; }
   button.secondary:hover { border-color: var(--text); }
   .hint { font-size: .85rem; color: var(--muted); margin-top: 6px; }
@@ -218,7 +221,7 @@
   .msg.typing span.dot:nth-child(3) { animation-delay: .4s; }
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-  .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding: 8px 8px 8px 12px; }
+  .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding-block: 8px; padding-inline-start: 12px; padding-inline-end: 8px; }
   /* Pills inside the composer (Gemini-style): the main chat
      composer is a column — input row on top, pill row below,
      both inside the same rounded box. The notebook/tutor
@@ -262,7 +265,7 @@
   .effort-picker button small { display: block; font-size: .76rem; font-weight: 400; color: var(--muted); margin-top: 1px; }
   /* Change 1: the mode picker is a horizontal slider in the
      top nav (the .topbar is sticky, so it stays visible while
-     chatting). The track scrolls sideways — all 14 modes fit
+     chatting). The track scrolls sideways — all 5 modes fit
      at 360px by scrolling, never wrapping or overflowing the
      viewport. The slider is a full-width row of the (also
      sticky, wrapping) topbar. Pills use the theme variables,
@@ -292,7 +295,7 @@
   .code-block { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--sidebar-bg); }
   .code-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .code-lang { font-size: .78rem; font-weight: 700; color: var(--muted); }
-  .code-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: .78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .code-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 8px 12px; min-height: 36px; font-size: .78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
   .code-copy:hover { color: var(--text); border-color: var(--text); }
   .code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; background: var(--sidebar-bg); color: var(--text); direction: ltr; text-align: left; }
   .msg .code-block pre code, .answer .code-block pre code { background: transparent; border: none; padding: 0; font-size: .88rem; white-space: pre; color: var(--text); }
@@ -319,13 +322,18 @@
   .fc-actions { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
   .fc-actions button { flex: 1; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 8px 10px; font-size: .88rem; font-weight: 600; cursor: pointer; font-family: inherit; }
   .fc-actions button:hover { border-color: var(--text); }
+  /* §96 (P2-14): the Know / Still-learning buttons used to carry
+     classes with no CSS rules at all — they now read as their
+     verdicts (green / amber tints from the theme tokens). */
+  .fc-actions button.fc-know { background: var(--green-bg); color: var(--green-text); border-color: transparent; }
+  .fc-actions button.fc-dont { background: var(--amber-bg); color: var(--amber-text); border-color: transparent; }
   .fc-export-row { padding: 0 12px 12px; }
   .fc-export-row .fc-export-btn { width: 100%; }
   .fc-done { padding: 18px 14px; text-align: center; }
   .fc-done-title { font-weight: 700; font-size: 1.02rem; }
   .fc-done-sub { color: var(--muted); margin-top: 4px; font-size: .92rem; }
   .fc-done button { margin-top: 12px; }
-  .mode-scope-badge { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--accent-soft); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mode-scope-badge { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--accent-soft); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; }
   .mode-scope-badge[hidden] { display: none; }
   .mode-scope-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
   .mode-scope-row[hidden] { display: none; }
@@ -335,9 +343,6 @@
      Segmented pill buttons; theme colours come from the
      variables, so light / dark all follow
      automatically. Wraps on a 360px viewport, RTL-safe. */
-  .simplify-level-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 4px 0; }
-  .simplify-level-row[hidden] { display: none; }
-  .simplify-level-label { font-size: .85rem; font-weight: 600; color: var(--muted); }
   .simplify-levels { display: flex; gap: 6px; flex-wrap: wrap; }
   .simplify-level-btn { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 5px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; font-family: inherit; white-space: nowrap; }
   .simplify-level-btn:hover { border-color: var(--text); color: var(--text); }
@@ -412,7 +417,7 @@
   .account-row-value { flex: 1 1 auto; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; text-align: end; min-width: 0; }
   #account-email { direction: ltr; unicode-bidi: isolate; overflow-wrap: break-word; word-break: normal; }
   .account-lang, .account-theme { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 2px; min-width: 0; max-width: 100%; flex-wrap: wrap; }
-  .account-lang button, .account-theme button { border: none; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; min-width: 0; }
+  .account-lang button, .account-theme button { border: none; background: transparent; color: var(--muted); padding: 6px 12px; min-height: 36px; border-radius: 20px; cursor: pointer; font-size: .85rem; font-weight: 600; min-width: 0; }
   .account-lang button.active, .account-theme button.active { background: var(--sidebar-bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .account-memory-row { display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
   .account-memory-row + .account-memory-row { border-top: 1px solid var(--border); }
@@ -473,6 +478,7 @@
   .auth-modal-card label { display: block; margin: 12px 0 6px; font-weight: 600; font-size: .95rem; }
   .auth-modal-card input[type="email"], .auth-modal-card input[type="password"], .auth-modal-card input[type="text"] { width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; background: var(--surface); color: var(--text); }
   .auth-modal-card input[type="email"]:focus, .auth-modal-card input[type="password"]:focus, .auth-modal-card input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(13,13,13,.12); }
+  html.dark .auth-modal-card input[type="email"]:focus, html.dark .auth-modal-card input[type="password"]:focus, html.dark .auth-modal-card input[type="text"]:focus { box-shadow: 0 0 0 3px rgba(56,189,248,.45); }
   .auth-submit { width: 100%; margin-top: 18px; }
   .nb-dialog-btns { display: flex; gap: 8px; margin-top: 18px; }
   .nb-dialog-btns button { flex: 1; }
@@ -529,6 +535,7 @@
   </nav>
   <div class="notebooks" id="notebooks" hidden>
     <h3 data-i18n="nb_title">Notebooks</h3>
+    <div id="notebook-error" class="error" hidden></div>
     <div class="notebook-list" id="notebook-list"></div>
     <button type="button" class="secondary notebook-new" id="notebook-new-btn" data-i18n="nb_new">+ New notebook</button>
   </div>
@@ -563,7 +570,7 @@
   <span class="spacer"></span>
   </div>
   <!-- Change 1: the mode picker is a horizontal slider in the
-       top nav (above the chat), not chips + a sheet. All 14
+       top nav (above the chat), not chips + a sheet. All 5
        modes are reachable by scrolling; the pills are rendered
        by renderModeSlider() from GET /agent/modes (fallback
        list when the server is down). The topbar is sticky, so
@@ -571,7 +578,7 @@
        the chat tool is active (applyModeUI toggles it). -->
   <div class="mode-slider" id="mode-slider" role="group" aria-label="Modes">
     <div class="mode-slider-track" id="mode-slider-track"></div>
-    <span class="mode-scope-badge" id="mode-scope-badge" hidden></span>
+    <button type="button" class="mode-scope-badge" id="mode-scope-badge" hidden></button>
   </div>
 </div>
 
@@ -587,6 +594,7 @@
     <div class="chat" id="chat-log"></div>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
+      <span class="muted" id="chat-attach-hint" hidden></span>
       <button type="button" class="secondary" id="chat-attach-remove" data-i18n="chat_remove">Remove</button>
     </div>
     <div class="tutor-upload-row" id="tutor-upload-row" hidden>
@@ -653,18 +661,6 @@
         <button type="button" class="composer-pill source-seg" id="src-documents" role="radio" aria-checked="false" data-source="documents"><span data-i18n="source_documents">المستندات</span></button>
       </div>
     </div>
-    <!-- Change 7: simplify level choice, inside the composer.
-         Shown only in simplify mode (applyModeUI toggles it).
-         The chosen level rides on the message as
-         simplify_level (very_simple / simple / medium). -->
-    <div class="simplify-level-row" id="simplify-level-row" hidden>
-      <span class="simplify-level-label" data-i18n="mode_simplify_level">Level</span>
-      <div class="simplify-levels" id="simplify-levels" role="group" aria-label="Simplification level">
-        <button type="button" class="simplify-level-btn" data-level="very_simple" data-i18n="mode_simplify_very_simple">Very simple</button>
-        <button type="button" class="simplify-level-btn" data-level="simple" data-i18n="mode_simplify_simple">Simple</button>
-        <button type="button" class="simplify-level-btn" data-level="medium" data-i18n="mode_simplify_medium">Medium</button>
-      </div>
-    </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
   </section>
@@ -673,10 +669,10 @@
        overlay. Opens idle (openVoiceLive); the loop records →
        transcribes → asks → speaks the excerpt via /tts →
        re-arms automatically. Never uses the browser voice. -->
-  <div id="voice-view" class="voice-view" data-state="idle" hidden>
+  <div id="voice-view" class="voice-view" data-state="idle" hidden role="dialog" aria-modal="true" aria-labelledby="voice-state">
     <div class="voice-panel">
       <button type="button" class="voice-close" id="voice-close-btn" aria-label="Close">✕</button>
-      <div id="voice-state" class="voice-state" data-i18n="voice_state_idle">Tap to start talking</div>
+      <div id="voice-state" class="voice-state" aria-live="polite" data-i18n="voice_state_idle">Tap to start talking</div>
       <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
       <div id="voice-voice-label" class="voice-voice-label"></div>
       <div id="voice-note" class="voice-note" aria-live="polite"></div>
@@ -821,8 +817,6 @@
     </div>
   </section>
 
-  </section>
-
   <section class="tool" id="tool-audio">
     <p class="desc" data-i18n="aud_desc">Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.</p>
     <label for="audio-file" data-i18n="aud_label_file">Upload audio (.wav / .mp3)</label>
@@ -845,8 +839,6 @@
       <button class="secondary" id="voices-refresh-btn" data-i18n="aud_refresh">Refresh list</button>
     </div>
     <div id="voice-result"></div>
-  </section>
-
   </section>
 
   <section class="tool" id="tool-memory">
@@ -886,7 +878,7 @@
 </main>
 </div>
 
-<div id="auth-modal" class="auth-modal" hidden>
+<div id="auth-modal" class="auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
   <div class="auth-modal-card">
     <button type="button" class="auth-close" id="auth-close-btn" aria-label="Close">×</button>
     <div class="auth-head">
@@ -894,7 +886,7 @@
         <rect x="1" y="1" width="38" height="38" rx="11" fill="var(--accent)"/>
         <text x="20" y="27.5" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" fill="var(--accent-text)">D</text>
       </svg>
-      <div class="auth-title">DocuMind</div>
+      <div class="auth-title" id="auth-modal-title">DocuMind</div>
       <p class="auth-subtitle" id="auth-subtitle"></p>
     </div>
     <button type="button" class="auth-google" id="auth-google-btn">
@@ -916,7 +908,7 @@
   </div>
 </div>
 
-<div id="nb-dialog" class="auth-modal" hidden>
+<div id="nb-dialog" class="auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="nb-dialog-title">
   <div class="auth-modal-card">
     <div class="auth-title" id="nb-dialog-title"></div>
     <input type="text" id="nb-dialog-input" maxlength="200" autocomplete="off">
@@ -933,7 +925,7 @@
      button then silently did nothing, with no error and no
      feedback. A promise-based in-page dialog works in every
      browser, including the headless verifier. -->
-<div id="confirm-dialog" class="auth-modal" hidden>
+<div id="confirm-dialog" class="auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title">
   <div class="auth-modal-card">
     <div class="auth-title" id="confirm-dialog-title"></div>
     <div class="nb-dialog-btns">
@@ -947,18 +939,19 @@
      only in this device's localStorage (synced once, then
      deleted from the server elsewhere). Nothing is picked by
      default; only the checked chats are PUT back. -->
-<div id="restore-dialog" class="auth-modal" hidden>
+<div id="restore-dialog" class="auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="restore-dialog-title">
   <div class="auth-modal-card">
     <div class="auth-title" id="restore-dialog-title"></div>
     <div id="restore-dialog-list" class="restore-list"></div>
     <div class="nb-dialog-btns">
       <button type="button" class="primary" id="restore-dialog-ok" data-i18n="restore_action">Restore selected</button>
+      <button type="button" class="primary" id="restore-dialog-signin" data-i18n="auth_sign_in" hidden>Sign in</button>
       <button type="button" class="secondary" id="restore-dialog-cancel" data-i18n="recent_cancel">Cancel</button>
     </div>
   </div>
 </div>
 
-<div id="account-sheet" class="account-sheet" hidden role="dialog" aria-label="Account">
+<div id="account-sheet" class="account-sheet" hidden role="dialog" aria-modal="true" aria-label="Account">
   <div class="account-sheet-card">
     <button type="button" class="account-sheet-close" id="account-sheet-close-btn" aria-label="Close">×</button>
     <div class="account-sheet-head">
@@ -1243,14 +1236,20 @@ function md(text) {
         li += 1;
         const row = tableCells(lines[li]);
         table += "<tr>";
-        head.forEach((_, i) => { table += '<td style="text-align:' + aligns[i] + '">' + (row[i] || "") + "</td>"; });
+        // §96 (P3-3): a body row with MORE cells than the
+        // header keeps them (extra columns, left-aligned)
+        // instead of silently dropping them.
+        for (let i = 0; i < Math.max(head.length, row.length); i++) {
+          table += '<td style="text-align:' + (aligns[i] || "left") + '">' + (row[i] || "") + "</td>";
+        }
         table += "</tr>";
       }
       table += "</tbody></table></div>";
       out += table;
       continue;
     }
-    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    const bq = line.match(/^&gt;\s?(.*)$/);
     // §94 (item 3): `* ` is a bullet too — the model's
     // summaries come back as `* ` lines, and the old
     // `[-•]`-only pattern left a literal `*` at the start of
@@ -1287,6 +1286,9 @@ function md(text) {
       lastOlLen = 0;
       out += "<h" + h[1].length + ">" + h[2] + "</h" + h[1].length + ">";
     }
+    // §96 (P3-3): blockquotes render as <blockquote>, not as
+    // a literal ">" line.
+    else if (bq) { closeList(); flushPara(); out += "<blockquote>" + bq[1] + "</blockquote>"; }
     else if (ul) { flushPara(); if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
     else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; curOlLen += 1; out += "<li>" + ol[1] + "</li>"; }
     else if (line.trim() === "") { flushPara(); }
@@ -1349,6 +1351,7 @@ const I18N = {
     lib_uploaded: "Uploaded {n} documents, {c} chunks indexed (total {t}).",
     lib_uploading: "Uploading…",
     lib_err_nofile: "Choose a file to upload first.",
+    lib_doc_too_big: "“{name}” is over the 10 MB limit — skipped.",
     lib_transcribing: "Transcribing {name} ({i}/{n})…",
     nav_new_chat: "New chat",
     chat_h: "Chat",
@@ -1395,6 +1398,8 @@ const I18N = {
     chat_chip_mic: "Record your voice",
     recent_chats: "Recent chats",
     recent_delete_q: "Delete “{title}”?",
+    recent_delete_failed: "Delete failed — the chat was kept. Check your connection and try again.",
+    storage_quota: "History storage is full — the oldest chats were removed to make room.",
     recent_select: "Select",
     recent_delete_selected: "Delete selected",
     recent_cancel: "Cancel",
@@ -1432,6 +1437,11 @@ const I18N = {
     nb_add: "Add",
     nb_remove: "Remove",
     nb_no_docs: "No documents in this notebook yet — add some from your library below.",
+    nb_docs_error: "Could not load this notebook's documents — check your connection and try again.",
+    nb_load_error: "Could not load notebooks.",
+    nb_retry: "Retry",
+    research_lib: "From your library",
+    research_web: "Web",
     nb_summary: "Summary",
     nb_plan: "Study plan",
     nb_quiz: "Quiz",
@@ -1505,6 +1515,7 @@ const I18N = {
     chat_err_empty: "Type a message or attach a file first.",
     chat_attached_file: "Attached file: {name}",
     chat_img_phase2: "Image reading is coming in phase 2 — I can't read images yet, so “{name}” wasn't sent anywhere. Attach a PDF or TXT document, or an audio file, instead.",
+    chat_img_phase2_short: "Images can't be read yet (phase 2) — this file won't be sent.",
     chat_err_filetype: "“{name}” isn't a supported type. Attach a .pdf/.txt document or a .wav/.mp3/.m4a audio file.",
     chat_mic_unsupported: "Voice recording isn't supported in this browser. Try Chrome or Edge, or attach an audio file instead.",
     chat_mic_denied: "Microphone access was denied. Allow the microphone in the browser prompt, or attach an audio file instead.",
@@ -1543,8 +1554,8 @@ const I18N = {
     aud_refresh: "Refresh list",
     aud_err_nofile: "Choose a .wav or .mp3 file first.",
     aud_uploading: "Uploading and queueing…",
-    aud_job_status: "Job {id} — {status}. Transcribing…",
-    aud_job_status2: "Job {id} — {status}",
+    aud_job_status: "Transcribing… {status}",
+    aud_job_status2: "{status}",
     aud_job_failed: "Job failed.",
     aud_file_line: "File: {f} · {fmt} · {dur} · transcribed in {t} s",
     aud_dur_unknown: "duration unknown",
@@ -1615,6 +1626,12 @@ const I18N = {
     auth_have_account: "Already have an account? Sign in",
     auth_no_account: "No account? Create one",
     auth_email: "Email",
+    auth_email_invalid: "Enter a valid email address.",
+    nav_menu: "Menu",
+    nav_back: "Back",
+    dialog_close: "Close",
+    recent_filter_label: "Filter by mode",
+    source_label: "Source",
     auth_password: "Password",
     auth_password_min: "Password (at least 6 characters)",
     auth_google: "Continue with Google",
@@ -1731,6 +1748,7 @@ const I18N = {
     lib_uploaded: "تم رفع {n} مستندات، {c} مقطعاً مفهرساً (المجموع {t}).",
     lib_uploading: "جارٍ الرفع…",
     lib_err_nofile: "اختر ملفاً للرفع أولاً.",
+    lib_doc_too_big: "«{name}» أكبر من 10 ميغابايت — تم تخطيه.",
     lib_transcribing: "جارٍ تفريغ {name} ({i}/{n})…",
     nav_new_chat: "شات جديد",
     chat_h: "الشات",
@@ -1777,6 +1795,8 @@ const I18N = {
     chat_chip_mic: "سجّل صوتك",
     recent_chats: "المحادثات الأخيرة",
     recent_delete_q: "حذف «{title}»؟",
+    recent_delete_failed: "فشل الحذف — تم الاحتفاظ بالمحادثة. تحقق من الاتصال وحاول مجدداً.",
+    storage_quota: "مساحة سجل المحادثات ممتلئة — تم حذف أقدم المحادثات لإفساح المجال.",
     recent_select: "تحديد",
     recent_delete_selected: "حذف المحدد",
     recent_cancel: "إلغاء",
@@ -1814,6 +1834,11 @@ const I18N = {
     nb_add: "أضف",
     nb_remove: "إزالة",
     nb_no_docs: "لا توجد مستندات في هذا الدفتر بعد — أضف من مكتبتك بالأسفل.",
+    nb_docs_error: "تعذّر تحميل مستندات هذا الدفتر — تحقق من الاتصال وحاول مجدداً.",
+    nb_load_error: "تعذّر تحميل الدفاتر.",
+    nb_retry: "إعادة المحاولة",
+    research_lib: "من مكتبتك",
+    research_web: "الويب",
     nb_summary: "ملخص",
     nb_plan: "خطة مذاكرة",
     nb_quiz: "اختبار",
@@ -1887,6 +1912,7 @@ const I18N = {
     chat_err_empty: "اكتب رسالة أو أرفق ملفاً أولاً.",
     chat_attached_file: "الملف المرفق: {name}",
     chat_img_phase2: "قراءة الصور قادمة في المرحلة الثانية — لا أستطيع قراءة الصور بعد، لذا لم يُرسَل «{name}» إلى أي مكان. أرفق مستند PDF أو TXT، أو ملفاً صوتياً، بدلاً من ذلك.",
+    chat_img_phase2_short: "لا يمكن قراءة الصور بعد (المرحلة الثانية) — لن يُرسَل هذا الملف.",
     chat_err_filetype: "«{name}» ليس نوعاً مدعوماً. أرفق مستند .pdf/.txt أو ملفاً صوتياً .wav/.mp3/.m4a.",
     chat_mic_unsupported: "تسجيل الصوت غير مدعوم في هذا المتصفح. جرّب Chrome أو Edge، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
     chat_mic_denied: "تم رفض الوصول إلى الميكروفون. اسمح بالميكروفون من نافذة المتصفح، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
@@ -1901,7 +1927,7 @@ const I18N = {
     chat_extracted: "تم الاستخراج من «{name}»:",
     chat_src_rag: "RAG",
     chat_src_tutor: "المدرّس",
-    chat_src_free: "شات حر",
+    chat_src_free: "محادثة حرة",
     chat_src_simplify: "المبسّط",
     chat_src_extract: "الاستخراج",
     chat_src_transcript: "التفريغ",
@@ -1946,8 +1972,8 @@ const I18N = {
     aud_refresh: "تحديث القائمة",
     aud_err_nofile: "اختر ملف .wav أو .mp3 أولاً.",
     aud_uploading: "جارٍ الرفع والإدراج في القائمة…",
-    aud_job_status: "المهمة {id} — {status}. جارٍ التفريغ…",
-    aud_job_status2: "المهمة {id} — {status}",
+    aud_job_status: "جارٍ التفريغ… {status}",
+    aud_job_status2: "{status}",
     aud_job_failed: "فشلت المهمة.",
     aud_file_line: "الملف: {f} · ‏{fmt} · ‏{dur} · تم التفريغ في {t} ث",
     aud_dur_unknown: "المدة غير معروفة",
@@ -2018,6 +2044,12 @@ const I18N = {
     auth_have_account: "لديك حساب؟ سجّل الدخول",
     auth_no_account: "ليس لديك حساب؟ أنشئ واحداً",
     auth_email: "البريد الإلكتروني",
+    auth_email_invalid: "أدخل بريداً إلكترونياً صحيحاً.",
+    nav_menu: "القائمة",
+    nav_back: "رجوع",
+    dialog_close: "إغلاق",
+    recent_filter_label: "تصفية حسب الوضع",
+    source_label: "المصدر",
     auth_password: "كلمة المرور",
     auth_password_min: "كلمة المرور (6 أحرف على الأقل)",
     auth_google: "المتابعة مع Google",
@@ -2122,6 +2154,11 @@ function t(key, vars) {
 let lastHealth = null, lastAudio = null, lastAudioStatus = null;
 
 
+// §96 (P1-4): a theme toggle is purely cosmetic — it swaps
+// the theme class + button states only. It must NOT re-render
+// the logs, reload the library/voices, or touch the network
+// (the old applyLang() cascade paused playing audio, jumped
+// the scroll to the bottom and fired two API calls).
 function applyTheme(theme) {
   uiTheme = theme === "dark" ? "dark" : "light";
   document.documentElement.dataset.theme = uiTheme;
@@ -2131,12 +2168,12 @@ function applyTheme(theme) {
   if (btnL) btnL.classList.toggle("active", !dark);
   if (btnD) btnD.classList.toggle("active", dark);
   try { localStorage.setItem("documind-theme", uiTheme); } catch (e) {}
-  applyLang(uiLang);
 }
-
-function applyLang(lang) {
-  uiLang = (lang === "ar") ? "ar" : "en";
-  try { localStorage.setItem("documind-lang", uiLang); } catch (e) {}
+// §96 (P1-4): the text-only half of applyLang — i18n strings,
+// dir/lang, slider labels and the hardcoded aria-labels. A
+// language switch still needs the data pass below; a theme
+// toggle needs neither.
+function applyLangText() {
   document.documentElement.lang = uiLang;
   document.documentElement.dir = uiLang === "ar" ? "rtl" : "ltr";
   document.title = t("title");
@@ -2146,8 +2183,29 @@ function applyLang(lang) {
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
     el.placeholder = t(el.dataset.i18nPh);
   });
+  // §96 (P2-6): the hardcoded English aria-labels are
+  // translated here, with the rest of the visible strings.
+  const setAria = (id, key) => { const el = $(id); if (el) el.setAttribute("aria-label", t(key)); };
+  setAria("recent-mode-filter", "recent_filter_label");
+  setAria("nav-toggle", "nav_menu");
+  setAria("source-selector", "source_label");
+  setAria("auth-close-btn", "dialog_close");
+  setAria("voice-close-btn", "dialog_close");
+  setAria("account-sheet-close-btn", "dialog_close");
+  setAria("nb-back-btn", "nav_back");
+  setAria("memory-back-btn", "nav_back");
+  const picker = $("deepthink-effort-picker");
+  if (picker) picker.setAttribute("aria-label", t("effort_title"));
+  const sumLevels = $("summarize-tool-levels");
+  if (sumLevels) sumLevels.setAttribute("aria-label", t("tool_summarize"));
   $("account-lang-en").classList.toggle("active", uiLang === "en");
   $("account-lang-ar").classList.toggle("active", uiLang === "ar");
+}
+
+function applyLang(lang) {
+  uiLang = (lang === "ar") ? "ar" : "en";
+  try { localStorage.setItem("documind-lang", uiLang); } catch (e) {}
+  applyLangText();
   renderHealth();
   renderTutorDoc();
   renderChatLog();
@@ -2395,6 +2453,7 @@ function renderAccountSheet() {
 function openAccountSheet() {
   if (!isSignedIn()) return;
   $("account-sheet").hidden = false;
+  _dialogOpened("account-sheet", closeAccountSheet);
   renderAccountSheet();
   loadMemories();
   $("account-sheet-close-btn").focus();
@@ -2402,6 +2461,7 @@ function openAccountSheet() {
 function closeAccountSheet() {
   const sheet = $("account-sheet");
   if (sheet) sheet.hidden = true;
+  _dialogClosed("account-sheet");
 }
 
 let authMode = "signin";
@@ -2422,9 +2482,10 @@ function openAuthModal(mode) {
   err.textContent = "";
   renderAuthModal();
   $("auth-modal").hidden = false;
+  _dialogOpened("auth-modal", closeAuthModal);
   $("auth-email").focus();
 }
-function closeAuthModal() { $("auth-modal").hidden = true; }
+function closeAuthModal() { $("auth-modal").hidden = true; _dialogClosed("auth-modal"); }
 function showAuthError(msg) {
   const err = $("auth-error");
   err.textContent = msg;
@@ -2450,7 +2511,10 @@ function finishSignIn(d) {
 async function authEmail() {
   const email = $("auth-email").value.trim();
   const password = $("auth-password").value;
-  if (!email || password.length < 6) { showAuthError(t("auth_password_min")); return; }
+  // §96 (P2-20): an empty/invalid email used to report the
+  // password error — validate each field with its own message.
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showAuthError(t("auth_email_invalid")); return; }
+  if (password.length < 6) { showAuthError(t("auth_password_min")); return; }
   if (!supabaseCfg || !supabaseCfg.supabase_configured) return;
   $("auth-submit-btn").disabled = true;
   try {
@@ -2554,7 +2618,6 @@ if (memSaveBtn) memSaveBtn.addEventListener("click", async () => {
   }
 });
 $("account-sheet").addEventListener("click", (e) => { if (e.target === $("account-sheet")) closeAccountSheet(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountSheet(); });
 $("auth-close-btn").addEventListener("click", closeAuthModal);
 $("auth-modal").addEventListener("click", (e) => { if (e.target === $("auth-modal")) closeAuthModal(); });
 $("auth-tab-signin").addEventListener("click", () => { authMode = "signin"; renderAuthModal(); });
@@ -2638,6 +2701,10 @@ document.addEventListener("click", () => disarmLibDelete());
 // two-click confirmation (first click arms, second deletes).
 // _lastDocs is still kept fresh: the notebook library picker
 // reads it, so the delete must refresh it via loadDocs().
+function formatAddedDate(v) {
+  const dt = new Date(v);
+  return isNaN(dt.getTime()) ? String(v) : dt.toLocaleDateString();
+}
 function renderDocsList(d) {
   const box = $("lib-docs");
   _libDeleteArmed = null;
@@ -2645,7 +2712,7 @@ function renderDocsList(d) {
   if (!box) return;
   if (!d.documents.length) { box.innerHTML = '<p class="muted">' + esc(t("lib_no_docs")) + '</p>'; return; }
   box.innerHTML = '<table><tr><th>' + esc(t("lib_th_doc")) + '</th><th>' + esc(t("lib_th_chunks")) + '</th><th>' + esc(t("lib_th_added")) + '</th><th></th></tr>' +
-    d.documents.map((x) => "<tr><td>" + esc(x.name || x.doc_id) + "</td><td>" + esc(x.chunks) + "</td><td>" + esc(x.added_at || "—") + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("lib_delete")) + '">×</button></td></tr>').join("") +
+    d.documents.map((x) => "<tr><td>" + esc(x.name || x.doc_id) + "</td><td>" + esc(x.chunks) + "</td><td>" + esc(x.added_at ? formatAddedDate(x.added_at) : "—") + '</td><td><button class="secondary" data-del="' + esc(x.doc_id) + '" title="' + esc(t("lib_delete")) + '">×</button></td></tr>').join("") +
     '</table><p class="muted">' + esc(t("lib_docs_summary", { n: d.total_documents, c: d.total_chunks })) + '</p>';
   box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (ev) => {
     ev.stopPropagation();
@@ -2715,7 +2782,15 @@ $("lib-upload-btn").addEventListener("click", async () => {
   for (const f of files) ([".wav", ".mp3"].includes(ragAudioExt(f.name)) ? audios : docs).push(f);
   const skipped = [];
   const fd = new FormData();
-  for (const f of docs) fd.append("files", f);
+  // §96 (P3-7): the label promises .pdf/.txt max 10 MB — check
+  // docs client-side before POST, like the audio path does,
+  // and report skipped files instead of letting the server
+  // reject the whole batch.
+  const LIB_MAX_DOC_BYTES = 10 * 1024 * 1024;
+  for (const f of docs) {
+    if (f.size > LIB_MAX_DOC_BYTES) { skipped.push(t("lib_doc_too_big", { name: f.name })); continue; }
+    fd.append("files", f);
+  }
   for (let i = 0; i < audios.length; i++) {
     const f = audios[i];
     if (f.size > CHAT_MAX_UPLOAD_BYTES) { skipped.push(t("rag_audio_too_big", { name: f.name })); continue; }
@@ -2749,7 +2824,7 @@ $("lib-docs-btn").addEventListener("click", loadDocs);
 let audioPoll = null;
 function renderAudioStatus(s) {
   const box = $("audio-status");
-  const line = s.transcribing ? t("aud_job_status", { id: s.job_id, status: s.status }) : t("aud_job_status2", { id: s.job_id, status: s.status });
+  const line = s.transcribing ? t("aud_job_status", { status: s.status }) : t("aud_job_status2", { status: s.status });
   box.innerHTML = '<p class="muted">' + esc(line) + '</p>';
 }
 $("audio-btn").addEventListener("click", async () => {
@@ -2811,7 +2886,7 @@ function renderAudio(r) {
   if (n.follow_up_questions && n.follow_up_questions.length)
     html += '<p><b>' + esc(t("aud_followup")) + '</b></p><ul>' + n.follow_up_questions.map((k) => "<li>" + esc(k) + "</li>").join("") + '</ul>';
   if (n.reason) html += '<p class="muted">' + esc(n.reason) + '</p>';
-  html += '<details><summary>' + esc(t("ext_raw")) + '</summary><pre>' + esc(JSON.stringify(r, null, 2)) + '</pre></details></div></div>';
+  html += '</div></div>';
   box.innerHTML = html;
 }
 
@@ -3113,7 +3188,34 @@ function loadStoredChats() {
   } catch (e) { return { activeId: null, chats: [] }; }
 }
 function storeChats(data) {
-  try { localStorage.setItem(chatsKey(), JSON.stringify(data)); } catch (e) {}
+  try { localStorage.setItem(chatsKey(), JSON.stringify(data)); } catch (e) {
+    // §96 (P2-15): a quota error used to swallow history
+    // silently. Evict the oldest threads, then trim messages,
+    // and retry; if even that fails, warn once honestly.
+    try {
+      const trimmed = Object.assign({}, data, { chats: (data.chats || []).slice(0, 20).map((c) => Object.assign({}, c, { msgs: (c.msgs || []).slice(-50) })) });
+      localStorage.setItem(chatsKey(), JSON.stringify(trimmed));
+      showQuotaWarningOnce();
+    } catch (e2) { showQuotaWarningOnce(); }
+  }
+}
+let _quotaWarned = false;
+function showQuotaWarningOnce() {
+  if (_quotaWarned) return;
+  _quotaWarned = true;
+  try { showRecentError(t("storage_quota")); } catch (e) {}
+}
+function showRecentError(msg) {
+  const box = $("recent-chats");
+  if (!box) return;
+  let err = null;
+  for (const child of box.children) { if (child.classList && child.classList.contains("error")) { err = child; break; } }
+  if (!err) {
+    err = document.createElement("p");
+    err.className = "error";
+    box.insertBefore(err, box.firstChild);
+  }
+  err.textContent = msg;
 }
 function chatTitle(msgs) {
   const first = msgs.find((m) => m.who === "user" && (m.text || "").trim());
@@ -3130,23 +3232,25 @@ function saveCurrentChat() {
   // after a reload otherwise persists its doubled bubble.
   const msgs = dedupeChatMsgs(chatMsgs.slice(-CHAT_MSGS_MAX));
   const nbTitle = nbId ? (notebooks.find((n) => n.id === nbId) || {}).title || null : null;
-  // Change 2, history-badge rule (exact): ONE chat = ONE
-  // history entry, and its `mode` is the LATEST mode USED in
-  // that conversation — the mode of the most recent message in
-  // the thread that carries one (user messages are stamped on
-  // send, bot replies carry the echoed chat_mode). It is NEVER
-  // the mode that merely happens to be selected when the thread
-  // is saved: switching modes, opening a notebook, or starting
-  // a new chat saves the previous thread too, and must not
-  // re-badge it. A thread with no tagged message yet keeps its
+  // §96 (Group E item 1): ONE chat = ONE history entry, and
+  // its `mode` is the THREAD'S mode — the mode of its first
+  // message (the mode the chat was created/sent in). It is
+  // NEVER the latest message's mode: a web-grounded reply in
+  // a Documents thread, or a RAG reply in a Tutor thread,
+  // must not re-badge it. It is also never the mode that
+  // merely happens to be selected when the thread is saved:
+  // switching modes, opening a notebook, or starting a new
+  // chat saves the previous thread too, and must not re-badge
+  // it. A thread with no tagged message yet keeps its
   // existing badge (a new one falls back to the current mode).
   const rec = data.chats.find((c) => c.id === chatId);
   // §88: the stored mode comes from the same derivation the
-  // history badge uses (latestMsgMode below, chat_mode first,
-  // then mode) — saveCurrentChat used to read only m.mode, so
-  // a thread whose messages carry only chat_mode was stored
-  // under the wrong mode and re-badged after a sync/reload.
-  const latestMode = latestMsgMode(msgs, rec ? rec.mode : currentMode, !!(nbId || (rec && rec.notebook_id)));
+  // history badge uses (threadModeFromMsgs above, chat_mode
+  // first, then mode) — saveCurrentChat used to read only
+  // m.mode, so a thread whose messages carry only chat_mode
+  // was stored under the wrong mode and re-badged after a
+  // sync/reload.
+  const latestMode = threadModeFromMsgs(msgs, rec ? rec.mode : currentMode, !!(nbId || (rec && rec.notebook_id)));
   if (rec) {
     rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null; rec.mode = latestMode; rec.scope = currentScope;
   } else {
@@ -3156,7 +3260,7 @@ function saveCurrentChat() {
   data.chats = data.chats.slice(0, CHATS_MAX);
   data.activeId = chatId;
   storeChats(data);
-  renderRecentChats();
+  updateRecentRow();
   syncChatToServer();
 }
 let recentMenuAt = 0;
@@ -3164,10 +3268,18 @@ async function askDeleteChat(c) {
   const now = Date.now();
   if (now - recentMenuAt < 1500) return;
   recentMenuAt = now;
-  // §91 (1c): capture the id + title at press time; the
-  // confirm happens later, after a pull or a re-render may
-  // have shifted the list — re-validate before deleting.
-  const snapshot = [{ id: c.id, title: c.title || t("nav_new_chat") }];
+  // §96 (Group E item 3): the id + title are re-read from
+  // storage at dialog time, never trusted from the row's
+  // render-time snapshot — a pull or re-render may have
+  // shifted the list between render and press, and the dialog
+  // must name the chat that will actually be deleted. A
+  // missing id means the chat is already gone: abort with an
+  // honest error instead of deleting by a stale reference.
+  // The post-confirm re-validation below still guards the
+  // window between the dialog opening and the user confirming.
+  const current = (loadStoredChats().chats || []).find((x) => x.id === c.id);
+  if (!current) { showRecentError(t("recent_delete_failed")); return; }
+  const snapshot = [{ id: c.id, title: current.title || c.title || t("nav_new_chat") }];
   if (!await askConfirm(t("recent_delete_q", { title: snapshot[0].title }))) return;
   const v = validateDeleteSnapshot(snapshot);
   if (!v.ok) {
@@ -3177,9 +3289,19 @@ async function askDeleteChat(c) {
   deleteChat(c.id);
 }
 let _recentFilterWired = false;
+let _recentFilterModesKey = null;
 function renderRecentFilter() {
   const sel = $("recent-mode-filter");
   if (!sel) return;
+  // §96 (P1-6): the mode list is the only thing that changes
+  // the filter's options — rebuilding it on every message was
+  // pure churn. Rebuild only when the mode list changes.
+  const modesKey = allModes().map((m) => m.id).join(",");
+  if (modesKey === _recentFilterModesKey && sel.options.length) {
+    if (sel.value !== recentModeFilter) sel.value = recentModeFilter;
+    return;
+  }
+  _recentFilterModesKey = modesKey;
   const prev = sel.value || recentModeFilter;
   sel.innerHTML = "";
   const all = document.createElement("option");
@@ -3199,15 +3321,52 @@ function renderRecentFilter() {
     sel.addEventListener("change", () => { recentModeFilter = sel.value; renderRecentChats(); });
   }
 }
+// §96 (P1-6): update only the affected history row after a
+// save — title/badge/active + move-to-top (the saved thread
+// is the newest). A new thread, or a filter change, still
+// rebuilds the whole list.
+function updateRecentRow() {
+  const data = loadStoredChats();
+  const box = $("recent-chats"), list = $("recent-list");
+  if (!box || !list) return;
+  box.hidden = data.chats.length === 0;
+  const rec = data.chats.find((c) => c.id === chatId);
+  if (!rec) { renderRecentChats(); return; }
+  const row = list.querySelector('[data-chat-id="' + rec.id + '"]');
+  if (recentModeFilter !== "all" && chatModeOf(rec) !== recentModeFilter) {
+    if (row) row.remove();
+    updateRecentSelectBar();
+    return;
+  }
+  if (!row) { renderRecentChats(); return; }
+  const title = row.querySelector(".title");
+  if (title) { title.textContent = (rec.notebook_id ? "▤ " : "") + (rec.title || t("nav_new_chat")); title.title = rec.title || t("nav_new_chat"); }
+  const badge = row.querySelector(".mode-badge");
+  if (badge) badge.textContent = modeLabel(chatModeOf(rec));
+  row.classList.toggle("active", rec.id === chatId);
+  if (list.firstChild !== row) list.prepend(row);
+  updateRecentSelectBar();
+}
 function renderRecentChats() {
   const data = loadStoredChats();
   const box = $("recent-chats"), list = $("recent-list");
   box.hidden = data.chats.length === 0;
+  // A shown error (delete failure / quota warning) is cleared
+  // by the next full rebuild — updateRecentRow leaves it up.
+  for (let i = box.children.length - 1; i >= 0; i--) {
+    if (box.children[i].classList && box.children[i].classList.contains("error")) box.children[i].remove();
+  }
   renderRecentFilter();
   list.innerHTML = "";
   data.chats.forEach((c) => {
     if (recentModeFilter !== "all" && chatModeOf(c) !== recentModeFilter) return;
-    const item = document.createElement("div");
+    // §96 (P0-2): a real <button> — keyboard-operable
+    // (Enter/Space fire click natively) and announced as a
+    // button. The long-press/context-menu delete affordance
+    // stays on the button.
+    const item = document.createElement("button");
+    item.type = "button";
+    item.dataset.chatId = c.id;
     item.className = "recent-item" + (c.id === chatId ? " active" : "") + (c.notebook_id ? " notebook-chat" : "") + (recentSelecting ? " selecting" : "");
     if (recentSelecting) {
       const check = document.createElement("input");
@@ -3231,20 +3390,32 @@ function renderRecentChats() {
     badge.className = "mode-badge";
     badge.textContent = modeLabel(chatModeOf(c));
     item.appendChild(badge);
+    // §96 (Group E item 3): the row's handlers capture the
+    // chat id + title as primitives at bind time — never a
+    // live reference into a list that a re-render can shift.
+    const rowChatId = c.id;
+    const rowChatTitle = c.title || t("nav_new_chat");
     let pressTimer = null;
-    item.addEventListener("contextmenu", (ev) => { if (recentSelecting) return; ev.preventDefault(); askDeleteChat(c); });
-    item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => askDeleteChat(c), 600); }, { passive: true });
+    item.addEventListener("contextmenu", (ev) => { if (recentSelecting) return; ev.preventDefault(); askDeleteChat({ id: rowChatId, title: rowChatTitle }); });
+    item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => {
+      // A long-press whose row was re-rendered away mid-press
+      // is stale — the timer still fires on the detached
+      // element, so never open a delete dialog for a row that
+      // is no longer in the list.
+      if (!document.contains(item)) return;
+      askDeleteChat({ id: rowChatId, title: rowChatTitle });
+    }, 600); }, { passive: true });
     item.addEventListener("touchend", () => clearTimeout(pressTimer));
     item.addEventListener("touchmove", () => clearTimeout(pressTimer));
     item.addEventListener("click", () => {
       if (recentSelecting) {
-        if (recentSelected.has(c.id)) recentSelected.delete(c.id); else recentSelected.add(c.id);
+        if (recentSelected.has(rowChatId)) recentSelected.delete(rowChatId); else recentSelected.add(rowChatId);
         renderRecentChats();
         updateRecentSelectBar();
         return;
       }
       if (Date.now() - recentMenuAt < 1000) return;
-      openChat(c.id);
+      openChat(rowChatId);
     });
     list.appendChild(item);
   });
@@ -3260,9 +3431,11 @@ function openChat(id) {
   if (rec.notebook_id) { openNotebook(rec.notebook_id); return; }
   chatId = rec.id;
   chatTutorSession = rec.session || newSessionId();
-  currentMode = chatModeOf(rec); // §86: an old thread's stored
-  // mode may be the shifted one — the mode comes from its own
-  // messages, like its badge does.
+  // §96 (Group E item 1): the composer resumes the mode the
+  // user was LAST using in this thread (latest message), while
+  // the thread badge stays the thread's creation mode
+  // (chatModeOf) — the two are deliberately different now.
+  currentMode = latestMsgMode(rec.msgs || [], chatModeOf(rec), !!rec.notebook_id);
   currentScope = rec.scope && rec.scope.type ? rec.scope : (rec.notebook_id ? { type: "notebook", notebookId: rec.notebook_id } : { type: "library", notebookId: null });
   chatMsgs = (rec.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, meta: null, greeting: false }, m));
   data.activeId = chatId;
@@ -3278,15 +3451,49 @@ function openChat(id) {
   refreshTutorActions();
   $("chat-input").focus();
 }
-function deleteChat(id) {
+function unmarkChatsDeleted(ids) {
+  if (!ids || !ids.length) return;
+  const data = loadDeletedChats();
+  let changed = false;
+  for (const id of ids) {
+    if (id && Object.prototype.hasOwnProperty.call(data, id)) { delete data[id]; changed = true; }
+  }
+  if (changed) { try { localStorage.setItem(deletedChatsKey(), JSON.stringify(data)); } catch (e) {} }
+}
+async function deleteChat(id) {
   const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === id) || null;
+  const wasActive = data.activeId === id;
+  const prevActiveId = data.activeId;
   data.chats = data.chats.filter((c) => c.id !== id);
   if (data.activeId === id) data.activeId = null;
   storeChats(data);
   // §91 (1d): tombstone first, so a pull that is already in
   // flight can never resurrect this id locally.
   markChatsDeleted([id]);
-  if (isSignedIn()) api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => {});
+  if (isSignedIn()) {
+    try {
+      await api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" });
+    } catch (e) {
+      // §96 (P1-9): the server delete failed — roll the local
+      // delete + tombstone back and say so, instead of hiding
+      // a server copy the Restore UI could then never offer
+      // back (tombstoned ids are excluded from Restore).
+      const d2 = loadStoredChats();
+      if (rec && !d2.chats.some((c) => c.id === id)) d2.chats.unshift(rec);
+      d2.activeId = prevActiveId;
+      storeChats(d2);
+      unmarkChatsDeleted([id]);
+      if (wasActive && rec) {
+        chatId = id;
+        chatMsgs = (rec.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, meta: null, greeting: false }, m));
+        renderChatLog();
+      }
+      renderRecentChats();
+      showRecentError(t("recent_delete_failed"));
+      return;
+    }
+  }
   if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
@@ -3315,6 +3522,10 @@ async function openRestoreDialog() {
   list.innerHTML = "";
   ok.disabled = true;
   dlg.hidden = false;
+  _dialogOpened("restore-dialog", closeRestoreDialog);
+  // §96 (P3-6): signed out, the dialog offers a way in —
+  // restoring needs a signed-in session.
+  $("restore-dialog-signin").hidden = isSignedIn();
   if (!isSignedIn()) {
     list.innerHTML = '<p class="muted">' + esc(t("restore_signin")) + "</p>";
     return;
@@ -3371,24 +3582,44 @@ async function restoreSelectedChats() {
   closeRestoreDialog();
   renderRecentChats();
 }
-function closeRestoreDialog() { $("restore-dialog").hidden = true; }
+function closeRestoreDialog() { $("restore-dialog").hidden = true; _dialogClosed("restore-dialog"); }
+$("restore-dialog-signin").addEventListener("click", () => { closeRestoreDialog(); openAuthModal("signin"); });
 $("recent-restore-btn").addEventListener("click", () => openRestoreDialog());
 $("restore-dialog-ok").addEventListener("click", () => restoreSelectedChats());
 $("restore-dialog-cancel").addEventListener("click", () => closeRestoreDialog());
 $("restore-dialog").addEventListener("click", (e) => { if (e.target === $("restore-dialog")) closeRestoreDialog(); });
+// §96 (P1-6): the server PUT is debounced (~1 s, trailing)
+// and skipped when the payload is unchanged — every message
+// used to upload the whole thread immediately. One timer per
+// thread: a save in thread B must not cancel thread A's
+// pending PUT, and the thread id is captured at schedule
+// time — a PUT that fires after a thread switch used to read
+// the CURRENT chatId and upload the old thread's payload to
+// the new thread's URL, re-badging it with the old thread's
+// title (check 300b caught it live in the harness).
+let _syncTimers = new Map(), _lastSyncPayloadById = new Map();
 function syncChatToServer() {
   if (!isSignedIn() || !chatId) return;
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === chatId);
   if (!rec) return;
-  api("/chat/sessions/" + encodeURIComponent(chatId), {
-    method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null })
-  }).then(() => {
-    const d2 = loadStoredChats();
-    const r2 = d2.chats.find((c) => c.id === chatId);
-    if (r2) { r2.synced = true; storeChats(d2); }
-  }).catch(() => {});
+  const payload = JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null });
+  if (payload === _lastSyncPayloadById.get(chatId)) return;
+  const syncId = chatId;
+  const prev = _syncTimers.get(syncId);
+  if (prev) clearTimeout(prev);
+  _syncTimers.set(syncId, setTimeout(() => {
+    _syncTimers.delete(syncId);
+    _lastSyncPayloadById.set(syncId, payload);
+    api("/chat/sessions/" + encodeURIComponent(syncId), {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: payload
+    }).then(() => {
+      const d2 = loadStoredChats();
+      const r2 = d2.chats.find((c) => c.id === syncId);
+      if (r2) { r2.synced = true; storeChats(d2); }
+    }).catch(() => {});
+  }, 1000));
 }
 async function pullChatsFromServer() {
   if (!isSignedIn()) return;
@@ -3404,30 +3635,31 @@ async function pullChatsFromServer() {
   const local = loadStoredChats();
   const byId = new Map(serverSessions.map((s) => [s.session_id, s]));
   const failedUploads = [];
-  for (const c of local.chats) {
-    if (byId.has(c.id)) continue;
-    if (c.synced) continue;
-    // §91 (1a): the chat may have been DELETED while this
-    // pull was in flight — never upload a deleted chat (that
-    // resurrects it on the server), and never upload a stale
-    // snapshot. Re-check current storage per chat, right
-    // before its PUT.
-    if (isChatDeleted(c.id)) continue;
-    const stillThere = (loadStoredChats().chats || []).find((x) => x.id === c.id);
-    if (!stillThere) continue;
-    // §89 defect 2: the chat may have gained messages (e.g. a
-    // resumed reply) while this pull was in flight — upload
-    // the fresh copy, never the snapshot taken at pull start,
-    // or the stale upload would overwrite the newer server
-    // copy that already carries the reply.
-    const freshUp = stillThere;
-    try {
-      await api("/chat/sessions/" + encodeURIComponent(c.id), {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null })
-      });
-      byId.set(c.id, { session_id: c.id, title: freshUp.title || "", messages: freshUp.msgs || [], updated_at: freshUp.updated || 0, notebook_id: freshUp.notebook_id || null });
-    } catch (e) { failedUploads.push(freshUp); }
+  // §96 (P2-17): the unsynced uploads run in parallel — the
+  // sequential loop was one round-trip per chat. Each task
+  // still re-checks (deleted? still there? fresh copy?) right
+  // before ITS OWN put, and results are applied in local
+  // order afterwards, so the merge is byte-identical to the
+  // sequential version.
+  const uploadTasks = local.chats
+    .filter((c) => !byId.has(c.id) && !c.synced)
+    .map(async (c) => {
+      if (isChatDeleted(c.id)) return null;
+      const stillThere = (loadStoredChats().chats || []).find((x) => x.id === c.id);
+      if (!stillThere) return null;
+      const freshUp = stillThere;
+      try {
+        await api("/chat/sessions/" + encodeURIComponent(c.id), {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null })
+        });
+        return { ok: true, c, freshUp };
+      } catch (e) { return { ok: false, c, freshUp }; }
+    });
+  for (const r of await Promise.all(uploadTasks)) {
+    if (!r) continue;
+    if (r.ok) byId.set(r.c.id, { session_id: r.c.id, title: r.freshUp.title || "", messages: r.freshUp.msgs || [], updated_at: r.freshUp.updated || 0, notebook_id: r.freshUp.notebook_id || null });
+    else failedUploads.push(r.freshUp);
   }
   const merged = [...byId.values()].map((s) => ({
     id: s.session_id, title: s.title || "", session: null,
@@ -3584,46 +3816,52 @@ async function handleRememberAsk(text, threadId) {
     addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId });
   } finally { typing.remove(); }
 }
+// §96 (P2-12): ONE shared memory row builder for the account
+// sheet list and the Memory screen list (was a ~60-line
+// duplicated builder in each).
+function buildMemoryRow(m) {
+  const row = document.createElement("div");
+  row.className = "account-memory-row";
+  const span = document.createElement("span");
+  span.className = "account-memory-text";
+  span.textContent = m.content;
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "account-memory-del";
+  del.textContent = "×";
+  del.setAttribute("aria-label", t("account_memory_delete"));
+  del.dataset.id = m.id;
+  del.addEventListener("click", async (event) => {
+    // Fix round 6 (live 2026-12-06, data loss): clicking ×
+    // deleted the WRONG memory. Resolve the row by its stable
+    // id AT CLICK TIME, read from the button itself — never by
+    // a closure over a possibly stale render, never by list
+    // position — and re-fetch the list from the server after
+    // the delete, so the rendered rows can never disagree with
+    // the database (and a deleted row can never reappear from
+    // a stale copy).
+    const id = event.currentTarget.dataset.id;
+    try { await api("/memory/" + encodeURIComponent(id), { method: "DELETE" }); }
+    catch (e) { return; }
+    userMemories = userMemories.filter((x) => x.id !== id);
+    renderMemories();
+    renderMemoryList();
+    loadMemoryProfile();
+    await loadMemories();
+    renderMemoryList();
+    loadMemorySummary();
+  });
+  row.appendChild(span);
+  row.appendChild(del);
+  return row;
+}
 function renderMemories() {
   const list = $("account-memory-list"), empty = $("account-memory-empty");
   if (!list || !empty) return;
   empty.hidden = userMemories.length !== 0 && !memoryLoadError;
   empty.textContent = memoryLoadError ? t("memory_load_error") : t("account_memory_empty");
   list.innerHTML = "";
-  userMemories.forEach((m) => {
-    const row = document.createElement("div");
-    row.className = "account-memory-row";
-    const span = document.createElement("span");
-    span.className = "account-memory-text";
-    span.textContent = m.content;
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "account-memory-del";
-    del.textContent = "×";
-    del.setAttribute("aria-label", t("account_memory_delete"));
-    del.dataset.id = m.id;
-    del.addEventListener("click", async (event) => {
-      // Fix round 6 (live 2026-12-06, data loss): clicking ×
-      // deleted the WRONG memory. Resolve the row by its stable
-      // id AT CLICK TIME, read from the button itself — never by
-      // a closure over a possibly stale render, never by list
-      // position — and re-fetch the list from the server after
-      // the delete, so the rendered rows can never disagree with
-      // the database (and a deleted row can never reappear from
-      // a stale copy).
-      const id = event.currentTarget.dataset.id;
-      try { await api("/memory/" + encodeURIComponent(id), { method: "DELETE" }); }
-      catch (e) { return; }
-      userMemories = userMemories.filter((x) => x.id !== id);
-      renderMemories();
-      await loadMemories();
-      renderMemoryList();
-      loadMemorySummary();
-    });
-    row.appendChild(span);
-    row.appendChild(del);
-    list.appendChild(row);
-  });
+  userMemories.forEach((m) => list.appendChild(buildMemoryRow(m)));
 }
 
 // --- Decision 74-memory-UI: Memory screen ---------------------------
@@ -3718,37 +3956,7 @@ function renderMemoryList() {
   empty.hidden = userMemories.length !== 0 && !memoryLoadError;
   empty.textContent = memoryLoadError ? t("memory_load_error") : t("account_memory_empty");
   list.innerHTML = "";
-  userMemories.forEach((m) => {
-    const row = document.createElement("div");
-    row.className = "account-memory-row";
-    const span = document.createElement("span");
-    span.className = "account-memory-text";
-    span.textContent = m.content;
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "account-memory-del";
-    del.textContent = "×";
-    del.setAttribute("aria-label", t("account_memory_delete"));
-    del.dataset.id = m.id;
-    del.addEventListener("click", async (event) => {
-      // Fix round 6: same as renderMemories — resolve by the
-      // stable id read from the button at click time, and
-      // re-fetch from the server after the delete.
-      const id = event.currentTarget.dataset.id;
-      try { await api("/memory/" + encodeURIComponent(id), { method: "DELETE" }); }
-      catch (e) { return; }
-      userMemories = userMemories.filter((x) => x.id !== id);
-      renderMemories();
-      renderMemoryList();
-      loadMemoryProfile();
-      await loadMemories();
-      renderMemoryList();
-      loadMemorySummary();
-    });
-    row.appendChild(span);
-    row.appendChild(del);
-    list.appendChild(row);
-  });
+  userMemories.forEach((m) => list.appendChild(buildMemoryRow(m)));
 }
 async function openMemoryScreen() {
   closeAccountSheet();
@@ -3811,10 +4019,10 @@ async function maybeExtractMemories(text) {
   } catch (e) {}
 }
 
-// --- Unified modes (14) -----------------------------------------
-// One chat screen, 14 modes. The switcher renders from
+// --- Unified modes (5) ------------------------------------------
+// One chat screen, 5 modes. The switcher renders from
 // GET /agent/modes when the server answers, with this hardcoded
-// list as the fallback (same 14 modes, same groups). Mode is a
+// list as the fallback (same 5 modes, same groups). Mode is a
 // property of the MESSAGE, not of the conversation (change 2):
 // the slider picks the mode for the NEXT message only; the
 // chat record keeps the LATEST mode used in the conversation
@@ -3841,14 +4049,8 @@ async function maybeExtractMemories(text) {
 // server ever registers such a mode, the slider renders it
 // from GET /agent/modes automatically — the client never
 // hardcodes the server list.
-const MODE_GROUPS = [
-  { id: "learn", label_ar: "تعلّم", label_en: "Learn", modes: ["tutor"] },
-  { id: "search", label_ar: "بحث", label_en: "Research", modes: ["documents", "deep_research"] },
-  { id: "create", label_ar: "إنشاء", label_en: "Create", modes: ["writing"] },
-  { id: "chat", label_ar: "محادثة", label_en: "Chat", modes: ["free"] },
-];
 const MODE_FALLBACK = [
-  { id: "free", label_ar: "شات حر", label_en: "Free chat", group: "chat", pills: ["deepthink", "search", "documents"],
+  { id: "free", label_ar: "محادثة حرة", label_en: "Free chat", group: "chat", pills: ["deepthink", "search", "documents"],
     placeholder_en: "Type a message…", placeholder_ar: "اكتب رسالة…",
     greeting_en: null, greeting_ar: null,
     chips_en: ["Explain photosynthesis", "What is deep learning?", "Simplify this text for me"],
@@ -3863,7 +4065,7 @@ const MODE_FALLBACK = [
     greeting_en: null, greeting_ar: null,
     chips_en: ["Explain mitosis", "Quiz me on photosynthesis", "Make a study plan for physics"],
     chips_ar: ["اشرح لي الانقسام", "اختبرني في التمثيل الضوئي", "اعمل لي خطة مذاكرة للفيزياء"] },
-  { id: "deep_research", label_ar: "البحث العميق", label_en: "Deep research", group: "search", pills: ["deepthink", "search", "documents"],
+  { id: "deep_research", label_ar: "بحث معمّق", label_en: "Deep research", group: "search", pills: ["deepthink", "search", "documents"],
     placeholder_en: "What should I research in depth?", placeholder_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
     greeting_en: "What should I research in depth?", greeting_ar: "ما الموضوع الذي أبحث فيه بعمق؟",
     chips_en: ["Research black holes", "The future of AI in medicine", "Compare YOLO and R-CNN"],
@@ -3878,7 +4080,6 @@ const MODE_FALLBACK = [
 // A Studio kind label for the modes that render one (nb_kind_*).
 const KIND_FOR_MODE = { deep_research: "research", audio_overview: "audio", flashcards: "flashcards", quiz: "quiz", study_plan: "plan", summarize: "summary" };
 let serverModes = null;
-let serverGroups = null;
 let notebookContextCache = {};
 let recentModeFilter = "all";
 let recentSelecting = false;
@@ -4019,17 +4220,42 @@ function pillEnabled(id, pill) {
 // messages predate per-message modes entirely. `chat_mode`
 // wins over `mode` on a message, mirroring the server's
 // _latest_message_mode in problem1_rag/chat_sync.py.
-function chatModeOf(c) {
-  // §88: ONE derivation for the thread's badge, used by the
-  // history list, the filter, openChat and saveCurrentChat
-  // alike — the latest message that carries a mode, chat_mode
-  // first (the server's key) then mode. The stored rec.mode
-  // is only a fallback for threads whose messages predate
-  // per-message modes entirely. Two threads that share a
-  // title (same first user message) legitimately show
-  // different badges — they are different threads.
-  return latestMsgMode(c && c.msgs, (c && c.mode) || (c && c.notebook_id ? "documents" : "free"), !!(c && c.notebook_id));
+function threadModeFromMsgs(msgs, fallback, notebookScoped) {
+  // §96 (Group E item 1): the thread badge comes from the
+  // THREAD'S mode — the mode of its FIRST message that carries
+  // one (the mode the chat was created/sent in). No reply —
+  // whatever its source or mode — may re-badge the thread: a
+  // web-grounded reply in a Documents thread, or a RAG reply
+  // in a Tutor thread, used to flip the sidebar badge to the
+  // last message's mode. Greetings carry no mode of their own
+  // and are skipped. The stored rec.mode is only a fallback
+  // for threads whose messages predate per-message modes.
+  if (Array.isArray(msgs)) {
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (!m || m.greeting) continue;
+      for (const k of ["chat_mode", "mode"]) {
+        if (typeof m[k] === "string" && m[k].trim()) return mapLegacyMode(m[k].trim(), notebookScoped);
+      }
+    }
+  }
+  return mapLegacyMode(fallback, notebookScoped);
 }
+function chatModeOf(c) {
+  // §96 (Group E item 1): ONE derivation for the thread's
+  // badge, used by the history list, the filter and
+  // saveCurrentChat alike — the thread's own mode (first
+  // message), never the last message's source/mode. Two
+  // threads that share a title (same first user message)
+  // legitimately show different badges — they are different
+  // threads.
+  return threadModeFromMsgs(c && c.msgs, (c && c.mode) || (c && c.notebook_id ? "documents" : "free"), !!(c && c.notebook_id));
+}
+// latestMsgMode keeps two narrow uses: the in-chat fallback
+// mode for a reply that carries no mode of its own, and
+// openChat's composer restore (the mode the user was LAST
+// using in the thread). It must never feed the thread badge
+// — that is chatModeOf / threadModeFromMsgs above.
 function latestMsgMode(msgs, fallback, notebookScoped) {
   if (Array.isArray(msgs)) {
     for (let i = msgs.length - 1; i >= 0; i--) {
@@ -4061,11 +4287,12 @@ function setSimplifyLevel(level) {
   if (!SIMPLIFY_LEVELS.includes(level)) return;
   simplifyLevel = level;
   try { localStorage.setItem("documind-simplify-level", simplifyLevel); } catch (e) {}
-  applySimplifyLevelUI();
 }
-function applySimplifyLevelUI() {
-  document.querySelectorAll("#simplify-levels .simplify-level-btn").forEach((b) =>
-    b.classList.toggle("active", b.dataset.level === simplifyLevel));
+// §96 (P2-2): the stored simplify level maps to the
+// /learn/simplify age group — the free-text path used to
+// hardcode "7-9" and ignore the stored level entirely.
+function simplifyAgeGroup(level) {
+  return { very_simple: "5-7", simple: "7-9", medium: "10-12" }[level] || "7-9";
 }
 try {
   const last = localStorage.getItem("documind-last-mode");
@@ -4088,7 +4315,6 @@ async function loadModes() {
         const fb = MODE_FALLBACK.find((x) => x.id === m.id) || {};
         return Object.assign({}, fb, m);
       });
-      if (d.groups && typeof d.groups === "object") serverGroups = d.groups;
       renderModeSlider();
       applyModeUI();
     }
@@ -4121,8 +4347,11 @@ function renderModeSlider() {
   // notebooks` is initialised, and applyModeUI reads it via
   // renderDocScopeOptions(). applyModeUI() re-toggles the
   // active pill on every later call anyway.
-  track.querySelectorAll(".mode-chip[data-mode]").forEach((b) =>
-    b.classList.toggle("active", b.dataset.mode === currentMode));
+  track.querySelectorAll(".mode-chip[data-mode]").forEach((b) => {
+    const on = b.dataset.mode === currentMode;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-current", on ? "true" : "false");
+  });
 }
 function renderDocScopeOptions() {
   const sel = $("doc-scope-select");
@@ -4147,6 +4376,7 @@ function setDocScope(type, notebookId) {
   applyModeUI();
   saveCurrentChat();
 }
+let _scrollModePillNext = false;
 function applyModeUI() {
   if (!modesReady) return;
   const chatActive = $("tool-chat") && $("tool-chat").classList.contains("active");
@@ -4157,14 +4387,16 @@ function applyModeUI() {
   document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]").forEach((b) => {
     const on = b.dataset.mode === currentMode;
     b.classList.toggle("active", on);
+    b.setAttribute("aria-current", on ? "true" : "false");
     if (on) activePill = b;
   });
-  // Keep the active pill visible in the slider without yanking
-  // the scroll on every call — "nearest" only scrolls when the
-  // pill is out of view.
-  if (activePill && activePill.scrollIntoView) {
+  // §96 (P3-4): the active pill scrolls into view only when
+  // the user explicitly switched modes (setMode sets the
+  // flag) — "nearest" still only scrolls when out of view.
+  if (activePill && _scrollModePillNext && activePill.scrollIntoView) {
     try { activePill.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" }); } catch (e) {}
   }
+  _scrollModePillNext = false;
   const input = $("chat-input");
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const dt = $("pill-deepthink");
@@ -4179,13 +4411,11 @@ function applyModeUI() {
   applyPills();
   const scopeRow = $("doc-scope-row");
   if (scopeRow) scopeRow.hidden = currentMode !== "documents";
-  // §92 (part C): the old simplify level row is retired —
+  // §96 (P2-14): the old simplify level row is deleted —
   // simplify is a composer tool now (the لخّص toggle), not a
-  // mode. The row stays in the DOM (its buttons still drive
-  // setSimplifyLevel) but is never shown again.
-  const simRow = $("simplify-level-row");
-  if (simRow) simRow.hidden = true;
-  applySimplifyLevelUI();
+  // mode. The stored level still rides on free-text simplify
+  // sends (routeText maps it to an age group); the row's
+  // buttons are gone, so there is no UI to keep in sync.
   renderDocScopeOptions();
   const badge = $("mode-scope-badge");
   if (badge) {
@@ -4208,13 +4438,16 @@ function setMode(id, opts) {
   // The tutor's structured state is keyed by that same thread
   // id, so switching to tutor and back resumes it in this
   // conversation. The record's `mode` (history badge) is NOT
-  // updated here — it becomes the latest mode only once a
-  // message is actually sent in that mode (saveCurrentChat
-  // runs on every message); switching without sending must not
-  // re-badge the conversation.
+  // updated here — under the §96 thread-mode rule the badge
+  // is the mode the thread was created in, so switching
+  // modes (with or without sending) never re-badges it.
   currentMode = id;
   try { localStorage.setItem("documind-last-mode", currentMode); } catch (e) {}
   if (currentMode === "tutor") syncTutorSession();
+  // §96 (P3-4): only an explicit user switch scrolls the
+  // active pill into view — applyModeUI also runs on open,
+  // reload and every save, where the scroll is a yank.
+  _scrollModePillNext = true;
   applyModeUI();
   renderChatLog();
   refreshTutorActions();
@@ -4234,10 +4467,6 @@ if (_scopeSel) _scopeSel.addEventListener("change", () => {
   if (v && v.indexOf("nb:") === 0) setDocScope("notebook", v.slice(3));
   else setDocScope("library", null);
 });
-// Change 7: simplify level buttons (in the composer).
-document.querySelectorAll("#simplify-levels .simplify-level-btn").forEach((b) =>
-  b.addEventListener("click", () => setSimplifyLevel(b.dataset.level)));
-applySimplifyLevelUI();
 const _scopeBadge = $("mode-scope-badge");
 if (_scopeBadge) _scopeBadge.addEventListener("click", () => setMode("documents"));
 renderModeSlider();
@@ -4441,6 +4670,27 @@ let currentNotebook = null;
 let notebookDocs = [];
 let nbBusy = false;
 let _nbDeleteArmed = null;
+let _nbLoadError = false;
+// §96 (P2-8/P2-9): notebook failures surface in the sidebar
+// error slot instead of being swallowed — the row stays, and
+// a failed load offers a retry.
+function showNotebookError(msg, retry) {
+  const slot = $("notebook-error");
+  if (!slot) return;
+  slot.innerHTML = "";
+  const span = document.createElement("span");
+  span.textContent = msg;
+  slot.appendChild(span);
+  if (retry) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "secondary";
+    btn.textContent = t("nb_retry");
+    btn.addEventListener("click", () => { slot.hidden = true; loadNotebooks(); });
+    slot.appendChild(btn);
+  }
+  slot.hidden = false;
+}
 
 async function loadNotebooks() {
   const box = $("notebooks");
@@ -4448,7 +4698,13 @@ async function loadNotebooks() {
   try {
     const d = await api("/notebooks");
     notebooks = Array.isArray(d.notebooks) ? d.notebooks : [];
-  } catch (e) { notebooks = []; }
+    _nbLoadError = false;
+  } catch (e) {
+    // Keep the last good list — a failed fetch must not blank
+    // the sidebar — and show the error + retry instead.
+    _nbLoadError = true;
+    showNotebookError(t("nb_load_error"), true);
+  }
   box.hidden = false;
   renderNotebooks();
   renderDocScopeOptions();
@@ -4458,10 +4714,20 @@ function renderNotebooks() {
   if (!isSignedIn()) { box.hidden = true; return; }
   box.hidden = false;
   _nbDeleteArmed = null;
+  if (!_nbLoadError) { const slot = $("notebook-error"); if (slot) slot.hidden = true; }
   list.innerHTML = "";
   notebooks.forEach((n) => {
     const row = document.createElement("div");
     row.className = "notebook-row" + (n.id === currentNotebook ? " active" : "");
+    // §96 (P0-2): keyboard-operable — the row contains nested
+    // rename/delete buttons, so it stays a div with a button
+    // role instead of becoming a <button> wrapper.
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.setAttribute("aria-label", n.title);
+    row.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openNotebook(n.id); }
+    });
     const title = document.createElement("span");
     title.className = "title";
     title.textContent = n.title;
@@ -4485,7 +4751,7 @@ function renderNotebooks() {
         await api("/notebooks/" + encodeURIComponent(n.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: title2 }) });
         await loadNotebooks();
         if (currentNotebook === n.id) { $("nb-view-title").textContent = title2; renderRecentChats(); }
-      } catch (e) {}
+      } catch (e) { showNotebookError(t("tut_error") + (e.message || String(e))); }
     });
     const del = document.createElement("button");
     del.type = "button";
@@ -4516,7 +4782,7 @@ function renderNotebooks() {
 }
 async function deleteNotebook(id) {
   try { await api("/notebooks/" + encodeURIComponent(id), { method: "DELETE" }); }
-  catch (e) { return; }
+  catch (e) { showNotebookError(t("tut_error") + (e.message || String(e))); return; }
   const threadId = "nb:" + id;
   const data = loadStoredChats();
   data.chats = data.chats.filter((c) => c.id !== threadId);
@@ -4529,6 +4795,46 @@ async function deleteNotebook(id) {
 }
 
 let _confirmResolve = null;
+// §96 (P1-12): ONE shared dialog treatment for all overlays
+// (confirm, notebook name, auth, restore, account sheet,
+// voice view): a stack tracks what is open, Escape closes
+// the topmost, Tab stays inside it, and focus returns to
+// the element that opened it on close. The per-dialog Escape
+// handlers are gone — one handler, one rule.
+let _dialogStack = [];
+function _dialogOpened(id, closeFn) {
+  _dialogStack.push({ id, close: closeFn, returnFocus: document.activeElement });
+}
+function _dialogClosed(id) {
+  const i = _dialogStack.findIndex((d) => d.id === id);
+  if (i < 0) return;
+  const d = _dialogStack.splice(i, 1)[0];
+  if (d.returnFocus && typeof d.returnFocus.focus === "function") {
+    try { d.returnFocus.focus(); } catch (e) {}
+  }
+}
+function _dialogFocusables(id) {
+  const el = document.getElementById(id);
+  if (!el) return [];
+  return [...el.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")]
+    .filter((n) => !n.disabled && n.tabIndex >= 0 && !n.closest("[hidden]"));
+}
+document.addEventListener("keydown", (e) => {
+  if (!_dialogStack.length) return;
+  const top = _dialogStack[_dialogStack.length - 1];
+  if (e.key === "Escape") {
+    e.preventDefault();
+    top.close();
+    return;
+  }
+  if (e.key === "Tab") {
+    const focusables = _dialogFocusables(top.id);
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
 function askConfirm(title, opts) {
   return new Promise((resolve) => {
     if (_confirmResolve) { const prev = _confirmResolve; _confirmResolve = null; prev(false); }
@@ -4541,11 +4847,17 @@ function askConfirm(title, opts) {
     const ok = $("confirm-dialog-ok");
     if (ok) ok.textContent = (opts && opts.okLabel) || t("confirm_delete");
     $("confirm-dialog").hidden = false;
-    if (ok) ok.focus();
+    _dialogOpened("confirm-dialog", () => closeConfirm(false));
+    // §96 (P1-13): a destructive confirm focuses Cancel by
+    // default — Enter must never delete by accident.
+    const cancel = $("confirm-dialog-cancel");
+    if (cancel) cancel.focus();
+    else if (ok) ok.focus();
   });
 }
 function closeConfirm(value) {
   $("confirm-dialog").hidden = true;
+  _dialogClosed("confirm-dialog");
   const ok = $("confirm-dialog-ok");
   if (ok) ok.textContent = t("confirm_delete");
   const resolve = _confirmResolve;
@@ -4572,9 +4884,6 @@ function validateDeleteSnapshot(snapshot) {
 $("confirm-dialog-ok").addEventListener("click", () => closeConfirm(true));
 $("confirm-dialog-cancel").addEventListener("click", () => closeConfirm(false));
 $("confirm-dialog").addEventListener("click", (e) => { if (e.target === $("confirm-dialog")) closeConfirm(false); });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && _confirmResolve) closeConfirm(false);
-});
 let _nbDialogResolve = null;
 function askNotebookName(title, initial) {
   return new Promise((resolve) => {
@@ -4584,12 +4893,14 @@ function askNotebookName(title, initial) {
     input.value = initial || "";
     input.setAttribute("aria-label", title);
     $("nb-dialog").hidden = false;
+    _dialogOpened("nb-dialog", () => closeNbDialog(null));
     input.focus();
     input.select();
   });
 }
 function closeNbDialog(value) {
   $("nb-dialog").hidden = true;
+  _dialogClosed("nb-dialog");
   const resolve = _nbDialogResolve;
   _nbDialogResolve = null;
   if (resolve) resolve(value === undefined ? null : value);
@@ -4599,7 +4910,6 @@ $("nb-dialog-cancel").addEventListener("click", () => closeNbDialog(null));
 $("nb-dialog").addEventListener("click", (e) => { if (e.target === $("nb-dialog")) closeNbDialog(null); });
 $("nb-dialog-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); closeNbDialog($("nb-dialog-input").value); }
-  if (e.key === "Escape") closeNbDialog(null);
 });
 $("notebook-new-btn").addEventListener("click", async () => {
   const name = await askNotebookName(t("nb_name_prompt"), "");
@@ -4610,7 +4920,7 @@ $("notebook-new-btn").addEventListener("click", async () => {
     const row = await api("/notebooks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
     await loadNotebooks();
     if (row && row.id) openNotebook(row.id);
-  } catch (e) {}
+  } catch (e) { showNotebookError(t("tut_error") + (e.message || String(e))); }
 });
 
 function showNotebookView() {
@@ -4746,98 +5056,35 @@ $("nb-share-revoke-btn").addEventListener("click", async () => {
 function renderNotebookWelcome() {
   $("nb-welcome").hidden = chatMsgs.length > 0;
 }
+let _nbLogRendered = -1;
 function renderNotebookLog() {
   const log = $("notebook-log");
   if (!log) return;
+  const wasNear = logNearBottom(log);
   log.querySelectorAll(".typing").forEach((n) => n.remove());
   // §89 defect 1: same as renderChatLog — pause a playing
   // overview before wiping the log, or the detached player
   // can keep sounding under the next audio.
   pauseLogAudio();
   log.innerHTML = "";
-  chatMsgs.forEach((m) => {
-    const div = document.createElement("div");
-    div.className = "msg " + m.who;
-    const text = m.text || "";
-    div.dir = isArabicText(text) ? "rtl" : "ltr";
-    let html = "";
-    if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
-    const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
-    const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
-    if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
-    const showDeck = hasCards || !!parsedCards;
-    html += showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
-    // §91: the notebook log never rendered a thinking block at
-    // all — a DeepThink answer opened here lost its trace.
-    // Same rendering as the main log (collapsed block, effort
-    // label, honest note when the trace is missing).
-    if (m.who === "bot" && m.thinking) {
-      const effort = (m.deepthinkEffort || "").trim();
-      html += '<details class="thinking"' + (effort ? ' data-effort="' + esc(effort) + '"' : "") + '><summary>' + esc(t("chat_thinking")) + ((effort && DEEPTHINK_EFFORTS.indexOf(effort) !== -1) ? " · " + esc(t("effort_" + effort)) : "") + '</summary><div class="thinking-body">' + esc(m.thinking) + '</div></details>';
-    } else if (m.who === "bot" && m.deepthinkNote) {
-      html += '<div class="deepthink-note">' + esc(m.deepthinkNote) + '</div>';
-    }
-    let src = chatSourceLabel(m.source);
-    const nbMsgMode = ((m.chat_mode || m.mode) || "").trim() || null;
-    // §91 (2b): bot-only, and never over a §90
-    // general-knowledge deck's deliberate "Free chat" label
-    // (same rule as the main log).
-    const nbIsGeneralDeck = m.kind === "flashcards" && m.grounding && m.grounding.grounded === false;
-    // §94 (item 7): the mode override fires only when the
-    // message carries NO source at all (a mode-scoped answer
-    // whose provenance the ternary could not name, e.g. a quiz
-    // answer). A message WITH source "free" keeps its Free
-    // chat badge — it is a free answer, and re-badging it with
-    // the thread's mode would hide that (a free fallback
-    // inside a documents thread is stamped with the thread's
-    // mode, so without this guard its in-chat badge would read
-    // "المستندات" for model knowledge).
-    if (m.who === "bot" && !m.source && nbMsgMode && nbMsgMode !== "free" && !nbIsGeneralDeck) src = modeLabel(nbMsgMode);
-    if (src || (m.citations && m.citations.length)) {
-      html += '<div class="src-row">';
-      if (src) html += badge(src, "blue");
-      html += '</div>';
-    }
-    if (m.citations && m.citations.length)
-      html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
-    div.innerHTML = html;
-    if (showDeck) div.appendChild(buildFlashcardDeck(m));
-    // Decision 76: an audio-overview message carries the player
-    // (server audio) or a Listen button (browser voice fallback).
-    // §91 (voice): labelled player when server audio exists;
-    // honest failure note + labelled browser button otherwise.
-    if (m.who === "bot" && m.audio) {
-      const audio = document.createElement("audio");
-      audio.controls = true;
-      audio.src = m.audio.url || ("data:" + (m.audio.mime || "audio/mpeg") + ";base64," + (m.audio.base64 || ""));
-      div.appendChild(audio);
-      const label = document.createElement("span");
-      label.className = "audio-label";
-      label.textContent = audioVoiceLabel(m.audio);
-      div.appendChild(label);
-    } else if (m.who === "bot" && m.speak) {
-      if (m.audio_failed) {
-        const note = document.createElement("div");
-        note.className = "audio-note";
-        note.textContent = t("audio_server_failed");
-        div.appendChild(note);
-      }
-      const listen = document.createElement("button");
-      listen.type = "button";
-      listen.className = "secondary";
-      if (m.audio_failed || m.kind === "audio") {
-        listen.textContent = t("nb_audio_listen");
-        listen.addEventListener("click", () => speakText(text, m.lang));
-      } else {
-        listen.textContent = t("audio_listen");
-        listen.addEventListener("click", () => speakReply(text, m.lang));
-      }
-      div.appendChild(listen);
-    }
-    log.appendChild(div);
-  });
-  log.scrollTop = log.scrollHeight;
+  chatMsgs.forEach((m) => { log.appendChild(buildMessageNode(m, { text: m.text || "" })); });
+  _nbLogRendered = chatMsgs.length;
+  if (wasNear) scrollLogToBottom(log);
   renderNotebookWelcome();
+}
+// §96 (P1-5/P2-13): the notebook log appends through the same
+// shared renderer as the main log — one footer (badge +
+// grounding + citations + kind + audio), one order.
+function appendNotebookMsgNode(msg) {
+  const log = $("notebook-log");
+  if (!log) return;
+  if (_nbLogRendered !== chatMsgs.length - 1) { renderNotebookLog(); return; }
+  const wasNear = logNearBottom(log);
+  log.querySelectorAll(".typing").forEach((n) => n.remove());
+  pauseLogAudio();
+  log.appendChild(buildMessageNode(msg, { text: msg.text || "" }));
+  _nbLogRendered = chatMsgs.length;
+  if (wasNear) scrollLogToBottom(log);
 }
 // Studio actions and the notebook chat render through the same
 // unified message pipeline as the main chat (one thread, one
@@ -4850,8 +5097,9 @@ function addNotebookTyping() {
   const div = document.createElement("div");
   div.className = "msg bot typing";
   div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="typing-label">' + esc(t("tut_typing")) + '</span>';
+  const wasNear = logNearBottom(log);
   log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
+  if (wasNear) scrollLogToBottom(log);
   return div;
 }
 function setNotebookActionsEnabled() {
@@ -4873,7 +5121,28 @@ async function renderNotebookDocs() {
   const lib = (_lastDocs && Array.isArray(_lastDocs.documents)) ? _lastDocs.documents : [];
   $("nb-view-count").textContent = t("nb_docs_count", { n: notebookDocs.length });
   $("nb-sources-empty").hidden = notebookDocs.length > 0;
-  if (!lib.length) {
+  // §96 (P1-8): the empty state gates on THIS notebook's
+  // documents, not the whole-library snapshot — a failed or
+  // slow library fetch used to make a populated notebook look
+  // empty. A failed notebook fetch is a distinct error state.
+  if (docs === null) {
+    box.innerHTML = '<p class="error">' + esc(t("nb_docs_error")) + '</p>';
+    setNotebookActionsEnabled();
+    return;
+  }
+  // §96 (P1-8, Group F/E): the picker lists the library even
+  // when this notebook is empty — an empty notebook is not an
+  // empty library. The "no documents" state only shows when
+  // BOTH are empty. Rows keep library order (the picker's
+  // stable order); docs that are in the notebook but not in
+  // the library snapshot are appended at the end (Remove).
+  const inNbSet = new Set(notebookDocs);
+  const rows = [];
+  lib.forEach((d) => rows.push({ doc_id: d.doc_id, name: d.name || d.doc_id, inNb: inNbSet.has(d.doc_id) }));
+  notebookDocs.forEach((docId) => {
+    if (!lib.some((x) => x.doc_id === docId)) rows.push({ doc_id: docId, name: docId, inNb: true });
+  });
+  if (!rows.length) {
     box.innerHTML = '<p class="muted">' + esc(t("nb_no_docs")) + '</p>';
     setNotebookActionsEnabled();
     return;
@@ -4883,12 +5152,13 @@ async function renderNotebookDocs() {
   head.className = "muted";
   head.textContent = t("nb_docs");
   box.appendChild(head);
-  lib.forEach((d) => {
+  rows.forEach((d) => {
     const row = document.createElement("div");
     row.className = "nb-doc-row";
     const title = document.createElement("span");
     title.className = "title";
-    title.textContent = d.doc_id;
+    // §96 (P2-16): display name, like the Library view.
+    title.textContent = d.name || d.doc_id;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "secondary";
@@ -5056,10 +5326,14 @@ function renderResearchText(d) {
   // response ({"report", "sources", "doc_id"}), not inside
   // `report` — reading r.sources rendered no sources list
   // at all (live, 2026-12-06).
-  const sources = d.sources || [];
-  if (sources.length) {
-    text += t("nb_research_sources") + "\n" + sources.map((s) => "- " + (s.title || s.url) + " — " + (s.url || "")).join("\n");
-  }
+  // §96 (P1-3): sources stay grouped — library first, then
+  // web — instead of one flat list that hides provenance.
+  const sources = normalizeResearchSources(d.sources);
+  const libSrcs = sources.filter((s) => s.kind === "library");
+  const webSrcs = sources.filter((s) => s.kind !== "library");
+  const srcLine = (s) => "- " + ((s.title || s.doc_id || s.url) || "") + (s.url ? " — " + s.url : "");
+  if (libSrcs.length) text += t("research_lib") + "\n" + libSrcs.map(srcLine).join("\n") + "\n\n";
+  if (webSrcs.length) text += t("research_web") + "\n" + webSrcs.map(srcLine).join("\n") + "\n";
   return text || t("tut_no_reply");
 }
 async function postNotebookResearch(topic, notebookId) {
@@ -5333,7 +5607,10 @@ async function runUnifiedResearch(topic, threadId, notebookId) {
   // §91 (problem 4): stamp the mode on the message — these
   // runners used to leave it off, so the thread's badge and
   // filter fell back to whatever mode happened to be current.
-  addChatMsg("bot", renderResearchText(d), { kind: "research", source: "rag", mode: "deep_research", chat_mode: "deep_research", threadId });
+  // §96 (P1-3): both research paths stamp identically, and
+  // the sources ride structured (library|web) on the message.
+  const srcs = normalizeResearchSources(d.sources);
+  addChatMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research", threadId });
   await loadDocs();
   await renderNotebookDocs();
 }
@@ -5419,7 +5696,9 @@ async function runNotebookResearch() {
   try {
     const d = await postNotebookResearch(clean, currentNotebook);
     typing.remove();
-    addNotebookMsg("bot", renderResearchText(d), { kind: "research", mode: "deep_research", chat_mode: "deep_research" });
+    // §96 (P1-3): stamped identically to runUnifiedResearch.
+    const srcs = normalizeResearchSources(d.sources);
+    addNotebookMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research" });
     // The report is a new library document: refresh the
     // library snapshot first (75-add-fix pattern), or the
     // picker would not list it.
@@ -5623,6 +5902,7 @@ function openVoiceLive() {
   const vl = $("voice-voice-label");
   if (vl) vl.textContent = audioVoiceLabel(VOICE_LIVE_DEFAULT);
   view.hidden = false;
+  _dialogOpened("voice-view", closeVoiceLive);
   voiceLiveSetState("idle");
 }
 function voiceLiveStopStream() {
@@ -5647,6 +5927,7 @@ function closeVoiceLive() {
   try { const synth = window.speechSynthesis; if (synth) synth.cancel(); } catch (e) {}
   const view = $("voice-view");
   if (view) view.hidden = true;
+  _dialogClosed("voice-view");
   voiceLiveSetState("idle");
 }
 async function voiceLiveStartRecording() {
@@ -5741,13 +6022,10 @@ async function voiceLiveOnRecording(blob) {
   voiceLiveAddTurn("user", transcript);
   addChatMsg("user", transcript, { mode: "voice", threadId: chatId });
   const typing = addChatTyping(chatId);
-  // A concurrent normal send holds this thread: wait up to
-  // 10 s for it to free, then proceed; if still busy, note
-  // and re-arm instead of stacking a second send.
-  const t0 = Date.now();
-  while (busyThreads.has(chatId) && Date.now() - t0 < 10000) {
-    await new Promise((r) => setTimeout(r, 250));
-  }
+  // §96 (P3-5): a concurrent normal send holds this thread —
+  // fail fast with voice_busy and re-arm instead of polling
+  // up to 10 s for it to free; stacking a second send would
+  // double the reply in the thread.
   if (!voiceLive.active || session !== voiceLiveSession) { try { typing.remove(); } catch (e) {} return; }
   if (busyThreads.has(chatId)) {
     try { typing.remove(); } catch (e) {}
@@ -6057,8 +6335,176 @@ function domainOf(link) {
   try { return new URL(link).hostname.replace(/^www\./, ""); }
   catch (e) { return ""; }
 }
+// §96 (P1-5/P2-11/P2-13): ONE shared message renderer for the
+// main log and the notebook log (badge + grounding + citations
+// + sources + kind + audio), plus append-only rendering.
+// renderChatLog()/renderNotebookLog() still do a full rebuild
+// (open thread / language switch / mode switch); addChatMsg()
+// appends only the new node instead. Scroll-to-bottom happens
+// only when the user was already near the bottom.
+function logNearBottom(log) {
+  try { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
+  catch (e) { return true; }
+}
+function scrollLogToBottom(log) { try { log.scrollTop = log.scrollHeight; } catch (e) {} }
+function docDisplayName(docId) {
+  const docs = (_lastDocs && Array.isArray(_lastDocs.documents)) ? _lastDocs.documents : [];
+  const row = docs.find((d) => d && d.doc_id === docId);
+  return (row && (row.name || row.doc_id)) || docId || "";
+}
+// §96 (P1-7): citations render as document names + chunk
+// numbers, never raw chunk_id/doc_id tokens.
+function formatCitation(c) {
+  const docId = (c && c.doc_id) || "";
+  const name = docDisplayName(docId) || docId;
+  const m = String((c && c.chunk_id) || "").match(/#c(\d+)$/);
+  return m ? name + " · chunk " + (parseInt(m[1], 10) + 1) : name;
+}
+// §96 (P1-3): research sources keep their library-vs-web
+// distinction instead of flattening to one plain list.
+function researchSourceKind(s) {
+  if (!s || typeof s !== "object") return "web";
+  if (s.kind === "library" || s.origin === "library" || s.source === "library" || s.doc_id) return "library";
+  if (typeof s.url === "string" && s.url.indexOf("doc:") === 0) return "library";
+  return "web";
+}
+function normalizeResearchSources(list) {
+  return (Array.isArray(list) ? list : []).map((s) => {
+    if (typeof s === "string") return { title: s, link: s, kind: "web" };
+    return Object.assign({}, s, { kind: researchSourceKind(s) });
+  });
+}
+function researchSourceOf(sources) {
+  return (sources || []).some((s) => (s && s.kind) === "library") ? "rag" : "web";
+}
+function buildMessageNode(m, opts) {
+  opts = opts || {};
+  const div = document.createElement("div");
+  div.className = "msg " + m.who;
+  const text = (opts.text !== undefined) ? opts.text : (m.text || "");
+  div.dir = isArabicText(text) ? "rtl" : "ltr";
+  const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
+  const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
+  if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
+  const showDeck = hasCards || !!parsedCards;
+  let html = showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
+  // §91 (2b + deepthink): the message's OWN mode first
+  // (chat_mode, then mode), falling back to the thread's
+  // latest mode — never to "free" for a mode-scoped answer.
+  const msgMode = ((m.chat_mode || m.mode) || "").trim() || null;
+  const effMode = msgMode || latestMsgMode(chatMsgs, currentMode);
+  if (m.who === "bot" && m.thinking) {
+    const effort = (m.deepthinkEffort || "").trim();
+    html += '<details class="thinking"' + (effort ? ' data-effort="' + esc(effort) + '"' : "") + '><summary>' + esc(t("chat_thinking")) + ((effort && DEEPTHINK_EFFORTS.indexOf(effort) !== -1) ? " · " + esc(t("effort_" + effort)) : "") + '</summary><div class="thinking-body">' + esc(m.thinking) + '</div></details>';
+  } else if (m.who === "bot" && m.deepthinkNote) {
+    // §91 (deepthink): DeepThink was on but no reasoning
+    // trace came back — say so honestly instead of showing
+    // a plain answer as if it were an Ultra answer.
+    html += '<div class="deepthink-note">' + esc(m.deepthinkNote) + '</div>';
+  }
+  let src = chatSourceLabel(m.source);
+  // §91 (2b): a quiz answer used to read "شات حر" — its
+  // source was stamped "free" by askAgentChat's ternary.
+  // A mode-scoped BOT answer shows its own mode's badge.
+  // Bot-only: a user bubble must stay bare text (the badge
+  // leaked into it and broke exact-text matching). And the
+  // §90 general-knowledge deck keeps its DELIBERATE
+  // "Free chat" source — that label is the honest marking,
+  // not the meaningless default.
+  const isGeneralDeck = m.kind === "flashcards" && m.grounding && m.grounding.grounded === false;
+  // §94 (item 7): the mode override fires only when the
+  // message carries NO source at all (a mode-scoped answer
+  // whose provenance the ternary could not name, e.g. a quiz
+  // answer). A message WITH source "free" keeps its Free
+  // chat badge — it is a free answer, and re-badging it with
+  // the thread's mode would hide that (a free fallback
+  // inside a documents thread is stamped with the thread's
+  // mode, so without this guard its in-chat badge would read
+  // "المستندات" for model knowledge).
+  if (m.who === "bot" && !m.source && msgMode && msgMode !== "free" && !isGeneralDeck) src = modeLabel(msgMode);
+  const g = m.grounding;
+  // §91 (2b): the "⚠ غير موثّق" badge only means something
+  // for answers that claim grounding (free / documents, or
+  // an explicit §90 ungrounded deck). A quiz answer's
+  // grounded:false just means "no RAG retrieval ran" —
+  // stamping it "not verified" is the same mis-badge.
+  const showUngrounded = g && g.grounded === false &&
+    (effMode === "free" || effMode === "documents" || m.kind === "flashcards" || m.source === "rag");
+  if (src || g || (m.citations && m.citations.length) || (m.sources && m.sources.length)) {
+    html += '<div class="src-row">';
+    if (src) html += badge(src, "blue");
+    if (g && g.grounded === true) html += '<span class="g-badge grounded" data-g-kind="grounded" data-g-source="' + esc(g.source || "") + '">' + esc(badgeText("grounded", g.source || "")) + '</span>';
+    else if (showUngrounded) html += '<span class="g-badge ungrounded" data-g-kind="ungrounded" data-g-source="">' + esc(badgeText("ungrounded", "")) + '</span>';
+    html += '</div>';
+  }
+  if (m.citations && m.citations.length)
+    html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map(formatCitation).join(", ")) + '</div>';
+  if (m.sources && m.sources.length) {
+    const libSrcs = m.sources.filter((s) => researchSourceKind(s) === "library");
+    const webSrcs = m.sources.filter((s) => researchSourceKind(s) !== "library");
+    const srcItem = (s) => {
+      const title = ((s.title || "").trim()) || domainOf(s.link) || (s.link || "") || (s.doc_id || "");
+      return '<li>' + (s.link ? '<a href="' + esc(s.link) + '" target="_blank" rel="noopener">' + esc(title) + '</a>' : esc(title)) + '</li>';
+    };
+    html += '<details class="sources"><summary>' + esc(t("chat_sources")) + ' (' + m.sources.length + ')</summary>';
+    if (libSrcs.length && webSrcs.length) {
+      html += '<div class="src-group"><strong>' + esc(t("research_lib")) + '</strong><ul>' + libSrcs.map(srcItem).join("") + '</ul></div>';
+      html += '<div class="src-group"><strong>' + esc(t("research_web")) + '</strong><ul>' + webSrcs.map(srcItem).join("") + '</ul></div>';
+    } else {
+      html += '<ul>' + m.sources.map(srcItem).join("") + '</ul>';
+    }
+    html += '</details>';
+  }
+  if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
+  // §96 (P1-7): m.meta is stored but never rendered — the
+  // source badge already says RAG/free; raw tokens like
+  // "free-fallback" / "abstention" are not user-facing text.
+  div.innerHTML = html;
+  if (showDeck) div.appendChild(buildFlashcardDeck(m));
+  // Decision 76: an audio-overview message carries the player
+  // (server audio) or a Listen button (browser voice fallback)
+  // — the same rendering the notebook log uses.
+  // §91 (voice): whenever server audio exists, render a real
+  // player LABELLED with the engine/voice that spoke (never
+  // a silent browser-voice swap). The fallback button only
+  // appears when server audio genuinely failed, with the
+  // honest failure note next to it; a voice-mode replay goes
+  // through speakReply (server /tts first), not straight to
+  // the browser voice.
+  if (m.who === "bot" && m.audio) {
+    const audio = document.createElement("audio");
+    audio.controls = true;
+    audio.src = m.audio.url || ("data:" + (m.audio.mime || "audio/mpeg") + ";base64," + (m.audio.base64 || ""));
+    div.appendChild(audio);
+    const label = document.createElement("span");
+    label.className = "audio-label";
+    label.textContent = audioVoiceLabel(m.audio);
+    div.appendChild(label);
+  } else if (m.who === "bot" && m.speak) {
+    if (m.audio_failed) {
+      const note = document.createElement("div");
+      note.className = "audio-note";
+      note.textContent = t("audio_server_failed");
+      div.appendChild(note);
+    }
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "secondary";
+    if (m.audio_failed || m.kind === "audio") {
+      listen.textContent = t("nb_audio_listen");
+      listen.addEventListener("click", () => speakText(text, m.lang));
+    } else {
+      listen.textContent = t("audio_listen");
+      listen.addEventListener("click", () => speakReply(text, m.lang));
+    }
+    div.appendChild(listen);
+  }
+  return div;
+}
+let _chatLogRendered = -1;
 function renderChatLog() {
   const log = $("chat-log");
+  const wasNear = logNearBottom(log);
   log.querySelectorAll(".typing").forEach((n) => n.remove());
   // §89 defect 1: pause a playing overview BEFORE wiping
   // the log — destroying a playing <audio> without pausing
@@ -6067,124 +6513,10 @@ function renderChatLog() {
   pauseLogAudio();
   log.innerHTML = "";
   chatMsgs.forEach((m) => {
-    const div = document.createElement("div");
-    div.className = "msg " + m.who;
     const text = m.greeting ? modeGreeting(currentMode) : m.text;
-    div.dir = isArabicText(text) ? "rtl" : "ltr";
-    // Flashcards review (live fix): a message carrying
-    // structured cards renders the interactive flip/review deck
-    // below, not the static numbered list. §88: a plain-text
-    // card list is parsed back into cards first
-    // (parseFlashcardsText) — the parsed cards are stored on
-    // the message, so the deck (and its Listen button) survive
-    // a reload and the server sync, exactly like structured
-    // cards. The numbered text stays in m.text as the fallback.
-    const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
-    const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
-    if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
-    const showDeck = hasCards || !!parsedCards;
-    let html = showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
-    // §91 (2b + deepthink): the message's OWN mode first
-    // (chat_mode, then mode), falling back to the thread's
-    // latest mode — never to "free" for a mode-scoped answer.
-    const msgMode = ((m.chat_mode || m.mode) || "").trim() || null;
-    const effMode = msgMode || latestMsgMode(chatMsgs, currentMode);
-    if (m.who === "bot" && m.thinking) {
-      const effort = (m.deepthinkEffort || "").trim();
-      html += '<details class="thinking"' + (effort ? ' data-effort="' + esc(effort) + '"' : "") + '><summary>' + esc(t("chat_thinking")) + ((effort && DEEPTHINK_EFFORTS.indexOf(effort) !== -1) ? " · " + esc(t("effort_" + effort)) : "") + '</summary><div class="thinking-body">' + esc(m.thinking) + '</div></details>';
-    } else if (m.who === "bot" && m.deepthinkNote) {
-      // §91 (deepthink): DeepThink was on but no reasoning
-      // trace came back — say so honestly instead of showing
-      // a plain answer as if it were an Ultra answer.
-      html += '<div class="deepthink-note">' + esc(m.deepthinkNote) + '</div>';
-    }
-    let src = chatSourceLabel(m.source);
-    // §91 (2b): a quiz answer used to read "شات حر" — its
-    // source was stamped "free" by askAgentChat's ternary.
-    // A mode-scoped BOT answer shows its own mode's badge.
-    // Bot-only: a user bubble must stay bare text (the badge
-    // leaked into it and broke exact-text matching). And the
-    // §90 general-knowledge deck keeps its DELIBERATE
-    // "Free chat" source — that label is the honest marking,
-    // not the meaningless default.
-    const isGeneralDeck = m.kind === "flashcards" && m.grounding && m.grounding.grounded === false;
-    // §94 (item 7): the mode override fires only when the
-    // message carries NO source at all (a mode-scoped answer
-    // whose provenance the ternary could not name, e.g. a quiz
-    // answer). A message WITH source "free" keeps its Free
-    // chat badge — it is a free answer, and re-badging it with
-    // the thread's mode would hide that (a free fallback
-    // inside a documents thread is stamped with the thread's
-    // mode, so without this guard its in-chat badge would read
-    // "المستندات" for model knowledge).
-    if (m.who === "bot" && !m.source && msgMode && msgMode !== "free" && !isGeneralDeck) src = modeLabel(msgMode);
-    const g = m.grounding;
-    // §91 (2b): the "⚠ غير موثّق" badge only means something
-    // for answers that claim grounding (free / documents, or
-    // an explicit §90 ungrounded deck). A quiz answer's
-    // grounded:false just means "no RAG retrieval ran" —
-    // stamping it "not verified" is the same mis-badge.
-    const showUngrounded = g && g.grounded === false &&
-      (effMode === "free" || effMode === "documents" || m.kind === "flashcards" || m.source === "rag");
-    if (src || g || (m.citations && m.citations.length) || m.meta) {
-      html += '<div class="src-row">';
-      if (src) html += badge(src, "blue");
-      if (g && g.grounded === true) html += '<span class="g-badge grounded" data-g-kind="grounded" data-g-source="' + esc(g.source || "") + '">' + esc(badgeText("grounded", g.source || "")) + '</span>';
-      else if (showUngrounded) html += '<span class="g-badge ungrounded" data-g-kind="ungrounded" data-g-source="">' + esc(badgeText("ungrounded", "")) + '</span>';
-      html += '</div>';
-    }
-    if (m.citations && m.citations.length)
-      html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map((c) => c.chunk_id + " (" + c.doc_id + ")").join(", ")) + '</div>';
-    if (m.sources && m.sources.length)
-      html += '<details class="sources"><summary>' + esc(t("chat_sources")) + ' (' + m.sources.length + ')</summary><ul>' +
-        m.sources.map((s) => {
-          const title = ((s.title || "").trim()) || domainOf(s.link) || (s.link || "");
-          return '<li><a href="' + esc(s.link || "") + '" target="_blank" rel="noopener">' + esc(title) + '</a></li>';
-        }).join("") + '</ul></details>';
-    if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
-    if (m.meta) html += '<div class="meta">' + esc(m.meta) + '</div>';
-    div.innerHTML = html;
-    if (showDeck) div.appendChild(buildFlashcardDeck(m));
-    // Decision 76: an audio-overview message carries the player
-    // (server audio) or a Listen button (browser voice fallback)
-    // — the same rendering the notebook log uses.
-    // §91 (voice): whenever server audio exists, render a real
-    // player LABELLED with the engine/voice that spoke (never
-    // a silent browser-voice swap). The fallback button only
-    // appears when server audio genuinely failed, with the
-    // honest failure note next to it; a voice-mode replay goes
-    // through speakReply (server /tts first), not straight to
-    // the browser voice.
-    if (m.who === "bot" && m.audio) {
-      const audio = document.createElement("audio");
-      audio.controls = true;
-      audio.src = m.audio.url || ("data:" + (m.audio.mime || "audio/mpeg") + ";base64," + (m.audio.base64 || ""));
-      div.appendChild(audio);
-      const label = document.createElement("span");
-      label.className = "audio-label";
-      label.textContent = audioVoiceLabel(m.audio);
-      div.appendChild(label);
-    } else if (m.who === "bot" && m.speak) {
-      if (m.audio_failed) {
-        const note = document.createElement("div");
-        note.className = "audio-note";
-        note.textContent = t("audio_server_failed");
-        div.appendChild(note);
-      }
-      const listen = document.createElement("button");
-      listen.type = "button";
-      listen.className = "secondary";
-      if (m.audio_failed || m.kind === "audio") {
-        listen.textContent = t("nb_audio_listen");
-        listen.addEventListener("click", () => speakText(text, m.lang));
-      } else {
-        listen.textContent = t("audio_listen");
-        listen.addEventListener("click", () => speakReply(text, m.lang));
-      }
-      div.appendChild(listen);
-    }
-    log.appendChild(div);
+    log.appendChild(buildMessageNode(m, { text }));
   });
+  _chatLogRendered = chatMsgs.length;
   // Per-mode empty state: the mode's suggestion chips. Clicking
   // a chip SENDS it — it is a real prompt, not a label.
   if (!chatMsgs.some((m) => m.who === "user")) {
@@ -6203,10 +6535,29 @@ function renderChatLog() {
     });
     log.appendChild(chips);
   }
-  log.scrollTop = log.scrollHeight;
+  if (wasNear) scrollLogToBottom(log);
   // §88 (item 5): the send button follows the OPEN thread's
   // busy state — opening a thread with a send in flight shows
   // it disabled, opening any other thread leaves it enabled.
+  refreshSendButton();
+}
+// §96 (P1-5): append only the new message — the log is in
+// sync when it already rendered every message except this
+// one; anything else (a mutated message, a stale log) falls
+// back to the full rebuild. The typing indicator is removed
+// first (the reply replaces it), and the suggestion chips go
+// away once the first user message exists.
+function appendChatMsgNode(msg) {
+  const log = $("chat-log");
+  if (_chatLogRendered !== chatMsgs.length - 1) { renderChatLog(); return; }
+  const wasNear = logNearBottom(log);
+  log.querySelectorAll(".typing").forEach((n) => n.remove());
+  pauseLogAudio();
+  if (msg.who === "user") { const chips = log.querySelector(".chat-chips"); if (chips) chips.remove(); }
+  const text = msg.greeting ? modeGreeting(currentMode) : msg.text;
+  log.appendChild(buildMessageNode(msg, { text }));
+  _chatLogRendered = chatMsgs.length;
+  if (wasNear) scrollLogToBottom(log);
   refreshSendButton();
 }
 function addChatMsg(who, text, opts) {
@@ -6234,9 +6585,9 @@ function addChatMsg(who, text, opts) {
     if (last && last.who === "user" && last.text === text) return;
   }
   chatMsgs.push(msg);
-  renderChatLog();
+  appendChatMsgNode(msg);
   // The notebook Chat tab shows the same unified thread.
-  if (currentNotebook) renderNotebookLog();
+  if (currentNotebook) appendNotebookMsgNode(msg);
   saveCurrentChat();
 }
 function appendStoredMsg(threadId, msg) {
@@ -6276,8 +6627,9 @@ function addChatTyping(threadId) {
   const div = document.createElement("div");
   div.className = "msg bot typing";
   div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="typing-label">' + esc(t("tut_typing")) + '</span>';
+  const wasNear = logNearBottom(log);
   log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
+  if (wasNear) scrollLogToBottom(log);
   return div;
 }
 function refreshChatTypingLabels() {
@@ -6291,6 +6643,8 @@ function clearChatFile() {
   $("chat-file").value = "";
   $("chat-attach").hidden = true;
   $("chat-attach-name").textContent = "";
+  const hint = $("chat-attach-hint");
+  if (hint) hint.hidden = true;
 }
 $("chat-attach-btn").addEventListener("click", () => $("chat-file").click());
 $("chat-file").addEventListener("change", () => {
@@ -6304,6 +6658,15 @@ $("chat-file").addEventListener("change", () => {
   chatFile = f;
   $("chat-attach-name").textContent = f.name + " (" + (f.size / 1024).toFixed(0) + " KB)";
   $("chat-attach").hidden = false;
+  // §96 (P2-21): image Q&A is not implemented yet — say so in
+  // the attach bar before sending, instead of letting the
+  // send fail or silently ignore the image. Docs/audio keep
+  // working; the picker stays.
+  const hint = $("chat-attach-hint");
+  if (hint) {
+    if (isImageFile(f)) { hint.textContent = t("chat_img_phase2_short"); hint.hidden = false; }
+    else hint.hidden = true;
+  }
   $("chat-input").focus();
 });
 $("chat-attach-remove").addEventListener("click", clearChatFile);
@@ -6531,7 +6894,15 @@ async function askAgentChat(text, opts) {
   // deep_research ONLY — never in the tutor (strictness) or
   // the other modes.
   const effSource = effectiveSourceFor(mode);
-  if (effSource === "search" && pillsAllowed(mode)) body.force_search = true;
+  // §96 (Group F item 3): a composer tool (translate /
+  // summarize / simplify) answers from the pasted text only —
+  // no search or library flag may ride on a tool send, or the
+  // server's searched answer comes back wearing a web badge
+  // the tool never earned. toolMode "free" is the §95
+  // free-fallback mechanism, not a composer tool, and keeps
+  // its flags.
+  const isComposerTool = !!opts.toolMode && opts.toolMode !== "free";
+  if (!isComposerTool && effSource === "search" && pillsAllowed(mode)) body.force_search = true;
   if (pillDeepthink && pillEnabled(mode, "deepthink")) {
     body.deepthink = true;
     // §86: the chosen effort rides with the message; the
@@ -6541,7 +6912,7 @@ async function askAgentChat(text, opts) {
   // §91: opts.noDocuments (the needs_documents retry below)
   // suppresses it — a plain retry must not ask for documents
   // again, or it would get the same non-answer.
-  if (effSource === "documents" && pillEnabled(mode, "documents") && !opts.noDocuments) body.use_documents = true;
+  if (!isComposerTool && effSource === "documents" && pillEnabled(mode, "documents") && !opts.noDocuments) body.use_documents = true;
   // Change 7: the simplify level rides with the message.
   // §92 (part C): the summarize tool's "simple" level rides
   // as opts.simplifyLevel; a plain simplify send keeps the
@@ -6628,7 +6999,7 @@ async function askAgentChat(text, opts) {
     // simplify / free have a source label of their own; the
     // rest carry no source and the renderer badges them by
     // their own mode instead.
-    source: (search && search.used) ? "web" : (storedMode === "tutor" ? "tutor" : (storedMode === "documents" ? "rag" : (storedMode === "simplify" ? "simplify" : (storedMode === "free" ? "free" : null)))),
+    source: (opts.toolMode && opts.toolMode !== "free") ? null : ((search && search.used) ? "web" : (storedMode === "tutor" ? "tutor" : (storedMode === "documents" ? "rag" : (storedMode === "simplify" ? "simplify" : (storedMode === "free" ? "free" : null))))),
     grounding: g.grounded === true ? { grounded: true, source: g.source || "" } : (g.grounded === false ? { grounded: false, source: "" } : null),
     sources: searchSources,
     thinking: thinking,
@@ -6665,8 +7036,15 @@ async function askAgentChat(text, opts) {
   // knowledge, so it keeps the "web" label the ternary above
   // gave it instead of being clobbered to "free".
   if (opts.toolMode === "free" && storedMode !== "free" && !(search && search.used)) msgOpts.source = "free";
+  // §96 (Group F item 3): a composer tool's reply must
+  // reflect the tool, never a web or RAG badge it did not
+  // earn — even if the server searched anyway, the reply is a
+  // summary/translation of pasted text. The renderer then
+  // badges it by its own mode (the in-chat badge), with no
+  // sources list and no grounded badge.
+  if (isComposerTool) { msgOpts.source = null; msgOpts.grounding = null; msgOpts.sources = null; }
   if (d.scope) msgOpts.scope = d.scope;
-  if (mode === "voice") msgOpts.speak = true;
+  if (mode === "voice" && !opts.noSpeak) msgOpts.speak = true;
   let replyText = d.reply || t("tut_no_reply");
   // §86: the client-side free fallback after a RAG abstention
   // with the pill ON carries the same marker the server's
@@ -6733,7 +7111,7 @@ async function routeText(text, opts) {
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
       const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, age_group: "7-9", highlight_keywords: false }) });
+        body: JSON.stringify({ text, age_group: simplifyAgeGroup(simplifyLevel), highlight_keywords: false }) });
       addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null, threadId: tid });
       return;
     }
@@ -7054,7 +7432,7 @@ async function sendChat() {
         const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: text }) });
         if (!isRagAbstention(d)) {
-          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId });
+          addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: currentMode, threadId });
         } else {
           // §91: plain free fallback after a documents attempt
           // — no use_documents (see routeDocuments).
@@ -7306,6 +7684,22 @@ document.addEventListener("keydown", (ev) => {
 // setSource guards it too).
 document.querySelectorAll("#source-selector .source-seg").forEach((b) =>
   b.addEventListener("click", () => setSource(b.dataset.source)));
+// §96 (P2-7): arrow keys move across the radiogroup, RTL-aware
+// (ArrowRight moves visually right, which is the previous
+// segment in RTL). Disabled segments are skipped; the move
+// picks the source and focuses the segment.
+$("source-selector").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+  const segs = [...document.querySelectorAll("#source-selector .source-seg")].filter((b) => !b.disabled);
+  if (segs.length < 2) return;
+  const rtl = document.documentElement.dir === "rtl";
+  const step = (e.key === "ArrowRight" ? 1 : -1) * (rtl ? -1 : 1);
+  const cur = segs.findIndex((b) => b.getAttribute("aria-checked") === "true");
+  const next = segs[(cur < 0 ? 0 : cur + step + segs.length) % segs.length];
+  e.preventDefault();
+  setSource(next.dataset.source);
+  next.focus();
+});
 applyPills();
 
 

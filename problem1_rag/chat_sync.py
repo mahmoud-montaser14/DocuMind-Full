@@ -31,6 +31,10 @@ on open).
 """
 from __future__ import annotations
 
+import json
+import logging
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -42,6 +46,17 @@ router = APIRouter(prefix="/chat", tags=["chat-sync"])
 MAX_SESSION_MESSAGES = 200
 MAX_MESSAGE_CHARS = 20000
 MAX_TITLE_CHARS = 200
+# §96 (P2-7): a message's metadata (everything except who/text)
+# is capped at 4 KB serialized — arbitrary nested JSON can no
+# longer bloat the jsonb column, and citations/sources must be
+# lists of objects with the shape the client renders.
+MAX_METADATA_BYTES = 4096
+# §96 (P2-6): GET /chat/sessions pagination. Defaults keep the
+# old unpaginated shape working (limit 100 covers every
+# realistic library); a client that passes limit/offset gets a
+# page plus the total.
+DEFAULT_LIST_LIMIT = 100
+MAX_LIST_LIMIT = 200
 # Message keys the client stores (decision 72 shape); anything
 # else in a stored message is dropped on save, so junk can
 # never accumulate in the jsonb column. Decision 75 adds
@@ -108,6 +123,13 @@ class SessionUpsert(BaseModel):
     # so a mode pick elsewhere can never re-badge this thread.
     # None = a thread from before modes existed.
     mode: str | None = None
+    # §96 (P1-6): the client's timestamp for this copy of the
+    # thread (epoch seconds, or an ISO-8601 string) — the
+    # newer-wins guard compares it with the server row. None
+    # means "no timestamp": the guard then falls back to the
+    # length rule alone (a strictly shorter array never
+    # clobbers a longer server copy).
+    updated_at: float | str | None = None
 
 
 def _validate_messages(messages) -> list[dict]:
@@ -155,30 +177,141 @@ def _validate_messages(messages) -> list[dict]:
                 continue
             if key in m:
                 kept[key] = m[key]
+        # §96 (P2-7): validate the metadata that rides along.
+        # citations/sources must be lists of objects (each with
+        # string fields only — the shapes the client renders);
+        # anything else is a 400. The whole metadata block is
+        # capped at MAX_METADATA_BYTES serialized, so one
+        # message cannot bloat the row.
+        for key in ("citations", "sources"):
+            value = kept.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, list) or any(
+                    not isinstance(item, dict) for item in value):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{key} must be a list of objects.")
+            for item in value:
+                if any(not isinstance(v, (str, int, float, bool))
+                       and v is not None
+                       for v in item.values()):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{key} entries must hold scalars only.")
+        metadata = {k: v for k, v in kept.items()
+                    if k not in ("who", "text")}
+        # "thinking" and "audio" are excluded from the cap:
+        # a DeepThink reasoning block and an audio-overview
+        # attachment are legitimately large, and both are
+        # bounded elsewhere (the DeepThink thinking-chars
+        # budget; the overview script length). Everything else
+        # — citations, sources, grounding, meta — is capped.
+        capped = {k: v for k, v in metadata.items()
+                  if k not in ("thinking", "audio")}
+        if len(json.dumps(capped, default=str,
+                          ensure_ascii=False).encode("utf-8")) \
+                > MAX_METADATA_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail="a message's metadata is too large "
+                       f"(over {MAX_METADATA_BYTES} bytes).")
         cleaned.append(kept)
     return cleaned
 
 
+def _parse_timestamp(value) -> float | None:
+    """Epoch seconds for a timestamp value: a number already,
+    or an ISO-8601 string (with Z, or with an offset). None
+    when the value is absent or unparseable — the caller then
+    treats the timestamp as unknown instead of guessing."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(
+                text[:-1] + "+00:00" if text.endswith("Z")
+                else text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    return None
+
+
+def _is_stale_upsert(server_row: dict | None, messages: list,
+                     client_updated_at) -> bool:
+    """True when this PUT must not clobber the server copy
+    (§96, P1-6 — the §95 tutor newer-wins rule, for chat
+    sync): the server holds a row, the incoming array is
+    strictly shorter, and the incoming copy is not newer than
+    it (no client timestamp, an unparseable one, or one older
+    than the server row's updated_at). A shorter array WITH a
+    newer timestamp is a legitimate trim (the user deleted
+    messages) and is allowed through."""
+    if server_row is None:
+        return False
+    server_messages = server_row.get("messages") or []
+    if len(messages) >= len(server_messages):
+        return False
+    client_ts = _parse_timestamp(client_updated_at)
+    if client_ts is None:
+        return True
+    server_ts = _parse_timestamp(server_row.get("updated_at"))
+    if server_ts is None:
+        return True
+    return client_ts <= server_ts
+
+
 @router.get("/sessions")
-def list_sessions(user: Principal = Depends(require_account_user)):
+def list_sessions(user: Principal = Depends(require_account_user),
+                  limit: int | None = None,
+                  offset: int = 0):
     """The caller's sessions, newest first, with their message
-    arrays (the browser merges them into its local cache)."""
+    arrays (the browser merges them into its local cache).
+    §96 (P2-6): `limit`/`offset` paginate the list (max 200);
+    the paginated response adds `total` so a client can page.
+    Without the params the shape is the old one, unchanged."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
         return {"sessions": []}
+    # §96 (P2-6): `limit`/`offset` paginate the list; the
+    # response then adds `total` so a client can page. With
+    # neither param the shape is exactly the old one (a client
+    # that never passes them sees no change).
+    paginated = limit is not None or offset != 0
+    if limit is None:
+        limit = DEFAULT_LIST_LIMIT
+    if limit < 1 or limit > MAX_LIST_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"limit must be 1–{MAX_LIST_LIMIT}.")
+    if offset < 0:
+        raise HTTPException(
+            status_code=400, detail="offset must be >= 0.")
     try:
         rows = _sb.list_chat_sessions(user.user_id, user.token)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
-    return {"sessions": [
+    page = rows[offset:offset + limit] if paginated else rows
+    out = {"sessions": [
         {"session_id": r["session_id"], "title": r.get("title", ""),
          "messages": r.get("messages") or [],
          "notebook_id": r.get("notebook_id"),
          "mode": r.get("mode"),
-         "updated_at": r.get("updated_at")} for r in rows]}
+         "updated_at": r.get("updated_at")} for r in page]}
+    if paginated:
+        out["total"] = len(rows)
+    return out
 
 
 @router.put("/sessions/{session_id}")
@@ -211,6 +344,35 @@ def save_session(session_id: str, req: SessionUpsert,
         mode = (req.mode or "").strip() or None
         if mode is not None:
             mode = mode[:MAX_MODE_CHARS]
+    # §96 (P1-6): newer-wins, mirroring the §95 tutor rule —
+    # a stale client PUT must not clobber a newer server copy.
+    # The server row is read first (best-effort: a read failure
+    # never blocks the write); when the incoming array is
+    # strictly shorter and not newer, the server copy is kept
+    # and the response says so (kept_server) instead of
+    # silently wiping the newer messages — the same class of
+    # loss as the 2026-12-07 bulk-delete incident, via the
+    # normal sync path. The client re-syncs from the server
+    # copy it is told was kept.
+    try:
+        server_rows = _sb.list_chat_sessions(user.user_id,
+                                             user.token)
+        server_row = next((r for r in server_rows
+                           if r.get("session_id") == session_id),
+                          None)
+    except SupabaseError:
+        server_row = None
+    if _is_stale_upsert(server_row, messages, req.updated_at):
+        logging.getLogger(__name__).info(
+            "chat sync: stale PUT for session %s kept server copy "
+            "(incoming %d messages, server %d)",
+            session_id, len(messages),
+            len((server_row or {}).get("messages") or []))
+        return {"session_id": session_id,
+                "title": server_row.get("title", ""),
+                "messages": len(server_row.get("messages") or []),
+                "mode": server_row.get("mode"),
+                "kept_server": True}
     try:
         _sb.upsert_chat_session(session_id, title, messages,
                                 user.user_id, user.token,

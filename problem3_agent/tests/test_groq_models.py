@@ -396,7 +396,7 @@ def test_free_router_uses_utility_first(monkeypatch):
     calls = {"utility": [], "chat": []}
 
     def _utility(messages, temperature=0.0, max_tokens=2048,
-                 min_interval=None):
+                 min_interval=None, **kwargs):
         calls["utility"].append(messages)
         return json.dumps({"intent": "general_question",
                            "memory_keys": [],
@@ -426,11 +426,11 @@ def test_free_router_invalid_json_falls_back_to_qwen(monkeypatch):
     calls = {"chat": 0}
 
     def _utility(messages, temperature=0.0, max_tokens=2048,
-                 min_interval=None):
+                 min_interval=None, **kwargs):
         return "this is not json {"
 
     def _chat(messages, temperature=0.0, max_tokens=2048,
-              min_interval=None):
+              min_interval=None, **kwargs):
         calls["chat"] += 1
         return json.dumps({"intent": "general_question",
                            "memory_keys": [],
@@ -453,7 +453,7 @@ def test_tutor_router_uses_utility_first(monkeypatch):
     """The tutor's LLM router also runs on allam first, with
     the default chain only as the invalid-JSON retry."""
     def _utility(messages, temperature=0.0, max_tokens=1024,
-                 min_interval=None):
+                 min_interval=None, **kwargs):
         return json.dumps({"intent": "explain_topic",
                            "topic": "photosynthesis"})
 
@@ -473,11 +473,11 @@ def test_tutor_router_invalid_json_falls_back_to_qwen(monkeypatch):
     calls = {"chat": 0}
 
     def _utility(messages, temperature=0.0, max_tokens=1024,
-                 min_interval=None):
+                 min_interval=None, **kwargs):
         return "garbage"
 
     def _chat(messages, temperature=0.0, max_tokens=1024,
-              min_interval=None):
+              min_interval=None, **kwargs):
         calls["chat"] += 1
         return json.dumps({"intent": "explain_topic",
                            "topic": "photosynthesis"})

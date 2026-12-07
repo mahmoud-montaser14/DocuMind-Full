@@ -181,7 +181,7 @@ def test_chat_posts_to_resolved_endpoint(monkeypatch):
         return _FakeResponse()
 
     monkeypatch.setattr(llm.httpx, "post", fake_post)
-    monkeypatch.setattr(llm, "_throttle", lambda: None)
+    monkeypatch.setattr(llm, "_throttle", lambda *a, **kw: None)
     assert llm.chat([{"role": "user", "content": "hi"}]) == "ok"
     assert seen["url"] == _GEMINI_URL.rstrip("/") + "/chat/completions"
     assert seen["headers"] == {"Authorization": "Bearer real-gemini-key"}
@@ -201,7 +201,7 @@ def test_chat_posts_to_custom_endpoint(monkeypatch):
         return _FakeResponse()
 
     monkeypatch.setattr(llm.httpx, "post", fake_post)
-    monkeypatch.setattr(llm, "_throttle", lambda: None)
+    monkeypatch.setattr(llm, "_throttle", lambda *a, **kw: None)
     assert llm.chat([{"role": "user", "content": "hi"}]) == "ok"
     assert seen["url"] == ("https://my-endpoint.example.com/v1"
                            "/chat/completions")
@@ -255,7 +255,7 @@ def _install_fake(monkeypatch, calls, plan):
     """Route httpx.post per plan and neutralise all waits (throttle
     and retry backoff are stubbed out)."""
     monkeypatch.setattr(llm.httpx, "post", _routed_post(calls, plan))
-    monkeypatch.setattr(llm, "_throttle", lambda: None)
+    monkeypatch.setattr(llm, "_throttle", lambda *a, **kw: None)
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
 

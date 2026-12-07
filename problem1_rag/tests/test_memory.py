@@ -87,7 +87,7 @@ def _llm_says(monkeypatch, reply):
     """Stub the extraction LLM: available, returns `reply`."""
     calls = []
 
-    def fake_chat(messages, temperature=0.0, max_tokens=1024):
+    def fake_chat(messages, temperature=0.0, max_tokens=1024, **kwargs):
         calls.append(messages)
         return reply
 

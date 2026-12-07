@@ -80,6 +80,7 @@ from pydantic import BaseModel
 
 from . import llm
 from .auth import Principal, require_account_user
+from .orpheus_budget import budget_exhausted_note, try_consume
 from .notebooks import (
     _LANG_NAMES, _coverage_for_topic, _library_context_for_topic,
     _notebook_context,
@@ -93,7 +94,17 @@ MAX_SCRIPT_WORDS = 450
 # The synthesis services are remote and may never answer
 # (blocked network, dead endpoint); a hung call must not
 # hang the request, and Vercel caps a request at ~60 s.
-SYNTH_TIMEOUT_SECONDS = 20.0
+# §96 (F6, live): 20 s was structurally too small for a
+# full overview — a 300-450-word script is ~10-15 Orpheus
+# chunks, and the old 12 s Orpheus budget abandoned it
+# mid-script, leaving gTTS ~8 s for a script it cannot
+# speak that fast; the thread join then timed out and the
+# user got the browser voice. 40 s total, 25 s of it for
+# Orpheus (~2 s/chunk, realistic for Groq), leaves a fair
+# gTTS window when Orpheus fails fast — and the invariant
+# still holds: script (≤15 s) + synthesis (≤40 s) = ≤55 s,
+# under Vercel's ~60 s function cap.
+SYNTH_TIMEOUT_SECONDS = 40.0
 
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 
@@ -175,7 +186,7 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
         # provider) — the unbounded chain is what 504'd
         # overviews live: one hung provider must fail over
         # fast instead of eating the whole function timeout.
-        timeout_s=15.0, max_attempts=1)
+        timeout_s=15.0, max_attempts=1, min_interval=0.0)
     return (reply or "").strip()
 
 
@@ -369,8 +380,12 @@ ORPHEUS_VOICE_EN_DEFAULT = "autumn"
 ORPHEUS_MAX_INPUT_CHARS = 200
 # The Orpheus attempt gets this much of the synthesis budget;
 # the rest stays for the gTTS fallback. Chunks are sequential —
-# a burst would trip the 10 RPM cap at once.
-ORPHEUS_BUDGET_SECONDS = 12.0
+# a burst would trip the 10 RPM cap at once. §96 (F6): 12 s
+# could not cover ~10-15 sequential chunk requests, so a
+# full script always abandoned Orpheus mid-way; 25 s is ~2 s
+# per chunk, realistic for Groq, and still leaves 15 s for
+# gTTS when Orpheus fails late.
+ORPHEUS_BUDGET_SECONDS = 25.0
 ORPHEUS_CHUNK_TIMEOUT_SECONDS = 10.0
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\u061f])\s+")
@@ -516,6 +531,16 @@ def _synthesize_orpheus(script: str, lang: str) \
             return None, ("orpheus_failed: synthesis budget "
                           f"exhausted after {i}/{len(chunks)} chunks "
                           "(10 RPM / 100-per-day caps)")
+        # §96 (P1-9): one unit of the per-day per-model budget
+        # per chunk, consumed BEFORE the request goes out — a
+        # refused chunk abandons Orpheus for the whole script
+        # (gTTS speaks it instead), never a half-spoken script.
+        if not try_consume(cfg["model"]):
+            logger.info(
+                "Orpheus daily budget used up for model %s; "
+                "falling back to gTTS", cfg["model"])
+            return None, ("orpheus_failed: "
+                          + budget_exhausted_note(lang))
         try:
             audio_chunks.append(_orpheus_request_chunk(
                 cfg["api_key"], cfg["model"], cfg["voice"], chunk,
@@ -620,9 +645,16 @@ def _synthesize(script: str, lang: str) \
     thread.start()
     thread.join(timeout=SYNTH_TIMEOUT_SECONDS)
     if thread.is_alive():
-        return None, ("synthesis_timed_out: neither voice "
-                      "answered within "
-                      f"{SYNTH_TIMEOUT_SECONDS:.0f} s")
+        # §96 (F6): the timeout note keeps the accumulated
+        # causes (Orpheus's reason, gTTS's if it got that far)
+        # — a bare "timed out" is not diagnosable, and the
+        # next failure would look identical to this one.
+        detail = ("synthesis_timed_out: neither voice "
+                  "answered within "
+                  f"{SYNTH_TIMEOUT_SECONDS:.0f} s")
+        if errors:
+            detail += " (" + "; ".join(errors) + ")"
+        return None, detail
     if result and result[0]:
         return result[0], None
     return None, "; ".join(errors) if errors else (

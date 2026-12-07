@@ -177,7 +177,7 @@ def test_extract_fact_uses_utility_first(monkeypatch):
     default chain is never touched on a good reply."""
     calls = {"utility": [], "chat": []}
 
-    def _utility(messages, temperature=0.0, max_tokens=None):
+    def _utility(messages, temperature=0.0, max_tokens=None, **kwargs):
         calls["utility"].append(messages)
         return "اسم المستخدم محمود."
 
@@ -204,10 +204,10 @@ def test_extract_memories_invalid_json_falls_back_to_qwen(
     live test report."""
     calls = {"chat": 0}
 
-    def _utility(messages, temperature=0.0, max_tokens=None):
+    def _utility(messages, temperature=0.0, max_tokens=None, **kwargs):
         return "this is not json {"
 
-    def _chat(messages, temperature=0.0, max_tokens=None):
+    def _chat(messages, temperature=0.0, max_tokens=None, **kwargs):
         calls["chat"] += 1
         return ('{"facts": [{"type": "profile", "key": "name", '
                 '"value": "محمود", "content": "اسم المستخدم '
@@ -235,7 +235,7 @@ def test_extract_memories_uses_utility_first(monkeypatch):
     call at all."""
     calls = {"chat": 0}
 
-    def _utility(messages, temperature=0.0, max_tokens=None):
+    def _utility(messages, temperature=0.0, max_tokens=None, **kwargs):
         return ('{"facts": [{"type": "profile", "key": "name", '
                 '"value": "محمود", "content": "اسم المستخدم '
                 'محمود.", "confidence": 1.0}]}')

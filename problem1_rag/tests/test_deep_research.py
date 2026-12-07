@@ -223,13 +223,17 @@ def test_research_happy_path(research_env):
     # as the extra source.
     assert LEAVE_TEXT in llm_calls[1][0][1]["content"]
     # Sources are exactly the stubbed results (2 per question),
-    # in order — no invented URLs.
+    # in order — no invented URLs — plus the notebook's own
+    # document (§96, P1-3: notebook-scoped research cites its
+    # own documents).
     expected = []
     for q in search_calls:
         expected.extend(_stub_results(q))
     assert body["sources"] == [
         {"title": res["title"], "url": res["link"]}
-        for res in expected]
+        for res in expected] + [
+        {"title": "leave.txt", "url": "", "kind": "notebook",
+         "doc_id": "leave.txt"}]
     # The report was saved into the notebook.
     doc_id = body["doc_id"]
     assert doc_id is not None
@@ -363,7 +367,12 @@ def test_all_searches_fail_but_notebook_docs_save_it(research_env,
     r = _research(A, nb_id)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["sources"] == []
+    # §96 (P1-3): the notebook's own documents are cited —
+    # the sources list is no longer empty when the notebook
+    # saved the research.
+    assert body["sources"] == [
+        {"title": "leave.txt", "url": "", "kind": "notebook",
+         "doc_id": "leave.txt"}]
     assert body["doc_id"] is not None
     assert LEAVE_TEXT in llm_calls[1][0][1]["content"]
 
@@ -606,7 +615,10 @@ def test_topic_research_with_notebook_saves_like_the_studio_tab(
     body = r.json()
     assert body["report"]["title"] == f"Report: {TOPIC}"
     assert body["notebook_id"] == nb_id
-    assert len(body["sources"]) == 6
+    # 6 web sources + the notebook's own document (§96, P1-3).
+    assert len(body["sources"]) == 7
+    assert {"title": "leave.txt", "url": "", "kind": "notebook",
+            "doc_id": "leave.txt"} in body["sources"]
     doc_id = body["doc_id"]
     assert doc_id is not None
     assert doc_id.startswith("research-quantum-batteries-for-grid-st")

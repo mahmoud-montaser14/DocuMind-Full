@@ -16,6 +16,7 @@ the ground: the student is asking about the document.
 """
 from __future__ import annotations
 
+import time
 import uuid
 
 from .retrieval import _content_tokens
@@ -28,9 +29,21 @@ MAX_CHUNK_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_BYTES = 50 * 1024 * 1024
 _CHUNK_CHARS = 1500
 _MAX_SESSION_DOCS = 100
+# §96 (P2-4): multi-part uploads were unbounded and never
+# expired — abandoned chunked uploads leaked memory forever.
+# At most 20 sessions may hold unfinished parts, each swept
+# after 1 hour of inactivity (checked on every access).
+_MAX_DOC_PART_SESSIONS = 20
+_DOC_PART_TTL_SECONDS = 3600.0
 
 _SESSION_DOCS: dict = {}
 _DOC_PARTS: dict = {}
+# Chunked + tokenized forms, cached per doc_id (§96, P2-4):
+# retrieve_session_note re-chunked the whole document and
+# re-tokenized every chunk on EVERY tutor turn. The cache is
+# invalidated when the session's document is replaced or
+# cleared; the token sets ride with the chunks they came from.
+_DOC_CACHE: dict = {}
 
 
 def extract_pdf_text(data: bytes) -> tuple[str, int]:
@@ -63,6 +76,23 @@ def extract_pdf_text(data: bytes) -> tuple[str, int]:
     return text[:MAX_DOC_CHARS], pages
 
 
+def _sweep_doc_parts(now: float | None = None) -> None:
+    """Drop unfinished multi-part uploads older than the TTL,
+    and (when still over the cap) the oldest ones first. Runs
+    on every store/assemble access, so an abandoned upload
+    never lingers past an hour and the dict never grows past
+    the cap."""
+    now = time.monotonic() if now is None else now
+    stale = [sid for sid, parts in _DOC_PARTS.items()
+             if now - parts.get("updated_at", 0) > _DOC_PART_TTL_SECONDS]
+    for sid in stale:
+        _DOC_PARTS.pop(sid, None)
+    while len(_DOC_PARTS) > _MAX_DOC_PART_SESSIONS:
+        oldest = min(_DOC_PARTS,
+                     key=lambda sid: _DOC_PARTS[sid].get("updated_at", 0))
+        _DOC_PARTS.pop(oldest, None)
+
+
 def store_session_doc(session_id: str, filename: str,
                       text: str, pages: int = 0) -> dict:
     """Replace the session's active document. Returns its record."""
@@ -72,6 +102,8 @@ def store_session_doc(session_id: str, filename: str,
            "title": filename, "text": text[:MAX_DOC_CHARS],
            "chars": min(len(text), MAX_DOC_CHARS), "pages": pages}
     _SESSION_DOCS[session_id] = doc
+    # A replaced document invalidates its cached chunks/tokens.
+    _DOC_CACHE.pop(session_id, None)
     return doc
 
 
@@ -87,6 +119,7 @@ def has_session_doc(session_id: str) -> bool:
 
 def clear_session_doc(session_id: str) -> bool:
     """Drop the session's document. Returns True if one existed."""
+    _DOC_CACHE.pop(session_id, None)
     return _SESSION_DOCS.pop(session_id, None) is not None
 
 
@@ -94,6 +127,7 @@ def clear_all_session_docs() -> None:
     """Drop every session's document (session wipe / tests)."""
     _SESSION_DOCS.clear()
     _DOC_PARTS.clear()
+    _DOC_CACHE.clear()
 
 
 def store_doc_part(session_id: str, filename: str, index: int,
@@ -107,11 +141,15 @@ def store_doc_part(session_id: str, filename: str, index: int,
         raise ValueError("bad chunk index or total.")
     if len(data) > MAX_CHUNK_BYTES:
         raise ValueError("chunk is larger than 4 MB.")
+    # §96 (P2-4): sweep stale/over-cap uploads on every access,
+    # so an abandoned chunked upload never lingers past an hour
+    # and the dict never grows past the cap.
+    _sweep_doc_parts()
     parts = _DOC_PARTS.get(session_id)
     if (index == 0 or parts is None or parts["total"] != total
             or parts["name"] != filename):
         parts = {"name": filename, "total": total, "parts": {},
-                 "bytes": 0}
+                 "bytes": 0, "updated_at": time.monotonic()}
         _DOC_PARTS[session_id] = parts
     if index not in parts["parts"]:
         parts["bytes"] += len(data)
@@ -119,6 +157,10 @@ def store_doc_part(session_id: str, filename: str, index: int,
             _DOC_PARTS.pop(session_id, None)
             raise ValueError("PDF is larger than 50 MB.")
     parts["parts"][index] = data
+    # Every chunk refreshes the activity stamp: the TTL is an
+    # inactivity timeout, so a slow upload in progress is never
+    # swept mid-flight.
+    parts["updated_at"] = time.monotonic()
     return {"received": len(parts["parts"]), "total": total,
             "complete": len(parts["parts"]) == total}
 
@@ -126,6 +168,7 @@ def store_doc_part(session_id: str, filename: str, index: int,
 def assemble_doc_parts(session_id: str) -> bytes | None:
     """The full file bytes once every part arrived, else None.
     Consumes the parts, so a second assembly returns None."""
+    _sweep_doc_parts()
     parts = _DOC_PARTS.get(session_id)
     if parts is None or len(parts["parts"]) != parts["total"]:
         return None

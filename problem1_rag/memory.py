@@ -113,7 +113,8 @@ def extract_fact(text: str) -> tuple[str | None, bool]:
     reply = llm.chat_utility(
         [{"role": "system", "content": _EXTRACT_SYSTEM},
          {"role": "user", "content": text}],
-        temperature=0.0, max_tokens=128).strip()
+        temperature=0.0, max_tokens=128,
+        timeout_s=15.0, max_attempts=1, min_interval=0.0).strip()
     if reply.upper() == "EMPTY":
         return None, False
     if len(reply) > MAX_FACT_CHARS:
@@ -187,7 +188,8 @@ def extract_memories(text: str) -> list[dict]:
         reply = llm.chat_utility(
             [{"role": "system", "content": _EXTRACT_MEMORIES_SYSTEM},
              {"role": "user", "content": text}],
-            temperature=0.0, max_tokens=512).strip()
+            temperature=0.0, max_tokens=512,
+            timeout_s=15.0, max_attempts=1, min_interval=0.0).strip()
     except Exception:  # noqa: BLE001 - extraction never fails chat
         return []
     try:
@@ -201,7 +203,9 @@ def extract_memories(text: str) -> list[dict]:
             reply = llm.chat(
                 [{"role": "system", "content": _EXTRACT_MEMORIES_SYSTEM},
                  {"role": "user", "content": text}],
-                temperature=0.0, max_tokens=512).strip()
+                temperature=0.0, max_tokens=512,
+                timeout_s=15.0, max_attempts=1,
+                min_interval=0.0).strip()
             parsed = json.loads(reply)
         except Exception:  # noqa: BLE001 - extraction never fails chat
             return []
@@ -623,7 +627,8 @@ def _compose_summary_llm(active: list[dict],
               "content": _SUMMARY_SYSTEM.format(lang=lang_name)},
              {"role": "user",
               "content": "Saved facts:\n" + "\n".join(lines)}],
-            temperature=0.0, max_tokens=1024).strip()
+            temperature=0.0, max_tokens=1024,
+            timeout_s=25.0, max_attempts=1, min_interval=0.0).strip()
     except Exception:  # noqa: BLE001 - fall back to the template
         return None
     try:
