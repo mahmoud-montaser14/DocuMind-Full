@@ -792,7 +792,10 @@ def test_data_table_copies_numbers(ao_env, monkeypatch):
     assert body["charts"] == [
         {"title": "Units per quarter",
          "labels": ["Q1", "Q2", "Q3"],
-         "values": [100, 150, 120]}], body
+         "values": [100, 150, 120],
+         # §98 (F-07): every chart value carries its sourced
+         # tag — 100/150/120 are all in the sales text.
+         "value_sourced": [True, True, True]}], body
     prompt = calls[0][0][-1]["content"]
     assert "Q1 sold 100 units" in prompt, prompt
 

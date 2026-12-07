@@ -4,6 +4,12 @@
 # Vercel slimming (bundle limit 500 MB, was 595.81 MB):
 # - pytest removed: runtime does not need it (local dev/CI still use the
 #   per-problem files).
+# - sentence-transformers deliberately NOT here (§99, F-06): the
+#   deep-research semantic gate uses it only in the dev/test env
+#   (lazy import in problem1_rag/deep_research.py). It pulls torch
+#   (~805 MB) + transformers (~124 MB) + an 88 MB model file — far
+#   over the 250 MB serverless function limit. A server without it
+#   boots fine and researches on the IDF gate alone.
 # - scikit-learn removed: only used by diarization (diarize.py), which
 #   auto-disables itself when it cannot be imported (available() -> False);
 #   DIARIZE is not set on Vercel anyway. Saves sklearn + scipy (~157 MB).

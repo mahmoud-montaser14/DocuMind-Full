@@ -37,12 +37,21 @@ from __future__ import annotations
 import io
 import re
 import secrets
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from . import llm
 from .auth import Principal, require_account_user
 from .supabase_store import SupabaseError, supabase as _sb
+
+# Default lifetime of a NEW share link (§98, N-19): 30 days.
+# The default lives in the migration
+# (supabase_schema_98_share_expiry.sql — column default +
+# RPC default), so new links expire even when created through
+# the old store code; this constant is the documented value
+# the code agrees with, and what create_share_link reports.
+SHARE_LINK_TTL_DAYS = 30
 
 router = APIRouter(prefix="/notebooks", tags=["notebooks"])
 public_router = APIRouter(prefix="/share", tags=["share"])
@@ -521,12 +530,39 @@ def export_notebook(notebook_id: str, format: str = "pdf",
                  f'attachment; filename="{filename}"'})
 
 
+def _share_link_expired(row: dict) -> bool:
+    """True when a share row carries an expires_at in the past
+    (§98, N-19). A missing / unparsable expires_at means "no
+    expiry" — links created before the §98 migration have no
+    expiry column at all and are deliberately unaffected
+    (grandfathered, never expire). A naive timestamp is read
+    as UTC."""
+    raw = row.get("expires_at") if isinstance(row, dict) else None
+    if not raw:
+        return False
+    try:
+        if isinstance(raw, datetime):
+            expires = raw
+        else:
+            expires = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return False
+    return expires <= datetime.now(timezone.utc)
+
+
 @router.post("/{notebook_id}/share")
 def create_share_link(notebook_id: str,
                       user: Principal = Depends(require_account_user)):
     """Create (or return the existing) public share link for a
     notebook. One link per notebook; creating twice returns
-    the same token. Not owned -> 404; anonymous -> 503."""
+    the same token. Not owned -> 404; anonymous -> 503.
+    New links expire SHARE_LINK_TTL_DAYS (30) days after
+    creation (§98, N-19) — the expiry is stamped by the
+    database default, and reported here when the row carries
+    it; links created before the §98 migration have no expiry
+    and keep working."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -542,7 +578,10 @@ def create_share_link(notebook_id: str,
             detail=f"Supabase unavailable: {exc}") from exc
     if existing is not None:
         token = existing["token"]
-        return {"share_url": f"/share/{token}", "token": token}
+        body = {"share_url": f"/share/{token}", "token": token}
+        if existing.get("expires_at"):
+            body["expires_at"] = existing["expires_at"]
+        return body
     token = secrets.token_urlsafe(24)
     try:
         row = _sb.create_share_link(token, notebook_id,
@@ -551,8 +590,11 @@ def create_share_link(notebook_id: str,
         raise HTTPException(
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
-    return {"share_url": f"/share/{row['token']}",
+    body = {"share_url": f"/share/{row['token']}",
             "token": row["token"]}
+    if row.get("expires_at"):
+        body["expires_at"] = row["expires_at"]
+    return body
 
 
 @router.delete("/{notebook_id}/share")
@@ -606,6 +648,12 @@ def get_shared_notebook(token: str):
         raise HTTPException(
             status_code=404,
             detail="Unknown share link.")
+    if _share_link_expired(row):
+        # §98 (N-19): expired, not unknown — say so honestly
+        # (410 Gone, not a bare 404).
+        raise HTTPException(
+            status_code=410,
+            detail="This share link has expired.")
     owner_id = row["user_id"]
     notebook_id = row["notebook_id"]
     try:

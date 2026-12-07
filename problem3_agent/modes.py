@@ -304,6 +304,66 @@ LEGACY_MODES = [
 
 MODE_IDS = frozenset(m["id"] for m in MODES)
 LEGACY_MODE_IDS = frozenset(m["id"] for m in LEGACY_MODES)
+
+# §98 (N-29): the legacy-id contract, made explicit instead
+# of accidental. The 9 ids above stay ACCEPTED by POST
+# /agent/chat with the behaviour named here — this dict is
+# the contract, and test_fix98_rag.py asserts every legacy
+# id is in it and resolves through get_mode(). No behaviour
+# changes: a legacy id is returned as-is by normalize_mode
+# and runs its existing behaviour, never collapsed to free.
+# "lives_under" names which of the 5 listed modes the
+# feature now belongs to in the UI; "behaviour" names the
+# server path that answers it.
+LEGACY_MODE_CONTRACT = {
+    # Tutor's "اختبرني" action: the router sends quiz to the
+    # quiz node (agent.py, chat_mode == "quiz"), never to
+    # _node_free.
+    "quiz": {"lives_under": "tutor",
+             "behaviour": "quiz node (tutor quiz turn)"},
+    # Studio flashcards path + the free-chain flashcards
+    # system prompt (agent.py _MODE_SYSTEM_PROMPTS).
+    "flashcards": {"lives_under": "tutor",
+                   "behaviour": "free-chain flashcards prompt; "
+                                "Studio flashcards path"},
+    # Routing marker, not an answer: /agent/chat returns a
+    # short redirect-style reply pointing at the Studio tab
+    # (MODE_MARKERS). It belongs to no chat mode — it is a
+    # notebook Studio action, so "lives_under" names the
+    # Studio, not one of the 5 modes.
+    "audio_overview": {"lives_under": "notebooks (Studio)",
+                       "behaviour": "marker -> Studio tab"},
+    # Tutor's Socratic behaviour, as a free-chain prompt
+    # (asks one guiding question at a time, never answers
+    # directly).
+    "socratic": {"lives_under": "tutor",
+                 "behaviour": "free-chain Socratic prompt"},
+    # The live voice view's speakable style: at most 3 short
+    # sentences, ~200 chars, no markdown.
+    "voice": {"lives_under": "free",
+              "behaviour": "free-chain voice prompt"},
+    # Tutor/Studio study plan, as a free-chain prompt
+    # (day-by-day plan; 3 days, beginner when unspecified).
+    "study_plan": {"lives_under": "tutor",
+                   "behaviour": "free-chain study-plan prompt"},
+    # Composer Summarize tool: summary at most 40% of the
+    # input, enforced deterministically on the reply (§91);
+    # a tool-kind message, so no RAG badge (F-12).
+    "summarize": {"lives_under": "free",
+                  "behaviour": "free-chain summarize prompt; "
+                               "tool-kind (no RAG badge)"},
+    # Composer Translate tool: translation only, no
+    # explanation; a tool-kind message, so no RAG badge.
+    "translate": {"lives_under": "free",
+                  "behaviour": "free-chain translate prompt; "
+                               "tool-kind (no RAG badge)"},
+    # Problem 4's simplify engine as a mode: the message IS
+    # the passage, `simplify_level` (very_simple / simple /
+    # medium) rides per-message; under the 5 modes it is the
+    # level inside the Summarize tool.
+    "simplify": {"lives_under": "free",
+                 "behaviour": "simplify engine (tool simplify)"},
+}
 # Lookups cover both lists: a legacy id is a known mode (accepted
 # by POST /agent/chat), it is only never LISTED.
 _BY_ID = {m["id"]: m for m in MODES + LEGACY_MODES}

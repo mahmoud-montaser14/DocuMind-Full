@@ -17,6 +17,7 @@ from .session_docs import (MAX_DOC_BYTES, assemble_doc_parts,
                            clear_session_doc, extract_pdf_text,
                            get_session_doc, store_doc_part,
                            store_session_doc)
+from . import tutor_store
 
 router = APIRouter(prefix="/agent", tags=["problem3-agent"])
 
@@ -140,6 +141,29 @@ def chat(req: ChatRequest, request: Request):
             except Exception:  # noqa: BLE001 - fail-open, anonymous
                 library_user_id = None
                 library_token = None
+    # §98 (N-14): a tutor/quiz session bound to another user
+    # must not resume for this caller. The check runs only
+    # when the turn carries a verified user id; anonymous
+    # turns skip it entirely (signed-out free chat works
+    # exactly as before), and any store error fails open into
+    # the turn — a persistence outage must never break chat.
+    # The owner is stamped at save time by tutor_store (see
+    # the CROSS-WORKER note: agent.py must pass the turn's
+    # library_user_id into _persist_tutor_state for the
+    # binding to exist at all); until then every saved session
+    # is unowned and this check allows everything.
+    if library_user_id and tutor_store.enabled():
+        try:
+            if tutor_store.is_session_owned_by_other(
+                    req.session_id.strip(), library_user_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This tutor session belongs to "
+                           "another account.")
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - fail-open, anonymous
+            pass
     # `chat_mode` is the contract field; `mode` is the legacy
     # alias. When both arrive they agree (the client sends
     # both); chat_mode wins when they do not.

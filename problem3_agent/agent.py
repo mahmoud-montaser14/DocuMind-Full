@@ -55,7 +55,8 @@ from .modes import MODE_MARKERS, normalize_mode, pills_allowed
 from .retrieval import retrieve_note
 from .search import (SNIPPET_ONLY_PROVIDERS, fallback_search,
                      fetch_page_text, format_results, gemini_config,
-                     gemini_grounded_answer, today_str)
+                     gemini_grounded_answer,
+                     gemini_grounding_should_prefer_fallback, today_str)
 from .session_docs import (clear_all_session_docs, clear_session_doc,
                            get_session_doc, has_session_doc,
                            retrieve_session_note)
@@ -124,6 +125,14 @@ class AgentState(TypedDict, total=False):
     last_topic: str | None
     pending_clarification: dict | None
     updated_at: float
+    # §98 (F-05): the monotonic version counter for the
+    # tutor-state compare-and-swap. Persistent, declared here
+    # for the same reason as check_documents: an undeclared
+    # key is dropped from the graph input AND from the node's
+    # updates, so the restored version would never survive a
+    # turn and the next persist would re-try the same version
+    # and be refused as stale.
+    _tutor_version: int
     # Transient (supplied fresh each turn).
     message: str
     force_error: bool
@@ -297,7 +306,12 @@ _SAVER = _open_saver()
 # restore just starts a fresh session.
 _PERSISTENT_SESSION_FIELDS = (
     "history", "current_plan", "current_quiz", "last_tool",
-    "last_topic", "pending_clarification", "updated_at")
+    "last_topic", "pending_clarification", "updated_at",
+    # §98 (F-05): the monotonic version counter — it must
+    # round-trip through the local checkpointer and the
+    # restore filter, or the next persist would re-try the
+    # same version and be refused as stale.
+    "_tutor_version")
 
 
 def _restore_tutor_state_with_status(
@@ -316,6 +330,11 @@ def _restore_tutor_state_with_status(
         row = tutor_store.get_tutor_session(session_id)
     except Exception as exc:  # noqa: BLE001 - fail open
         logger.info("tutor state restore failed (fail-open): %s", exc)
+        try:
+            from problem1_rag.failopen import note_failopen
+            note_failopen("tutor_restore")
+        except Exception:  # noqa: BLE001 - counting never breaks chat
+            pass
         return None, False
     if row is None:
         return None, True
@@ -341,17 +360,36 @@ def _restore_tutor_state(session_id: str) -> dict | None:
     return _restore_tutor_state_with_status(session_id)[0]
 
 
-def _persist_tutor_state(session_id: str, final: dict) -> None:
+def _persist_tutor_state(session_id: str, final: dict,
+                         library_user_id: str | None = None) -> None:
     """Save this turn's persistent tutor state to Supabase.
-    Fail-open: a persistence failure is logged, never raised."""
+    Fail-open: a persistence failure is logged, never raised.
+    §98 (N-14): the turn's verified user id rides along as
+    `user_id`, so the saved row is bound to that user (the
+    403 gate in problem3_agent/app.py then refuses the
+    session to anyone else). Anonymous turns pass None and
+    stay unowned, as before."""
     if not tutor_store.enabled():
         return
     state = {k: final.get(k) for k in _PERSISTENT_SESSION_FIELDS}
     state["updated_at"] = final.get("updated_at") or time.time()
+    # §98 (F-05): the turn's base version + 1 — the store
+    # refuses the write when another instance already saved a
+    # newer version (fail-open: the turn still completes, and
+    # the next turn restores the newer row instead).
+    version = (final.get("_tutor_version") or 0) + 1
     try:
-        tutor_store.save_tutor_session(session_id, state)
+        tutor_store.save_tutor_session(session_id, state,
+                                       user_id=library_user_id,
+                                       version=version)
+        final["_tutor_version"] = version
     except Exception as exc:  # noqa: BLE001 - fail open
         logger.info("tutor state persist failed (fail-open): %s", exc)
+        try:
+            from problem1_rag.failopen import note_failopen
+            note_failopen("tutor_persist")
+        except Exception:  # noqa: BLE001 - counting never breaks chat
+            pass
 
 
 def _delete_remote_tutor_state(session_id: str) -> None:
@@ -380,8 +418,16 @@ def get_session(session_id: str) -> dict:
     # when it is newer (its TTL is already enforced inside
     # _restore_tutor_state, which returns None when expired).
     restored = _restore_tutor_state(session_id)
-    if restored is not None and (restored.get("updated_at") or 0) \
-            > (values.get("updated_at") or 0):
+    # §98 (F-05): the version breaks updated_at ties — the
+    # persist writes the SAME updated_at to both stores, so a
+    # same-turn restore would otherwise lose to the local
+    # copy and the next persist would re-try the same version
+    # and be refused as stale. A higher restored version wins
+    # even when the timestamps tie.
+    if restored is not None and ((restored.get("updated_at") or 0)
+            > (values.get("updated_at") or 0)
+            or (restored.get("_tutor_version") or 0)
+            > (values.get("_tutor_version") or 0)):
         session = _fresh_session(session_id)
         session.update(restored)
         return session
@@ -873,6 +919,13 @@ def _llm_classify(message: str, session: dict) -> tuple:
 _TURN_DEADLINE: contextvars.ContextVar[float | None] = \
     contextvars.ContextVar("documind_turn_deadline", default=None)
 
+# §98 (F-01): the library-meta fall-through reasons, logged
+# wherever _library_meta_reply returns None — a meta question
+# that falls through must leave a trace, never silence.
+# §98 (F-12): tool-kind modes (the composer tools: summarize
+# / translate) never wear the library/RAG badge — their reply
+# is a transformation of supplied text, not a grounded answer.
+_TOOL_KIND_MODES = frozenset({"summarize", "translate"})
 # §96 (P1-2): one total-turn deadline for the free node (~50 s
 # from node entry): the search phase, the reasoning call, the
 # rewrite/verification and the plain call all draw on it, so
@@ -887,6 +940,82 @@ class _TurnTimeoutError(RuntimeError):
     call may start — the caller answers honestly ("the model
     did not answer in time") instead of letting the platform
     kill the request."""
+
+
+def _sticky_exclude() -> set[str]:
+    """The Groq providers to exclude from llm.chat when
+    stickiness says prefer NVIDIA first (§98, N-12): after 3
+    consecutive Groq failures in 10 minutes the chain tries
+    NVIDIA before Groq, until a Groq success clears the
+    streak. Empty when Groq is healthy — the normal order is
+    untouched. Never raises: stickiness must never break a
+    turn."""
+    try:
+        from problem1_rag.quota_state import (
+            groq_provider_names, prefer_nvidia_first)
+        if not prefer_nvidia_first():
+            return set()
+        return groq_provider_names(llm.resolve_llm_chain())
+    except Exception:  # noqa: BLE001 - stickiness never breaks chat
+        return set()
+
+
+def _note_llm_outcome(success: bool) -> None:
+    """Record one llm.chat outcome for Groq stickiness (§98,
+    N-12): a reply from a Groq provider clears the failure
+    streak; a total chain failure counts one Groq failure
+    (the chain starts with Groq). Never raises."""
+    try:
+        from problem1_rag.quota_state import (
+            note_groq_failure, note_groq_success)
+        if not success:
+            note_groq_failure()
+            return
+        name = llm.last_provider_name()
+        if name == "groq-120b":
+            note_groq_success()
+        elif name == "primary":
+            chain = llm.resolve_llm_chain()
+            primary = next(
+                (p for p in chain if p.get("name") == "primary"),
+                None)
+            if primary is not None and "groq.com" in (
+                    primary.get("base_url") or ""):
+                note_groq_success()
+    except Exception:  # noqa: BLE001 - accounting never breaks chat
+        return
+
+
+def _sticky_kwargs() -> dict:
+    """{"exclude": {...}} when Groq stickiness is active (§98,
+    N-12), else {} — for llm.chat call sites that build their
+    kwargs literally."""
+    excluded = _sticky_exclude()
+    return {"exclude": excluded} if excluded else {}
+
+
+def _chain_walk_timeout(cap: float,
+                        deadline: float | None) -> float:
+    """The per-provider timeout for one llm.chat chain walk
+    that must fit inside an overall deadline (§98, N-13): the
+    walk tries each provider in turn with the SAME timeout_s,
+    so a flat cap multiplies by the chain length (a 15 s cap
+    over 4 providers is a 60 s walk). Dividing the time left
+    on the deadline by the chain length keeps the whole walk
+    inside it. No deadline (or no configured chain — the test
+    environment, where the chain is empty) keeps the plain
+    cap. The floor is the 2 s minimum: a walk that cannot
+    afford even that never starts (the caller checks the
+    deadline first)."""
+    if deadline is None:
+        return cap
+    try:
+        n = max(1, len(llm.resolve_llm_chain()))
+    except Exception:  # noqa: BLE001 - fall back to the plain cap
+        n = 1
+    remaining = deadline - time.monotonic()
+    return max(_FREE_TURN_MIN_TIMEOUT_S,
+               min(cap, remaining / n))
 
 
 def _llm_json(prompt: str, min_interval: float | None = None,
@@ -943,6 +1072,10 @@ def _llm_json(prompt: str, min_interval: float | None = None,
         return min(cap, remaining)
 
     last_exc: Exception | None = None
+    # §98 (N-12): stickiness merges with the caller's exclude
+    # (e.g. the slip repair's {"nvidia"}) — both apply.
+    merged_exclude = (set(exclude) | _sticky_exclude()) \
+        if exclude else _sticky_exclude()
     for attempt in (1, 2):
         try:
             # Pass exclude only when set: llm.chat's default is
@@ -953,12 +1086,13 @@ def _llm_json(prompt: str, min_interval: float | None = None,
                             "min_interval": min_interval,
                             "timeout_s": _timeout_for(),
                             "max_attempts": 1}
-            if exclude:
-                kwargs["exclude"] = exclude
+            if merged_exclude:
+                kwargs["exclude"] = merged_exclude
             if utility and attempt == 1:
                 raw = llm.chat_utility(messages, **kwargs)
             else:
                 raw = llm.chat(messages, **kwargs)
+            _note_llm_outcome(True)
             cleaned = raw.strip()
             if cleaned.startswith("```"):
                 cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
@@ -975,6 +1109,9 @@ def _llm_json(prompt: str, min_interval: float | None = None,
             last_exc = exc
             if attempt == 1:
                 continue
+    # §98 (N-12): the whole chain failed — one Groq failure
+    # for the stickiness streak (the chain starts with Groq).
+    _note_llm_outcome(False)
     raise RuntimeError(f"LLM JSON failed after 1 retry: {last_exc}")
 
 
@@ -3505,7 +3642,10 @@ def _rewrite_deepthink_answer(question: str, draft: str,
                 groq_failover=False,
                 # §88: bounded — one short attempt per provider,
                 # never the unbounded 3 x 30 s chain.
-                timeout_s=_DEEPTHINK_PASS_TIMEOUT_S,
+                # §98 (N-13): the walk divides the time left on
+                # the DeepThink deadline by the chain length.
+                timeout_s=_chain_walk_timeout(
+                    _DEEPTHINK_PASS_TIMEOUT_S, deadline),
                 max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
         except Exception:  # noqa: BLE001 - retry or keep the draft
             return None
@@ -3621,7 +3761,10 @@ def _verify_deepthink_answer(question: str, answer: str,
                 groq_failover=False,
                 # §88: bounded — one short attempt per provider,
                 # never the unbounded 3 x 30 s chain.
-                timeout_s=_DEEPTHINK_PASS_TIMEOUT_S,
+                # §98 (N-13): the walk divides the time left on
+                # the DeepThink deadline by the chain length.
+                timeout_s=_chain_walk_timeout(
+                    _DEEPTHINK_PASS_TIMEOUT_S, deadline),
                 max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
         except Exception:  # noqa: BLE001 - retry or keep the answer
             return None
@@ -4668,6 +4811,27 @@ def _node_simplify(state: dict, trace: "_Trace") -> dict:
             "trace": trace.steps}
 
 
+def _notebook_doc_ids_for_scope(state: dict, user) -> set | None:
+    """The doc_ids a notebook-scoped meta question is answered
+    from (§98, F-02): the notebook's own documents, resolved
+    live from Supabase. None for library scope (the whole
+    library) and when the scope carries no notebook. Raises
+    SupabaseError when the notebook's documents cannot be
+    read — the caller then falls through with a log line
+    instead of answering from the wrong scope."""
+    scope = state.get("scope") or {}
+    if not isinstance(scope, dict):
+        return None
+    if (scope.get("type") or "").strip().lower() != "notebook":
+        return None
+    notebook_id = (scope.get("notebook_id") or "").strip()
+    if not notebook_id:
+        return None
+    from problem1_rag.supabase_store import supabase as _sb
+    return set(_sb.list_notebook_documents(
+        notebook_id, user.user_id, user.token))
+
+
 def _library_meta_reply(state: dict, trace: "_Trace",
                         clean: str) -> dict | None:
     """The library-meta answer for the free node (§97, 3a), or
@@ -4678,34 +4842,98 @@ def _library_meta_reply(state: dict, trace: "_Trace",
     (Documents mode + source بحث used to run the web-search
     branch and the model asked the user to send the documents
     the library already holds). Only when the caller resolved
-    a signed-in user (state carries library_user_id): an
-    anonymous turn, a failed sync, or an empty library returns
-    None and the turn falls through to the old behaviour —
-    never a 500, never an invented inventory. The reply is
-    deterministic (no LLM call), so skip_slip_repair is set:
-    the foreign-slip repair would "fix" real document titles
-    into translations. The citations ride in
-    data.free_chat.citations and the mode marker in
-    data.free_chat.mode ("library-meta") for the client; the
-    top-level grounding (built by handle_message from
-    free_chat) reads grounded True, source "library"."""
+    a signed-in user (state carries library_user_id).
+    §98 (F-01): every fall-through logs its reason — an
+    anonymous turn, a failed sync, or an empty library used to
+    return None with no trace at all, which is how the live
+    Group B failure stayed invisible. And when the in-memory
+    store is empty after the sync, the answer is tried once
+    more against a live Supabase read (library_meta.
+    supabase_backed_store) before giving up: a sync that
+    failed fail-open must not make the library look empty.
+    A notebook-scoped turn (§98, F-02) answers from the
+    notebook's documents only. The reply is deterministic
+    (no LLM call), so skip_slip_repair is set: the foreign-slip
+    repair would "fix" real document titles into translations.
+    The citations ride in data.free_chat.citations and the mode
+    marker in data.free_chat.mode ("library-meta") for the
+    client; the top-level grounding (built by handle_message
+    from free_chat) reads grounded True, source "library"."""
     from problem1_rag.library_meta import is_library_meta_question
     if not is_library_meta_question(clean):
         return None
     user_id = state.get("library_user_id")
     if not user_id:
+        logger.info(
+            "library-meta fell through: anonymous turn (no "
+            "library user id, so no inventory to answer from)")
+        trace.add("library_meta_skipped",
+                  "the message asks about the library itself but "
+                  "the turn is anonymous, so there is no inventory "
+                  "to answer from")
         return None
     try:
         from problem1_rag.app import (
             _library_meta_answer, _store_for, _sync_supabase)
         from problem1_rag.auth import Principal
+        from problem1_rag.library_meta import supabase_backed_store
+        from problem1_rag.supabase_store import SupabaseError
         user = Principal(user_id=user_id,
                          token=state.get("library_token"))
+        try:
+            doc_ids = _notebook_doc_ids_for_scope(state, user)
+        except SupabaseError as exc:
+            logger.info(
+                "library-meta fell through: could not resolve "
+                "the notebook's documents (%s)", exc)
+            trace.add("library_meta_skipped",
+                      "the message asks about this notebook, but "
+                      "its documents could not be read, so the "
+                      "question is not answered from the wrong "
+                      "scope")
+            return None
         _sync_supabase(user)
-        meta = _library_meta_answer(user, _store_for(user), clean)
-    except Exception:  # noqa: BLE001 - fail-open to the old path
-        return None
-    if meta is None:
+        meta = _library_meta_answer(user, _store_for(user), clean,
+                                    doc_ids)
+        if meta is None:
+            # The in-memory store is empty — the sync may have
+            # failed fail-open, leaving this instance with no
+            # library at all. One live read before giving up
+            # (Supabase-configured deployments only; a local
+            # store has no live copy to fall back to).
+            from problem1_rag.supabase_store import (
+                supabase as _sb_live)
+            if _sb_live.enabled():
+                try:
+                    live_store = supabase_backed_store(user, doc_ids)
+                    meta = _library_meta_answer(user, live_store,
+                                                clean, doc_ids)
+                    if meta is not None:
+                        logger.info(
+                            "library-meta answered from a live "
+                            "Supabase read: the in-memory store "
+                            "was empty after the sync")
+                        trace.add("library_meta_supabase",
+                                  "the in-memory library was empty "
+                                  "after the sync, so the answer was "
+                                  "read live from Supabase instead")
+                except SupabaseError as exc:
+                    logger.info(
+                        "library-meta fell through: live Supabase "
+                        "read failed (%s)", exc)
+        if meta is None:
+            logger.info(
+                "library-meta fell through: the scope holds no "
+                "documents with opening chunks to answer from")
+            trace.add("library_meta_skipped",
+                      "the message asks about the library itself, "
+                      "but the scope holds no documents to list")
+            return None
+    except Exception as exc:  # noqa: BLE001 - fail-open to the old path
+        logger.info("library-meta fell through: %s", exc)
+        trace.add("library_meta_skipped",
+                  f"the library-meta answer failed ({exc}); "
+                  "falling through to the old path")
         return None
     answer, citations, _retrieved = meta
     trace.add("library_meta",
@@ -4921,6 +5149,19 @@ def _node_free(state: dict) -> dict:
     force_search = bool(state.get("force_search")) and pills
     search_wins = force_search and free_route["intent"] not in (
         "profile_lookup", "conversation_recall", "memory_update")
+    if search_wins:
+        # §98 (F-01): the meta path is reachable from the
+        # force_search branch itself, not only from the early
+        # check above — a meta question must never reach the
+        # web-search branch, whatever order the early returns
+        # run in. (In the normal flow the early check already
+        # answered it; this is the branch's own guard, so a
+        # future reorder can never re-open the live Group B
+        # failure — Documents mode + source بحث asking the
+        # user to send documents the library already holds.)
+        meta_reply = _library_meta_reply(state, trace, clean)
+        if meta_reply is not None:
+            return meta_reply
     if (chat_mode == "free"
             and state.get("check_documents")
             and free_route.get("needs_documents")
@@ -5125,13 +5366,25 @@ def _node_free(state: dict) -> dict:
     # with the main model instead, as if grounding never happened.
     grounded = None
     gemini_key = gemini_config()
+    # §98 (N-37): the grounding pool is nearly spent (past
+    # 400/500 today) — skip Gemini and go straight to the
+    # Serper/Tavily chain, keeping the last of the pool in
+    # reserve. The fallback path below runs when `grounded`
+    # stays None, so skipping here is the whole switch.
+    if (gemini_key is not None and need_search and not deepthink
+            and chat_mode in ("free", "documents")
+            and gemini_grounding_should_prefer_fallback()):
+        trace.add("grounding_pool_low",
+                  "Gemini grounding count is past 400/500 today; "
+                  "using the fallback search chain instead")
     # The grounded branch uses its own system prompt (no mode
     # instruction), so it runs only for free and documents
     # modes — a prompt mode keeps its instruction and uses the
     # fallback-search path, which appends results to the mode's
     # own system prompt instead.
     if (gemini_key is not None and need_search and not deepthink
-            and chat_mode in ("free", "documents")):
+            and chat_mode in ("free", "documents")
+            and not gemini_grounding_should_prefer_fallback()):
         grounded_system = (
             "You are a friendly, helpful general assistant "
             "chatting with the user. " + _LANGUAGE_RULE + " "
@@ -5473,6 +5726,18 @@ def _node_free(state: dict) -> dict:
         if _remaining_s() <= _FREE_TURN_MIN_TIMEOUT_S:
             raise _TurnTimeoutError(
                 "free-turn deadline spent before the model call")
+        # §98 (N-13): ONE overall deadline for the whole
+        # DeepThink turn — the reasoning call, its fallback,
+        # the rewrite and the verification all draw on it, and
+        # a pass past it never starts. The reasoning call
+        # itself is a single provider (NVIDIA), so its 45 s
+        # timeout is a true bound; the chain-walk calls divide
+        # the time left by the chain length (see
+        # _chain_walk_timeout). Residual, in llm.py's hands:
+        # chat_with_reasoning's INTERNAL fallback walk reuses
+        # the reasoning timeout per provider — a deadline-aware
+        # chain walk there is a platform-worker change (see
+        # section98-rag.md, CROSS-WORKER REQUESTS).
         deadline = (min(turn_deadline,
                         time.monotonic() + _DEEPTHINK_BUDGET_S)
                     if deepthink else None)
@@ -5519,10 +5784,15 @@ def _node_free(state: dict) -> dict:
                         break
                 content = llm.chat(
                     fallback_msgs, temperature=0.0,
-                    timeout_s=min(_DEEPTHINK_PASS_TIMEOUT_S,
-                                  max(_FREE_TURN_MIN_TIMEOUT_S,
-                                      _remaining_s())),
-                    max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS)
+                    # §98 (N-13): the last-resort walk divides the
+                    # time left on the DeepThink deadline by the
+                    # chain length, so the whole walk fits inside
+                    # it instead of multiplying the cap per
+                    # provider.
+                    timeout_s=_chain_walk_timeout(
+                        _DEEPTHINK_PASS_TIMEOUT_S, deadline),
+                    max_attempts=_DEEPTHINK_PASS_MAX_ATTEMPTS,
+                    **_sticky_kwargs())
                 reasoning = None
             # Decision 82: the reasoning model may echo its
             # planning as raw untagged text at the start of the
@@ -5627,7 +5897,8 @@ def _node_free(state: dict) -> dict:
             llm.chat(msgs, temperature=0.0,
                      timeout_s=min(25.0, max(
                          _FREE_TURN_MIN_TIMEOUT_S, _remaining_s())),
-                     max_attempts=1, min_interval=0.0))
+                     max_attempts=1, min_interval=0.0,
+                     **_sticky_kwargs()))
         return _strip_citation_markers(clean), None, False, None, False
 
     if deepthink:
@@ -6793,6 +7064,11 @@ def handle_message(session_id: str, message: str, free: bool = False,
                if chat_mode == "voice" else {}),
         }
     config = {"configurable": {"thread_id": session_id}}
+    # §98 (F-03): the turn deadline, kept so the slip repair
+    # below draws on the SAME 55 s window as the graph turn —
+    # a fresh window there let a turn reach ~110 s, over the
+    # function cap.
+    turn_deadline: float | None = None
 
     with Timer("agent", trace_id):
         saved = _GRAPH.get_state(config).values or {}
@@ -6814,10 +7090,18 @@ def handle_message(session_id: str, message: str, free: bool = False,
         # the turn's persist then heals the local checkpoint).
         restored, restore_ok = \
             _restore_tutor_state_with_status(session_id)
+        # §98 (F-05): the version breaks updated_at ties — the
+        # persist writes the SAME updated_at to both stores, so
+        # a same-turn restore would otherwise lose to the local
+        # copy and the next persist would re-try the same version
+        # and be refused as stale. A higher restored version
+        # wins even when the timestamps tie.
         use_restored = (
             restored is not None
-            and (restored.get("updated_at") or 0)
-            > (saved.get("updated_at") or 0))
+            and ((restored.get("updated_at") or 0)
+                 > (saved.get("updated_at") or 0)
+                 or (restored.get("_tutor_version") or 0)
+                 > (saved.get("_tutor_version") or 0)))
         if not use_restored and saved and time.time() - (
                 saved.get("updated_at") or 0) > SESSION_TTL_SECONDS:
             _SAVER.delete_thread(session_id)
@@ -6874,8 +7158,11 @@ def handle_message(session_id: str, message: str, free: bool = False,
         # leave a later one with no time (see _TURN_DEADLINE).
         # The token is reset in the finally: a leaked deadline
         # would poison later turns on this thread.
-        _deadline_token = _TURN_DEADLINE.set(
-            time.monotonic() + 55.0)
+        # §98 (F-03): the value is kept in `turn_deadline` so
+        # the slip repair below reuses this window instead of
+        # starting a fresh 55 s one.
+        turn_deadline = time.monotonic() + 55.0
+        _deadline_token = _TURN_DEADLINE.set(turn_deadline)
         try:
             final = _GRAPH.invoke(invoke_input, config)
         finally:
@@ -6895,7 +7182,10 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # above), so the quiz survives the turn.
     if restore_ok and (chat_mode in ("tutor", "quiz")
                        or use_restored or bool(saved)):
-        _persist_tutor_state(session_id, final)
+        # §98 (N-14): the turn's verified user id binds the
+        # saved row to that user — without it the 403 gate in
+        # problem3_agent/app.py has nothing to check against.
+        _persist_tutor_state(session_id, final, library_user_id)
 
     # Grounding summary for the UI badge: whether this turn's
     # explanation, quiz, or plan came from a verified source note
@@ -6932,15 +7222,21 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # invoke_input, so a stale True can never leak across).
     if not final.get("deepthink_rewritten") and not final.get(
             "skip_slip_repair"):
-        # §96 (P1-12): the repair's JSON calls draw on the same
-        # turn deadline as the graph turn above (a fresh 55 s
-        # window here — the graph turn already spent its own).
-        _repair_token = _TURN_DEADLINE.set(
-            time.monotonic() + 55.0)
-        try:
+        # §98 (F-03): the repair draws on the SAME turn
+        # deadline as the graph turn above — NOT a fresh 55 s
+        # window (the graph turn already spent its own, so a
+        # fresh window let a turn reach ~110 s, over the
+        # function cap). Past the deadline _llm_json raises
+        # _TurnTimeoutError and _repair_foreign_slips keeps the
+        # best text, so the reply is never lost to the budget.
+        if turn_deadline is not None:
+            _repair_token = _TURN_DEADLINE.set(turn_deadline)
+            try:
+                reply = _repair_foreign_slips(reply, clean)
+            finally:
+                _TURN_DEADLINE.reset(_repair_token)
+        else:
             reply = _repair_foreign_slips(reply, clean)
-        finally:
-            _TURN_DEADLINE.reset(_repair_token)
     # §91: the summarize bound, applied once more at the single
     # place every reply leaves the agent — the repair above can
     # only shrink a reply, but a reply that never passed through
@@ -6998,6 +7294,52 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "verified": src.get("verified"),
         "language": "ar" if is_arabic(reply) else "en",
     }
+    # §98 (F-12): a tool-kind reply (summarize / translate)
+    # must never wear the library/RAG badge — it is a
+    # transformation of supplied text, not a grounded answer,
+    # even when it was given an attached document as context
+    # (that context made free_data grounded True, which the
+    # client then badged as RAG in a documents thread).
+    if chat_mode in _TOOL_KIND_MODES:
+        grounding = {"grounded": False, "source": None,
+                     "verified": False,
+                     "language": grounding["language"]}
+        free_chat = data.get("free_chat")
+        if isinstance(free_chat, dict):
+            free_chat["grounded"] = False
+            free_chat["source"] = None
+            free_chat["verified"] = False
+    # §98 (F-02): share this turn with the /qa/ask history for
+    # the same notebook, so a follow-up asked there ("summarise
+    # this notebook's source in 5 points") resolves against
+    # what the agent just answered instead of starting from an
+    # empty history and saying "not found". Best-effort and
+    # capped: the agent's own checkpointer history is
+    # untouched, and a failure here never fails the turn.
+    if (isinstance(scope, dict)
+            and (scope.get("type") or "").strip().lower()
+            == "notebook"
+            and (scope.get("notebook_id") or "").strip()
+            and library_user_id and reply.strip()):
+        try:
+            from problem1_rag.app import _notebook_histories
+            key = (library_user_id,
+                   (scope.get("notebook_id") or "").strip())
+            entries = _notebook_histories.setdefault(key, [])
+            entries.append({"question": clean, "answer": reply})
+            del entries[:-10]
+        except Exception:  # noqa: BLE001 - history share is best-effort
+            pass
+    # §98 (C2): the Groq TPD estimate for this turn (chars/4
+    # of the message + reply) — model answers only, never
+    # rule-based fallbacks.
+    if final.get("mode") in ("llm", "free"):
+        try:
+            from problem1_rag.quota_state import (
+                record_llm_tokens_estimate)
+            record_llm_tokens_estimate(len(clean), len(reply))
+        except Exception:  # noqa: BLE001 - accounting never breaks chat
+            pass
 
     return {
         "trace_id": trace_id,
@@ -7012,6 +7354,11 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "message": reply,
         "thinking": final.get("thinking"),
         "deepthink_effort": final.get("deepthink_effort"),
+        # §98 (F-10): True when this turn's tutor-state restore
+        # read failed and the turn ran on possibly-stale local
+        # state (fail-open) — the client renders the staleness
+        # note from this field.
+        "stale_context": not restore_ok,
         # §91: whether DeepThink actually ran and whether Ultra's
         # verification accepted — the client badges them, and the
         # honest-failure note is already in the reply text.

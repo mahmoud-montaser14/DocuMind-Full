@@ -64,16 +64,32 @@ follow-ups 3-5 min then 504 — an OTPM 429 now fails over
 IMMEDIATELY to the next provider (its own pool can answer
 now) instead of waiting out the window inside one request;
 a plain 429 gets one short wait, then also fails over.
+
+§98 (N-27): the shared core (provider failover, OTPM
+handling, retries, prompt-size guard, throttle) lives in
+shared_llm.py at the repo root; this module keeps only its
+own config resolution, its per-copy constants, and the
+p3-only extras (chat_with_reasoning, guard_score). Same
+providers, same order, same fallbacks — the engine is
+shared, the behaviour is not changed.
 """
 from __future__ import annotations
 
 import logging
 import os
-import re
-import time
+import sys
 from pathlib import Path
 
 import httpx
+
+# Shared core (§98, N-27). The repo root is on sys.path in
+# every real flow (run.py inserts it); bootstrap it here too
+# so the module also resolves from inside this folder.
+try:
+    import shared_llm
+except ImportError:  # pragma: no cover - bootstrap only
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import shared_llm
 
 # Load .env if python-dotenv is installed (it is in requirements.txt).
 # Searches this file's folder and its parents, so a .env at the repo
@@ -105,27 +121,18 @@ OPENAI_BASE_URL = "https://api.openai.com/v1"
 OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
 # Default model when only LLM_API_KEY is set (rule (c)).
 DEFAULT_MODEL = GEMINI_DEFAULT_MODEL
-# Text-LLM failover chain (decision 66). NVIDIA's default model is
-# the small Nemotron reasoning model: the larger Mistral Large 4
-# reasons so long that a normal question exceeds the 30 s call
-# timeout (measured live 2026-12-04: trivial prompt 21 s, realistic
-# prompt >120 s with no reply), while Nemotron answers the same
-# question in ~2 s. NVIDIA_MODEL overrides it.
-NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
-NVIDIA_DEFAULT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-# Gemini chain entry: hardcoded — there is no GEMINI_TEXT_MODEL knob
-# anywhere in the codebase (gemini-3.5-flash-lite is also the
-# grounding model in search.py). LLM_MODEL is NOT reused here: in
-# production it names the Groq model, which Gemini would reject.
-GEMINI_CHAIN_MODEL = "gemini-3.5-flash-lite"
+# Shared provider constants (single source of truth: shared_llm).
+NVIDIA_BASE_URL = shared_llm.NVIDIA_BASE_URL
+NVIDIA_DEFAULT_MODEL = shared_llm.NVIDIA_DEFAULT_MODEL
+GEMINI_CHAIN_MODEL = shared_llm.GEMINI_CHAIN_MODEL
 
 # Groq multi-model split (§86 — see the module docstring for the
 # measured verdicts). Env knobs override the model ids; an empty
 # value disables that entry.
-GROQ_UTILITY_MODEL_DEFAULT = "allam-2-7b"
-GROQ_FAILOVER_MODEL_DEFAULT = "openai/gpt-oss-120b"
-GROQ_GUARD_MODEL_DEFAULT = "meta-llama/llama-prompt-guard-2-86m"
-GROQ_FAILOVER_NAME = "groq-120b"
+GROQ_UTILITY_MODEL_DEFAULT = shared_llm.GROQ_UTILITY_MODEL_DEFAULT
+GROQ_FAILOVER_MODEL_DEFAULT = shared_llm.GROQ_FAILOVER_MODEL_DEFAULT
+GROQ_GUARD_MODEL_DEFAULT = shared_llm.GROQ_GUARD_MODEL_DEFAULT
+GROQ_FAILOVER_NAME = shared_llm.GROQ_FAILOVER_NAME
 PROMPT_GUARD_THRESHOLD = 0.5
 # Hidden Qwen output-tokens-per-minute cap (measured 2026-12-06):
 # an OTPM 429 waits at least this long, at most OTPM_MAX_WAIT_S.
@@ -134,65 +141,62 @@ PROMPT_GUARD_THRESHOLD = 0.5
 # _OTPMExhausted): waiting 60 s inside a request that must fit
 # the function timeout is what turned an OTPM 429 into a 3-5 min
 # reply.
-OTPM_MIN_WAIT_S = 60.0
-OTPM_MAX_WAIT_S = 65.0
+OTPM_MIN_WAIT_S = shared_llm.OTPM_MIN_WAIT_S
+OTPM_MAX_WAIT_S = shared_llm.OTPM_MAX_WAIT_S
 # A plain (non-OTPM) 429 gets at most this one short wait before
 # the provider is abandoned for the next one (§88). A provider
 # Retry-After longer than this is NOT honoured — the next
 # provider answers now, and the capped provider is retried on
 # the next message, not this one.
-MAX_429_WAIT_S = 10.0
+MAX_429_WAIT_S = shared_llm.MAX_429_WAIT_S
+
+# Shared constants (single source of truth: shared_llm).
+TIMEOUT_S = shared_llm.TIMEOUT_S
+MAX_RETRIES = shared_llm.MAX_RETRIES
+_MIN_INTERVAL_S = shared_llm.MIN_INTERVAL_S
+PROMPT_CHAR_BUDGET = shared_llm.PROMPT_CHAR_BUDGET
 
 
-class _OTPMExhausted(RuntimeError):
+class _OTPMExhausted(shared_llm.OTPMExhausted):
     """An OTPM 429 from one provider: the per-minute output-token
     cap is hit, and the right move is immediate failover to the
     next provider — never a 60-65 s wait inside this request
     (§88). chat() catches it per provider and moves on."""
+
 
 logger = logging.getLogger(__name__)
 # Name of the provider that answered the most recent successful
 # chat() call ("primary", "nvidia", "gemini" or "openai"), or None
 # before any call has succeeded.
 _last_provider: str | None = None
-TIMEOUT_S = 30.0
-MAX_RETRIES = 2
-# Minimum seconds between LLM calls. The golden set + invoice run fire
-# ~20 calls in a burst, and Gemini's free tier rate-limits that (429);
-# retries only amplify the burst. 7 s spacing keeps the sustained rate
-# under ~8 calls/minute.
-_MIN_INTERVAL_S = 7.0
 _last_call_at = 0.0
 
 
 def _throttle(min_interval: float | None = None) -> None:
+    """Space LLM calls by `min_interval` (default 7 s). The clock
+    is this module's own global (tests set llm._last_call_at
+    directly and patch llm._throttle; guard_score saves and
+    restores it)."""
     global _last_call_at
-    interval = _MIN_INTERVAL_S if min_interval is None else min_interval
-    wait = interval - (time.monotonic() - _last_call_at)
-    if wait > 0:
-        time.sleep(wait)
-    _last_call_at = time.monotonic()
+    _last_call_at = shared_llm.throttle(_last_call_at, min_interval)
 
 
 def _clean_env(name: str) -> str:
     """One env var, stripped; empty when unset or blank."""
-    return (os.environ.get(name) or "").strip()
+    return shared_llm.clean_env(name)
 
 
 def _clean_key(name: str) -> str:
     """One API-key env var: stripped, and empty when unset, blank,
     or a placeholder from .env.example."""
-    value = _clean_env(name)
-    if not value or value in _PLACEHOLDER_KEYS:
-        return ""
-    return value
+    return shared_llm.clean_key(name, _PLACEHOLDER_KEYS)
 
 
 def _is_groq_url(base_url: str | None) -> bool:
     """True when the endpoint is Groq (its base_url contains
     groq.com). The test fake https://groq.example.com/v1 does
     NOT contain groq.com, so tests keep the old chain."""
-    return "groq.com" in (base_url or "")
+    return shared_llm.is_groq_url(base_url)
 
 
 def _groq_model(env_name: str, default: str) -> str:
@@ -200,10 +204,7 @@ def _groq_model(env_name: str, default: str) -> str:
     default; set-but-empty DISABLES that entry (an empty
     GROQ_FAILOVER_MODEL removes the failover, it does not
     silently fall back to the default)."""
-    raw = os.environ.get(env_name)
-    if raw is None:
-        return default
-    return raw.strip()
+    return shared_llm.groq_model(env_name, default)
 
 
 def _groq_failover_entry(primary: dict) -> dict | None:
@@ -215,15 +216,7 @@ def _groq_failover_entry(primary: dict) -> dict | None:
     failover model. Added directly to the chain, not via _add:
     _add dedupes on (base_url, api_key), which the failover
     shares with the primary."""
-    model = _groq_model("GROQ_FAILOVER_MODEL",
-                        GROQ_FAILOVER_MODEL_DEFAULT)
-    if not model or not _is_groq_url(primary.get("base_url")):
-        return None
-    if model == primary["model"]:
-        return None
-    return {"name": GROQ_FAILOVER_NAME,
-            "base_url": primary["base_url"].rstrip("/"),
-            "model": model, "api_key": primary["api_key"]}
+    return shared_llm.groq_failover_entry(primary)
 
 
 def resolve_llm_config() -> dict:
@@ -277,34 +270,9 @@ def resolve_llm_chain() -> list[dict]:
     twice. A future provider is one more _add() call here, not
     a new code path. Returns [] when no key is set at all.
     """
-    chain: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-
-    def _add(name: str, base_url: str, model: str, api_key: str) -> None:
-        if not api_key:
-            return
-        key = (base_url.rstrip("/"), api_key)
-        if key in seen:
-            return
-        seen.add(key)
-        chain.append({"name": name, "base_url": base_url.rstrip("/"),
-                      "model": model, "api_key": api_key})
-
-    primary = resolve_llm_config()
-    if primary["api_key"] is not None:
-        _add("primary", primary["base_url"], primary["model"],
-             primary["api_key"])
-        failover = _groq_failover_entry(primary)
-        if failover is not None:
-            chain.append(failover)
-    _add("nvidia", NVIDIA_BASE_URL,
-         _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL,
-         _clean_key("NVIDIA_API_KEY"))
-    _add("gemini", GEMINI_BASE_URL, GEMINI_CHAIN_MODEL,
-         _clean_key("GEMINI_API_KEY"))
-    _add("openai", OPENAI_BASE_URL, OPENAI_DEFAULT_MODEL,
-         _clean_key("OPENAI_API_KEY"))
-    return chain
+    return shared_llm.build_chain(
+        resolve_llm_config(), include_groq_failover=True,
+        placeholders=_PLACEHOLDER_KEYS)
 
 
 def available() -> bool:
@@ -324,115 +292,23 @@ def last_provider_name() -> str | None:
     return _last_provider
 
 
-# Prompt-size guard (decision 66-fix): Groq rejected a call live
-# with 413 Payload Too Large, but every prompt path traced in the
-# app is bounded far under the model's 131,072-token context, so
-# the exact trigger is not established. Rather than guess, this
-# makes an oversized prompt impossible: anything over the budget
-# is cut down deterministically before any provider is called.
-# 90,000 chars stays far under the 131k context, leaving room
-# for an uncapped completion (free reply length).
-PROMPT_CHAR_BUDGET = 90_000
-_TRUNCATION_MARKER = "[...truncated...]\n"
-
-
 def _guard_prompt_size(messages: list[dict]) -> list[dict]:
-    """Cap the total prompt at PROMPT_CHAR_BUDGET chars.
-
-    Drops the oldest non-system, non-final messages first (stale
-    history turns), then truncates the longest remaining message,
-    keeping its tail so a question at the end survives. The
-    returned list never exceeds the budget. The input list is not
-    mutated. Logs a warning with before/after sizes when anything
-    was cut.
-    """
-    def _size(msgs: list[dict]) -> int:
-        return sum(len(str(m.get("content") or "")) for m in msgs)
-
-    total = _size(messages)
-    if total <= PROMPT_CHAR_BUDGET:
-        return messages
-    guarded = [dict(m) for m in messages]
-    dropped = 0
-    # Drop the oldest droppable messages — never the system message
-    # and never the final message — until under budget or none left.
-    while _size(guarded) > PROMPT_CHAR_BUDGET and len(guarded) > 2:
-        idx = next((i for i, m in enumerate(guarded)
-                    if m.get("role") != "system" and i < len(guarded) - 1),
-                   None)
-        if idx is None:
-            break
-        del guarded[idx]
-        dropped += 1
-    # Still over: truncate the longest message, keeping its tail.
-    # Each pass strictly shrinks the total (or drops the message
-    # when it is already shorter than the marker), so this ends.
-    while _size(guarded) > PROMPT_CHAR_BUDGET and guarded:
-        before = _size(guarded)
-        longest = max(range(len(guarded)),
-                      key=lambda i: len(str(guarded[i].get("content") or "")))
-        content = str(guarded[longest].get("content") or "")
-        excess = before - PROMPT_CHAR_BUDGET
-        keep = max(0, len(content) - excess - len(_TRUNCATION_MARKER))
-        guarded[longest] = dict(guarded[longest])
-        guarded[longest]["content"] = (
-            _TRUNCATION_MARKER + content[len(content) - keep:]
-            if keep else _TRUNCATION_MARKER)
-        if _size(guarded) >= before:
-            if len(guarded) <= 1:
-                break
-            del guarded[longest]
-    after = _size(guarded)
-    logger.warning("Prompt exceeded %d chars (%d); dropped %d message(s), "
-                   "truncated to %d chars",
-                   PROMPT_CHAR_BUDGET, total, dropped, after)
-    return guarded
-
-
-_RETRY_AGAIN_RE = re.compile(r"try again in ([\d.]+)\s*s",
-                              re.IGNORECASE)
+    """Cap the total prompt at PROMPT_CHAR_BUDGET chars (see
+    shared_llm.guard_prompt_size)."""
+    return shared_llm.guard_prompt_size(messages, logger)
 
 
 def _retry_after_seconds(exc: Exception) -> float | None:
     """Seconds the provider asked to wait, from the Retry-After
     header or a "try again in Xs" phrase in the response body /
     error text; None when the provider said nothing usable."""
-    resp = getattr(exc, "response", None)
-    if resp is not None:
-        headers = getattr(resp, "headers", None) or {}
-        raw = None
-        try:
-            raw = headers.get("retry-after")
-        except Exception:  # noqa: BLE001 - header read is best-effort
-            raw = None
-        if raw:
-            try:
-                return float(str(raw).strip())
-            except ValueError:
-                pass
-        try:
-            body = resp.text or ""
-        except Exception:  # noqa: BLE001 - body is best-effort only
-            body = ""
-        match = _RETRY_AGAIN_RE.search(body)
-        if match:
-            return float(match.group(1))
-    match = _RETRY_AGAIN_RE.search(str(exc))
-    return float(match.group(1)) if match else None
+    return shared_llm.retry_after_seconds(exc)
 
 
 def _is_otpm_error(exc: Exception) -> bool:
     """True when a 429 is the hidden output-tokens-per-minute
     cap (the body names OTPM / output tokens per minute)."""
-    text = str(exc)
-    resp = getattr(exc, "response", None)
-    if resp is not None:
-        try:
-            text = (resp.text or "") + " " + text
-        except Exception:  # noqa: BLE001 - body is best-effort only
-            pass
-    lowered = text.lower()
-    return "otpm" in lowered or "output tokens per minute" in lowered
+    return shared_llm.is_otpm_error(exc)
 
 
 def _payload(provider: dict, messages: list[dict],
@@ -440,14 +316,8 @@ def _payload(provider: dict, messages: list[dict],
     """Chat-completions payload. max_tokens is included only when
     the caller passed one — None leaves the reply length to the
     provider (free reply length)."""
-    payload = {
-        "model": provider["model"],
-        "messages": messages,
-        "temperature": temperature,
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    return payload
+    return shared_llm.payload(provider, messages, temperature,
+                              max_tokens)
 
 
 def _call_provider_full(provider: dict, messages: list[dict],
@@ -486,76 +356,12 @@ def _call_provider_full(provider: dict, messages: list[dict],
     a second 429 on the same provider fails over immediately
     instead of waiting 20 s more. Anything else keeps the
     1 s / 2 s exponential backoff."""
-    attempts = MAX_RETRIES + 1 if max_attempts is None else max_attempts
-    timeout = TIMEOUT_S if timeout_s is None else timeout_s
-    last_exc: Exception | None = None
-    for attempt in range(attempts):
-        try:
-            if attempt == 0:
-                _throttle(min_interval)
-            resp = httpx.post(
-                f"{provider['base_url']}/chat/completions",
-                headers={"Authorization": f"Bearer {provider['api_key']}"},
-                json=_payload(provider, messages, temperature, max_tokens),
-                timeout=timeout,
-            )
-            resp.raise_for_status()
-            message = resp.json()["choices"][0]["message"]
-            content = message.get("content")
-            if content is None or not str(content).strip():
-                raise RuntimeError("LLM returned an empty reply")
-            # Reasoning models return their thinking in a
-            # separate field — `reasoning_content` on NVIDIA,
-            # `reasoning` on some OpenAI-compatible endpoints.
-            # Either is captured here instead of being dropped
-            # (§88: a reasoning call whose thinking field was
-            # missed showed no thinking block at all).
-            reasoning = (message.get("reasoning_content")
-                         or message.get("reasoning"))
-            reasoning = (reasoning.strip()
-                         if isinstance(reasoning, str) and reasoning.strip()
-                         else None)
-            return content, reasoning
-        except Exception as exc:  # timeout / 5xx / rate limit
-            last_exc = exc
-            if attempt >= attempts - 1:
-                break
-            if _is_otpm_error(exc):
-                # §88: fail over NOW — waiting out the 60 s
-                # per-minute window inside this request is what
-                # made replies take minutes, and the next
-                # provider has its own pool.
-                raise _OTPMExhausted(
-                    f"provider {provider['name']} hit its "
-                    f"output-tokens-per-minute cap: {exc}") from exc
-            status = getattr(exc, "response", None)
-            is_429 = (status is not None
-                      and getattr(status, "status_code", None) == 429) \
-                or "429" in str(exc)
-            if is_429:
-                if attempt > 0:
-                    # Second 429 on this provider: fail over
-                    # now instead of waiting 20 s more.
-                    break
-                retry_after = _retry_after_seconds(exc)
-                wait = (min(retry_after, MAX_429_WAIT_S)
-                        if retry_after is not None else 10.0)
-                time.sleep(wait)
-            else:
-                time.sleep(2 ** attempt)
-    # Decision 66-fix: when the provider answers with an HTTP
-    # error, surface the first 500 chars of its response body —
-    # the status line alone ("413 Payload Too Large") says nothing
-    # about why, and the next failure needs to be diagnosable.
-    body = ""
-    resp = getattr(last_exc, "response", None)
-    if resp is not None:
-        try:
-            body = (resp.text or "")[:500]
-        except Exception:  # noqa: BLE001 - body is best-effort only
-            body = ""
-    suffix = f" | provider response body: {body}" if body else ""
-    raise RuntimeError(f"LLM call failed after {attempts} attempts: {last_exc}{suffix}")
+    return shared_llm.call_provider(
+        provider, messages, temperature, max_tokens,
+        timeout_s=timeout_s, max_attempts=max_attempts,
+        throttle_fn=_throttle, min_interval=min_interval,
+        throttle_mode="first", otp_mode="failover",
+        capture_reasoning=True, logger=logger)
 
 
 def _call_provider(provider: dict, messages: list[dict],
@@ -676,27 +482,15 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
     agent._llm_json)."""
     global _last_provider
     chain = resolve_llm_chain()
-    primary = chain[0] if chain else None
-    utility_model = _groq_model("GROQ_UTILITY_MODEL",
-                                GROQ_UTILITY_MODEL_DEFAULT)
-    if (primary is not None and utility_model
-            and _is_groq_url(primary.get("base_url"))
-            and primary["model"] != utility_model
-            and not (exclude and "primary" in exclude)):
-        provider = dict(primary, model=utility_model)
-        try:
-            content = _call_provider(
-                provider, _guard_prompt_size(messages), temperature,
-                max_tokens, min_interval,
-                timeout_s=timeout_s, max_attempts=max_attempts)
-        except Exception as exc:  # noqa: BLE001 - fall back
-            logger.info("Groq utility model %s failed (%s); using "
-                        "default chain", utility_model, exc)
-        else:
-            _last_provider = "groq-utility"
-            logger.info("LLM answered via Groq utility model %s",
-                        utility_model)
-            return content
+    content = shared_llm.try_utility_model(
+        chain, messages, call_fn=_call_provider,
+        guard_fn=_guard_prompt_size, temperature=temperature,
+        max_tokens=max_tokens, timeout_s=timeout_s,
+        max_attempts=max_attempts, min_interval=min_interval,
+        exclude=exclude, logger=logger)
+    if content is not None:
+        _last_provider = "groq-utility"
+        return content
     kwargs: dict = {"temperature": temperature,
                     "max_tokens": max_tokens,
                     "min_interval": min_interval}
@@ -811,39 +605,15 @@ def chat(messages: list[dict], temperature: float = 0.0,
     """
     global _last_provider
     chain = resolve_llm_chain()
-    if not chain:
-        raise RuntimeError("LLM_API_KEY is not set.")
-    # Decision 66-fix: cap the prompt before any provider sees
-    # it (see _guard_prompt_size).
-    messages = _guard_prompt_size(messages)
-    errors: list[str] = []
-    attempted = 0
-    for provider in chain:
-        if exclude and provider["name"] in exclude:
-            continue
-        if provider["name"] == GROQ_FAILOVER_NAME and not groq_failover:
-            continue
-        try:
-            content = _call_provider(provider, messages, temperature,
-                                     max_tokens,
-                                     0.0 if attempted else min_interval,
-                                     timeout_s=timeout_s,
-                                     max_attempts=max_attempts)
-        except _OTPMExhausted as exc:
-            attempted += 1
-            errors.append(f"{provider['name']}: {exc}")
-            logger.info("LLM provider %s hit its OTPM cap; failing "
-                        "over immediately", provider["name"])
-            continue
-        except Exception as exc:
-            attempted += 1
-            errors.append(f"{provider['name']}: {exc}")
-            logger.info("LLM provider %s failed (%s); trying next provider",
-                        provider["name"], exc)
-            continue
-        _last_provider = provider["name"]
-        logger.info("LLM answered via provider %s (model %s)",
-                    provider["name"], provider["model"])
-        return content
-    raise RuntimeError("LLM call failed on all configured providers: "
-                       + "; ".join(errors))
+    content, name = shared_llm.run_chain(
+        chain, messages, call_fn=_call_provider,
+        guard_fn=_guard_prompt_size, temperature=temperature,
+        max_tokens=max_tokens, timeout_s=timeout_s,
+        max_attempts=max_attempts, min_interval=min_interval,
+        min_interval_for=lambda i, attempted: (
+            min_interval if attempted == 0 else 0.0),
+        exclude=exclude, groq_failover=groq_failover,
+        no_key_message="LLM_API_KEY is not set.",
+        logger=logger)
+    _last_provider = name
+    return content

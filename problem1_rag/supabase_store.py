@@ -14,7 +14,7 @@ Keys are never logged, and request headers are never logged.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import httpx
@@ -84,6 +84,21 @@ def _error_detail(resp: httpx.Response) -> str:
     if isinstance(data, dict) and data.get("message"):
         return str(data["message"])[:200]
     return ""
+
+
+def _is_p5_doc(row: dict) -> bool:
+    """True when the row is a Problem 5 upload (§98, F-11).
+
+    P5's uploads live under the p5/ namespace by contract
+    (uploads/p5/ locally; a p5/ doc_id or saved_name prefix
+    in Storage). Such rows are never indexed into the
+    Problem 1 library — this mirrors the local
+    load_saved_uploads skip. P5 is not mounted yet, so today
+    this is a contract pin for any future sync that preserves
+    the subdir prefix, not a live filter.
+    """
+    return (str(row.get("doc_id") or "").startswith("p5/")
+            or str(row.get("saved_name") or "").startswith("p5/"))
 
 
 class SupabaseStore:
@@ -312,6 +327,9 @@ class SupabaseStore:
         if user_id is not None and row.get("user_id") != user_id:
             raise SupabaseError(
                 "delete_document returned a row for another user")
+        # §98 (N-36): audit hook — best-effort, never raises.
+        self.log_audit_event("delete", user_id, "document", doc_id,
+                             token=token)
         return row
 
     # -- chat history sync (decision 73) / memories (decision 74) --
@@ -333,23 +351,93 @@ class SupabaseStore:
         (change 2). §91: soft-deleted rows (deleted_at set) are
         excluded — by the PostgREST filter and, as defence in
         depth, by the Python filter below, the same pattern as
-        the user_id check."""
+        the user_id check. §98: the monotonic version counter
+        rides along when the version migration has run (None
+        for pre-version rows — the handler then falls back to
+        the §96 timestamp/length newer-wins rule)."""
         params = {"select": "session_id,title,messages,updated_at,"
-                            "user_id,notebook_id,mode,deleted_at",
+                            "user_id,notebook_id,mode,deleted_at,"
+                            "version",
                   "order": "updated_at.desc",
                   "deleted_at": "is.null"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
-        rows = self._paged_get("/rest/v1/chat_sessions", params,
-                               token=token)
+        try:
+            rows = self._paged_get("/rest/v1/chat_sessions", params,
+                                   token=token)
+        except SupabaseError as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            # §98: the live chat_sessions table predates the
+            # version migration (supabase_schema_98_chat_version
+            # .sql, NOT run live) — the SELECT naming `version`
+            # 42703s. Retry without it and synthesize version
+            # None, the same legacy-fallback pattern
+            # list_memories uses for the §74 typed columns
+            # (F-28). A permissions failure never retries — it
+            # is not a missing column, and masking it would
+            # hide a real grant problem.
+            params = {"select": "session_id,title,messages,"
+                                "updated_at,user_id,notebook_id,"
+                                "mode,deleted_at",
+                      "order": "updated_at.desc",
+                      "deleted_at": "is.null"}
+            if user_id is not None:
+                params["user_id"] = f"eq.{user_id}"
+            rows = self._paged_get("/rest/v1/chat_sessions", params,
+                                   token=token)
+            rows = [dict(r, version=None) for r in rows]
         if user_id is not None:
             rows = [r for r in rows if r.get("user_id") == user_id]
         return [r for r in rows if not r.get("deleted_at")]
 
+    def list_deleted_chat_sessions(self, user_id=None, token=None,
+                                   limit: int = 50) -> list[dict]:
+        """Soft-deleted sessions from the last 30 days (§98,
+        F-26 — the server side of the "restore chats" dialog,
+        which used to list only local copies and never asked
+        the server). Newest deletion first; each row carries
+        session_id, title, deleted_at and user_id. Rows older
+        than 30 days are past the restore window and never
+        listed. When the live table predates the §91 soft-delete
+        migration there is no deleted_at column at all — then
+        no row can be soft-deleted, so the honest answer is an
+        empty list (logged), not an error. Any other failure
+        raises SupabaseError, like every other store read."""
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(days=30)).isoformat()
+        params = {"select": "session_id,title,deleted_at,user_id",
+                  "order": "deleted_at.desc",
+                  # A NULL deleted_at never satisfies `gt`, so
+                  # this one filter excludes both live rows and
+                  # rows deleted more than 30 days ago.
+                  "deleted_at": f"gt.{cutoff}"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+        try:
+            rows = self._paged_get("/rest/v1/chat_sessions", params,
+                                   token=token)
+        except SupabaseError as exc:
+            if not _is_missing_column_error(exc):
+                raise
+            logger.info(
+                "supabase list_deleted: no deleted_at column "
+                "(§91 migration not run live) — no soft-deleted "
+                "sessions can exist")
+            return []
+        if user_id is not None:
+            rows = [r for r in rows if r.get("user_id") == user_id]
+        rows = [r for r in rows if r.get("deleted_at")]
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = 50
+        return rows[:max(1, min(50, limit))]
+
     def upsert_chat_session(self, session_id: str, title: str,
                             messages: list, user_id=None,
                             token=None, notebook_id=None,
-                            mode=None) -> None:
+                            mode=None, version=None) -> None:
         """Save one session (whole message array) via the
         upsert_chat_session RPC. Decision 75: notebook_id is
         passed through when the session is a notebook thread
@@ -361,7 +449,16 @@ class SupabaseStore:
         per-message modes live on the messages themselves.
         §91: the upsert also CLEARS deleted_at — that is the
         restore contract: the client restores a deleted chat
-        by re-PUTting it, and the row comes back alive."""
+        by re-PUTting it, and the row comes back alive. §98:
+        version is the client's monotonic counter for this
+        session (p_version); omitted (None) for legacy callers
+        — the RPC then bumps the stored version itself, and
+        the handler-side guard falls back to the §96
+        timestamp/length rule. The RPC (once the §98 version
+        migration has run) applies the write only when
+        p_version is newer than the stored one, so a stale
+        caller can never clobber a newer server copy even
+        through a direct RPC call."""
         body = {"p_session_id": session_id, "p_title": title,
                 "p_messages": messages}
         if user_id is not None:
@@ -370,6 +467,8 @@ class SupabaseStore:
             body["p_notebook_id"] = notebook_id
         if mode is not None:
             body["p_mode"] = mode
+        if version is not None:
+            body["p_version"] = int(version)
         self._request("POST", "/rest/v1/rpc/upsert_chat_session",
                       json=body, token=token)
 
@@ -421,6 +520,44 @@ class SupabaseStore:
             raise SupabaseError(
                 "restore_chat_session returned a row for another user")
         return row
+
+    def log_audit_event(self, event_type: str, user_id=None,
+                        target_type=None, target_id=None,
+                        detail=None, token=None) -> dict | None:
+        """Write one audit event (§98, N-36) via the
+        log_audit_event RPC — delete / restore / share /
+        settings-change, one row per user action. NEVER raises
+        and never blocks the caller: when Supabase is
+        unconfigured, the migration has not run live (the RPC
+        404s), or the write fails for any other reason, the
+        event is dropped with a log line and None is returned.
+        An audit bug must never break a delete, a restore or a
+        settings toggle — the same fail-open rule as the
+        Orpheus budget. Returns the inserted row when the
+        write landed."""
+        body = {"p_event_type": event_type}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        if target_type is not None:
+            body["p_target_type"] = target_type
+        if target_id is not None:
+            body["p_target_id"] = target_id
+        if detail is not None:
+            body["p_detail"] = detail
+        try:
+            resp = self._request(
+                "POST", "/rest/v1/rpc/log_audit_event",
+                json=body, token=token)
+            rows = resp.json()
+        except SupabaseError as exc:
+            logger.info("audit event not recorded (%s): %s",
+                        event_type, exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 - audit is best-effort
+            logger.info("audit event not recorded (%s): %s",
+                        event_type, type(exc).__name__)
+            return None
+        return rows[0] if rows else None
 
     def list_memories(self, user_id=None, token=None) -> list[dict]:
         """All of the caller's saved facts, newest first. The
@@ -528,6 +665,11 @@ class SupabaseStore:
         rows = resp.json()
         if not rows:
             raise SupabaseError("set_memory_enabled returned no row")
+        # §98 (N-36): audit hook — best-effort, never raises.
+        self.log_audit_event(
+            "settings_change", user_id, "user_settings",
+            str(user_id) if user_id is not None else None,
+            detail={"memory_enabled": bool(enabled)}, token=token)
         return rows[0]
 
     def add_memory(self, content: str, user_id=None,
@@ -791,7 +933,12 @@ class SupabaseStore:
         resp = self._request("POST", "/rest/v1/rpc/delete_share_link",
                              json=body, token=token)
         rows = resp.json()
-        return rows[0] if rows else None
+        if not rows:
+            return None
+        # §98 (N-36): audit hook — best-effort, never raises.
+        self.log_audit_event("share_revoke", user_id, "share_link",
+                             notebook_id, token=token)
+        return rows[0]
 
     # -- public-share reads (decision 80, fix round 3) -----------
     # Direct table reads for GET /share/{token} — NOT the
@@ -936,6 +1083,9 @@ class SupabaseStore:
         if user_id is not None:
             changed = [r for r in changed
                        if r.get("user_id") == user_id]
+        # §98 (F-11, coordinator): Problem 5's p5/ namespace is
+        # never indexed into the Problem 1 library.
+        changed = [r for r in changed if not _is_p5_doc(r)]
         live_ids = [r["doc_id"] for r in changed if not r.get("deleted_at")]
         try:
             rows = self.chunks_for(live_ids, user_id, token) if live_ids else []
@@ -984,6 +1134,9 @@ class SupabaseStore:
         # store, even if the query layer leaks one.
         if user_id is not None:
             docs = [d for d in docs if d.get("user_id") == user_id]
+        # §98 (F-11, coordinator): Problem 5's p5/ namespace is
+        # never indexed into the Problem 1 library.
+        docs = [d for d in docs if not _is_p5_doc(d)]
         doc_ids = [d["doc_id"] for d in docs]
         rows = self.chunks_for(doc_ids, user_id, token) if doc_ids else []
         for chunk in rows:

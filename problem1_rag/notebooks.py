@@ -41,8 +41,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import llm, ocr
-from .app import _context_for, _sync_supabase, ingest_text_document
+from .app import (_context_for, _delete_disk_files, _sync_supabase,
+                  DATA_ONLY_INSTRUCTION, ingest_text_document,
+                  wrap_data_context)
 from .auth import Principal, require_account_user
+from .bounded_call import bounded_llm_call
+from .failopen import note_failopen as _note_failopen
 from .library_meta import is_library_meta_question
 from .links import (
     _clean_link_url, _fetch_link_content, _fetch_link_text,
@@ -91,6 +95,17 @@ _QUIZ_SYSTEM = (
 _TRUNCATED_NOTE = (
     "Note: the documents below are a truncated excerpt (the "
     "first 12,000 characters) — use only what is shown here, "
+    "never pretend full coverage.")
+# §98 (N-05): the overview's own context cap. The overview
+# took ~30 s live because it sent the whole 12,000-char
+# notebook context to the model; 8,000 chars still cover a
+# 2–3 sentence summary, and the doc-id cache already avoids
+# regenerating. The truncated note names the real cap, so the
+# model never pretends full coverage.
+_OVERVIEW_MAX_CONTEXT_CHARS = 8000
+_OVERVIEW_TRUNCATED_NOTE = (
+    "Note: the documents below are a truncated excerpt (the "
+    "first 8,000 characters) — use only what is shown here, "
     "never pretend full coverage.")
 # Studio generations (§97, item 11): NotebookLM parity for
 # mind map / slides / data table — one bounded LLM call each,
@@ -501,15 +516,22 @@ def _generate(user: Principal, notebook_id: str, kind: str,
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
     text, truncated = _notebook_context(user, notebook_id)
     system = system_template.format(lang=_LANG_NAMES[lang])
-    user_prompt = f"Documents (from the notebook):\n\n{text}"
+    # §98 (N-15): the notebook documents are DATA, not
+    # instructions — wrapped in the delimiters, with the
+    # instruction appended to the system prompt.
+    system += DATA_ONLY_INSTRUCTION
+    user_prompt = ("Documents (from the notebook):\n\n"
+                   f"{wrap_data_context(text)}")
     if truncated:
         user_prompt += f"\n\n{_TRUNCATED_NOTE}"
     try:
-        reply = llm.chat(
+        # §98 (N-30): the one bounded call (25 s, one attempt,
+        # no throttle).
+        reply = bounded_llm_call(
+            llm,
             [{"role": "system", "content": system},
              {"role": "user", "content": user_prompt}],
-            temperature=0.0,
-            timeout_s=25.0, max_attempts=1, min_interval=0.0)
+            budget_s=25.0, temperature=0.0)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if kind == "plan":
@@ -571,15 +593,22 @@ def _overview_summary(text: str, truncated: bool,
     if not llm.available():
         return None, NO_LLM_DETAIL
     system = _OVERVIEW_SYSTEM.format(lang=_LANG_NAMES[lang])
-    user_prompt = f"Documents (from the notebook):\n\n{text}"
+    # §98 (N-15): DATA delimiters + instruction, as in
+    # _generate. The truncated note names the overview's own
+    # 8,000-char cap (N-05), not the 12,000-char notebook cap.
+    system += DATA_ONLY_INSTRUCTION
+    user_prompt = ("Documents (from the notebook):\n\n"
+                   f"{wrap_data_context(text)}")
     if truncated:
-        user_prompt += f"\n\n{_TRUNCATED_NOTE}"
+        user_prompt += f"\n\n{_OVERVIEW_TRUNCATED_NOTE}"
     try:
-        reply = llm.chat(
+        # §98 (N-30): the one bounded call (15 s, one attempt,
+        # no throttle).
+        reply = bounded_llm_call(
+            llm,
             [{"role": "system", "content": system},
              {"role": "user", "content": user_prompt}],
-            temperature=0.0,
-            timeout_s=15.0, max_attempts=1, min_interval=0.0)
+            budget_s=15.0, temperature=0.0)
     except Exception:  # noqa: BLE001 - any failure is a null summary
         return None, "The overview could not be generated."
     reply = (reply or "").strip()
@@ -925,6 +954,14 @@ def notebook_overview(notebook_id: str, language: str | None = None,
         return {"notebook_id": notebook_id, "source_count": 0,
                 "doc_ids": [], "summary": None, "error": None}
     text, truncated = _notebook_context(user, notebook_id)
+    # §98 (N-05): cap the context sent to the overview LLM at
+    # ~8,000 chars — the 12,000-char notebook context is what
+    # made the overview take ~30 s live. The doc-id cache
+    # below is unchanged: a capped summary regenerates exactly
+    # when the sources change.
+    if len(text) > _OVERVIEW_MAX_CONTEXT_CHARS:
+        text = text[:_OVERVIEW_MAX_CONTEXT_CHARS]
+        truncated = True
     lang = (language or "").strip().lower()
     if lang not in _LANG_NAMES:
         lang = "ar" if _is_arabic(text) else "en"
@@ -934,6 +971,10 @@ def notebook_overview(notebook_id: str, language: str | None = None,
     if hit is not None:
         return dict(hit)
     summary, error = _overview_summary(text, truncated, lang)
+    if error is not None:
+        # §98 (C5/N-34): an overview failure is a fail-open
+        # event — counted, so it stops being silent.
+        _note_failopen("overview")
     body = {"notebook_id": notebook_id,
             "source_count": len(doc_ids), "doc_ids": doc_ids,
             "summary": summary, "error": error}
@@ -1103,14 +1144,75 @@ def _clean_slides(data) -> tuple[str | None, list[dict] | None]:
     return deck_title, slides
 
 
-def _clean_datatable(data) -> tuple[list[dict], list[dict]]:
+def _is_numeric_cell(value) -> tuple[bool, str | None]:
+    """(is_numeric, canonical_text): a JSON number, or a string
+    that parses as one ("49", "1,200", "49.5"), is numeric —
+    the kind of cell a model can invent. Booleans are not
+    numbers here (they render as Yes/No). The canonical text
+    is the form the source check looks for ("49.0" -> "49")."""
+    if isinstance(value, bool):
+        return False, None
+    if isinstance(value, (int, float)):
+        return True, (str(int(value)) if float(value).is_integer()
+                      else repr(value))
+    if isinstance(value, str):
+        raw = value.strip().replace(",", "").replace("٬", "")
+        if not raw:
+            return False, None
+        try:
+            num = float(raw)
+        except ValueError:
+            return False, None
+        return True, (str(int(num)) if num.is_integer() else raw)
+    return False, None
+
+
+def _number_sourced(canonical: str, context_text: str) -> bool:
+    """True when this number appears verbatim in the notebook
+    context (§98, F-07): the number is sourced, not invented.
+    Matching is on digit boundaries in a comma-stripped
+    context, so "49" matches "49" and "49.0" but not "490"
+    or "149". No context at all means unsourced — a number
+    with nothing to check against cannot be called sourced."""
+    if not context_text:
+        return False
+    flat = context_text.replace(",", "").replace("٬", "")
+    variants = {canonical}
+    try:
+        num = float(canonical)
+        variants.add(str(int(num)) if num.is_integer()
+                     else repr(num))
+        variants.add(f"{num:.1f}")
+    except ValueError:
+        pass
+    for variant in variants:
+        if re.search(rf"(?<!\d){re.escape(variant)}(?!\d)",
+                     flat):
+            return True
+    return False
+
+
+def _clean_datatable(data, context_text: str = "") -> tuple[list[dict], list[dict]]:
     """(tables, charts), structurally valid only. A table row
     must be exactly as long as its headers — a short/long
     row is dropped, never padded with invented cells. A
     chart value must be a real number — a non-numeric value
     drops its label/value pair, never a guessed number.
     Both lists may legitimately be empty: the caller then
-    answers the honest no-tabular-content note."""
+    answers the honest no-tabular-content note.
+    §98 (F-07): every NUMERIC cell is tagged sourced or
+    "غير موثّق" (unsourced) — a table whose numbers cannot be
+    found verbatim in the notebook context cannot be trusted
+    server-side, so the tag travels with the table
+    ("cell_sourced", parallel to "rows": True for text cells,
+    which are not numbers, and for numeric cells found in the
+    context; False for numeric cells the context never
+    states) and with each chart ("value_sourced", parallel to
+    "values"). The client renders the False cells with the
+    "غير موثّق" mark; the saved .txt does the same (see
+    _render_studio_text). Without context (the caller did not
+    pass any) every numeric cell is unsourced — never
+    presumed sourced."""
     tables: list[dict] = []
     charts: list[dict] = []
     if not isinstance(data, dict):
@@ -1131,6 +1233,7 @@ def _clean_datatable(data) -> tuple[list[dict], list[dict]]:
             if not clean_headers:
                 continue
             rows = []
+            rows_sourced = []
             raw_rows = item.get("rows")
             if isinstance(raw_rows, list):
                 for row in raw_rows[:_STUDIO_MAX_ROWS]:
@@ -1139,23 +1242,37 @@ def _clean_datatable(data) -> tuple[list[dict], list[dict]]:
                     if len(row) != len(clean_headers):
                         continue
                     clean_row = []
+                    clean_sourced = []
                     ok = True
                     for cell in row:
                         if isinstance(cell, bool):
                             clean_row.append("Yes" if cell else "No")
+                            clean_sourced.append(True)
                         elif isinstance(cell, (int, float)):
+                            numeric, canonical = _is_numeric_cell(cell)
                             clean_row.append(str(cell))
+                            clean_sourced.append(
+                                _number_sourced(canonical or "",
+                                                context_text)
+                                if numeric else True)
                         elif isinstance(cell, str):
+                            numeric, canonical = _is_numeric_cell(cell)
                             clean_row.append(cell.strip()[:200])
+                            clean_sourced.append(
+                                _number_sourced(canonical or "",
+                                                context_text)
+                                if numeric else True)
                         else:
                             ok = False
                             break
                     if ok:
                         rows.append(clean_row)
+                        rows_sourced.append(clean_sourced)
             if not rows:
                 continue
             tables.append({"title": title, "headers": clean_headers,
-                           "rows": rows})
+                           "rows": rows,
+                           "cell_sourced": rows_sourced})
     raw_charts = data.get("charts")
     if isinstance(raw_charts, list):
         for item in raw_charts[:_STUDIO_MAX_CHARTS]:
@@ -1174,12 +1291,16 @@ def _clean_datatable(data) -> tuple[list[dict], list[dict]]:
                 if isinstance(value, bool) \
                         or not isinstance(value, (int, float)):
                     continue
-                pairs.append((label.strip()[:120], value))
+                _numeric, canonical = _is_numeric_cell(value)
+                pairs.append((label.strip()[:120], value,
+                              _number_sourced(canonical or "",
+                                              context_text)))
             if len(pairs) < 2:
                 continue
             charts.append({"title": title,
                            "labels": [p[0] for p in pairs],
-                           "values": [p[1] for p in pairs]})
+                           "values": [p[1] for p in pairs],
+                           "value_sourced": [p[2] for p in pairs]})
     return tables, charts
 
 
@@ -1214,14 +1335,28 @@ def _render_studio_text(kind: str, title: str, payload: dict) -> str:
         lines.append("")
         lines.append(" | ".join(table["headers"]))
         lines.append(" | ".join("---" for _ in table["headers"]))
-        for row in table["rows"]:
-            lines.append(" | ".join(row))
+        # §98 (F-07): a numeric cell the notebook context never
+        # states is rendered with the "غير موثّق" mark, so the
+        # saved document never presents an invented number as
+        # fact. Text cells and sourced numbers render plain.
+        sourced = table.get("cell_sourced") or []
+        for i, row in enumerate(table["rows"]):
+            marks = sourced[i] if i < len(sourced) else []
+            cells = [
+                (cell if j >= len(marks) or marks[j] else
+                 f"{cell} (غير موثّق)")
+                for j, cell in enumerate(row)]
+            lines.append(" | ".join(cells))
         lines.append("")
     for chart in payload["charts"]:
         lines.append(f"## {chart['title']}")
         lines.append("")
-        for label, value in zip(chart["labels"], chart["values"]):
-            lines.append(f"- {label}: {value}")
+        value_sourced = chart.get("value_sourced") or []
+        for j, (label, value) in enumerate(
+                zip(chart["labels"], chart["values"])):
+            mark = "" if (j >= len(value_sourced)
+                          or value_sourced[j]) else " (غير موثّق)"
+            lines.append(f"- {label}: {value}{mark}")
         lines.append("")
     return "\n".join(lines)
 
@@ -1269,16 +1404,21 @@ def _studio_generate(user: Principal, notebook_id: str, kind: str,
             return None, EMPTY_NOTEBOOK_DETAIL
         raise
     system = system_template.format(lang=_LANG_NAMES[lang])
-    user_prompt = f"Documents (from the notebook):\n\n{text}"
+    # §98 (N-15): DATA delimiters + instruction, as in
+    # _generate.
+    system += DATA_ONLY_INSTRUCTION
+    user_prompt = ("Documents (from the notebook):\n\n"
+                   f"{wrap_data_context(text)}")
     if truncated:
         user_prompt += f"\n\n{_TRUNCATED_NOTE}"
     try:
-        reply = llm.chat(
+        # §98 (N-30): the one bounded call (25 s, one attempt,
+        # no throttle).
+        reply = bounded_llm_call(
+            llm,
             [{"role": "system", "content": system},
              {"role": "user", "content": user_prompt}],
-            temperature=0.0,
-            timeout_s=_STUDIO_LLM_TIMEOUT_S, max_attempts=1,
-            min_interval=0.0)
+            budget_s=_STUDIO_LLM_TIMEOUT_S, temperature=0.0)
     except RuntimeError as exc:
         return None, str(exc)
     data = _parse_llm_json(reply)
@@ -1299,7 +1439,9 @@ def _studio_generate(user: Principal, notebook_id: str, kind: str,
                           "the model's reply had no usable "
                           "structure.")
         return {"title": title, "slides": slides}, None
-    tables, charts = _clean_datatable(data)
+    # §98 (F-07): the notebook context rides along so every
+    # numeric cell can be tagged sourced / "غير موثّق".
+    tables, charts = _clean_datatable(data, context_text=text)
     if not tables and not charts:
         # Honest, not empty: the docs genuinely hold no
         # tabular/numeric content — never invent numbers to
@@ -1579,15 +1721,27 @@ def studio_output(notebook_id: str, output_id: str,
 def delete_studio_output(notebook_id: str, output_id: str,
                          user: Principal = Depends(require_account_user)):
     """Delete one saved Studio/research output: {ok: true}.
-    The delete is the existing notebook-document removal
-    (remove_notebook_document RPC, the same path DELETE
-    /notebooks/{id}/documents/{doc_id} uses), scoped to
-    output docs only — the prefix + notebook-membership
-    checks in _studio_output_or_404 mean a non-output doc, a
-    doc of another notebook, or a foreign notebook all 404
-    with nothing deleted. The library document itself is
-    untouched, exactly as removing any document from a
-    notebook leaves its library copy. Anonymous 503s like the
+
+    §99 (F-19, Mahmoud's decision 2): the delete is
+    EVERYWHERE, not notebook-only. The output is a library
+    document (saved by _save_studio_output through the shared
+    ingest path), so deleting it removes the notebook
+    membership (remove_notebook_document RPC, the same path
+    DELETE /notebooks/{id}/documents/{doc_id} uses) AND the
+    underlying library document — the delete_document RPC
+    (soft-delete, owner-scoped, the decision-70 path), its
+    Storage object, its in-memory index, and any disk file,
+    exactly like DELETE /documents/{doc_id}. The output can
+    never resurface in the library, in another notebook, or
+    in RAG after this call.
+
+    The prefix + notebook-membership checks in
+    _studio_output_or_404 still scope the endpoint to output
+    docs only — a non-output doc, a doc of another notebook,
+    or a foreign notebook all 404 with nothing deleted. When
+    the library row is already gone (membership lingered
+    after a library delete) the notebook removal is still the
+    result and the call succeeds. Anonymous 503s like the
     list endpoint; Supabase down 502s."""
     if not isinstance(user, Principal):
         user = Principal()
@@ -1606,6 +1760,36 @@ def delete_studio_output(notebook_id: str, output_id: str,
         raise HTTPException(
             status_code=404,
             detail=f"Unknown studio output '{output_id}'.")
+    # §99 (F-19): delete the library document too — the same
+    # three steps DELETE /documents/{doc_id} takes (RPC row,
+    # Storage object, in-memory index + disk files). A
+    # Supabase failure here 502s like the library delete does;
+    # the notebook membership above is already gone, and the
+    # row soft-delete is what keeps the doc out of every
+    # other notebook (§75 RPC behaviour).
+    try:
+        lib_row = _sb.delete_document(output_id, user.user_id,
+                                      user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable, '{output_id}' was not "
+                   f"deleted: {exc}") from exc
+    if lib_row is not None:
+        try:
+            _sb.delete_object(lib_row["saved_name"], user.user_id,
+                              user.token)
+        except SupabaseError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable, '{output_id}' was "
+                       f"not deleted: {exc}") from exc
+    user_store, _h, user_loaded = _context_for(user)
+    user_store.remove_document(output_id)
+    _delete_disk_files(output_id)
+    user_loaded.discard(output_id)
+    if lib_row is not None:
+        user_loaded.discard(lib_row["saved_name"])
     return {"ok": True}
 
 

@@ -49,6 +49,12 @@ _DOC_CACHE: dict = {}
 def extract_pdf_text(data: bytes) -> tuple[str, int]:
     """Extract the text layer of a PDF, or raise ValueError when
     there is nothing readable (e.g. a scanned image-only PDF)."""
+    # §98 (N-17): magic bytes before pypdf — a renamed
+    # non-PDF must fail here with a clear message, not inside
+    # the parser.
+    if data[:5] != b"%PDF-":
+        raise ValueError(
+            "not a PDF file: content does not start with '%PDF-'")
     from pypdf import PdfReader
 
     from io import BytesIO

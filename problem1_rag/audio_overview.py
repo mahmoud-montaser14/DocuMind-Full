@@ -80,6 +80,7 @@ from pydantic import BaseModel
 
 from . import llm
 from .auth import Principal, require_account_user
+from .bounded_call import bounded_llm_call
 from .library_meta import is_library_meta_question
 from .orpheus_budget import budget_exhausted_note, try_consume
 from .notebooks import (
@@ -176,18 +177,20 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
     if (topic or "").strip():
         user_content = (f"Focus on the topic: {topic.strip()}.\n\n"
                         + user_content)
-    reply = llm.chat([
-        {"role": "system",
-         "content": _SCRIPT_SYSTEM.format(
-             lang=_LANG_NAMES[lang],
-             terms=_AR_TERMS_RULE if lang == "ar" else "")},
-        {"role": "user", "content": user_content},
-    ], temperature=0.3, max_tokens=1200,
-        # §88: bounded like simplify (15 s x 1 attempt per
-        # provider) — the unbounded chain is what 504'd
-        # overviews live: one hung provider must fail over
-        # fast instead of eating the whole function timeout.
-        timeout_s=15.0, max_attempts=1, min_interval=0.0)
+    # §98 (N-30, coordinator): the one bounded call (15 s, one
+    # attempt, no throttle) — the last generator outside
+    # bounded_llm_call. Same call shape as before (15 s x 1
+    # attempt per provider — the unbounded chain is what 504'd
+    # overviews live: one hung provider must fail over fast
+    # instead of eating the whole function timeout).
+    reply = bounded_llm_call(
+        llm,
+        [{"role": "system",
+          "content": _SCRIPT_SYSTEM.format(
+              lang=_LANG_NAMES[lang],
+              terms=_AR_TERMS_RULE if lang == "ar" else "")},
+         {"role": "user", "content": user_content}],
+        budget_s=15.0, temperature=0.3, max_tokens=1200)
     return (reply or "").strip()
 
 

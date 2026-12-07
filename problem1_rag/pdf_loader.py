@@ -34,6 +34,13 @@ def extract_text(filename: str, data: bytes) -> str:
         except UnicodeDecodeError as exc:
             raise DocumentLoadError(f"TXT file is not valid UTF-8: {exc}") from exc
     else:
+        # §98 (N-17): magic bytes, not just the extension — a
+        # renamed .txt must not reach pypdf, and a renamed
+        # binary must not be treated as a document.
+        if data[:5] != b"%PDF-":
+            raise DocumentLoadError(
+                "Not a PDF file: the content does not start with "
+                "the PDF magic bytes '%PDF-'.")
         text = _extract_pdf(data)
     if not text.strip():
         raise DocumentLoadError(

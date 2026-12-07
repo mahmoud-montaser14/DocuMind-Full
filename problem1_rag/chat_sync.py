@@ -19,6 +19,19 @@ restore_chat_session), mirroring the
 document library's ingest/delete RPCs — a raw PATCH must never
 decide ownership (decision-70 delete lesson).
 
+§98: two additions. (1) A monotonic version counter
+(F-31): the client sends a strictly increasing `version`
+per session and a stale PUT is kept-server instead of
+clobbering — the handler-side guard for the §96
+timestamp/length rule, with the RPC-level compare-and-swap
+in supabase_schema_98_chat_version.sql as defence in depth.
+(2) GET /chat/sessions/deleted (registered by the RAG
+worker) lists soft-deleted sessions from the last 30 days
+via list_deleted_sessions() below (F-26) — the restore
+dialog used to list local copies only and never asked the
+server. Delete/restore also write an audit event through
+supabase_store.log_audit_event (N-36), fail-open silent.
+
 Anonymous (Supabase unconfigured): GET returns an empty list
 and writes are 503 — there is no server to sync to, and the
 browser stays local-only (decision-72 behaviour).
@@ -130,6 +143,14 @@ class SessionUpsert(BaseModel):
     # length rule alone (a strictly shorter array never
     # clobbers a longer server copy).
     updated_at: float | str | None = None
+    # §98 (F-31): the client's monotonic version counter for
+    # this session (1, 2, 3, ... — one counter per session,
+    # bumped on every save the client makes). None means "no
+    # counter": a legacy client that never sends one takes the
+    # §96 timestamp/length rule instead. A version below 1 is
+    # a 400 — counters start at 1, and 0/negative can only be
+    # a client bug.
+    version: int | None = None
 
 
 def _validate_messages(messages) -> list[dict]:
@@ -269,6 +290,26 @@ def _is_stale_upsert(server_row: dict | None, messages: list,
     return client_ts <= server_ts
 
 
+def _is_stale_version(server_version, client_version) -> bool:
+    """True when a versioned PUT must not clobber the server
+    copy (§98, F-31 — the monotonic-counter guard, on top of
+    the §96 timestamp/length rule): both sides carry a
+    version and the incoming one is not strictly newer.
+    Equal is stale — a retry of the same version carries
+    nothing new, and the same version with different content
+    is a client bug the server must not resolve by guessing.
+    Either side missing a version means "no counter to
+    compare" (a legacy client, or a server row from before
+    the §98 version migration ran) — the caller falls back
+    to _is_stale_upsert."""
+    if server_version is None or client_version is None:
+        return False
+    try:
+        return int(client_version) <= int(server_version)
+    except (TypeError, ValueError):
+        return False
+
+
 @router.get("/sessions")
 def list_sessions(user: Principal = Depends(require_account_user),
                   limit: int | None = None,
@@ -303,15 +344,57 @@ def list_sessions(user: Principal = Depends(require_account_user),
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
     page = rows[offset:offset + limit] if paginated else rows
-    out = {"sessions": [
-        {"session_id": r["session_id"], "title": r.get("title", ""),
-         "messages": r.get("messages") or [],
-         "notebook_id": r.get("notebook_id"),
-         "mode": r.get("mode"),
-         "updated_at": r.get("updated_at")} for r in page]}
+    sessions = []
+    for r in page:
+        item = {"session_id": r["session_id"],
+                "title": r.get("title", ""),
+                "messages": r.get("messages") or [],
+                "notebook_id": r.get("notebook_id"),
+                "mode": r.get("mode"),
+                "updated_at": r.get("updated_at")}
+        # §98 (F-31): the version rides along only when the
+        # row carries one — pre-version rows omit the key, so
+        # older clients see exactly the old shape.
+        if r.get("version") is not None:
+            item["version"] = r["version"]
+        sessions.append(item)
+    out = {"sessions": sessions}
     if paginated:
         out["total"] = len(rows)
     return out
+
+
+def list_deleted_sessions(user_id, limit=50, token=None) -> list[dict]:
+    """Soft-deleted sessions from the last 30 days, newest
+    first (§98, F-26) — the server side of the "restore
+    chats" dialog, which used to list local copies only and
+    never asked the server. Contract: a list of {"id",
+    "title", "deleted_at"}; empty when nothing was deleted
+    in the window — or when the §91 soft-delete migration
+    has not run live, in which case nothing CAN be
+    soft-deleted and the empty list is the honest answer.
+    The RAG worker's GET /chat/sessions/deleted endpoint
+    calls this; the client worker wires the dialog to it.
+    `token` is the caller's JWT when the endpoint has one
+    (RLS then applies); without it the store call runs under
+    the service key but stays scoped by user_id, like every
+    other store method. A Supabase failure other than a
+    missing deleted_at column raises SupabaseError (the
+    endpoint maps it to 502). For the endpoint's
+    convenience, `user_id` may also be a Principal — its
+    user_id and token are then used."""
+    if isinstance(user_id, Principal):
+        token = user_id.token if token is None else token
+        user_id = user_id.user_id
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(50, limit))
+    rows = _sb.list_deleted_chat_sessions(user_id, token,
+                                          limit=limit)
+    return [{"id": r["session_id"], "title": r.get("title", ""),
+             "deleted_at": r.get("deleted_at")} for r in rows]
 
 
 @router.put("/sessions/{session_id}")
@@ -328,6 +411,14 @@ def save_session(session_id: str, req: SessionUpsert,
                             detail="Invalid session id.")
     title = (req.title or "")[:MAX_TITLE_CHARS]
     messages = _validate_messages(req.messages)
+    # §98 (F-31): a version below 1 is a 400 — counters start
+    # at 1, and 0/negative can only be a client bug. (A
+    # non-integer version never reaches here: pydantic
+    # rejects it with a 422.)
+    version = req.version
+    if version is not None and version < 1:
+        raise HTTPException(status_code=400,
+                            detail="version must be >= 1.")
     # Decision 84: the mode rides along (trimmed, capped like
     # the title); None stays None — an upsert without a mode
     # stores NULL, exactly like a notebook_id-less upsert.
@@ -362,6 +453,28 @@ def save_session(session_id: str, req: SessionUpsert,
                           None)
     except SupabaseError:
         server_row = None
+    # §98 (F-31): the version guard runs FIRST — a stale
+    # counter rejects the PUT even when the timestamp/length
+    # rule below would let it through (a shorter array with a
+    # newer timestamp is a legitimate trim; a stale version
+    # never is). The server copy is kept and the response says
+    # so (kept_server + the server version, so the client can
+    # re-sync its counter) instead of silently wiping the
+    # newer messages.
+    server_version = (server_row or {}).get("version")
+    if _is_stale_version(server_version, version):
+        logging.getLogger(__name__).info(
+            "chat sync: stale PUT for session %s kept server copy "
+            "(incoming version %s, server version %s)",
+            session_id, version, server_version)
+        kept = {"session_id": session_id,
+                "title": server_row.get("title", ""),
+                "messages": len(server_row.get("messages") or []),
+                "mode": server_row.get("mode"),
+                "kept_server": True}
+        if server_version is not None:
+            kept["version"] = server_version
+        return kept
     if _is_stale_upsert(server_row, messages, req.updated_at):
         logging.getLogger(__name__).info(
             "chat sync: stale PUT for session %s kept server copy "
@@ -377,13 +490,19 @@ def save_session(session_id: str, req: SessionUpsert,
         _sb.upsert_chat_session(session_id, title, messages,
                                 user.user_id, user.token,
                                 notebook_id=req.notebook_id,
-                                mode=mode)
+                                mode=mode, version=version)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
-    return {"session_id": session_id, "title": title,
-            "messages": len(messages), "mode": mode}
+    out = {"session_id": session_id, "title": title,
+           "messages": len(messages), "mode": mode}
+    # §98 (F-31): echo the accepted version back only when
+    # the client sent one — legacy clients see exactly the
+    # old response shape.
+    if version is not None:
+        out["version"] = version
+    return out
 
 
 @router.delete("/sessions/{session_id}")
@@ -408,6 +527,10 @@ def delete_session(session_id: str,
         raise HTTPException(
             status_code=404,
             detail=f"Unknown chat session '{session_id}'.")
+    # §98 (N-36): audit hook — best-effort, never raises, and
+    # never changes this response.
+    _sb.log_audit_event("delete", user.user_id, "chat_session",
+                        session_id, token=user.token)
     return {"session_id": session_id}
 
 
@@ -440,4 +563,8 @@ def restore_session(session_id: str,
         raise HTTPException(
             status_code=404,
             detail=f"Unknown chat session '{session_id}'.")
+    # §98 (N-36): audit hook — best-effort, never raises, and
+    # never changes this response.
+    _sb.log_audit_event("restore", user.user_id, "chat_session",
+                        session_id, token=user.token)
     return {"session_id": session_id}

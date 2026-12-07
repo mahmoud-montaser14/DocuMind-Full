@@ -126,13 +126,21 @@ def library_inventory(user: Principal, user_store,
 # on both sides ("مستنداتي" does not stem to "مستند", so the
 # possessives ride along explicitly; "لخص" stems to "خص" on
 # both sides).
+# §98 (F-02): "notebook" / "دفتر" and "source" / "مصدر" name
+# the collection too — "summarise this notebook's source in
+# 5 points" is a question about the notebook itself, not about
+# a topic in it. A question that merely mentions a notebook
+# AND a topic ("what does my notebook say about
+# photosynthesis?") still keeps its topic token and is NOT
+# meta — the anchor alone never makes a question meta.
 _LIBRARY_TOKENS = set(tokenize(
     "مستندات مستنداتي مستند مكتبة مكتبتي ملفات ملفاتي ملف "
-    "documents document library libraries files file"))
+    "documents document library libraries files file "
+    "notebook notebooks دفتر دفاتر مصدر مصادر source sources"))
 _META_QUESTION_TOKENS = set(tokenize(
     "key points point main important summary summarize "
     "summarise list overview contents cover titles names count "
-    "number "
+    "number bullet bullets "
     "أهم نقاط نقطة ملخص لخص لخصي تلخيص تلخص تلخصي يلخص اختصر "
     "قائمة محتوى موجود فيها عندي عدد"))
 # FUNCTION words (closed grammatical class — see the module
@@ -149,6 +157,10 @@ _FUNCTION_TOKENS = set(tokenize(
     "اختصار ايجاز مختصر briefly shortly "
     # Politeness + quantifiers + auxiliaries.
     "ممكن لو سمحت please all many much have has got me "
+    # Demonstratives: "this notebook" names the collection,
+    # it is never the topic ("summarise THIS notebook's
+    # source" — §98, F-02).
+    "this that these those هذا هذه ذلك تلك "
     # Contraction fragments the tokenizer leaves behind
     # ("what's" -> "s", "don't" -> "t").
     "s t re ve ll d m"))
@@ -173,7 +185,12 @@ def _excused(token: str) -> bool:
     stem must itself be a known token (raw, or as the
     tokenizer stems it): "مالي" strips to "ما", which is in
     no set, so it stays a leftover, and a topic token
-    ("الكسور" -> "سور") never strips to one either."""
+    ("الكسور" -> "سور") never strips to one either.
+    §98 (F-02): a bare number is a quantifier, not a topic —
+    "in 5 points" asks for five points of the collection, not
+    about the number 5."""
+    if token.isdigit():
+        return True
     known = (_LIBRARY_TOKENS | _META_QUESTION_TOKENS
              | _FUNCTION_TOKENS)
     if token in known:
@@ -213,6 +230,51 @@ def is_library_meta_question(question: str) -> bool:
     # A leftover that is only a known token + an attached
     # pronoun clitic ("تلخصلي") is not a topic either.
     return all(_excused(token) for token in leftovers)
+
+
+def supabase_backed_store(user: Principal, doc_ids=None):
+    """A VectorStore-shaped read adapter over Supabase itself
+    (§98, F-01): documents() + chunks_for_doc() read live
+    from the server instead of the in-memory store. Used ONLY
+    as the meta-answer fallback when the in-memory store is
+    empty because the watermark sync failed (fail-open) — the
+    live Group B failure was exactly that: the sync had not
+    pulled the library into this instance's memory, so the
+    meta answer fell through to None and the model asked the
+    user to send documents the library already holds. Raises
+    SupabaseError when the server cannot be read (the caller
+    logs it and falls through as before — never a 500).
+    `doc_ids` scopes the adapter to one notebook when given."""
+    if _sb is None or not user.user_id:
+        raise SupabaseError("Supabase is not configured.")
+    try:
+        enabled = _sb.enabled()
+    except Exception as exc:
+        raise SupabaseError(f"Supabase is not readable: {exc}") from exc
+    if not enabled:
+        raise SupabaseError("Supabase is not configured.")
+    rows = _sb.live_documents(user.user_id, user.token)
+    docs = [{"doc_id": r["doc_id"]} for r in rows]
+    if doc_ids is not None:
+        docs = [d for d in docs if d["doc_id"] in doc_ids]
+    wanted = [d["doc_id"] for d in docs]
+    chunks = _sb.chunks_for(wanted, user.user_id, user.token) \
+        if wanted else []
+    by_doc: dict[str, list[dict]] = {}
+    for row in chunks:
+        by_doc.setdefault(row["doc_id"], []).append({
+            "chunk_id": row.get("chunk_id")
+                        or f"{row['doc_id']}#c0",
+            "text": row.get("text") or ""})
+
+    class _SupabaseStore:
+        def documents(self):
+            return list(docs)
+
+        def chunks_for_doc(self, doc_id, limit=1):
+            return list(by_doc.get(doc_id, []))[:limit]
+
+    return _SupabaseStore()
 
 
 def library_meta_answer(user: Principal, user_store,

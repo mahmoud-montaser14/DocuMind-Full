@@ -622,8 +622,12 @@ def test_summarize_mode_uses_context(monkeypatch):
     assert body["reply"] == "Summary here.", body
     assert "Photosynthesis is how plants make food." in seen["system"]
     assert "Summarise mode" in seen["system"], seen
-    assert body["data"]["free_chat"]["grounded"] is True, body
-    assert body["data"]["free_chat"]["source"] == "notes.pdf", body
+    # §98 (F-12): a summarize-tool answer wears NO RAG badge —
+    # the reply is a transformation of supplied text, not a
+    # grounded answer. (The old expectation, grounded True /
+    # source notes.pdf, is the behaviour F-12 removes.)
+    assert body["data"]["free_chat"]["grounded"] is False, body
+    assert body["data"]["free_chat"]["source"] is None, body
 
 
 # --- Marker modes -----------------------------------------------------

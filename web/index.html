@@ -184,6 +184,10 @@
   .nb-slides-controls { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
   .nb-slides-counter { flex: 1; text-align: center; color: var(--muted); font-size: .9rem; }
   .nb-dt-title { font-weight: 700; margin: 12px 0 4px; text-align: start; }
+  /* §98 (F-07): the unsourced mark on numbers the notebook
+     context never states. */
+  .nb-unsourced-mark { font-size: 0.8em; opacity: 0.75; margin-inline-start: 4px; }
+  .nb-chart-val-unsourced { opacity: 0.6; }
   .nb-chart { width: 100%; height: auto; display: block; }
   .nb-chart-bar { fill: var(--accent); }
   .nb-chart-val { fill: var(--text); font-size: 11px; text-anchor: middle; }
@@ -244,6 +248,13 @@
     .nb-slides.nb-printing { position: absolute; inset: 0; border: none; }
   }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .quota-indicator { font-size: .8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 10px 0; }
+  .recent-count { font-size: .85rem; color: var(--muted); padding: 6px 10px 0; }
+  .recent-load-more { margin: 6px 10px 0; }
+  .restore-server-title { font-weight: 700; margin: 10px 0 4px; }
+  .restore-server-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .restore-server-row .restore-title { flex: 1; min-width: 0; }
+  .stale-note { font-size: .85rem; color: var(--muted); border-inline-start: 3px solid var(--border); padding: 2px 8px; margin-top: 6px; }
   #health .ok { color: #137333; } html.dark #health .ok { color: #34D399; } #health .bad { color: #C5221F; }
   .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .topbar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
@@ -345,7 +356,10 @@
      composers keep the plain row layout. */
   .composer-main { flex-direction: column; align-items: stretch; gap: 6px; }
   .composer-row { display: flex; gap: 6px; align-items: center; }
-  .composer-pills { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: wrap; }
+  .composer-pills { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  /* §98 (F-15): the DeepThink pill + source selector must stay on ONE row at 360px — no wrap, horizontal scroll instead. */
+  .composer-pills::-webkit-scrollbar { display: none; }
+  .composer-pill, .source-selector { flex-shrink: 0; }
   .composer-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: .85rem; font-weight: 600; cursor: pointer; }
   .composer-pill svg { flex-shrink: 0; }
   .composer-pill[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
@@ -574,6 +588,9 @@
     .account-sheet-card { padding: 16px 12px; }
     .account-row { padding: 10px 10px; gap: 8px; }
     .composer-pill { padding: 5px 9px; font-size: .8rem; }
+    /* §98 (F-15): extra compaction at <=400px — the pill row never wraps. */
+    .composer-pills { flex-wrap: nowrap; overflow-x: auto; }
+    .composer-pill, .source-selector { flex-shrink: 0; }
   }
   .memory-screen-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .memory-screen-head h2 { margin: 0; flex: 1; min-width: 0; }
@@ -686,9 +703,14 @@
     </div>
     <div class="recent-filter-row"><select id="recent-mode-filter" aria-label="Filter by mode"></select></div>
     <div class="recent-list" id="recent-list"></div>
+    <!-- §98 (F-27/F-30): the count + load-more — the list is NEVER silently truncated, so the user always sees how many chats exist and can page the rest in. -->
+    <div class="recent-count" id="recent-count" aria-live="polite"></div>
+    <button type="button" class="secondary recent-load-more" id="recent-load-more" data-i18n="recent_load_more" hidden>Load more chats</button>
   </div>
   <div class="sidebar-foot">
     <div id="health">Checking server…</div>
+    <!-- §98 (C2): quota indicator — hidden entirely until GET /quota answers (a 404/error leaves it hidden, never an error). -->
+    <div id="quota-indicator" class="quota-indicator" hidden></div>
     <button type="button" class="secondary sidebar-signin" id="sidebar-signin-btn" data-i18n="auth_sign_in" hidden>Sign in</button>
     <button type="button" class="sidebar-avatar-btn" id="sidebar-avatar-btn" hidden>
       <span class="auth-initial" id="sidebar-initial" title=""></span>
@@ -1034,7 +1056,7 @@
          NOT in here — a file input inside a display:none
          ancestor does not open the picker (rounds 4/6). -->
     <div class="nb-sheet-backdrop" id="nb-add-sheet-backdrop" hidden></div>
-    <div class="nb-sheet" id="nb-add-sheet" role="dialog" aria-modal="true" hidden>
+    <div class="nb-sheet" id="nb-add-sheet" role="dialog" aria-modal="true" aria-label="Add sources" hidden>
       <div class="nb-sheet-head">
         <h3 data-i18n="nb_add_source_title">Add sources</h3>
         <button type="button" class="icon-btn" id="nb-add-sheet-close" aria-label="Close">✕</button>
@@ -1044,6 +1066,7 @@
         <button type="button" class="secondary" id="nb-add-sheet-search-btn" data-i18n="nb_add_search_btn">Search</button>
       </div>
       <div id="nb-add-sheet-results"></div>
+      <!-- §98 (F-14): verified in code — NO <input type="file"> lives inside this sheet. The Files row is a <button> that clicks the visually-hidden #nb-quick-files (never display:none). A harness check pins that no VISIBLE file input exists inside #nb-add-sheet. The Group C live contradiction (visible native inputs) cannot be settled from code alone — a fresh live re-check on a new build is still owed. -->
       <button type="button" class="nb-sheet-row" id="nb-sheet-files-row">
         <span class="nb-sheet-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
         <span class="nb-sheet-tx"><span data-i18n="nb_sheet_files">الملفات</span><small data-i18n="nb_sheet_files_desc">PDF، TXT، صوت</small></span>
@@ -1083,7 +1106,7 @@
          transcript as a document (POST
          /notebooks/{id}/sources/text). A transcription
          failure keeps the blob in memory for Retry. -->
-    <div class="nb-recorder" id="nb-recorder" role="dialog" aria-modal="true" hidden>
+    <div class="nb-recorder" id="nb-recorder" role="dialog" aria-modal="true" aria-label="Voice recorder" hidden>
       <div class="nb-recorder-head">
         <button type="button" class="icon-btn" id="nb-recorder-close" aria-label="Close">✕</button>
         <span class="nb-recorder-date" id="nb-recorder-date"></span>
@@ -1628,7 +1651,7 @@ const I18N = {
     lib_th_chunks: "Chunks",
     lib_th_added: "Added",
     lib_delete: "Delete document",
-    lib_delete_confirm: "Confirm delete?",
+    lib_delete_confirm: "Confirm delete? It will also be removed from all notebooks.",
     lib_docs_summary: "{n} documents, {c} chunks indexed",
     lib_uploaded: "Uploaded {n} documents, {c} chunks indexed (total {t}).",
     lib_uploading: "Uploading…",
@@ -1704,6 +1727,16 @@ const I18N = {
     restore_signin: "Sign in to restore chats.",
     restore_loading: "Checking the server…",
     restore_error: "Could not check the server — try again.",
+    restore_server_title: "Deleted on the server (last 30 days)",
+    restore_server_restore: "Restore",
+    restore_server_restored: "Restored.",
+    restore_server_failed: "Could not restore this chat.",
+    recent_showing: "Showing {shown} of {total} chats",
+    recent_load_more: "Load more chats",
+    quota_groq: "Groq today: {used} / {limit}",
+    quota_orpheus: "Orpheus left: {n} / {limit}",
+    quota_reset: "resets {when}",
+    stale_note: "This answer may use stale data.",
     confirm_delete: "Delete",
     confirm_ok: "OK",
     chat_interrupted: "The previous reply was interrupted by a reload. Send your message again to retry.",
@@ -1793,9 +1826,14 @@ const I18N = {
     nb_slides_none: "No slides could be generated from these sources.",
     nb_datatable_ready: "Tables & charts from your sources",
     nb_datatable_none: "No tables or charts found in these sources.",
+    nb_unsourced: "Unsourced",
     nb_outputs_open: "Open",
     nb_outputs_delete: "Delete",
-    nb_outputs_deleted: "Output deleted.",
+    // §99 (F-19): deleting a Studio output deletes EVERYWHERE
+    // — the first click arms the button with this warning, the
+    // second click deletes the output AND its library document.
+    nb_outputs_delete_confirm: "Delete everywhere? Also removes the library document.",
+    nb_outputs_deleted: "Output deleted, including its document in the library.",
     nb_outputs_open_failed: "Could not open this output: {err}",
     nb_outputs_delete_failed: "Could not delete this output: {err}",
     nb_research_topic_prompt: "What should I research?",
@@ -1880,7 +1918,6 @@ const I18N = {
     chat_src_web: "Web search",
     chat_sources: "Sources",
     chat_mic_heard: "Heard: ",
-    ext_raw: "Raw JSON",
     aud_h: "Audio Meeting Notes",
     aud_desc: "Upload a meeting recording (.wav / .mp3, max 25 MB, up to 10 minutes). You get a transcript with timestamps, speakers, key points, decisions and action items. Unclear segments are marked and never used for notes.",
     aud_label_file: "Upload audio (.wav / .mp3)",
@@ -2086,7 +2123,7 @@ const I18N = {
     lib_th_chunks: "المقاطع",
     lib_th_added: "أُضيف",
     lib_delete: "حذف المستند",
-    lib_delete_confirm: "تأكيد الحذف؟",
+    lib_delete_confirm: "تأكيد الحذف؟ سيُزال أيضاً من كل الدفاتر.",
     lib_docs_summary: "{n} مستندات، {c} مقطعاً مفهرساً",
     lib_uploaded: "تم رفع {n} مستندات، {c} مقطعاً مفهرساً (المجموع {t}).",
     lib_uploading: "جارٍ الرفع…",
@@ -2161,6 +2198,16 @@ const I18N = {
     restore_signin: "سجّل الدخول لاستعادة المحادثات.",
     restore_loading: "جارٍ التحقق من الخادم…",
     restore_error: "تعذّر التحقق من الخادم — حاول مرة أخرى.",
+    restore_server_title: "محذوفة من الخادم (آخر 30 يوماً)",
+    restore_server_restore: "استعادة",
+    restore_server_restored: "تمت الاستعادة.",
+    restore_server_failed: "تعذّرت استعادة هذه المحادثة.",
+    recent_showing: "عرض {shown} من {total} محادثة",
+    recent_load_more: "عرض المزيد من المحادثات",
+    quota_groq: "Groq اليوم: {used} / {limit}",
+    quota_orpheus: "Orpheus المتبقي: {n} / {limit}",
+    quota_reset: "يُعاد ضبطها {when}",
+    stale_note: "قد تكون هذه الإجابة من بيانات قديمة",
     confirm_delete: "حذف",
     confirm_ok: "حسناً",
     chat_interrupted: "انقطع الرد السابق بسبب إعادة تحميل الصفحة. أرسل رسالتك مرة أخرى لإعادة المحاولة.",
@@ -2253,9 +2300,14 @@ const I18N = {
     nb_slides_none: "تعذّر إنشاء شرائح من هذه المصادر.",
     nb_datatable_ready: "جداول ومخططات من مصادرك",
     nb_datatable_none: "لا توجد جداول أو مخططات في هذه المصادر.",
+    nb_unsourced: "غير موثّق",
     nb_outputs_open: "فتح",
     nb_outputs_delete: "حذف",
-    nb_outputs_deleted: "تم حذف الناتج.",
+    // §99 (F-19): حذف ناتج الاستوديو يحذف من كل مكان — النقرة
+    // الأولى تُفعّل زر التحذير هذا، والثانية تحذف الناتج
+    // ومستند المكتبة معاً.
+    nb_outputs_delete_confirm: "حذف من كل مكان؟ سيُحذف أيضاً مستند المكتبة.",
+    nb_outputs_deleted: "تم حذف الناتج، بما في ذلك المستند من المكتبة.",
     nb_outputs_open_failed: "تعذّر فتح هذا الناتج: {err}",
     nb_outputs_delete_failed: "تعذّر حذف هذا الناتج: {err}",
     nb_export: "تصدير",
@@ -2337,28 +2389,7 @@ const I18N = {
     chat_src_web: "بحث ويب",
     chat_sources: "المصادر",
     chat_mic_heard: "سمعت: ",
-    ext_raw: "JSON الخام",
-    ext_h: "استخراج الفواتير",
-    ext_desc: "ارفع فاتورة (PDF أو TXT، حتى 10 ميجابايت). تُحوَّل إلى JSON منظّم. القيم المفقودة تعود فارغة — ولا تُخمَّن أبداً.",
-    ext_label: "ارفع فاتورة (.pdf / .txt)",
-    ext_btn: "استخراج",
-    ext_err_nofile: "اختر فاتورة .pdf أو .txt أولاً.",
-    ext_extracting: "جارٍ الاستخراج…",
-    ext_inv_no: "رقم الفاتورة",
-    ext_date: "التاريخ",
-    ext_seller: "البائع",
-    ext_buyer: "المشتري",
-    ext_total: "الإجمالي",
-    ext_currency: "العملة",
-    ext_items: "البنود",
-    ext_it_desc: "الوصف",
-    ext_it_qty: "الكمية",
-    ext_it_price: "سعر الوحدة",
-    ext_missing: "الحقول المفقودة",
-    ext_missing_n: "{n} مفقود",
-    ext_warnings: "تحذيرات الاتساق",
-    ext_raw: "JSON الخام",
-    ext_null: "غير متوفر",
+    // §98 (F-18): the dead ext_* i18n keys (invoice extraction, Arabic only, never called) were deleted here.
     aud_h: "ملاحظات الاجتماعات الصوتية",
     aud_desc: "ارفع تسجيل اجتماع (.wav / .mp3، حتى 25 ميجابايت، حتى 10 دقائق). ستحصل على تفريغ بأوقات ومتحدثين ونقاط رئيسية وقرارات ومهام. المقاطع غير الواضحة تُعلَّم ولا تُستخدم في الملاحظات.",
     aud_label_file: "ارفع ملفاً صوتياً (.wav / .mp3)",
@@ -2658,7 +2689,7 @@ $("account-theme-dark").addEventListener("click", () => applyTheme("dark"));
 
 
 async function api(path, options) {
-  const isAuthed = /^\/(qa|chat|memory|notebooks)(\/|$)/.test(path);
+  const isAuthed = /^\/(qa|chat|memory|notebooks|quota)(\/|$)/.test(path);
   // §94 (item 6): whether a session was live when this call
   // started. A 401 for a user who was ALREADY signed out (no
   // session at all) must not wipe the open thread — there is
@@ -2759,7 +2790,7 @@ function fetchWithAuth(path, options) {
   // the HTTP cache — a stale cached GET /memory made a deleted
   // memory reappear in the UI until a fresh app load.
   opts.cache = "no-store";
-  if (/^\/(qa|chat|memory|notebooks)(\/|$)/.test(path)) {
+  if (/^\/(qa|chat|memory|notebooks|quota)(\/|$)/.test(path)) {
     const s = authSession();
     if (s && s.access_token) {
       opts.headers = Object.assign({}, opts.headers, { "Authorization": "Bearer " + s.access_token });
@@ -3066,6 +3097,35 @@ function renderHealth() {
     esc(h.llm_available ? h.llm_model : t("health_llm_off"));
 }
 api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { lastHealth = false; renderHealth(); });
+// §98 (C2): minimal quota indicator — GET /quota returns
+// {"groq_tpd_used","groq_tpd_limit":200000,"groq_reset",
+// "orpheus_remaining","orpheus_limit":100,"note":"server-side
+// estimate only"}. Rendered defensively: if the endpoint 404s
+// or errors, the indicator simply stays hidden — never an
+// error state. Unobtrusive, in the sidebar footer under #health.
+let _quota = null;
+async function loadQuota() {
+  let q = null;
+  try { q = await api("/quota"); } catch (e) { q = null; }
+  // §98 (C2): a 404/error hides the indicator entirely (and
+  // clears any stale reading) — never an error state.
+  if (!q || typeof q !== "object") { _quota = null; renderQuota(); return; }
+  _quota = q;
+  renderQuota();
+}
+function renderQuota() {
+  const el = $("quota-indicator");
+  if (!el) return;
+  if (!_quota) { el.hidden = true; el.textContent = ""; return; }
+  const q = _quota;
+  const parts = [];
+  if (typeof q.groq_tpd_used === "number") parts.push(t("quota_groq", { used: q.groq_tpd_used, limit: q.groq_tpd_limit || 200000 }));
+  if (typeof q.orpheus_remaining === "number") parts.push(t("quota_orpheus", { n: q.orpheus_remaining, limit: q.orpheus_limit || 100 }));
+  if (!parts.length) { el.hidden = true; return; }
+  el.textContent = parts.join(" · ") + (q.groq_reset ? " · " + t("quota_reset", { when: q.groq_reset }) : "");
+  el.hidden = false;
+}
+loadQuota();
 
 function ragAudioExt(name) {
   const i = (name || "").lastIndexOf(".");
@@ -3145,7 +3205,9 @@ async function loadDocs() {
   const box = $("lib-docs");
   _libDeleteArmed = null;
   try {
-    const d = await api("/qa/documents");
+    // §98 (N-07): paginated list — never assume the full list
+    // comes back in one call (server default 100, max 200).
+    const d = await api("/qa/documents?limit=100");
     renderDocsList(d);
   } catch (e) {
     if (e && e.signedOut) {
@@ -3522,9 +3584,12 @@ function dedupeChatMsgs(msgs) {
 // thread wins. "Has an answer" beats "empty" ALWAYS —
 // regardless of timestamp: a stale PUT that landed late
 // must never wipe a received answer, and an empty newer
-// copy must never replace an answered older one (live: an
-// answered RAG chat vanished after two empty Search
-// attempts). Then longer wins, then newer. Distinct threads
+// §98 (F-31): aligned with the server's newer-wins rule —
+// answered > NEWER > longer. (Was answered > longer > newer:
+// a stale PUT with more messages could beat a newer answered
+// copy.) An answered copy must never be replaced by an
+// unanswered one (live: an answered RAG chat vanished after
+// two empty Search attempts). Distinct threads
 // (different ids) are NEVER compared — two threads that
 // share a first message and a mode stay two threads at
 // every layer (save, pull merge, restore, render).
@@ -3535,10 +3600,11 @@ function copyUpdated(c) { return (c && (c.updated || c.updated_at)) || 0; }
 function betterCopy(a, b) {
   const aAns = copyHasAnswer(a), bAns = copyHasAnswer(b);
   if (aAns !== bAns) return aAns;
+  // §98 (F-31): newer beats longer — same rule as the server.
+  if (copyUpdated(a) !== copyUpdated(b)) return copyUpdated(a) > copyUpdated(b);
   const aLen = Array.isArray(a && a.msgs) ? a.msgs.length : 0;
   const bLen = Array.isArray(b && b.msgs) ? b.msgs.length : 0;
-  if (aLen !== bLen) return aLen > bLen;
-  return copyUpdated(a) > copyUpdated(b);
+  return aLen > bLen;
 }
 function normalizeStoredChats(data) {
   if (!data || !Array.isArray(data.chats)) return { activeId: (data && data.activeId) || null, chats: [] };
@@ -3549,7 +3615,7 @@ function normalizeStoredChats(data) {
     const prev = byId.get(c.id);
     if (!prev) { byId.set(c.id, clean); continue; }
     // Same id twice: the better copy wins (answered >
-    // longer > newer) — never the merely newer one.
+    // newer > longer) — never the merely longer one.
     if (betterCopy(clean, prev)) byId.set(c.id, clean);
   }
   return { activeId: data.activeId || null, chats: [...byId.values()] };
@@ -3557,9 +3623,18 @@ function normalizeStoredChats(data) {
 // §91 (1b): the cap was 20 — every new test chat silently
 // pushed an older real chat out of the local view (the exact
 // "6 real chats missing" appearance: they stayed on the
-// server but were invisible locally). 100 keeps a working
-// history without growing localStorage without bound.
+// server but were invisible locally).
+// §98 (F-27/F-30): CHATS_MAX is now ONLY the server page size
+// (limit=100 per GET /chat/sessions call). It is NEVER a
+// truncation cap on the local list again: local copies are
+// kept whole, the sidebar shows "Showing X of Y chats" with
+// a Load more control, and paging fetches the next server
+// page (limit/offset). Silent truncation is what produced
+// the 6-missing-chats appearance — it must not recur at 100.
 const CHATS_MAX = 100, CHAT_MSGS_MAX = 200;
+let _chatsTotal = null; // server total from the paginated GET (null = unknown yet)
+let _chatsServerLoaded = 0; // server sessions pulled so far (page count)
+let _recentVisible = 100; // rows shown in the sidebar; Load more raises it
 // §91 (1d): local tombstones. Every successful local delete
 // (single + bulk) records {id: deletedAt} here, and the pull
 // merge must NEVER re-add a tombstoned id — a chat the user
@@ -3673,7 +3748,10 @@ function saveCurrentChat() {
     data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null, mode: latestMode, scope: currentScope });
   }
   data.chats.sort((a, b) => b.updated - a.updated);
-  data.chats = data.chats.slice(0, CHATS_MAX);
+  // §98 (F-30): no slice here — local copies older than the
+  // loaded window are never deleted. (storeChats still evicts
+  // oldest-first ONLY on a real localStorage quota error, and
+  // says so via showQuotaWarningOnce.)
   data.activeId = chatId;
   storeChats(data);
   updateRecentRow();
@@ -3774,8 +3852,11 @@ function renderRecentChats() {
   }
   renderRecentFilter();
   list.innerHTML = "";
-  data.chats.forEach((c) => {
-    if (recentModeFilter !== "all" && chatModeOf(c) !== recentModeFilter) return;
+  // §98 (F-27/F-30): the sidebar shows the first _recentVisible
+  // filtered chats and says how many exist in total — older
+  // chats are paged in with Load more, never silently dropped.
+  const _visibleChats = data.chats.filter((c) => recentModeFilter === "all" || chatModeOf(c) === recentModeFilter);
+  _visibleChats.slice(0, _recentVisible).forEach((c) => {
     // §96 (P0-2): a real <button> — keyboard-operable
     // (Enter/Space fire click natively) and announced as a
     // button. The long-press/context-menu delete affordance
@@ -3835,6 +3916,12 @@ function renderRecentChats() {
     });
     list.appendChild(item);
   });
+  const _totalChats = Math.max(_visibleChats.length, (recentModeFilter === "all" && _chatsTotal) || 0);
+  const _shownChats = Math.min(_visibleChats.length, _recentVisible);
+  const _cnt = $("recent-count");
+  if (_cnt) _cnt.textContent = data.chats.length ? t("recent_showing", { shown: _shownChats, total: _totalChats }) : "";
+  const _lm = $("recent-load-more");
+  if (_lm) _lm.hidden = !(_visibleChats.length > _recentVisible || (recentModeFilter === "all" && _chatsTotal !== null && _chatsServerLoaded < _chatsTotal));
   updateRecentSelectBar();
 }
 function openChat(id) {
@@ -3948,7 +4035,9 @@ async function openRestoreDialog() {
   }
   list.innerHTML = '<p class="muted">' + esc(t("restore_loading")) + "</p>";
   let server;
-  try { server = await api("/chat/sessions"); }
+  // §98 (F-26/F-30): the server list is paged (limit 200 = the
+  // server max) — the restore candidates need the full list.
+  try { server = await api("/chat/sessions?limit=200"); }
   catch (e) {
     list.innerHTML = '<p class="error">' + esc(t("restore_error")) + "</p>";
     return;
@@ -3958,24 +4047,68 @@ async function openRestoreDialog() {
   list.innerHTML = "";
   if (!cands.length) {
     list.innerHTML = '<p class="muted">' + esc(t("restore_empty")) + "</p>";
-    return;
+  } else {
+    for (const c of cands) {
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = c.id;
+      check.addEventListener("change", () => { ok.disabled = !list.querySelector("input[type=checkbox]:checked"); });
+      const title = document.createElement("span");
+      title.className = "restore-title";
+      title.textContent = c.title || t("nav_new_chat");
+      const date = document.createElement("span");
+      date.className = "restore-date";
+      try { date.textContent = new Date(c.updated || 0).toLocaleDateString(); } catch (e) { date.textContent = ""; }
+      label.appendChild(check);
+      label.appendChild(title);
+      label.appendChild(date);
+      list.appendChild(label);
+    }
   }
-  for (const c of cands) {
-    const label = document.createElement("label");
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.value = c.id;
-    check.addEventListener("change", () => { ok.disabled = !list.querySelector("input[type=checkbox]:checked"); });
-    const title = document.createElement("span");
-    title.className = "restore-title";
-    title.textContent = c.title || t("nav_new_chat");
-    const date = document.createElement("span");
-    date.className = "restore-date";
-    try { date.textContent = new Date(c.updated || 0).toLocaleDateString(); } catch (e) { date.textContent = ""; }
-    label.appendChild(check);
-    label.appendChild(title);
-    label.appendChild(date);
-    list.appendChild(label);
+  // §98 (F-26): server-side soft-deleted sessions (last 30
+  // days) — GET /chat/sessions/deleted returns
+  // {"sessions":[{"id","title","deleted_at"}]}. The endpoint is
+  // new: a 404 or any failure falls back gracefully to the
+  // local-only list above — the dialog never crashes and never
+  // claims the server is empty when it could not ask it.
+  // Each server-deleted row restores via the server restore
+  // endpoint (POST /chat/sessions/{id}/restore); the local
+  // candidates above still use the existing PUT re-upload flow.
+  let deleted = null;
+  try { deleted = await api("/chat/sessions/deleted"); } catch (e) { deleted = null; }
+  const delSessions = (deleted && Array.isArray(deleted.sessions)) ? deleted.sessions : [];
+  if (delSessions.length) {
+    const head = document.createElement("p");
+    head.className = "restore-server-title";
+    head.textContent = t("restore_server_title");
+    list.appendChild(head);
+    for (const sd of delSessions) {
+      const row = document.createElement("div");
+      row.className = "restore-server-row";
+      const title = document.createElement("span");
+      title.className = "restore-title";
+      title.textContent = sd.title || t("nav_new_chat");
+      try { title.title = sd.deleted_at ? new Date(sd.deleted_at).toLocaleDateString() : ""; } catch (e) {}
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary";
+      btn.textContent = t("restore_server_restore");
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          await api("/chat/sessions/" + encodeURIComponent(sd.id) + "/restore", { method: "POST" });
+          btn.textContent = t("restore_server_restored");
+          row.classList.add("restored");
+        } catch (e) {
+          btn.disabled = false;
+          btn.textContent = t("restore_server_failed");
+        }
+      });
+      row.appendChild(title);
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
   }
 }
 async function restoreSelectedChats() {
@@ -3987,10 +4120,11 @@ async function restoreSelectedChats() {
     const rec = (data.chats || []).find((c) => c.id === id);
     if (!rec) continue;
     try {
-      await api("/chat/sessions/" + encodeURIComponent(id), {
+      const res = await api("/chat/sessions/" + encodeURIComponent(id), {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null })
+        body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null, version: nextChatVersion(id) })
       });
+      if (res && typeof res.version === "number") noteChatVersion(id, res.version);
       rec.synced = true;
     } catch (e) { /* a failed PUT leaves the chat local-only; it stays offered next time */ }
   }
@@ -4001,6 +4135,43 @@ async function restoreSelectedChats() {
 function closeRestoreDialog() { $("restore-dialog").hidden = true; _dialogClosed("restore-dialog"); }
 $("restore-dialog-signin").addEventListener("click", () => { closeRestoreDialog(); openAuthModal("signin"); });
 $("recent-restore-btn").addEventListener("click", () => openRestoreDialog());
+// §98 (F-27/F-30): Load more — first reveals more already-loaded
+// local rows; only when those run out does it fetch the next
+// server page (limit/offset). The fetched page merges with
+// betterCopy and never resurrects a tombstoned id.
+async function loadMoreChats() {
+  const data = loadStoredChats();
+  const visible = data.chats.filter((c) => recentModeFilter === "all" || chatModeOf(c) === recentModeFilter);
+  if (visible.length > _recentVisible) { _recentVisible += CHATS_MAX; renderRecentChats(); return; }
+  if (!isSignedIn() || _chatsTotal === null || _chatsServerLoaded >= _chatsTotal) return;
+  let server;
+  try { server = await api("/chat/sessions?limit=" + CHATS_MAX + "&offset=" + _chatsServerLoaded); }
+  catch (e) { return; }
+  const sessions = (server && Array.isArray(server.sessions)) ? server.sessions : [];
+  _chatsServerLoaded += sessions.length;
+  if (server && typeof server.total === "number") _chatsTotal = server.total;
+  const d2 = loadStoredChats();
+  for (const s of sessions) {
+    const m = {
+      id: s.session_id, title: s.title || "", session: null,
+      updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
+      msgs: dedupeChatMsgs(Array.isArray(s.messages) ? s.messages : []),
+      notebook_id: s.notebook_id || null,
+      mode: s.mode || (s.notebook_id ? "documents" : "free"),
+      scope: s.scope || (s.notebook_id ? { type: "notebook", notebookId: s.notebook_id } : { type: "library", notebookId: null }),
+      synced: true
+    };
+    if (isChatDeleted(m.id)) continue;
+    const i = d2.chats.findIndex((c) => c.id === m.id);
+    if (i < 0) d2.chats.push(m);
+    else if (betterCopy(m, d2.chats[i])) d2.chats[i] = m;
+  }
+  d2.chats.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  storeChats(d2);
+  _recentVisible += CHATS_MAX;
+  renderRecentChats();
+}
+$("recent-load-more").addEventListener("click", () => loadMoreChats());
 $("restore-dialog-ok").addEventListener("click", () => restoreSelectedChats());
 $("restore-dialog-cancel").addEventListener("click", () => closeRestoreDialog());
 $("restore-dialog").addEventListener("click", (e) => { if (e.target === $("restore-dialog")) closeRestoreDialog(); });
@@ -4014,12 +4185,21 @@ $("restore-dialog").addEventListener("click", (e) => { if (e.target === $("resto
 // the new thread's URL, re-badging it with the old thread's
 // title (check 300b caught it live in the harness).
 let _syncTimers = new Map(), _lastSyncPayloadById = new Map();
+// §98 (F-31, coordinator): monotonic per-session version counter
+// for the server CAS guard. Bumped per PUT, starting at 1. The
+// server echoes the accepted version; a kept_server response
+// carries the server version — adopt it and let the next pull
+// replace the stale local copy, never re-upload over it.
+let _chatVersions = new Map();
+function nextChatVersion(id) { const v = (_chatVersions.get(id) || 0) + 1; _chatVersions.set(id, v); return v; }
+function noteChatVersion(id, v) { if (typeof v === "number" && v >= 1) _chatVersions.set(id, v); }
 function syncChatToServer() {
   if (!isSignedIn() || !chatId) return;
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === chatId);
   if (!rec) return;
-  const payload = JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null });
+  const fields = { title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null };
+  const payload = JSON.stringify(fields);
   if (payload === _lastSyncPayloadById.get(chatId)) return;
   const syncId = chatId;
   const prev = _syncTimers.get(syncId);
@@ -4029,8 +4209,13 @@ function syncChatToServer() {
     _lastSyncPayloadById.set(syncId, payload);
     api("/chat/sessions/" + encodeURIComponent(syncId), {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: payload
-    }).then(() => {
+      body: JSON.stringify(Object.assign({}, fields, { version: nextChatVersion(syncId) }))
+    }).then((res) => {
+      if (res && typeof res.version === "number") noteChatVersion(syncId, res.version);
+      // §98 (F-31): kept_server means the server kept its newer
+      // copy — adopt its version and re-pull instead of marking
+      // the stale local copy synced.
+      if (res && res.kept_server) { pullChatsFromServer(); return; }
       const d2 = loadStoredChats();
       const r2 = d2.chats.find((c) => c.id === syncId);
       if (r2) { r2.synced = true; storeChats(d2); }
@@ -4045,9 +4230,14 @@ async function pullChatsFromServer() {
   // back into the thread they just left via New Chat.
   const epoch = chatEpoch;
   let server;
-  try { server = await api("/chat/sessions"); }
+  // §98 (F-30): pass limit/offset explicitly — the server
+  // paginates (limit 100, max 200) and returns `total` when
+  // limit is passed, so the sidebar can offer Load more.
+  try { server = await api("/chat/sessions?limit=" + CHATS_MAX + "&offset=0"); }
   catch (e) { return; }
   const serverSessions = (server && Array.isArray(server.sessions)) ? server.sessions : [];
+  if (server && typeof server.total === "number") _chatsTotal = server.total;
+  _chatsServerLoaded = serverSessions.length;
   const local = loadStoredChats();
   const byId = new Map(serverSessions.map((s) => [s.session_id, s]));
   const failedUploads = [];
@@ -4065,10 +4255,11 @@ async function pullChatsFromServer() {
       if (!stillThere) return null;
       const freshUp = stillThere;
       try {
-        await api("/chat/sessions/" + encodeURIComponent(c.id), {
+        const res = await api("/chat/sessions/" + encodeURIComponent(c.id), {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null })
+          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null, version: nextChatVersion(c.id) })
         });
+        if (res && typeof res.version === "number") noteChatVersion(c.id, res.version);
         return { ok: true, c, freshUp };
       } catch (e) { return { ok: false, c, freshUp }; }
     });
@@ -4110,10 +4301,10 @@ async function pullChatsFromServer() {
     // audio-overview chat showed a DIFFERENT, older script
     // than the one received; live again: an answered RAG chat
     // vanished after two empty Search attempts). The better
-    // copy wins (answered > longer > newer) — a shorter or
-    // empty server copy never wipes a longer local one, and
-    // an empty newer local copy never wipes an answered
-    // server one.
+    // copy wins (answered > newer > longer, §98 F-31) — an
+    // empty newer local copy never wipes an answered server
+    // one, and a longer-but-older copy never beats a newer
+    // answered one.
     if (betterCopy(c, merged[mi])) merged[mi] = Object.assign({}, c, { updated: freshUpdated });
   }
   // §91 (1a/1d): a chat deleted while this pull was in flight
@@ -4136,15 +4327,17 @@ async function pullChatsFromServer() {
     if (!m || !m.id) continue;
     const prev = mergedById.get(m.id);
     // §91 (merge/collapse): same id twice in the merge — the
-    // better copy wins (answered > longer > newer), never
-    // the merely newer one.
+    // better copy wins (answered > newer > longer, §98 F-31).
     if (!prev || betterCopy(m, prev)) mergedById.set(m.id, m);
   }
   merged.length = 0;
   merged.push(...mergedById.values());
   merged.sort((a, b) => b.updated - a.updated);
   const activeId = merged.some((c) => c.id === chatId) ? chatId : (merged[0] ? merged[0].id : null);
-  storeChats({ activeId, chats: merged.slice(0, CHATS_MAX) });
+  // §98 (F-30): no slice — the merged list is stored whole.
+  // Older local copies are never dropped to fit a page; the
+  // sidebar pages the VIEW, not the store.
+  storeChats({ activeId, chats: merged });
   renderRecentChats();
   if (epoch !== chatEpoch) return;
   // §91 (problem 4): the pull used to auto-open the newest
@@ -4554,14 +4747,51 @@ async function deleteChats(ids) {
   const set = new Set(ids);
   const data = loadStoredChats();
   const wasOpen = set.has(chatId);
+  const prevActiveId = data.activeId;
+  // §98 (F-23): keep the deleted records so a failed server
+  // DELETE can roll them back — exactly like single delete.
+  const deletedRecs = data.chats.filter((c) => set.has(c.id));
+  const openRec = wasOpen ? deletedRecs.find((c) => c.id === chatId) || null : null;
   data.chats = data.chats.filter((c) => !set.has(c.id));
   if (data.activeId && set.has(data.activeId)) data.activeId = null;
   storeChats(data);
   // §91 (1d): tombstone every deleted id before the server
   // calls, so an in-flight pull can never bring one back.
   markChatsDeleted(ids);
+  let failed = [];
   if (isSignedIn()) {
-    await Promise.all(ids.map((id) => api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => {})));
+    const results = await Promise.all(ids.map(async (id) => {
+      try { await api("/chat/sessions/" + encodeURIComponent(id), { method: "DELETE" }); return { id, ok: true }; }
+      catch (e) { return { id, ok: false }; }
+    }));
+    failed = results.filter((r) => !r.ok).map((r) => r.id);
+  }
+  if (failed.length) {
+    // §98 (F-23): mirror the single-delete rollback — ONLY
+    // the failed ids come back (their tombstones are
+    // cancelled, their local copies restored); the ids the
+    // server did delete stay deleted. The failure is surfaced
+    // with the count, never swallowed.
+    const failedSet = new Set(failed);
+    const d2 = loadStoredChats();
+    for (const rec of deletedRecs) {
+      if (failedSet.has(rec.id) && !d2.chats.some((c) => c.id === rec.id)) d2.chats.unshift(rec);
+    }
+    d2.chats.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    if (prevActiveId && failedSet.has(prevActiveId)) d2.activeId = prevActiveId;
+    storeChats(d2);
+    unmarkChatsDeleted(failed);
+    if (wasOpen && openRec && failedSet.has(chatId)) {
+      chatId = openRec.id;
+      chatMsgs = (openRec.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, meta: null, greeting: false }, m));
+      renderChatLog();
+    }
+    renderRecentChats();
+    // §98 (F-23): the error goes up AFTER setRecentSelecting —
+    // that call re-renders the list, which clears shown errors.
+    setRecentSelecting(false);
+    showRecentError(t("recent_delete_failed") + " (" + failed.length + "/" + ids.length + ")");
+    return;
   }
   setRecentSelecting(false);
   if (wasOpen) { chatId = null; chatMsgs = []; startNewChat(); }
@@ -5436,11 +5666,12 @@ function showNotebookTab(tab) {
   $("nb-tab-" + t).addEventListener("click", () => showNotebookTab(t));
 });
 $("nb-back-btn").addEventListener("click", () => closeNotebookView());
+// §98 (F-17): DECISION — suggestion chips SEND immediately in BOTH chats. The main chat already sent on click; the notebook chips only filled the input, which users read as broken. One behaviour everywhere: fill + send.
 document.querySelectorAll("#nb-panel-chat .nb-chip").forEach((chip) => {
   chip.addEventListener("click", () => {
     if (chip.disabled) return;
     $("notebook-input").value = chip.textContent.trim();
-    $("notebook-input").focus();
+    sendNotebookMessage();
   });
 });
 document.querySelectorAll(".nb-studio-card[data-action]").forEach((card) => {
@@ -5521,7 +5752,7 @@ function renderNotebookWelcome() {
 // add-source action. Summary text is rendered as-is, never
 // invented.
 let _nbOverviewPendingKey = null;
-let _nbOverviewCache = {}; // key (nbId + "|" + sorted doc ids) -> rendered card, per notebook
+let _nbOverviewCache = {}; // §98 (F-16): key (nbId + "|" + uiLang + "|" + sorted doc ids) -> rendered card; the language is part of the key, so an ar<->en switch never returns the stale-language summary.
 // The cached render (title is read live — a rename must not
 // leave a stale title on a cache hit).
 function renderOverviewCard(c) {
@@ -5550,7 +5781,7 @@ async function showNotebookOverview() {
   const card = $("nb-welcome");
   if (!currentNotebook || chatMsgs.length > 0) return;
   const nbId = currentNotebook;
-  const key = nbId + "|" + [...notebookDocs].sort().join(",");
+  const key = nbId + "|" + (uiLang || "ar") + "|" + [...notebookDocs].sort().join(",");
   // Cache hit: re-apply the rendered state for THIS notebook
   // + doc set (unhiding alone would show the previous
   // notebook's card after an A→B→A switch).
@@ -6221,6 +6452,10 @@ async function runNotebookAction(kind) {
     label.textContent = t("nb_" + kind);
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    // §98 (F-13): the generation saved a document server-side
+    // — refresh the sidebar counts, or every save leaves the
+    // sidebar one behind.
+    await loadNotebooks();
   }
 }
 // Shared Studio generators: the notebook Studio cards and the
@@ -6480,9 +6715,25 @@ function buildDatatableView(m) {
     thead.appendChild(hr);
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
-    (tb.rows || []).forEach((row) => {
+    (tb.rows || []).forEach((row, ri) => {
       const tr = document.createElement("tr");
-      (row || []).forEach((cell) => { const td = document.createElement("td"); td.textContent = String(cell == null ? "" : cell); tr.appendChild(td); });
+      const marks = (tb.cell_sourced && tb.cell_sourced[ri]) || [];
+      (row || []).forEach((cell, ci) => {
+        const td = document.createElement("td");
+        td.textContent = String(cell == null ? "" : cell);
+        // §98 (F-07, coordinator): a numeric cell the notebook
+        // context never states carries the "unsourced" mark —
+        // same mark the saved .txt uses.
+        if (marks[ci] === false) {
+          td.classList.add("nb-unsourced");
+          const mark = document.createElement("span");
+          mark.className = "nb-unsourced-mark";
+          mark.textContent = t("nb_unsourced");
+          td.appendChild(mark);
+          td.title = t("nb_unsourced");
+        }
+        tr.appendChild(td);
+      });
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -6525,8 +6776,15 @@ function buildSvgBarChart(ch) {
     const val = document.createElementNS("http://www.w3.org/2000/svg", "text");
     val.setAttribute("x", String(xCenter));
     val.setAttribute("y", String(Math.max(H - padB - h - 4, 12)));
-    val.setAttribute("class", "nb-chart-val");
+    val.setAttribute("class", "nb-chart-val" + ((ch.value_sourced && ch.value_sourced[i] === false) ? " nb-chart-val-unsourced" : ""));
     val.textContent = String(v);
+    // §98 (F-07, coordinator): an unsourced chart value gets
+    // the same mark as an unsourced table cell.
+    if (ch.value_sourced && ch.value_sourced[i] === false) {
+      const tip = document.createElementNS("http://www.w3.org/2000/svg", "title");
+      tip.textContent = t("nb_unsourced");
+      val.appendChild(tip);
+    }
     svg.appendChild(val);
     const lab = document.createElementNS("http://www.w3.org/2000/svg", "text");
     lab.setAttribute("x", String(xCenter));
@@ -6722,6 +6980,7 @@ async function runUnifiedResearch(topic, threadId, notebookId) {
   addChatMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research", threadId });
   await loadDocs();
   await renderNotebookDocs();
+  await loadNotebooks(); // §98 (F-13): the report saved a document — refresh sidebar counts
 }
 async function runUnifiedFlashcards(topic, threadId, notebookId) {
   const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
@@ -6785,6 +7044,7 @@ async function runNotebookFlashcards() {
     label.textContent = t("nb_studio_flashcards");
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    await loadNotebooks(); // §98 (F-13)
   }
 }
 // Decision 77: Deep research — the topic comes from the same
@@ -6822,6 +7082,7 @@ async function runNotebookResearch() {
     label.textContent = t("nb_studio_research");
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    await loadNotebooks(); // §98 (F-13)
   }
 }
 // §97 (item 11): the three new Studio cards. Each follows
@@ -6854,6 +7115,7 @@ async function runNotebookMindmap() {
     label.textContent = t("nb_studio_mindmap");
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    await loadNotebooks(); // §98 (F-13)
   }
 }
 async function runNotebookSlides() {
@@ -6877,6 +7139,7 @@ async function runNotebookSlides() {
     label.textContent = t("nb_studio_slides");
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    await loadNotebooks(); // §98 (F-13)
   }
 }
 async function runNotebookDatatable() {
@@ -6902,6 +7165,7 @@ async function runNotebookDatatable() {
     label.textContent = t("nb_studio_datatable");
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    await loadNotebooks(); // §98 (F-13)
   }
 }
 // §97 (item 11): the saved Studio outputs list — GET
@@ -6947,6 +7211,24 @@ async function refreshStudioOutputs() {
     del.className = "secondary";
     del.textContent = t("nb_outputs_delete");
     del.addEventListener("click", async () => {
+      // §99 (F-19): two-click confirm, the library-delete
+      // pattern (F-35) — deleting a Studio output now deletes
+      // EVERYWHERE, including its library document. The first
+      // click arms this button with the warning; the second
+      // click deletes. Arming another row's button disarms
+      // this one, and a list refresh rebuilds the rows
+      // unarmed.
+      if (del.dataset.armed !== "1") {
+        list.querySelectorAll("[data-armed='1']").forEach((b) => {
+          b.dataset.armed = "";
+          b.textContent = t("nb_outputs_delete");
+          b.classList.remove("armed");
+        });
+        del.dataset.armed = "1";
+        del.textContent = t("nb_outputs_delete_confirm");
+        del.classList.add("armed");
+        return;
+      }
       del.disabled = true;
       try {
         await api("/notebooks/" + encodeURIComponent(currentNotebook) + "/studio/outputs/" + encodeURIComponent(o.id), { method: "DELETE" });
@@ -6954,6 +7236,9 @@ async function refreshStudioOutputs() {
         await refreshStudioOutputs();
       } catch (e) {
         del.disabled = false;
+        del.dataset.armed = "";
+        del.textContent = t("nb_outputs_delete");
+        del.classList.remove("armed");
         addNotebookMsg("bot", t("nb_outputs_delete_failed", { err: (e && e.message) || "" }));
       }
     });
@@ -7478,6 +7763,7 @@ async function runNotebookAudio() {
     label.textContent = t("nb_studio_audio");
     setNotebookActionsEnabled();
     refreshStudioOutputs();
+    await loadNotebooks(); // §98 (F-13)
   }
 }
 // Decision 80: export + share. Downloads use the raw response
@@ -7745,6 +8031,12 @@ function buildMessageNode(m, opts) {
     // a plain answer as if it were an Ultra answer.
     html += '<div class="deepthink-note">' + esc(m.deepthinkNote) + '</div>';
   }
+  // §98 (C3): the server may flag an answer as stale
+  // (stale_context:true on /qa/ask or /agent/chat) — render a
+  // small note near the answer. Absent flag = no note.
+  if (m.who === "bot" && m.staleContext) {
+    html += '<div class="stale-note">' + esc(t("stale_note")) + '</div>';
+  }
   let src = chatSourceLabel(m.source);
   // §91 (2b): a quiz answer used to read "شات حر" — its
   // source was stamped "free" by askAgentChat's ternary.
@@ -7977,8 +8269,8 @@ function syncThreadToServer(threadId) {
   if (!rec) return;
   api("/chat/sessions/" + encodeURIComponent(threadId), {
     method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null })
-  }).catch(() => {});
+    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null, version: nextChatVersion(threadId) })
+  }).then((res) => { if (res && typeof res.version === "number") noteChatVersion(threadId, res.version); }).catch(() => {});
 }
 function appendStoredBotMsg(threadId, text, opts) {
   appendStoredMsg(threadId, Object.assign({ who: "bot", text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
@@ -8427,6 +8719,9 @@ async function askAgentChat(text, opts) {
     // would show it twice. The generic note is only a backstop
     // for a server that reports no status at all.
     deepthinkNote: (!thinking && deepthinkSent) ? (serverDeepthinkNote || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
+    // §98 (C3): stale_context rides on the message so the
+    // renderer can note it; absent/false = no note.
+    staleContext: d.stale_context === true || (d.data && d.data.stale_context) === true,
     meta: null,
     kind: KIND_FOR_MODE[storedMode] || null,
   };
@@ -8706,7 +9001,9 @@ async function routeDocuments(text, opts) {
   const nbId = opts.forceLibrary ? null : (opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null));
   const noFallback = !!opts.noFallback || !!nbId;
   let docs = null;
-  try { docs = await api("/qa/documents"); } catch (e) { docs = null; }
+  // §98 (N-07): paginated list (limit=100); the server may
+  // return more pages — the first page is enough to answer.
+  try { docs = await api("/qa/documents?limit=100"); } catch (e) { docs = null; }
   if (docs && docs.total_documents) {
     try {
       const body = { question: text };
@@ -8719,12 +9016,12 @@ async function routeDocuments(text, opts) {
       // marker in the answer text — render it as-is, with no
       // abstention check (a free answer is never an abstention).
       if (d && d.free_fallback === true) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
         maybeExtractMemories(text);
         return d.answer;
       }
       if (!isRagAbstention(d)) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
         maybeExtractMemories(text);
         return d.answer;
       }

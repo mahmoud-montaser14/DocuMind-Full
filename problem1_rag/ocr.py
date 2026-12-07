@@ -29,9 +29,15 @@ creates NO document.
 from __future__ import annotations
 
 import base64
+import io
 import os
 
 import httpx
+
+try:
+    from PIL import Image
+except ImportError:  # pragma: no cover - PIL is installed in the venv
+    Image = None
 
 OCR_MODEL = "gemini-3.5-flash-lite"
 _GENERATE_URL = (
@@ -42,6 +48,12 @@ _GENERATE_URL = (
 # endpoint caps uploads well below that so a phone photo fits
 # inside the function timeout.
 MAX_IMAGE_BYTES = 10_000_000
+# §98 (F-09): longest side of an image sent to Gemini vision.
+# A phone photo is typically 3000–4000 px on the long side
+# and Gemini does not need the full resolution to read text;
+# downscaling keeps the request small and fast and lets an
+# over-10 MB photo through instead of refusing it outright.
+MAX_IMAGE_DIMENSION = 2048
 ALLOWED_IMAGE_TYPES = frozenset({
     "image/jpeg", "image/png", "image/webp", "image/gif"})
 
@@ -86,6 +98,40 @@ def ocr_available() -> tuple[bool, str | None]:
     return True, None
 
 
+def maybe_downscale_image(image_bytes: bytes,
+                          mime_type: str) -> tuple[bytes, str]:
+    """(bytes, mime_type) with the image downscaled so its
+    longest side is at most MAX_IMAGE_DIMENSION (§98, F-09).
+    The format is preserved (JPEG stays JPEG), so the mime
+    type never changes; an image already within the cap is
+    returned byte-identical. Fail-open: when PIL is missing
+    or the bytes do not decode as an image, the original
+    bytes come back unchanged — downscaling must never block
+    OCR, and the size/type checks still run after it."""
+    if Image is None or not image_bytes:
+        return image_bytes, mime_type
+    fmt = {"image/jpeg": "JPEG", "image/png": "PNG",
+           "image/webp": "WEBP"}.get(mime_type)
+    if fmt is None:
+        return image_bytes, mime_type
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            if max(img.size) <= MAX_IMAGE_DIMENSION:
+                return image_bytes, mime_type
+            if img.mode in ("RGBA", "LA", "P"):
+                img = img.convert("RGB")
+            img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION),
+                          Image.LANCZOS)
+            out = io.BytesIO()
+            save_kwargs = {"format": fmt}
+            if fmt == "JPEG":
+                save_kwargs["quality"] = 85
+            img.save(out, **save_kwargs)
+            return out.getvalue(), mime_type
+    except Exception:  # noqa: BLE001 - undecodable -> original bytes
+        return image_bytes, mime_type
+
+
 def extract_text(image_bytes: bytes, mime_type: str,
                  language: str | None = None,
                  timeout_s: float = _OCR_TIMEOUT_S,
@@ -98,12 +144,17 @@ def extract_text(image_bytes: bytes, mime_type: str,
     available, reason = ocr_available()
     if not available:
         raise OCRError(reason or "OCR is not available.")
+    if mime_type not in ALLOWED_IMAGE_TYPES:
+        raise OCRError(f"Unsupported image type '{mime_type}'.")
+    # §98 (F-09): downscale BEFORE the size check, so a
+    # 4000-px phone photo shrinks below the byte cap instead
+    # of being refused.
+    image_bytes, mime_type = maybe_downscale_image(image_bytes,
+                                                   mime_type)
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise OCRError(
             f"Image is too large ({len(image_bytes)} bytes, "
             f"max {MAX_IMAGE_BYTES}).")
-    if mime_type not in ALLOWED_IMAGE_TYPES:
-        raise OCRError(f"Unsupported image type '{mime_type}'.")
     prompt = _OCR_SYSTEM
     lang = (language or "").strip().lower()
     if lang in _LANG_NAMES:

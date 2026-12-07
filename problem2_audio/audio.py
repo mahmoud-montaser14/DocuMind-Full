@@ -50,9 +50,15 @@ def validate_wav(data: bytes) -> tuple[float, bool]:
     or on a header-only file with zero frames. Duration comes from
     the header: frames / rate. Truncation is caught by reading all
     frames and comparing against the frame count the header claims.
+    §98 (N-17): the RIFF/WAVE magic is checked explicitly
+    before wave.open (which used to be the only check) — a
+    renamed non-WAV now fails with a clear message.
     """
     if not data:
         raise AudioValidationError("Empty file: no audio data was uploaded.")
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise AudioValidationError(
+            "Corrupt or unsupported WAV: no RIFF/WAVE header found.")
     try:
         with wave.open(io.BytesIO(data), "rb") as wav:
             nchannels = wav.getnchannels()

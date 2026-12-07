@@ -22,6 +22,7 @@ from problem3_agent.search import (exa_config, exa_search,
                                    firecrawl_config, firecrawl_search,
                                    format_results, gemini_config,
                                    gemini_grounded_answer,
+                                   reset_search_cache_for_tests,
                                    rule_says_no_search, searxng_config,
                                    searxng_search, serper_config,
                                    serper_search, tavily_config,
@@ -35,8 +36,14 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def _clean_sessions():
     clear_sessions()
+    # §98 (N-38): the search cache is module-global, so a
+    # result cached by one test ("dollar price" via Tavily)
+    # would answer another test's identical query. Clear it
+    # per test, like the session state above.
+    reset_search_cache_for_tests()
     yield
     clear_sessions()
+    reset_search_cache_for_tests()
 
 
 def _chat(session_id, message):
@@ -593,6 +600,13 @@ def test_fallback_search_searxng_last_when_configured(monkeypatch):
 
 
 def test_fallback_search_empty_results_try_next_provider(monkeypatch):
+    """§98 (N-38): the old contract (an empty Serper answer
+    escalates to Tavily) is REPLACED — an ordinary query costs
+    ONE provider attempt, so an empty answer is a miss, not a
+    failure, and Tavily is never called for the same question.
+    Escalation on empty survives only behind
+    allow_empty_escalation=True, which the second call below
+    proves still works."""
     monkeypatch.setenv("SERPER_API_KEY", "fake-key")
     monkeypatch.setenv("TAVILY_API_KEY", "fake-key")
     monkeypatch.delenv("EXA_API_KEY", raising=False)
@@ -605,6 +619,11 @@ def test_fallback_search_empty_results_try_next_provider(monkeypatch):
         return _FakeResp(200, _TAVILY_RESPONSE)
 
     out = fallback_search("dollar price", http_post=fake_post)
+    assert out == {"provider": None, "results": [],
+                   "failed": ["serper"]}
+    out = fallback_search("dollar price",
+                          http_post=fake_post,
+                          allow_empty_escalation=True)
     assert out["provider"] == "tavily"
     assert out["failed"] == ["serper"]
 

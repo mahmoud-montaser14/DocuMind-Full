@@ -105,14 +105,19 @@ def verify_token(token: str, client=None) -> Principal:
             "Authorization": f"Bearer {token}"})
     except httpx.HTTPError as exc:
         logger.info("auth verify failed token=%s...: %s",
-                    key[:8], type(exc).__name__)
+                    key[:8], type(exc).__name__,
+                    extra={"event": "auth_failure",
+                           "reason": "transport"})
         raise AuthUnavailable(
             "Could not verify your session. Please try again.") from exc
     if resp.status_code == 401:
         return Principal()
     if resp.status_code >= 400:
         logger.info("auth verify failed token=%s...: HTTP %d",
-                    key[:8], resp.status_code)
+                    key[:8], resp.status_code,
+                    extra={"event": "auth_failure",
+                           "reason": "http",
+                           "status": resp.status_code})
         raise AuthUnavailable(
             "Could not verify your session. Please try again.")
     try:
@@ -120,7 +125,8 @@ def verify_token(token: str, client=None) -> Principal:
         user_id = data["id"]
     except Exception as exc:
         logger.info("auth verify failed token=%s...: bad userinfo",
-                    key[:8])
+                    key[:8], extra={"event": "auth_failure",
+                                    "reason": "bad_userinfo"})
         raise AuthUnavailable(
             "Could not verify your session. Please try again.") from exc
     principal = Principal(user_id=user_id,

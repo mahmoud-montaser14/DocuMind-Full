@@ -228,7 +228,10 @@ def test_legacy_summarize_returns_a_short_summary(monkeypatch):
     assert "Summarise mode" in seen["system"], seen
     assert passage in seen["system"], seen
     assert len(body["reply"]) <= 0.40 * len(passage), body
-    assert body["data"]["free_chat"]["grounded"] is True, body
+    # §98 (F-12): tool-kind modes (summarize/translate) no longer
+    # wear the RAG badge — grounding is forced False server-side,
+    # so this legacy summarize turn is ungrounded by contract.
+    assert body["data"]["free_chat"]["grounded"] is False, body
 
 
 def test_legacy_quiz_starts_a_quiz(monkeypatch):

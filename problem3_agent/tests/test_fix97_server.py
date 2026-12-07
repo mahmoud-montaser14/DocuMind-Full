@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient
 from problem1_rag import app as qa_app
 from problem1_rag.tests.test_supabase_store import (
     FakeSupabase, _store_with_fake)
-from problem3_agent import agent
+from problem3_agent import agent, tutor_store
 from problem3_agent.agent import clear_sessions
 from problem3_agent.app import router as agent_router
 
@@ -84,8 +84,28 @@ class _FakeTutorStore:
         row = self.rows.get(session_id)
         return copy.deepcopy(row) if row is not None else None
 
-    def save_tutor_session(self, session_id, state):
-        self.rows[session_id] = {"state": copy.deepcopy(state),
+    def save_tutor_session(self, session_id, state, user_id=None,
+                           version=None):
+        # §98 (N-14): mirror the real store — a user_id binds
+        # the row to that user under _owner_user_id.
+        # §98 (F-05): mirror the real store's CAS — an explicit
+        # version must beat the stored one or the write is
+        # refused; a missing version bumps the stored one.
+        saved = copy.deepcopy(state)
+        if user_id is not None:
+            saved["_owner_user_id"] = user_id
+        stored = (self.rows.get(session_id) or {}).get("state") or {}
+        stored_version = stored.get("_tutor_version") or 0
+        if version is None:
+            incoming = stored_version + 1
+        else:
+            incoming = version
+            if incoming <= stored_version:
+                raise tutor_store.TutorStoreError(
+                    f"stale tutor version {incoming} <= stored "
+                    f"{stored_version} for session {session_id}")
+        saved["_tutor_version"] = incoming
+        self.rows[session_id] = {"state": saved,
                                  "updated_at": time.time()}
 
     def delete_tutor_session(self, session_id):

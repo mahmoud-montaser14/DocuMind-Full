@@ -176,6 +176,63 @@ def today_str() -> str:
     return f"{now.strftime('%A')}, {now.day} {now.strftime('%B %Y')}"
 
 
+# §98 (N-37): Gemini grounding's 500 req/day cap died
+# mid-day with no warning — the count was invisible. The
+# count is kept in memory per UTC day (the server is one
+# process; a restart resets it, which only UNDER-counts,
+# never over-counts — the safe direction). Once the count
+# passes GEMINI_PREFER_FALLBACK_AT, the agent prefers the
+# Serper/Tavily chain first instead of spending the last of
+# the quota. Caveat: the OCR vision path
+# (problem1_rag/ocr.py) uses the same gemini-3.5-flash-lite
+# model and the same 500/day pool but is NOT counted here —
+# this is a grounding counter, and the true remaining pool
+# is (500 - this count - OCR calls). The 400 threshold
+# leaves headroom for that uncounted OCR use.
+GEMINI_DAILY_LIMIT = 500
+GEMINI_PREFER_FALLBACK_AT = 400
+_gemini_grounding_day: str | None = None
+_gemini_grounding_count = 0
+
+
+def _gemini_today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def gemini_grounding_count_today() -> int:
+    """Grounding calls completed so far today (UTC)."""
+    if _gemini_grounding_day != _gemini_today():
+        return 0
+    return _gemini_grounding_count
+
+
+def gemini_grounding_should_prefer_fallback() -> bool:
+    """True once today's grounding count has passed the
+    prefer-fallback threshold — spend Serper/Tavily first
+    and keep the last of the Gemini pool in reserve."""
+    return (gemini_grounding_count_today()
+            >= GEMINI_PREFER_FALLBACK_AT)
+
+
+def _note_gemini_grounding_call() -> None:
+    """Count one completed grounding call. Never raises."""
+    global _gemini_grounding_day, _gemini_grounding_count
+    try:
+        today = _gemini_today()
+        if _gemini_grounding_day != today:
+            _gemini_grounding_day = today
+            _gemini_grounding_count = 0
+        _gemini_grounding_count += 1
+    except Exception:  # noqa: BLE001 - counting must never break a call
+        pass
+
+
+def reset_gemini_grounding_counter_for_tests() -> None:
+    global _gemini_grounding_day, _gemini_grounding_count
+    _gemini_grounding_day = None
+    _gemini_grounding_count = 0
+
+
 def gemini_grounded_answer(message: str, history: list,
                            system: str, api_key: str,
                            http_post=None,
@@ -189,7 +246,10 @@ def gemini_grounded_answer(message: str, history: list,
     `searched` is True only when the response actually cites web
     sources. Raises on any API or network failure (or no
     candidates) — the caller answers with the main model instead.
-    `http_post` is injectable for tests (defaults to httpx.post)."""
+    `http_post` is injectable for tests (defaults to httpx.post).
+    §98 (N-37): every completed call is counted in the daily
+    grounding counter (see _note_gemini_grounding_call) — the
+    cap died mid-day once already, invisibly."""
     post = http_post or httpx.post
     contents = []
     for h in (history or [])[-6:]:
@@ -211,6 +271,10 @@ def gemini_grounded_answer(message: str, history: list,
                          "Content-Type": "application/json"},
                 timeout=30.0 if timeout is None else timeout)
     resp.raise_for_status()
+    # §98 (N-37): the call completed — count it against the
+    # daily grounding pool before parsing (a call with no
+    # candidates still spent quota).
+    _note_gemini_grounding_call()
     data = resp.json()
     candidates = data.get("candidates") or []
     if not candidates:
@@ -491,8 +555,27 @@ _PROVIDERS = (
 _FALLBACK_BUDGET_S = 20.0
 
 
+# §98 (N-38): a short in-memory cache for identical
+# search queries — one provider call per distinct query
+# per 10 minutes, not one per turn. Only successful
+# non-empty results are cached (an empty or failed result
+# is not worth remembering). Keyed on the normalised query
+# (lowercased, whitespace collapsed).
+_SEARCH_CACHE_TTL_S = 600.0
+_search_cache: dict[str, tuple[float, dict]] = {}
+
+
+def _search_cache_key(message: str) -> str:
+    return " ".join((message or "").lower().split())
+
+
+def reset_search_cache_for_tests() -> None:
+    _search_cache.clear()
+
+
 def fallback_search(message: str, http_post=None,
-                    http_get=None, budget_s: float | None = None) -> dict:
+                    http_get=None, budget_s: float | None = None,
+                    allow_empty_escalation: bool = False) -> dict:
     """The fallback, used when Gemini grounding is out (no key,
     bad key, quota, empty answer). Tries the configured
     providers in order — Serper, Tavily, Exa, Firecrawl,
@@ -505,7 +588,25 @@ def fallback_search(message: str, http_post=None,
     searches can never eat the whole function timeout before
     the answer call starts. §96: `budget_s` overrides that
     budget with the caller's remaining time (deep research
-    passes its shrinking overall budget here)."""
+    passes its shrinking overall budget here).
+    §98 (N-38): two cost controls. (1) Cache: an identical
+    query inside 10 minutes reuses the cached result. (2)
+    One provider attempt for an ordinary query: the first
+    provider that answers without error ends the chain, even
+    when it answers empty — an empty answer is a miss, not a
+    failure, and a second billable call for the same question
+    is not worth it. Escalation on empty is kept behind
+    `allow_empty_escalation` for the caller that genuinely
+    needs it (an error still escalates — a crashed provider
+    is not a miss)."""
+    key = _search_cache_key(message)
+    hit = _search_cache.get(key)
+    if hit is not None and (time.monotonic() - hit[0]
+                            < _SEARCH_CACHE_TTL_S):
+        cached = hit[1]
+        return {"provider": cached["provider"],
+                "results": list(cached["results"]),
+                "failed": list(cached["failed"])}
     failed = []
     deadline = time.monotonic() + (
         _FALLBACK_BUDGET_S if budget_s is None else max(0.0, budget_s))
@@ -522,12 +623,18 @@ def fallback_search(message: str, http_post=None,
                 http_post=http_post, http_get=http_get,
                 timeout=min(10.0, remaining))
             if results:
-                return {"provider": name, "results": results,
-                        "failed": failed}
+                out = {"provider": name, "results": results,
+                       "failed": failed}
+                _search_cache[key] = (time.monotonic(), out)
+                return out
         except Exception:  # noqa: BLE001 - try the next provider
             failed.append(name)
             continue
-        # No results without an error: a miss, not a crash — the
-        # next provider may still have them.
+        # No results without an error: a miss, not a crash —
+        # the next provider is NOT tried by default (§98,
+        # N-38: one provider attempt per ordinary query).
         failed.append(name)
+        if not allow_empty_escalation:
+            return {"provider": None, "results": [],
+                    "failed": failed}
     return {"provider": None, "results": [], "failed": failed}

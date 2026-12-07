@@ -26,6 +26,15 @@ from fastapi.testclient import TestClient
 from problem2_audio import asr, llm
 from problem2_audio.app import JOBS_DIR, UPLOADS_DIR, router as audio_router
 
+# §98 (N-04): slow — transcription here is REAL (faster-whisper
+# `small` on saved uploads). The 2026-12-07 --durations=30 run
+# over p1+p2+p3 put 24 of the 30 slowest tests in this file
+# (73.5 s slowest single test; ~563 s in the top 30 alone),
+# against a 1240 s whole run. The fast run (`pytest -m
+# "not slow"`) excludes this file; the default run still
+# includes it (markers never filter unless asked).
+pytestmark = pytest.mark.slow
+
 app = FastAPI()
 app.include_router(audio_router)
 client = TestClient(app)

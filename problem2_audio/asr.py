@@ -417,9 +417,105 @@ def _word_confidence(probability: float | None) -> float:
     return round(max(0.0, min(1.0, float(probability))), 2)
 
 
+# §98 (F-08): a hint-language decode that comes back
+# low-confidence is probably the WRONG language (the UI
+# language is not the spoken language) — retry with
+# auto-detect and keep the better result. The cutoff is on
+# the mean segment confidence; a result with no confidence
+# to report at all (Groq's plain transcript) is never
+# retried, because there is nothing to judge it by.
+_LOW_CONFIDENCE_FALLBACK = 0.5
+
+
+def _mean_confidence(segments) -> float | None:
+    """Mean segment confidence, or None when no segment
+    carries a real confidence (0.0 means "not reported",
+    not "certainly wrong")."""
+    confs = [s.get("confidence") for s in segments or []]
+    confs = [c for c in confs
+             if isinstance(c, (int, float)) and c > 0.0]
+    if not confs:
+        return None
+    return sum(confs) / len(confs)
+
+
+def _with_fallback(run, language):
+    """Run `run(language)`; when a hint was given and the
+    hint decode is low-confidence, retry with auto-detect
+    (language=None) and keep the better (higher mean
+    confidence) result. `run` is a one-argument callable
+    returning a result dict (a local or Groq pass).
+    The returned dict gains "language_used" (the hint code,
+    or "auto") and "language_fallback" (True only when the
+    kept result came from the auto retry). A failed retry
+    keeps the first result — a usable transcript is never
+    thrown away for a failed second opinion."""
+    language = validate_language(language)
+    result = run(language)
+    if language is None:
+        result["language_used"] = "auto"
+        result["language_fallback"] = False
+        return result
+    mean = _mean_confidence(result.get("segments"))
+    if mean is None or mean >= _LOW_CONFIDENCE_FALLBACK:
+        result["language_used"] = language
+        result["language_fallback"] = False
+        return result
+    try:
+        retry = run(None)
+    except Exception:  # noqa: BLE001 - keep the first result
+        result["language_used"] = language
+        result["language_fallback"] = False
+        return result
+    retry_mean = _mean_confidence(retry.get("segments"))
+    if retry_mean is not None and retry_mean > mean:
+        retry["language_used"] = "auto"
+        retry["language_fallback"] = True
+        return retry
+    result["language_used"] = language
+    result["language_fallback"] = False
+    return result
+
+
 def transcribe_file(path: str, threshold: float | None = None,
                     language: str | None = None) -> dict:
     """Transcribe an audio file with the real ASR model.
+
+    Returns {"transcript": str, "segments": [...],
+    "transcription_time_s": float, "model": str,
+    "language_used": str, "language_fallback": bool}. Each
+    segment has start_s, end_s, text, confidence (0..1, from
+    the segment's average log-probability), unclear (bool)
+    and words (per-word start/end/confidence). Raises
+    ASRUnavailableError when the model cannot run,
+    ASRDecodeError when the audio cannot be decoded.
+    `threshold` overrides the unclear threshold for this call
+    (separated audio uses its own measured threshold — see
+    separate.py); None means the active threshold
+    (auto-calibrated, else the per-model table).
+    `language` is the optional 2-letter ISO-639-1 hint (§97):
+    it is passed to faster-whisper's `language` parameter, so
+    the recogniser decodes in that language instead of
+    auto-detecting; None (absent/invalid) keeps auto-detect.
+    The hint only steers recognition — the transcript's script
+    is never relabelled or post-edited.
+    §98 (F-08): when the hint decode comes back
+    low-confidence (mean segment confidence < 0.5), the file
+    is retried with auto-detect and the better result is
+    kept — a wrong hint no longer forces a wrong-language
+    decode. "language_used" names the language of the kept
+    result ("auto" for the retry); "language_fallback" is
+    True only when the retry won.
+    """
+    return _with_fallback(
+        lambda lang: _transcribe_file_once(path, threshold, lang),
+        language)
+
+
+def _transcribe_file_once(path: str, threshold: float | None = None,
+                         language: str | None = None) -> dict:
+    """One local-model pass (no fallback): transcribe an
+    audio file with the real ASR model.
 
     Returns {"transcript": str, "segments": [...],
     "transcription_time_s": float, "model": str}. Each segment has
@@ -485,8 +581,9 @@ def transcribe_via_groq(path: str, config: dict | None = None,
                         language: str | None = None) -> dict:
     """Transcribe one file with Groq's /audio/transcriptions
     (OpenAI-compatible). Returns the same shape as transcribe_file:
-    {"transcript", "segments", "transcription_time_s", "model"} with
-    model "groq-<model id>".
+    {"transcript", "segments", "transcription_time_s", "model",
+    "language_used", "language_fallback"} with model
+    "groq-<model id>".
 
     response_format=verbose_json returns real segments with start/end
     times (and avg_logprob when the provider sends it), so the notes
@@ -500,11 +597,27 @@ def transcribe_via_groq(path: str, config: dict | None = None,
     it rides as the `language` form field, so Groq decodes in
     that language instead of auto-detecting; None (absent or
     invalid) omits the field and keeps auto-detect.
+    §98 (F-08): same hint fallback as the local path — a
+    low-confidence hint decode is retried with auto-detect
+    and the better result kept. When Groq reports no
+    confidence at all, no retry is attempted (nothing to
+    judge by), so a plain transcript costs exactly one call.
     """
     if config is None:
         config = groq_asr_config()
     if config is None:
         raise RuntimeError("Groq ASR is not configured.")
+    return _with_fallback(
+        lambda lang: _transcribe_via_groq_once(path, config, threshold,
+                                               lang),
+        language)
+
+
+def _transcribe_via_groq_once(path: str, config: dict,
+                              threshold: float | None = None,
+                              language: str | None = None) -> dict:
+    """One Groq pass (no fallback). `config` is already
+    resolved by transcribe_via_groq."""
     threshold = active_threshold() if threshold is None else threshold
     language = validate_language(language)
     mime = _GROQ_AUDIO_MIME.get(Path(path).suffix.lower(),

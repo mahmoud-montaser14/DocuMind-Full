@@ -83,8 +83,28 @@ class _FakeTutorStore:
         row = self.rows.get(session_id)
         return copy.deepcopy(row) if row is not None else None
 
-    def save_tutor_session(self, session_id, state):
-        self.rows[session_id] = {"state": copy.deepcopy(state),
+    def save_tutor_session(self, session_id, state, user_id=None,
+                           version=None):
+        # §98 (N-14): mirror the real store — a user_id binds
+        # the row to that user under _owner_user_id.
+        # §98 (F-05): mirror the real store's CAS — an explicit
+        # version must beat the stored one or the write is
+        # refused; a missing version bumps the stored one.
+        saved = copy.deepcopy(state)
+        if user_id is not None:
+            saved["_owner_user_id"] = user_id
+        stored = (self.rows.get(session_id) or {}).get("state") or {}
+        stored_version = stored.get("_tutor_version") or 0
+        if version is None:
+            incoming = stored_version + 1
+        else:
+            incoming = version
+            if incoming <= stored_version:
+                raise tutor_store.TutorStoreError(
+                    f"stale tutor version {incoming} <= stored "
+                    f"{stored_version} for session {session_id}")
+        saved["_tutor_version"] = incoming
+        self.rows[session_id] = {"state": saved,
                                  "updated_at": time.time()}
 
     def delete_tutor_session(self, session_id):
@@ -228,10 +248,17 @@ def test_local_newer_than_remote_wins(monkeypatch, _fake_store):
     session = agent.get_session("newer1")
     assert session["current_quiz"]["current_index"] == 1
     # Rewind the remote row to the turn-1 state (index 0).
+    # §98 (F-05): the version is rewound with the content —
+    # the CAS invariant is that version and content advance
+    # together, so a row claiming version 2 while holding
+    # turn-1 content cannot occur through the real code path;
+    # leaving the version at 2 would make the row (correctly)
+    # look newer than the local checkpoint.
     row = _fake_store.rows["newer1"]
     row["state"]["current_quiz"]["current_index"] = 0
     row["state"]["current_quiz"]["score"] = 0
     row["state"]["updated_at"] = time.time() - 60
+    row["state"]["_tutor_version"] = 1
     body = _chat("newer1", "b", mode="tutor")
     assert body["data"]["evaluation"]["question_index"] == 1, body
     assert "What is 2/3 of 12?" in body["reply"], body
