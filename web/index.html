@@ -6658,7 +6658,13 @@ async function askAgentChat(text, opts) {
   // model knowledge, so its source stays "free" even though
   // its mode is the thread's (the in-chat badge keeps saying
   // Free chat; only the thread badge follows the mode).
-  if (opts.toolMode === "free" && storedMode !== "free") msgOpts.source = "free";
+  // §95 (item 2): "free" is the label only when the answer
+  // really came from model knowledge. A toolMode-free send
+  // whose effective source was search carries force_search,
+  // and its reply carries search.used — that answer is web
+  // knowledge, so it keeps the "web" label the ternary above
+  // gave it instead of being clobbered to "free".
+  if (opts.toolMode === "free" && storedMode !== "free" && !(search && search.used)) msgOpts.source = "free";
   if (d.scope) msgOpts.scope = d.scope;
   if (mode === "voice") msgOpts.speak = true;
   let replyText = d.reply || t("tut_no_reply");
@@ -6675,8 +6681,19 @@ async function askAgentChat(text, opts) {
     const fb = ev.feedback ? String(ev.feedback) : "";
     const sc = (typeof ev.score === "number" && typeof ev.total === "number") ? (" (" + ev.score + "/" + ev.total + ")") : "";
     const mark = ev.correct === true ? "✓ " : (ev.correct === false ? "✗ " : "");
-    if (fb || sc) replyText += "\n\n" + mark + fb + sc;
-    if (ev.summary) replyText += "\n" + ev.summary;
+    // §95 (item 1): _node_grade already builds the reply from
+    // the feedback (reply = feedback + the next question), so
+    // appending the evaluation block again showed the same
+    // feedback text twice. Append only what the reply does not
+    // already contain: the feedback when it is absent, the
+    // score when it is absent (the server reply never carries
+    // the score, so it still renders), the summary when it is
+    // absent. Substring checks, never a comparison against
+    // fixed wording.
+    const fbInReply = !!fb && replyText.indexOf(fb) !== -1;
+    if (!fbInReply && (fb || sc)) replyText += "\n\n" + mark + fb + sc;
+    else if (fbInReply && sc && replyText.indexOf(sc) === -1) replyText += "\n\n" + mark + sc;
+    if (ev.summary && replyText.indexOf(ev.summary) === -1) replyText += "\n" + ev.summary;
   }
   if (quiz && Array.isArray(quiz.questions) && quiz.questions.length) {
     const firstQ = quizQuestionText(quiz.questions[0]);
@@ -6780,8 +6797,17 @@ async function routeText(text, opts) {
     // §86: the toggle defaults ON here; OFF means a free answer
     // with NO retrieval at all for that message (decision 81
     // intact — the library is searched only when asked).
+    // §95 (item 2): the source selector governs only the
+    // retrieval flags, never the message's mode. An explicit
+    // search/model pick in Documents mode used to send the
+    // message as mode "free", flipping the badge, the page
+    // title and the answer to free. Send with the thread mode
+    // stamped and the wire mode free (the §94 pattern in
+    // routeDocuments): the answer is honestly labelled model
+    // knowledge (or web search when that source was picked),
+    // and the thread stays a documents thread.
     if (!pillDocuments) {
-      await askAgentChat(text, { mode: "free", threadId: tid });
+      await askAgentChat(text, { mode: "documents", toolMode: "free", threadId: tid });
       return;
     }
     await routeDocuments(text, { mode: "documents", freeFallback: true, notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
@@ -6875,6 +6901,12 @@ async function routeDocuments(text, opts) {
   // "free" — the §92 tool mechanism); only the stamp
   // follows the thread. Defaults to "free" for callers that
   // never pass a mode (a free-mode send).
+  // §95 (item 2): the same stamp covers the DIRECT RAG
+  // answers below — they used to hardcode mode "documents",
+  // so a RAG answer inside a tutor / flashcards / audio /
+  // prompt-mode thread re-badged that thread to Documents.
+  // The retrieval source (the library) is carried by
+  // source "rag" on the message, never by its mode.
   const threadMode = (typeof opts.mode === "string" && opts.mode.trim()) ? opts.mode.trim() : "free";
   const nbId = opts.forceLibrary ? null : (opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null));
   const noFallback = !!opts.noFallback || !!nbId;
@@ -6892,12 +6924,12 @@ async function routeDocuments(text, opts) {
       // marker in the answer text — render it as-is, with no
       // abstention check (a free answer is never an abstention).
       if (d && d.free_fallback === true) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid });
         maybeExtractMemories(text);
         return d.answer;
       }
       if (!isRagAbstention(d)) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid });
         maybeExtractMemories(text);
         return d.answer;
       }
@@ -6921,7 +6953,7 @@ async function routeDocuments(text, opts) {
         return (fb && fb.reply) || null;
       }
       if (noFallback) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid });
         return d.answer;
       }
       // §94 (item 7): sent as free, stamped with the

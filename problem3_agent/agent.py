@@ -341,8 +341,18 @@ def get_session(session_id: str) -> dict:
     survives a cold start."""
     values = _GRAPH.get_state(
         {"configurable": {"thread_id": session_id}}).values or {}
+    # §95: the same newer-wins rule as handle_message — a
+    # non-empty local checkpoint can be stale when another
+    # instance served a later turn, so the Supabase copy wins
+    # when it is newer (its TTL is already enforced inside
+    # _restore_tutor_state, which returns None when expired).
+    restored = _restore_tutor_state(session_id)
+    if restored is not None and (restored.get("updated_at") or 0) \
+            > (values.get("updated_at") or 0):
+        session = _fresh_session(session_id)
+        session.update(restored)
+        return session
     if not values:
-        restored = _restore_tutor_state(session_id)
         if restored is None:
             return _fresh_session(session_id)
         session = _fresh_session(session_id)
@@ -5565,7 +5575,9 @@ def _node_study_plan(state: dict) -> dict:
         if plan is None:
             plan = _call_tool_with_retry(
                 trace, "study_plan",
-                lambda: study_plan(topic, days=days, level=level),
+                lambda: study_plan(
+                    topic, days=days, level=level,
+                    language="ar" if is_arabic(clean) else "en"),
                 force_error)
         return {
             "tool": "study_plan",
@@ -6182,22 +6194,34 @@ def handle_message(session_id: str, message: str, free: bool = False,
 
     with Timer("agent", trace_id):
         saved = _GRAPH.get_state(config).values or {}
-        if saved and time.time() - (saved.get("updated_at") or 0) \
-                > SESSION_TTL_SECONDS:
+        # §95: the local checkpointer is per-instance on Vercel,
+        # so a NON-empty local state can still be STALE — a turn
+        # served by another instance since this one last ran has
+        # a newer quiz in Supabase, and restoring only when the
+        # local checkpointer is empty (the §88 rule) rewinds the
+        # quiz to the stale copy: live, a second "b" re-graded
+        # Q1 verbatim with the score stuck at (1/10) and Q3
+        # never appearing. The Supabase row is the source of
+        # truth: on a turn that can read tutor state (tutor/quiz
+        # mode — free turns never touch it), read it and take
+        # whichever copy is newer, by updated_at. Fail-open,
+        # inside the helper: a failed read keeps the local state.
+        # The restored fields seed the invoke input below, which
+        # overwrites the stale local fields for this turn (and
+        # the turn's persist then heals the local checkpoint).
+        restored = None
+        if chat_mode in ("tutor", "quiz"):
+            restored = _restore_tutor_state(session_id)
+        use_restored = (
+            restored is not None
+            and (restored.get("updated_at") or 0)
+            > (saved.get("updated_at") or 0))
+        if not use_restored and saved and time.time() - (
+                saved.get("updated_at") or 0) > SESSION_TTL_SECONDS:
             _SAVER.delete_thread(session_id)
             clear_session_doc(session_id)
             _delete_remote_tutor_state(session_id)
             saved = {}
-        # §88: the local checkpointer is empty on a fresh
-        # instance — restore the Supabase-saved state (a quiz
-        # in progress, the last topic) and seed the invoke
-        # input with it, so the turn resumes instead of
-        # starting fresh. The graph input fields below are the
-        # transient per-turn values; the restored persistent
-        # fields ride along and become this thread's state.
-        restored = None
-        if not saved:
-            restored = _restore_tutor_state(session_id)
         invoke_input = {
             "session_id": session_id,
             "message": clean,
@@ -6227,7 +6251,12 @@ def handle_message(session_id: str, message: str, free: bool = False,
             "reply": "",
             "data": {},
         }
-        if restored:
+        # §88: the graph input fields below are the transient
+        # per-turn values; the restored persistent fields ride
+        # along and become this thread's state. §95: seed ONLY
+        # when the remote copy won (use_restored) — an older
+        # remote must never overwrite a fresher local state.
+        if use_restored:
             invoke_input.update(restored)
         final = _GRAPH.invoke(invoke_input, config)
     # §88: persist the turn's state to Supabase, so the next

@@ -720,7 +720,41 @@ def _free_fallback_marker(question: str) -> str:
             else FREE_FALLBACK_MARKER)
 
 
-def _free_fallback_answer(question: str) -> str | None:
+def _library_inventory(user: Principal, user_store,
+                       doc_ids: set | None = None) -> str:
+    """The scoped document inventory as one text block (§95):
+    the titles of the documents in scope (the notebook's, when
+    scoped, else the whole library), one per line. Names come
+    from Supabase (original_name) when signed in, else the
+    doc_id itself — which is the filename for uploads. Fail-open
+    like list_documents: a Supabase failure returns the plain
+    doc_ids, never an error. "" when the scope holds no
+    documents. Capped at 50 titles: the inventory is context
+    for a meta question, not a dump of the library."""
+    docs = user_store.documents()
+    if doc_ids is not None:
+        docs = [d for d in docs if d["doc_id"] in doc_ids]
+    if not docs:
+        return ""
+    names: dict[str, str] = {}
+    if _sb.enabled() and user.user_id:
+        try:
+            names = {r["doc_id"]: r.get("original_name") or r["doc_id"]
+                     for r in _sb.live_documents(user.user_id,
+                                                 user.token)}
+        except SupabaseError:
+            names = {}
+    shown = docs[:50]
+    lines = [f"- {names.get(d['doc_id']) or d['doc_id']}"
+             for d in shown]
+    if len(docs) > len(shown):
+        lines.append(f"- ... and {len(docs) - len(shown)} more "
+                     "documents")
+    return "\n".join(lines)
+
+
+def _free_fallback_answer(question: str,
+                          inventory: str = "") -> str | None:
     """A free answer from general knowledge for a question the
     documents do not cover (§86, Documents pill ON).
 
@@ -734,6 +768,16 @@ def _free_fallback_answer(question: str) -> str | None:
     bar the chat's docContextRelevant uses), so offering them
     would only ground the answer in irrelevant text.
 
+    §95: the prompt DOES carry the library inventory (titles
+    only) when the caller passes one — a meta question ("what's
+    in my documents") is then answered from the real list
+    instead of the model inventing a refusal for lack of
+    access (live: "I have no access to your documents" under
+    the marker). Titles are not contents: the prompt says so,
+    so a content question is still answered from general
+    knowledge, never presented as a fact from inside a
+    document.
+
     §88: an access refusal is not an answer. The prompt already
     forbids refusing for lack of document access, but a model
     asked about the user's own document can still refuse that
@@ -746,10 +790,24 @@ def _free_fallback_answer(question: str) -> str | None:
     """
     if not llm.available():
         return None
+    system = FREE_FALLBACK_SYSTEM_PROMPT
+    if inventory:
+        system += (
+            "\nThe user's document library contains these "
+            "documents (titles only, not their contents):\n"
+            f"{inventory}\n"
+            "If the question asks which documents the user has "
+            "or what is in their library, answer from this list "
+            "— titles are enough for that question. For any "
+            "other question, answer from general knowledge as "
+            "above; the list is only the inventory, never the "
+            "documents' contents — do not present a title as a "
+            "fact from inside a document, and do not claim you "
+            "cannot access the documents: this list IS the "
+            "library's actual inventory.")
     try:
         answer = llm.chat(
-            [{"role": "system",
-              "content": FREE_FALLBACK_SYSTEM_PROMPT},
+            [{"role": "system", "content": system},
              {"role": "user", "content": question}]).strip()
     except Exception as exc:  # LLM error: never fail the ask
         logger.info("free fallback failed, answering without a "
@@ -763,7 +821,7 @@ def _free_fallback_answer(question: str) -> str | None:
         try:
             answer = llm.chat(
                 [{"role": "system",
-                  "content": FREE_FALLBACK_SYSTEM_PROMPT + (
+                  "content": system + (
                       "\nAnswer the question itself from your "
                       "general knowledge. Do not refuse on the "
                       "grounds that you cannot access the user's "
@@ -1165,6 +1223,13 @@ async def ask(req: AskRequest,
         doc_ids = set(doc_ids)
     elif len(user_store) == 0:
         raise HTTPException(status_code=400, detail="No documents uploaded yet.")
+    # §95: the free-fallback prompt carries the scoped library
+    # inventory (titles only), so a meta question ("what's in
+    # my documents") is answered from the real list instead of
+    # the model inventing an access refusal. Built only when
+    # the pill is ON — the only path that uses it.
+    free_inventory = (_library_inventory(user, user_store, doc_ids)
+                      if req.free_fallback else "")
     # Decision 75: the follow-up history is scoped to the
     # notebook (None = whole library) — a follow-up inside a
     # notebook resolves against that notebook's previous Q/A
@@ -1231,7 +1296,7 @@ async def ask(req: AskRequest,
         # before, for transparency; the answer itself carries
         # no citations, because no chunk grounds it.
         if req.free_fallback:
-            free_answer = _free_fallback_answer(question)
+            free_answer = _free_fallback_answer(question, free_inventory)
             if free_answer is None:
                 free_answer = _free_fallback_no_model_text(question)
             marker = _free_fallback_marker(question)
@@ -1338,7 +1403,7 @@ async def ask(req: AskRequest,
     model_abstained = answer.strip() == ABSTENTION_TEXT
     free_fallback_used = False
     if model_abstained and req.free_fallback:
-        free_answer = _free_fallback_answer(question)
+        free_answer = _free_fallback_answer(question, free_inventory)
         if free_answer is None:
             free_answer = _free_fallback_no_model_text(question)
         answer = _free_fallback_marker(question) + "\n\n" + free_answer
