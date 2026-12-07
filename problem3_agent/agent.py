@@ -198,6 +198,17 @@ class AgentState(TypedDict, total=False):
     # Declared here so LangGraph keeps the value (an undeclared
     # key is dropped, decision 81).
     deepthink_rewritten: bool
+    # §91: whether DeepThink actually ran this turn ("ok",
+    # "reasoning_failed", "no_thinking") — None when DeepThink
+    # was not requested — and whether Ultra's verification pass
+    # accepted. handle_message surfaces both to the client.
+    # Declared here for the same reason as deepthink_rewritten:
+    # without the declaration LangGraph drops the keys from the
+    # node's updates and the response always reads None/False
+    # (found by the §91 tests: the node computed "ok" and the
+    # client still saw None).
+    deepthink_status: str | None
+    deepthink_verified: bool
     trace_id: str
     trace: list
     intent: str
@@ -487,14 +498,18 @@ def _quiz_active(session: dict) -> bool:
 # MCQs", "سؤال واحد", "٣ أسئلة" — or in the singular alone
 # ("ask me a question", "اسألني سؤال" = 1), or the Arabic dual
 # ("سؤالين" = 2). A bare plural ("give me questions") or no
-# count noun at all ("quiz me") keeps the default 3. The count
+# count noun at all ("quiz me") keeps the default 10 (§91,
+# the user's instruction: "خليهم ١٠ علي الأقل"). The count
 # is clamped 1..10: the bank holds 3 per topic and the LLM is
 # asked for exactly N, so a huge N would only waste a
-# generation. Matching is on the normalised spelling (see
-# _norm_ar), so "أسئلة" matches as "اسئله" and "ثلاثة" as
-# "ثلاثه"; Arabic-Indic digits are translated first. This is a
-# general number rule, not a list of quiz phrases — any number
-# next to any question-count noun works, in either language.
+# generation — and the bank fallback pads with distinct generic
+# questions up to N (tools.generate_quiz), so 10 is genuinely
+# produced on every path, not just the LLM one. Matching is on
+# the normalised spelling (see _norm_ar), so "أسئلة" matches as
+# "اسئله" and "ثلاثة" as "ثلاثه"; Arabic-Indic digits are
+# translated first. This is a general number rule, not a list
+# of quiz phrases — any number next to any question-count noun
+# works, in either language.
 _QUIZ_COUNT_WORDS_EN = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
@@ -504,13 +519,13 @@ _QUIZ_COUNT_WORDS_AR = {
     "سبعه": 7, "ثمانيه": 8, "تسعه": 9, "عشره": 10}
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _QUIZ_COUNT_NOUNS_NORM = r"(?:questions?|mcqs?|اسئله|سؤال)"
-_QUIZ_DEFAULT_COUNT = 3
+_QUIZ_DEFAULT_COUNT = 10
 _QUIZ_MAX_COUNT = 10
 
 
 def _requested_quiz_count(message: str) -> int:
     """How many questions this quiz request asks for (1..10,
-    default 3). See the table above for the rule."""
+    default 10). See the table above for the rule."""
     text = (message or "").translate(_ARABIC_DIGITS)
     lower = text.lower()
     norm = _norm_ar(lower)
@@ -1022,7 +1037,7 @@ def _llm_grade(question: dict, student_text: str) -> dict:
 
 
 def _llm_quiz(topic: str, note: dict | None = None,
-              message: str = "", count: int = 3) -> dict:
+              message: str = "", count: int = 10) -> dict:
     """Generate a quiz with the LLM. When a source note is given,
     the questions must come ONLY from it — the quiz is grounded in
     the note. Returns the quiz with 'grounded' (bool) and 'source'
@@ -1030,7 +1045,7 @@ def _llm_quiz(topic: str, note: dict | None = None,
     used for the reply language when the topic is empty (the
     document itself is the topic). `count` is how many questions
     the student asked for (§88: _requested_quiz_count, default
-    3) — the model is asked for exactly that many, and the
+    10) — the model is asked for exactly that many, and the
     result is validated against it."""
     # Reply language: as in _llm_explain — for a session
     # document the question's language decides, otherwise the
@@ -2704,6 +2719,59 @@ _AR_REVERSED = tuple(sorted(
      for ar, en in _AR_TECH_PHRASES.items()),
     key=lambda pair: -len(pair[0])))
 
+# §91: the same reversed renderings with English words mixed
+# in — the live slips are "(Machine التعلم)" and "(ال التعلم)",
+# not pure Arabic. A model that reverses a term word by word
+# may leave any word in English: "Machine التعلم" is the
+# reversed order (machine-word first) with the head word still
+# English. Each reversed position therefore matches EITHER its
+# Arabic base word OR its English word — the pairing is
+# zip(reversed(arabic words), english words), because the
+# reversal maps the first Arabic word to the last English one
+# ("تعلم" is "Learning", "الآلة" is "Machine"). Only terms
+# whose Arabic and English word counts agree can align this
+# way; the rest keep the pure-Arabic rule above. A match must
+# use at least one English word (a pure-Arabic match is the
+# rule above), and the correct English order ("Machine
+# Learning") matches its own pattern trivially but replaces
+# itself with itself — a no-op, never a corruption.
+_AR_REVERSED_MIXED = tuple(sorted(
+    ((tuple((_ar_base_word(w), e.lower())
+            for w, e in zip(reversed(ar.split()), en.split())), en)
+     for ar, en in _AR_TECH_PHRASES.items()
+     if len(ar.split()) == len(en.split())),
+    key=lambda pair: -len(pair[0])))
+
+
+def _is_reversed_fragment(inner: str, ar_words: tuple,
+                          en: str) -> bool:
+    """§91: is a parenthetical's content a garbled echo of the
+    term just written before it? Every word must be a fragment
+    of the term — an Arabic word of the term (article stripped),
+    an English word of the term, or a bare detached article
+    ("ال" — the article of a dropped head word, as in "(ال
+    التعلم)"). Anything else ("(التعلم المستمر)") is a real
+    phrase, not a fragment, and is left alone. Content that is
+    already the correct English term is not a fragment either.
+    No phrase list: the term comes from _AR_TECH_PHRASES."""
+    words = _WORD_RE.findall(inner or "")
+    if not words:
+        return False
+    if " ".join(w.lower() for w in words) == en.lower():
+        return False
+    ar_set = set(ar_words)
+    en_set = {w.lower() for w in en.split()}
+    for w in words:
+        base = _ar_base_word(w)
+        if base == "":
+            continue  # a bare detached article: "ال"
+        if base in ar_set:
+            continue
+        if w.lower() in en_set:
+            continue
+        return False
+    return True
+
 
 def _fix_reversed_tech_phrases(text: str) -> str:
     """Replace reversed Arabic renderings of technical terms with
@@ -2717,7 +2785,13 @@ def _fix_reversed_tech_phrases(text: str) -> str:
     returned unchanged. The correct-order rendering ("التعلم
     العميق") is NOT replaced: it is valid Arabic, and the rule
     only fires on the reversed order, which is ungrammatical
-    (adjective before noun) and never legitimate prose."""
+    (adjective before noun) and never legitimate prose.
+    §91: two more shapes from the same map, no new phrases —
+    mixed-script reversals ("Machine التعلم", any word left in
+    English) and garbled parenthetical echoes ("تعلم الآلة (ال
+    التعلم)", "(Machine التعلم)"), where the parens after a
+    correct term hold only fragments of it. A correct
+    "(machine learning)" after its term is kept."""
     if not text or not _ARABIC_SCRIPT_RE.search(text):
         return text
     spans: list[str] = []
@@ -2739,6 +2813,72 @@ def _fix_reversed_tech_phrases(text: str) -> str:
             if tuple(norm[i:i + n]) == rev:
                 fixes.append((tokens[i].start(),
                               tokens[i + n - 1].end(), en))
+                i += n
+            else:
+                i += 1
+    # §91: mixed-script reversals ("Machine التعلم") — each
+    # position matches its Arabic base word or its English word,
+    # with at least one English word used (a pure-Arabic match
+    # is the rule above). Two guards: the matched words must be
+    # one phrase, not words on two sides of a parenthesis (the
+    # parens are delimiters, not tokens — without this, "الآلة
+    # (Learning" matched as a phrase and mangled the echo the
+    # parenthetical rule below exists to fix); and a span that
+    # is already the correct English term in the right order
+    # ("machine learning") is kept as written, case included.
+    for pattern, en in _AR_REVERSED_MIXED:
+        n = len(pattern)
+        i = 0
+        while i + n <= len(tokens):
+            used_en = False
+            all_en = True
+            matched = True
+            for k, (ar_w, en_w) in enumerate(pattern):
+                tok = norm[i + k]
+                if k and stashed[tokens[i + k - 1].end():
+                                 tokens[i + k].start()].strip():
+                    matched = False
+                    break
+                if tok == ar_w:
+                    all_en = False
+                    continue
+                if tok.lower() == en_w:
+                    used_en = True
+                    continue
+                matched = False
+                break
+            if matched and used_en and not all_en:
+                fixes.append((tokens[i].start(),
+                              tokens[i + n - 1].end(), en))
+                i += n
+            else:
+                i += 1
+    # §91: garbled parenthetical echoes — the correct Arabic
+    # term followed at once by "(...)" whose content is only
+    # fragments of that term ("(ال التعلم)", "(Machine
+    # التعلم)") gets the English term in the parens instead.
+    # A correct "(machine learning)" is kept (see
+    # _is_reversed_fragment), as is any real phrase.
+    ar_correct = sorted(
+        ((tuple(_ar_base_word(w) for w in ar.split()), en)
+         for ar, en in _AR_TECH_PHRASES.items()),
+        key=lambda pair: -len(pair[0]))
+    for ar_words, en in ar_correct:
+        n = len(ar_words)
+        i = 0
+        while i + n <= len(tokens):
+            if tuple(norm[i:i + n]) == ar_words:
+                j = tokens[i + n - 1].end()
+                while j < len(stashed) and stashed[j] in " \t":
+                    j += 1
+                if j < len(stashed) and stashed[j] == "(":
+                    close = stashed.find(")", j + 1)
+                    if close != -1:
+                        inner = stashed[j + 1:close]
+                        if "\x02" not in inner and \
+                                _is_reversed_fragment(
+                                    inner, ar_words, en):
+                            fixes.append((j + 1, close, en))
                 i += n
             else:
                 i += 1
@@ -3024,7 +3164,8 @@ def _rewrite_deepthink_answer(question: str, draft: str,
                               thinking: str | None,
                               thinking_chars: int
                               = _REWRITE_THINKING_CHARS,
-                              deadline: float | None = None
+                              deadline: float | None = None,
+                              deepen: bool = False
                               ) -> str | None:
     """Rewrite a DeepThink draft with the clean default model.
     Returns the rewritten answer, or None when the rewrite must
@@ -3093,6 +3234,22 @@ def _rewrite_deepthink_answer(question: str, draft: str,
             "correct fenced code example (with the language tag) "
             "that illustrates the main concept.\n"
             if not _FENCE_RE.search(draft) else "")
+        # §91 (Ultra): the rewrite is not just a language
+        # cleanup — the live Ultra answer was a reworded copy of
+        # the default answer, same structure, nothing deeper.
+        # When deepening, the reasoning is used to STRENGTHEN
+        # the answer: add any important point, example, or
+        # qualification from the reasoning that the draft missed,
+        # so the final answer is materially deeper than the
+        # draft, not just cleaner. The length ratios still bound
+        # it (a rewrite that doubles the draft is rejected).
+        deepen_rule = (
+            "- Use the reasoning to strengthen the answer: add "
+            "any important point, example, or qualification from "
+            "the reasoning that the draft missed — the final "
+            "answer must be deeper than the draft, not just a "
+            "cleaner rewording of it.\n"
+            if deepen else "")
         return (
             f"Rewrite the draft answer below in clean, natural {lang_name}. "
             f"The draft was written by another model whose {lang_name} is "
@@ -3102,6 +3259,7 @@ def _rewrite_deepthink_answer(question: str, draft: str,
             "- Preserve EVERYTHING: every section, heading, fact, number, "
             "example, code block, table and equation. Do not shorten, "
             "summarise, or drop anything.\n"
+            + deepen_rule +
             "- Write every equation in LaTeX: a display equation between "
             "$$...$$ on its own line, an inline expression between $...$ "
             "inside a sentence. If the draft states a formula as plain "
@@ -3391,24 +3549,39 @@ _MODE_SYSTEM_PROMPTS = {
         "and ask the next question. Only summarise the answer "
         "once the user has reasoned it out."),
     "writing": (
-        "Writing mode: help the user write and revise. When they "
-        "provide text, return an improved version plus a short "
-        "note on what changed and why. When they ask for a draft, "
-        "write it in the requested language and style."),
+        "Writing mode: help the user write and revise — the "
+        "output is WRITTEN PROSE: flowing paragraphs of "
+        "sentences in the requested language and style. No "
+        "bullet lists, no numbered lists, no headings, no "
+        "formulas, no code blocks, no explainer sections. When "
+        "they provide text, return an improved version in prose "
+        "plus a short prose note on what changed and why. When "
+        "they ask for a draft, write it as prose."),
     "summarize": (
         "Summarise mode: summarise the topic or the provided "
-        "context at the length and level the user asks for "
-        "(default: a short paragraph plus the key points). When "
-        "context is provided, summarise ONLY that context — do "
-        "not add facts from outside it."),
+        "context — and ONLY that context, never add facts from "
+        "outside it. A summary is SHORTER than its input: your "
+        "whole answer must be at most 40% as long (in characters) "
+        "as the text you were given. Do NOT rephrase the whole "
+        "text first — return only the concise key points as short "
+        "bullet points (at most 6), each one sentence. No "
+        "introduction paragraph, no full rephrase, no section "
+        "headings. When no passage is given, just a topic, keep "
+        "the summary to one short paragraph plus at most 4 "
+        "bullets."),
     "translate": (
         "Translation mode: translate the user's text into the "
         "other language — Arabic text into English, English text "
         "into Arabic — unless the user names a target language, "
         "in which case use it. Preserve meaning, tone and "
         "technical terms; keep proper names as they are. Return "
-        "the translation only, plus a one-line note only when a "
-        "phrase has no direct equivalent."),
+        "the translation ONLY — nothing else: no explanation of "
+        "the text, no bullet points, no headings, no formulas, "
+        "no code, no introduction, no note. A translation is "
+        "about the same length as the text given. If no target "
+        "language is named, translate into English and say so "
+        "in one short line AFTER the translation, separated "
+        "from it."),
     "study_plan": (
         "Study-plan mode: build a structured study plan for the "
         "topic (or the provided context): a day-by-day breakdown "
@@ -3417,9 +3590,10 @@ _MODE_SYSTEM_PROMPTS = {
         "or level, assume 3 days, beginner level."),
     "voice": (
         "Voice mode: the user is listening, not reading. Answer "
-        "concisely, in short speakable sentences that read well "
-        "aloud. No markdown tables, no long lists, no code "
-        "blocks — explain in plain words."),
+        "in at most 3 short speakable sentences, about 200 "
+        "characters in total, in plain words that read well "
+        "aloud. No markdown tables, no lists, no code blocks, "
+        "no formulas, no headings."),
     "flashcards": (
         "Flashcards mode: generate study flashcards from the "
         "topic or the provided context: a numbered list of cards, "
@@ -3428,6 +3602,298 @@ _MODE_SYSTEM_PROMPTS = {
         "Keep each side to one or two sentences. When context is "
         "provided, base every card on it."),
 }
+
+# §91: a summary must actually be SHORTER than its input.
+# The live failure: "لخص لي النص التالي: ..." came back as the
+# full text rephrased at nearly full length PLUS 4 real bullet
+# points — the answer as a whole was NOT shorter than the input.
+# The prompt above now carries the bound (at most 40% of the
+# input), but a prompt is a wish, not a guarantee — so the
+# server enforces it deterministically on the reply: when the
+# user supplied a passage (a long pasted text, or an attached
+# document's context), a reply longer than 40% of it is cut to
+# its bullet points (the concise key points, the full rephrase
+# dropped); with no bullets, to its first sentences within the
+# budget. A short "summarise this topic" request has no passage
+# to measure against, so it is never cut. The check is on
+# character length, in either language, and it never invents
+# text — it only drops.
+_SUMMARY_MAX_FRACTION = 0.40
+_SUMMARY_MIN_PASSAGE_CHARS = 300
+_SUMMARIZE_WORD_RE = re.compile(r"لخص|اختصر|ملخص|summar",
+                                re.IGNORECASE)
+_BULLET_LINE_RE = re.compile(r"\s*(?:[-*•\u2022]|\d+[.)])\s+")
+
+
+def _summary_passage(message: str, context: str | None) -> str:
+    """The passage a summarize request is about: an attached
+    document's context when one was supplied, else the text
+    after a "summarise the following text:" instruction head
+    (the head names a summary request and is short), else the
+    whole message. A bare topic ("summarise machine learning")
+    is its own passage — short, so the length bound never
+    fires on it."""
+    if (context or "").strip():
+        return context.strip()
+    text = (message or "").strip()
+    for sep in (":", "："):
+        if sep in text:
+            head, _, tail = text.partition(sep)
+            if (len(head) <= 80
+                    and _SUMMARIZE_WORD_RE.search(head)
+                    and len(tail.strip()) >= _SUMMARY_MIN_PASSAGE_CHARS):
+                return tail.strip()
+            break
+    return text
+
+
+def _enforce_summary_length(reply: str, passage: str) -> str:
+    """Cut a summary to at most 40% of its passage's length.
+    Inside the budget the reply is returned unchanged; over it,
+    only the bullet-point key points survive (in order, as many
+    as fit); with no bullets, the first sentences within the
+    budget. A passage under 300 chars is never cut — there is
+    nothing to measure a topic summary against."""
+    passage = (passage or "").strip()
+    if len(passage) < _SUMMARY_MIN_PASSAGE_CHARS:
+        return reply
+    budget = max(1, int(len(passage) * _SUMMARY_MAX_FRACTION))
+    if len(reply) <= budget:
+        return reply
+    points = [ln for ln in (reply or "").splitlines()
+              if ln.strip() and _BULLET_LINE_RE.match(ln)]
+    if points:
+        kept: list[str] = []
+        total = 0
+        for ln in points:
+            ln = ln.strip()
+            if kept and total + len(ln) + 1 > budget:
+                break
+            kept.append(ln)
+            total += len(ln) + 1
+        if kept:
+            return "\n".join(kept)
+    sentences = [s.strip() for s in
+                 _SENTENCE_SPLIT_RE.split((reply or "").strip())
+                 if s.strip()]
+    kept = []
+    total = 0
+    for s in sentences:
+        if kept and total + len(s) + 1 > budget:
+            break
+        kept.append(s)
+        total += len(s) + 1
+    if kept:
+        return " ".join(kept)
+    return (reply or "")[:budget].rstrip()
+
+
+# §93: voice replies are SPOKEN by the client in one /tts call —
+# one text of at most 200 chars per Orpheus request (100
+# requests/day per model). The prompt above now carries the
+# bound (at most 3 short sentences, about 200 chars), but a
+# prompt is a wish, not a guarantee — so the server enforces
+# it deterministically on the reply: strip the markdown (a
+# spoken answer has no fences, links, bold markers or lists),
+# then keep the first complete sentences that fit the budget.
+# A reply whose first sentence alone exceeds the budget yields
+# an empty excerpt — the caller must show the text with an
+# honest note, never speak a clipped fragment. Pure and
+# deterministic: no LLM calls, no I/O.
+_VOICE_MAX_CHARS = 200
+_VOICE_TERMINATORS = ".!?؟۔"
+_VOICE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_VOICE_LINK_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)"
+                            r"|\[([^\]]+)\]\([^)]*\)")
+_VOICE_BOLD_RE = re.compile(r"(\*\*|__)(.+?)\1")
+_VOICE_ITALIC_RE = re.compile(r"(?<!\w)([*_])([^*_]+?)\1(?!\w)")
+_VOICE_HEADING_RE = re.compile(r"(?m)^\s*#{1,6}\s+")
+_VOICE_LIST_RE = re.compile(
+    r"(?m)^\s*(?:[-*•\u2022]|\d+[.)])\s+")
+_VOICE_QUOTE_RE = re.compile(r"(?m)^\s*>\s?")
+_VOICE_HRULE_RE = re.compile(r"(?m)^\s*[-*_]{3,}\s*$")
+
+
+def _strip_voice_markdown(text: str) -> str:
+    """Speakable words out of a markdown reply: fenced code
+    blocks go entirely (code is never spoken), links keep
+    their text, bold/italic markers, headings, list markers,
+    blockquotes and rules are dropped, and whitespace is
+    collapsed to single spaces."""
+    cleaned = _VOICE_FENCE_RE.sub(" ", text or "")
+    cleaned = _VOICE_LINK_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None
+        else m.group(2), cleaned)
+    cleaned = cleaned.replace("`", "")
+    cleaned = _VOICE_BOLD_RE.sub(r"\2", cleaned)
+    cleaned = _VOICE_ITALIC_RE.sub(r"\2", cleaned)
+    cleaned = _VOICE_HEADING_RE.sub("", cleaned)
+    cleaned = _VOICE_LIST_RE.sub("", cleaned)
+    cleaned = _VOICE_QUOTE_RE.sub("", cleaned)
+    cleaned = _VOICE_HRULE_RE.sub("", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _split_voice_sentences(text: str) -> list[str]:
+    """Complete sentences, terminator kept: Latin [. ! ?],
+    Arabic [؟] and [۔]. A period between two digits is a
+    decimal, not a sentence end. A trailing fragment with no
+    terminator is not a sentence and is dropped."""
+    sentences: list[str] = []
+    start = 0
+    for i, ch in enumerate(text):
+        if ch not in _VOICE_TERMINATORS:
+            continue
+        if (ch == "." and start < i < len(text) - 1
+                and text[i - 1].isdigit()
+                and text[i + 1].isdigit()):
+            continue
+        sentence = text[start:i + 1].strip()
+        if sentence:
+            sentences.append(sentence)
+        start = i + 1
+    return sentences
+
+
+def _voice_speakable_excerpt(
+        text: str | None, max_chars: int = _VOICE_MAX_CHARS
+        ) -> tuple[str, bool]:
+    """The speakable excerpt of a voice reply: markdown
+    stripped, then the first complete sentences that fit
+    within `max_chars`. Returns (excerpt, truncated). Empty
+    input -> ("", False); a reply with no terminator that fits
+    -> the whole trimmed text; a first sentence longer than
+    the budget -> ("", True)."""
+    cleaned = _strip_voice_markdown(text or "")
+    if not cleaned:
+        return "", False
+    if len(cleaned) <= max_chars:
+        return cleaned, False
+    kept: list[str] = []
+    total = 0
+    for sentence in _split_voice_sentences(cleaned):
+        extra = len(sentence) + (1 if kept else 0)
+        if total + extra > max_chars:
+            break
+        kept.append(sentence)
+        total += extra
+    if not kept:
+        return "", True
+    return " ".join(kept), True
+
+
+# §91: mode contracts — a prompt mode must output its OWN kind,
+# not the generic explainer. The live failure: "تعلم الاله" in
+# TRANSLATE and in WRITING mode came back as nearly identical
+# answers — the same ML explainer (components, Loss, MSE
+# formula). Translate translated nothing; writing wrote no
+# prose. The cause is prompt dilution: the mode instruction is
+# one line, while the base free-chat prompt says "give a
+# complete, detailed answer", the code/math rules ask for a code
+# example and LaTeX formulas, and the web search appends ML
+# facts — the model explains, whatever the mode. A stronger
+# prompt alone is the same wish; so the server CHECKS the
+# output kind (shape rules, no phrase lists — the same
+# generalisation rule as the quiz/tutor fixes):
+#  * translate: a translation — short relative to its input,
+#    no bullets, no headings, no code, no formulas;
+#  * writing: prose — paragraphs of sentences, no explainer
+#    bullet list, no display formula, no section headings.
+# A reply that fails its kind gets ONE constrained repair
+# retry (a minimal prompt, no search results, no explainer
+# instructions); if that still fails, an honest short note in
+# the right kind — never the wrong-kind answer. The checks run
+# on the final reply in _node_free, after the language retry.
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•\u2022]|\d+[.)])\s+",
+                             re.MULTILINE)
+_HEADER_LINE_RE = re.compile(r"^\s*#{1,6}\s+\S", re.MULTILINE)
+_DISPLAY_MATH_RE = re.compile(r"\$\$.+?\$\$", re.DOTALL)
+
+
+def _count_bullet_lines(reply: str) -> int:
+    """Bullet / numbered-list lines in a reply."""
+    return len(_BULLET_LINE_RE.findall(reply or ""))
+
+
+def _check_translation(reply: str, source: str) -> bool:
+    """Is this reply a translation of `source`? A translation
+    is about the input's size (at most ~2.5x its characters,
+    with a 120-char floor for a short phrase), and carries no
+    explainer structure at all: no bullets, no headings, no
+    fenced code, no display formula. Anything longer or
+    structured is an explanation, not a translation."""
+    text = (reply or "").strip()
+    if not text:
+        return False
+    if _count_bullet_lines(text) or _HEADER_LINE_RE.search(text) \
+            or _FENCE_RE.search(text) or _DISPLAY_MATH_RE.search(text):
+        return False
+    bound = max(120, int(2.5 * len(source or "")))
+    return len(text) <= bound
+
+
+def _check_prose(reply: str) -> bool:
+    """Is this reply written prose? Prose is paragraphs of
+    sentences: at least one paragraph line (not a bullet, not
+    a heading), and no explainer shape — fewer than 2 bullet
+    lines, no display formula, fewer than 2 headings. A
+    bulleted explainer with formulas fails, whatever it says.
+    A short plain sentence IS prose — the check rejects the
+    explainer shape, not short answers (§91 follow-up: the
+    modes tests stub "Mode answer.", 12 chars of plain prose,
+    and a 60-char bar rejected it)."""
+    text = (reply or "").strip()
+    if not text:
+        return False
+    if _count_bullet_lines(text) >= 2 \
+            or _DISPLAY_MATH_RE.search(text) \
+            or len(_HEADER_LINE_RE.findall(text)) >= 2:
+        return False
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return any(not _BULLET_LINE_RE.match(ln)
+               and not ln.startswith("#") for ln in lines)
+
+
+_MODE_KIND_CHECKS = {
+    "translate": _check_translation,
+    "writing": _check_prose,
+}
+
+
+def _mode_kind_honest_note(chat_mode: str, ar: bool) -> str:
+    """The honest short reply when a mode's output kind could
+    not be produced even after the repair retry — a failure
+    note in the right kind, never a wrong-kind answer."""
+    if chat_mode == "translate":
+        return ("عذراً، لم أتمكن من ترجمة النص — جرّب مرة أخرى."
+                if ar else
+                "Sorry, I could not translate that text — "
+                "please try again.")
+    return ("عذراً، لم أتمكن من كتابة النص — جرّب مرة أخرى."
+            if ar else
+            "Sorry, I could not write that text — "
+            "please try again.")
+
+
+def _mode_kind_repair_prompt(chat_mode: str, question: str,
+                             ar: bool) -> str:
+    """The one repair prompt: minimal, no search results, no
+    explainer instructions — just the kind, the question, and
+    the ban on the wrong shape."""
+    if chat_mode == "translate":
+        target = "English" if ar else "Arabic"
+        return (
+            f"Translate the following text into {target}. "
+            "Return ONLY the translation, nothing else — no "
+            "explanation, no bullet points, no headings, no code, "
+            "no formulas, no introduction. If the text is already "
+            f"in {target}, return it unchanged.\n\nText:\n{question}")
+    return (
+        "Write the following as flowing prose paragraphs in the "
+        "same language as the request. Paragraphs of sentences "
+        "only — no bullet points, no numbered lists, no headings, "
+        "no formulas, no code blocks, no introduction about what "
+        "you are doing.\n\nRequest:\n" + question)
 
 # Code-emission guarantee (live-verified gap, round 11
 # follow-up): the deep-learning DeepThink answer contained NO
@@ -4070,9 +4536,33 @@ def _node_free(state: dict) -> dict:
                 "router": free_route["by"],
                 "thinking": None,
                 "trace": trace.steps}
+    # Decision 74-memory-UI, item B: the Search pill forces a web
+    # search for this message — it ADDS search, never removes the
+    # router's auto behaviour. The one exception is the memory
+    # intents: a personal question is answered from the saved
+    # memories and the conversation only, never searched (decision
+    # 74-fix) — forcing a search there would repeat the exact bug
+    # the smart router was built to fix.
+    # Unified modes: the pills are honoured ONLY in free,
+    # documents and deep_research (modes.pills_allowed) — a
+    # pill flag sent with any other mode is ignored, so
+    # DeepThink can never reach the tutor (strictness) or a
+    # prompt mode, and Search can never change their behaviour.
+    # §91: this is computed BEFORE the two library early-returns
+    # below, because Search WINS over Documents (§86 design):
+    # with both pills ON the answer comes from web search, not
+    # the library — the old order computed force_search after
+    # the use_documents return, so both-on silently ran the
+    # library instead. search_wins is the guard the two returns
+    # check.
+    pills = pills_allowed(chat_mode)
+    force_search = bool(state.get("force_search")) and pills
+    search_wins = force_search and free_route["intent"] not in (
+        "profile_lookup", "conversation_recall", "memory_update")
     if (chat_mode == "free"
             and state.get("check_documents")
-            and free_route.get("needs_documents")):
+            and free_route.get("needs_documents")
+            and not search_wins):
         trace.add("needs_documents",
                   "the message asks about the user's documents, "
                   "so the caller runs the library search instead "
@@ -4099,8 +4589,11 @@ def _node_free(state: dict) -> dict:
     # exception — the free chain answers from it, as before.
     # Tutor never reaches this node, so the pill there is the
     # client's direct /qa/ask call, not this branch.
+    # §91: Search wins — the guard above skips this return when
+    # the Search pill is also ON.
     if (state.get("use_documents") and context is None
             and chat_mode != "tutor"
+            and not search_wins
             and free_route["intent"] not in (
                 "profile_lookup", "conversation_recall",
                 "memory_update")):
@@ -4117,20 +4610,6 @@ def _node_free(state: dict) -> dict:
                 "router": free_route["by"],
                 "thinking": None,
                 "trace": trace.steps}
-    # Decision 74-memory-UI, item B: the Search pill forces a web
-    # search for this message — it ADDS search, never removes the
-    # router's auto behaviour. The one exception is the memory
-    # intents: a personal question is answered from the saved
-    # memories and the conversation only, never searched (decision
-    # 74-fix) — forcing a search there would repeat the exact bug
-    # the smart router was built to fix.
-    # Unified modes: the pills are honoured ONLY in free,
-    # documents and deep_research (modes.pills_allowed) — a
-    # pill flag sent with any other mode is ignored, so
-    # DeepThink can never reach the tutor (strictness) or a
-    # prompt mode, and Search can never change their behaviour.
-    pills = pills_allowed(chat_mode)
-    force_search = bool(state.get("force_search")) and pills
     # §86: the DeepThink effort for this message (default
     # high). Low means the default model, minimal reasoning —
     # effectively DeepThink off, so it takes the plain path
@@ -4139,9 +4618,13 @@ def _node_free(state: dict) -> dict:
     effort = _normalize_deepthink_effort(
         state.get("deepthink_effort"))
     deepthink = deepthink_requested and effort != "low"
-    need_search = free_route["need_web_search"] or (
-        force_search and free_route["intent"] not in (
-            "profile_lookup", "conversation_recall", "memory_update"))
+    need_search = free_route["need_web_search"] or search_wins
+    if chat_mode == "translate":
+        # §91: a translation never needs a web search — the
+        # search results are what turned translate mode into an
+        # explainer (the model explained the facts it found
+        # instead of translating the text).
+        need_search = False
     if force_search and need_search and not free_route["need_web_search"]:
         trace.add("search_forced",
                   "the Search pill forced a web search for this message")
@@ -4217,8 +4700,15 @@ def _node_free(state: dict) -> dict:
     mode_instruction = _MODE_SYSTEM_PROMPTS.get(chat_mode)
     if mode_instruction:
         system += "\n" + mode_instruction
-    system += "\n" + _CODE_EXAMPLE_RULE
-    system += "\n" + _MATH_RULE
+    # §91: the code/math rules are explainer rules — they
+    # actively contradict translate mode (a translation never
+    # carries a code example or a formula) and writing mode
+    # (prose, no formulas), so they are skipped there. The
+    # mode-kind check on the reply is the backstop either way.
+    if chat_mode != "translate":
+        system += "\n" + _CODE_EXAMPLE_RULE
+    if chat_mode not in ("translate", "writing"):
+        system += "\n" + _MATH_RULE
     system += "\n" + _DISAMBIGUATION_RULE
     system += "\n" + _PERSONAL_MEMORY_RULES
     if context is not None:
@@ -4251,6 +4741,19 @@ def _node_free(state: dict) -> dict:
                 "router": free_route["by"],
                 "trace": trace.steps}
     history = list(state.get("history") or [])[-6:]
+    # §91: the search phase's total budget. The live failure:
+    # Search ON answered nothing — Gemini (30 s) + a language
+    # retry (30 s) + five fallback providers (10 s each) + Jina
+    # (15 s) + the main-model call can exceed the ~60 s function
+    # timeout, so the invocation is killed mid-flight and the
+    # client never receives anything. Each leg was bounded alone;
+    # the SUM was not. The phase now has one clock: the retry
+    # only runs when the first call was fast, the fallback only
+    # starts inside the budget, and the fetch only runs when
+    # time remains. The fallback chain itself is budgeted in
+    # search.py (_FALLBACK_BUDGET_S).
+    search_started = time.monotonic()
+    search_budget_s = 25.0
     # Gemini grounding (decision 58, softened by decision 62):
     # the document context no longer blocks it — Gemini gets the
     # document too and uses it when it covers the question,
@@ -4320,31 +4823,42 @@ def _node_free(state: dict) -> dict:
             # a retry happens, so a separate "mismatch" step
             # would push the outcome out.
             if _language_mismatch(clean, grounded["text"]):
-                retry = None
-                try:
-                    retry = gemini_grounded_answer(
-                        clean, history,
-                        grounded_system + "\n"
-                        + _language_retry_note(ar),
-                        gemini_key)
-                except Exception as exc:  # noqa: BLE001 - keep first
-                    trace.add("language_retry_failed",
-                              f"grounded reply came back in the "
-                              f"wrong language; retry failed ({exc}); "
-                              "keeping the first reply")
-                if (retry is not None and retry["text"]
-                        and not _language_mismatch(clean,
-                                                    retry["text"])):
-                    grounded = retry
-                    trace.add("language_retry_used",
-                              "grounded reply came back in the wrong "
-                              "language; retry answered in the right "
-                              "language")
+                # §91: the retry is a second 30 s Gemini call —
+                # it only runs when the first call was fast, so
+                # the search phase stays inside its budget. Past
+                # that, the first reply is kept and the skip is
+                # recorded.
+                if time.monotonic() - search_started < 10.0:
+                    retry = None
+                    try:
+                        retry = gemini_grounded_answer(
+                            clean, history,
+                            grounded_system + "\n"
+                            + _language_retry_note(ar),
+                            gemini_key)
+                    except Exception as exc:  # noqa: BLE001 - keep first
+                        trace.add("language_retry_failed",
+                                  f"grounded reply came back in the "
+                                  f"wrong language; retry failed ({exc}); "
+                                  "keeping the first reply")
+                    if (retry is not None and retry["text"]
+                            and not _language_mismatch(clean,
+                                                       retry["text"])):
+                        grounded = retry
+                        trace.add("language_retry_used",
+                                  "grounded reply came back in the wrong "
+                                  "language; retry answered in the right "
+                                  "language")
+                    else:
+                        trace.add("language_retry_kept",
+                                  "grounded reply came back in the wrong "
+                                  "language and the retry still mismatched "
+                                  "or was empty; keeping the first reply")
                 else:
-                    trace.add("language_retry_kept",
+                    trace.add("language_retry_skipped",
                               "grounded reply came back in the wrong "
-                              "language and the retry still mismatched "
-                              "or was empty; keeping the first reply")
+                              "language, but the search budget is spent; "
+                              "keeping the first reply")
             if grounded["searched"]:
                 trace.add("grounding_used",
                           "Gemini searched the web, "
@@ -4367,7 +4881,15 @@ def _node_free(state: dict) -> dict:
     # and the like. The message itself is the query.
     search_info = None
     fetched_text = None
-    if grounded is None and need_search:
+    fallback = None
+    if (grounded is None and need_search
+            and time.monotonic() - search_started < search_budget_s):
+        # §91: the fallback only starts inside the search budget
+        # — after a slow Gemini call there is no time left for
+        # five more providers, and starting them is what killed
+        # the turn. When the budget is spent, fallback stays
+        # None and the pill-forced error below (or the
+        # no-live-data answer) handles it.
         fallback = fallback_search(clean)
         for name in fallback["failed"]:
             trace.add("search_failed",
@@ -4389,7 +4911,10 @@ def _node_free(state: dict) -> dict:
             # answer — the snippets are used instead. Content-
             # rich winners (Tavily, Exa, SearXNG) already carry
             # page text in their results, so no fetch is needed.
-            if fallback["provider"] in SNIPPET_ONLY_PROVIDERS:
+            # §91: the fetch is a 15 s leg — it only runs when
+            # the search budget still has room for it.
+            if (fallback["provider"] in SNIPPET_ONLY_PROVIDERS
+                    and time.monotonic() - search_started < 15.0):
                 top_link = fallback["results"][0]["link"]
                 try:
                     fetched_text = fetch_page_text(top_link)
@@ -4412,6 +4937,52 @@ def _node_free(state: dict) -> dict:
                 "that the results do not contain, say you do not "
                 "have live data instead of estimating a value. "
                 f"{_GROUNDED_FORMAT}")
+    # §91: the Search pill was explicitly ON and the search phase
+    # produced nothing — no grounded answer, no fallback results
+    # (every provider failed, none is configured, or the search
+    # budget ran out). Answer honestly NOW, with no model call:
+    # the budget is already spent, and a plain ungrounded answer
+    # here would be served as if it were searched — the exact
+    # silent failure live. The reply names the failure and the
+    # data carries it (search.used False, forced True, the
+    # failed providers, the reason) so the UI can show it. The
+    # router-only case (no pill) keeps the old behaviour — the
+    # main model answers with the no-live-data rule — because
+    # there the user did not ask for a search.
+    if (grounded is None and search_info is None and need_search
+            and search_wins):
+        if fallback is None:
+            failed_names: list = []
+            reason = ("the web search ran out of time "
+                      "(search budget spent)")
+        elif not fallback["failed"]:
+            failed_names = []
+            reason = "no web-search provider is configured"
+        else:
+            failed_names = list(fallback["failed"])
+            reason = ("the web-search providers failed: "
+                      + ", ".join(failed_names))
+        trace.add("search_forced_failed",
+                  f"Search pill on but no search result ({reason})")
+        reply = ("البحث على الويب لم يعمل — "
+                 f"{reason}. جرّب مرة أخرى، أو أطفئ زر البحث "
+                 "واسأل من جديد." if ar else
+                 "Web search did not work — "
+                 f"{reason}. Please try again, or turn Search off "
+                 "and ask again.")
+        return {"tool": "free_chat", "mode": "free",
+                "data": {"free_chat": {
+                    "grounded": False, "verified": False,
+                    "needs_documents": False,
+                    "search": {"used": False, "forced": True,
+                               "failed": failed_names,
+                               "error": reason}}},
+                "reply": reply,
+                "router": free_route["by"],
+                "thinking": None,
+                "deepthink_status": None,
+                "deepthink_verified": False,
+                "trace": trace.steps}
     if grounded is None and search_info is None:
         # The main model answers this one (no key, the gate said
         # no, or every search failed): it has no live data, so it
@@ -4486,12 +5057,23 @@ def _node_free(state: dict) -> dict:
     # needs the question as well as the draft.
     clean_message = clean
 
-    def _generate(msgs: list[dict]) -> tuple[str, str | None, bool]:
+    def _generate(msgs: list[dict]) -> tuple[
+            str, str | None, bool, str | None, bool]:
         # §88: the turn's DeepThink budget — the reasoning call,
         # the rewrite and the verification all draw on it, and a
         # pass past the deadline never starts. The draft is kept
         # whenever a pass is skipped, so the answer is never lost
         # to the budget.
+        # §91: the return is (answer, thinking, rewritten,
+        # deepthink_status, deepthink_verified). deepthink_status
+        # is None when DeepThink is off; "ok" when the reasoning
+        # model answered WITH thinking; "no_thinking" when it
+        # answered but returned no usable thinking; and
+        # "reasoning_failed" when the reasoning model never
+        # answered at all (no key, or its call failed) and the
+        # default chain answered instead. The last two are NOT
+        # silent: the caller says so in the reply. verified is
+        # True only when Ultra's verification pass accepted.
         deadline = (time.monotonic() + _DEEPTHINK_BUDGET_S
                     if deepthink else None)
         if deepthink:
@@ -4566,11 +5148,16 @@ def _node_free(state: dict) -> dict:
             # boundary repair stays the backstop for it (see
             # handle_message).
             did_rewrite = False
+            deepthink_verified = False
             if used:
                 rewrite = _rewrite_deepthink_answer(
                     clean_message, clean, thinking_here,
                     thinking_chars=_DEEPTHINK_THINKING_CHARS[effort],
-                    deadline=deadline)
+                    deadline=deadline,
+                    # §91 (Ultra): deepen, don't just reword —
+                    # the live Ultra answer was a reworded copy
+                    # of the default answer.
+                    deepen=(effort == "ultra"))
                 if rewrite is not None:
                     clean = rewrite
                     did_rewrite = True
@@ -4599,12 +5186,25 @@ def _node_free(state: dict) -> dict:
                     if verified is not None:
                         clean = verified
                         did_rewrite = True
+                        deepthink_verified = True
                     else:
                         logger.warning(
                             "deepthink ultra verification failed "
                             "or rejected; keeping the current "
                             "answer")
-            return clean, thinking_here, did_rewrite
+            # §91: the status is what the caller reports honestly.
+            # A reasoning answer with no thinking is not a
+            # DeepThink answer — the thinking block is the
+            # feature, and a draft with no thinking behind it is
+            # a default answer after a long wait.
+            if not used:
+                status = "reasoning_failed"
+            elif not thinking_here:
+                status = "no_thinking"
+            else:
+                status = "ok"
+            return (clean, thinking_here, did_rewrite, status,
+                    deepthink_verified)
         # §88: the plain path is bounded too (25 s, one attempt
         # per provider) — the unbounded chain is what let a
         # single free-chat turn run 3-5 min before a 504. A
@@ -4614,7 +5214,7 @@ def _node_free(state: dict) -> dict:
         clean, _extracted = _split_thinking(
             llm.chat(msgs, temperature=0.0,
                      timeout_s=25.0, max_attempts=1))
-        return _strip_citation_markers(clean), None, False
+        return _strip_citation_markers(clean), None, False, None, False
 
     if deepthink:
         system += "\n" + _ANSWER_DIRECTLY_INSTRUCTION
@@ -4632,7 +5232,8 @@ def _node_free(state: dict) -> dict:
     try:
         trace.add("free_chat",
                   "one direct LLM call, no verification")
-        reply, thinking, rewritten = _generate(messages)
+        reply, thinking, rewritten, deepthink_status, \
+            deepthink_verified = _generate(messages)
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
                   f"the free LLM call failed ({exc}); saying so "
@@ -4643,6 +5244,8 @@ def _node_free(state: dict) -> dict:
                 "data": {"free_chat": free_data}, "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
+                "deepthink_status": None,
+                "deepthink_verified": False,
                 "trace": trace.steps}
     # Decision 68: the same one-retry rule as the Gemini branch,
     # for the fallback-search / main-model answer. The retry
@@ -4663,8 +5266,11 @@ def _node_free(state: dict) -> dict:
         retry_reply = None
         retry_thinking = None
         retry_rewritten = False
+        retry_status = None
+        retry_verified = False
         try:
-            retry_reply, retry_thinking, retry_rewritten = \
+            retry_reply, retry_thinking, retry_rewritten, \
+                retry_status, retry_verified = \
                 _generate(retry_messages)
         except Exception as exc:  # noqa: BLE001 - keep first reply
             trace.add("language_retry_failed",
@@ -4674,6 +5280,8 @@ def _node_free(state: dict) -> dict:
             reply = retry_reply
             thinking = retry_thinking
             rewritten = retry_rewritten
+            deepthink_status = retry_status
+            deepthink_verified = retry_verified
             trace.add("language_retry_used",
                       "free reply came back in the wrong language; "
                       "retry answered in the right language")
@@ -4682,6 +5290,99 @@ def _node_free(state: dict) -> dict:
                       "free reply came back in the wrong language "
                       "and the retry still mismatched or was empty; "
                       "keeping the first reply")
+    # §91: output-kind enforcement, on the final reply after the
+    # language retry (a retry must not smuggle a wrong-kind reply
+    # back in). Summarize: the 40% length bound. Translate /
+    # writing: the kind check, one constrained repair retry, then
+    # the honest note. Free / documents / other modes: no check.
+    reply = _strip_citation_markers(reply)
+    if chat_mode == "summarize":
+        reply = _enforce_summary_length(
+            reply, _summary_passage(clean, context))
+    kind_check = _MODE_KIND_CHECKS.get(chat_mode)
+    if kind_check is not None:
+        ok = (kind_check(reply, clean) if chat_mode == "translate"
+              else kind_check(reply))
+        if not ok:
+            trace.add("mode_kind_repair",
+                      f"{chat_mode} mode returned the wrong kind of "
+                      "output (an explainer); one constrained "
+                      "re-generation to fix the kind")
+            repaired = None
+            try:
+                repaired = llm.chat(
+                    [{"role": "system",
+                      "content": _mode_kind_repair_prompt(
+                          chat_mode, clean, ar)},
+                     {"role": "user", "content": clean}],
+                    temperature=0.0, timeout_s=25.0, max_attempts=1)
+            except Exception as exc:  # noqa: BLE001 - honest note
+                trace.add("mode_kind_repair_failed",
+                          f"the {chat_mode} repair call failed ({exc})")
+            if repaired:
+                repaired = _strip_citation_markers(
+                    _split_thinking(repaired)[0]).strip()
+                ok = (kind_check(repaired, clean)
+                      if chat_mode == "translate"
+                      else kind_check(repaired))
+                if ok:
+                    reply = repaired
+                    trace.add("mode_kind_repaired",
+                              f"the repair returned a {chat_mode}-kind "
+                              "reply, which is used")
+            if not ok:
+                reply = _mode_kind_honest_note(chat_mode, ar)
+                trace.add("mode_kind_failed",
+                          f"the repair still returned the wrong kind; "
+                          "answering honestly instead of with a "
+                          f"wrong-kind {chat_mode} reply")
+    # §93: voice replies are SPOKEN in one /tts call (at most
+    # 200 chars per Orpheus request) — a prompt bound is a
+    # wish, so the server trims a long voice reply to its
+    # first complete speakable sentences within the budget.
+    # An empty excerpt (no sentence fits) leaves the reply
+    # as-is: the client shows the text with an honest note
+    # instead of speaking a clipped fragment. Voice-only: no
+    # other mode's reply is ever touched here.
+    if chat_mode == "voice" and len(reply) > _VOICE_MAX_CHARS:
+        excerpt, _trimmed = _voice_speakable_excerpt(
+            reply, _VOICE_MAX_CHARS)
+        if excerpt:
+            reply = excerpt
+            trace.add("voice_trimmed",
+                      "voice reply was longer than the speakable "
+                      "budget; kept the first complete sentences "
+                      "within it")
+    # §91: DeepThink honesty — when DeepThink was requested but
+    # the reasoning model never answered, or answered with no
+    # usable thinking, the reply above is a default-model answer
+    # after a long wait. Say so in the reply itself (a visible
+    # note, not a silent default), and carry the status + the
+    # Ultra verification flag for the client badge. The note is
+    # appended AFTER the kind enforcement, so it is never
+    # mistaken for the answer's content — and it is short, so it
+    # cannot trip the summarize bound or the kind checks.
+    if deepthink and deepthink_status in ("reasoning_failed",
+                                         "no_thinking"):
+        if deepthink_status == "reasoning_failed":
+            dt_note = ("ملاحظة: التفكير العميق لم يعمل هذه المرة — "
+                       "نموذج الاستدلال لم يرد، فهذه إجابة عادية "
+                       "وليست إجابة تفكير عميق." if ar else
+                       "Note: DeepThink did not run this time — the "
+                       "reasoning model did not answer, so this is a "
+                       "standard answer, not a DeepThink answer.")
+        else:
+            dt_note = ("ملاحظة: التفكير العميق لم يعمل هذه المرة — "
+                       "نموذج الاستدلال رد دون أي تفكير، فهذه إجابة "
+                       "عادية وليست إجابة تفكير عميق." if ar else
+                       "Note: DeepThink did not run this time — the "
+                       "reasoning model answered without any thinking, "
+                       "so this is a standard answer, not a DeepThink "
+                       "answer.")
+        reply = reply.rstrip() + "\n\n— " + dt_note
+        trace.add("deepthink_failed",
+                  f"DeepThink requested but {deepthink_status}; "
+                  "the reply says so honestly")
     updates = {"tool": "free_chat", "mode": "free",
                "data": {"free_chat": free_data},
                # Decision 65: strip any [n] citation markers the
@@ -4696,6 +5397,12 @@ def _node_free(state: dict) -> dict:
                # DeepThink was not requested for it.
                "deepthink_effort":
                    effort if deepthink_requested else None,
+               # §91: whether DeepThink actually ran ("ok",
+               # "reasoning_failed", "no_thinking") — None when
+               # DeepThink was not requested — and whether Ultra's
+               # verification pass accepted (False otherwise).
+               "deepthink_status": deepthink_status,
+               "deepthink_verified": deepthink_verified,
                # Fix round 10: whether the kept reply was
                # rewritten by the clean default model — the
                # boundary repair must skip it (see
@@ -4855,6 +5562,45 @@ def _retrieve_grounding(state: dict, topic: str) -> dict | None:
     return retrieve_note(topic)
 
 
+def _tutor_check_question(topic: str, note: dict | None,
+                          message: str, trace: "_Trace") -> dict | None:
+    """§91: the ONE check question a tutor explanation ends with.
+    Teach a small piece, then ask exactly one question — the
+    live failure was an explanation with zero questions, so the
+    follow-up "a" met "no active quiz". The LLM is tried first
+    (count=1, verified like a quiz question); any failure falls
+    back to the deterministic bank, which always produces one.
+    Returns the quiz dict, or None when even the bank fails —
+    the explanation is then returned on its own (a lecture
+    beats no answer), and the trace says so."""
+    try:
+        if llm.available():
+            try:
+                quiz = _llm_quiz(topic, note, message=message, count=1)
+                try:
+                    quiz = _verify_quiz(quiz, note)
+                except Exception as exc:  # noqa: BLE001 - keep unverified
+                    trace.add("tutor_quiz_verify_failed",
+                              f"tutor check-question verification failed "
+                              f"({exc}); keeping the generated question "
+                              "unverified")
+                if quiz.get("questions"):
+                    return quiz
+                trace.add("tutor_quiz_llm_dropped",
+                          "verification dropped the tutor's only "
+                          "check question; using the bank instead")
+            except Exception as exc:  # noqa: BLE001 - bank below
+                trace.add("tutor_quiz_llm_failed",
+                          f"tutor check-question LLM call failed ({exc}); "
+                          "using the deterministic bank instead")
+        return generate_quiz(topic, 1)
+    except Exception as exc:  # noqa: BLE001 - explanation alone
+        trace.add("tutor_quiz_failed",
+                  f"no check question could be made ({exc}); the "
+                  "explanation is returned on its own")
+        return None
+
+
 def _node_explain(state: dict) -> dict:
     trace = _new_trace(state)
     topic = state.get("topic") or ""
@@ -4989,15 +5735,47 @@ def _node_explain(state: dict) -> dict:
                 lambda: explain_topic(topic), force_error)
             exp = dict(exp, grounded=False, source=None,
                        verified=False, dropped=0)
-        return {
+        # §91: a tutor must actually tutor — teach a small piece,
+        # then ask exactly ONE question, and START a quiz in the
+        # persisted state, so the follow-up answer is graded
+        # instead of "no active quiz". The question rides in the
+        # reply (one _format_question block) and in current_quiz
+        # (the same shape _node_quiz stores), which
+        # _persist_tutor_state saves to Supabase after the turn —
+        # so the quiz survives a cold start exactly like a quiz
+        # the student asked for. When no question could be made,
+        # the explanation stands alone (trace says why).
+        reply = _format_explanation(exp)
+        updates: dict = {
             "tool": "explain_topic",
             "mode": mode,
             "last_topic": canonical_topic(topic),
             "last_tool": "explain_topic",
             "data": {"explanation": exp},
-            "reply": _format_explanation(exp),
+            "reply": reply,
             "trace": trace.steps,
         }
+        if state.get("chat_mode") == "tutor":
+            quiz = _tutor_check_question(topic, note, clean, trace)
+            if quiz is not None and quiz.get("questions"):
+                quiz_state = {"topic": quiz["topic"],
+                              "questions": quiz["questions"],
+                              "current_index": 0, "score": 0,
+                              "total_answered": 0}
+                quiz_for_client = dict(quiz)
+                quiz_for_client["questions"] = quiz["questions"][:1]
+                quiz_for_client["total_questions"] = 1
+                updates["current_quiz"] = quiz_state
+                updates["data"] = {"explanation": exp,
+                                   "quiz": quiz_for_client}
+                updates["reply"] = (
+                    reply + "\n\n"
+                    + _format_question(quiz["questions"][0], 1))
+                trace.add("tutor_check_question",
+                          "the explanation ends with one check "
+                          "question, and a 1-question quiz is now "
+                          "active in the session state")
+        return updates
     except ToolError as exc:
         return {"tool": "explain_topic", **_graceful_error(trace, exc)}
 
@@ -5007,7 +5785,7 @@ def _node_quiz(state: dict) -> dict:
     topic = state.get("topic") or ""
     clean = state["message"]
     force_error = state.get("force_error", False)
-    # §88: how many questions the student asked for (default 3)
+    # §88: how many questions the student asked for (default 10)
     # — "one question" used to generate 3 and the client showed
     # all 3. The generation (LLM or bank) makes exactly that
     # many, and the reply asks the first one.
@@ -5095,16 +5873,23 @@ def _node_quiz(state: dict) -> dict:
         # full set used to ride along and the client showed all
         # 3 when the student asked for 1. total_questions says
         # how many the quiz holds; the state above keeps them
-        # all for grading. The reply names the actual count
-        # (verification may have dropped one).
+        # all for grading. §91: the header used to say just
+        # "(3 أسئلة)" while only Question 1 was shown — the
+        # student read it as "3 questions, 2 missing". The
+        # header now names the question actually shown AND the
+        # quiz's real size ("Question 1 of 3"), where the size
+        # is the count AFTER verification drops (never the
+        # requested count), so the header number always equals
+        # the number of questions the quiz actually holds.
         total = len(quiz["questions"])
         quiz_for_client = dict(quiz)
         quiz_for_client["questions"] = quiz["questions"][:1]
         quiz_for_client["total_questions"] = total
-        reply_count = (("سؤال واحد" if total == 1 else f"{total} أسئلة")
+        reply_count = (("سؤال واحد" if total == 1
+                        else f"السؤال 1 من {total} أسئلة")
                        if is_arabic(quiz["questions"][0].get("question") or "")
                        else ("1 question" if total == 1
-                             else f"{total} questions"))
+                             else f"Question 1 of {total} questions"))
         return {
             "tool": "generate_quiz",
             "mode": mode,
@@ -5350,6 +6135,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
             "check_documents": check_documents,
             "simplify_level": simplify_level,
             "thinking": None,
+            "deepthink_status": None,
+            "deepthink_verified": False,
             "trace_id": trace_id,
             "trace": [],
             "intent": "",
@@ -5398,6 +6185,34 @@ def handle_message(session_id: str, message: str, free: bool = False,
     # the repair still runs for that case as the backstop.
     if not final.get("deepthink_rewritten"):
         reply = _repair_foreign_slips(reply, clean)
+    # §91: the summarize bound, applied once more at the single
+    # place every reply leaves the agent — the repair above can
+    # only shrink a reply, but a reply that never passed through
+    # _node_free's enforcement still cannot leak a long summary.
+    # Idempotent: a reply already within budget is unchanged.
+    if chat_mode == "summarize":
+        reply = _enforce_summary_length(
+            reply, _summary_passage(clean, context))
+    # §91: reversed parentheticals (see _fix_reversed_tech_phrases)
+    # are fixed on EVERY reply here — the repair above skips
+    # DeepThink-rewritten answers, and the rewrite prompt alone
+    # does not reliably fix them, so a rewritten answer could
+    # still carry "تعلم الآلة (ال التعلم)". The fix only fires
+    # on reversed order, so legitimate parentheticals are never
+    # touched, and it is idempotent.
+    reply = _fix_reversed_tech_phrases(reply)
+    # §93: the voice bound, applied once more at the single
+    # place every reply leaves the agent — the slip repair
+    # above can only shrink a reply, but a reply that never
+    # passed through _node_free's trim still cannot leak a
+    # long voice answer. Idempotent: a reply already within
+    # budget is unchanged, and an empty excerpt leaves it
+    # as-is.
+    if chat_mode == "voice" and len(reply) > _VOICE_MAX_CHARS:
+        excerpt, _trimmed = _voice_speakable_excerpt(
+            reply, _VOICE_MAX_CHARS)
+        if excerpt:
+            reply = excerpt
     data = final.get("data", {}) or {}
     src = data.get("explanation") or data.get("quiz") \
         or data.get("plan") or data.get("free_chat") or {}
@@ -5421,6 +6236,11 @@ def handle_message(session_id: str, message: str, free: bool = False,
         "message": reply,
         "thinking": final.get("thinking"),
         "deepthink_effort": final.get("deepthink_effort"),
+        # §91: whether DeepThink actually ran and whether Ultra's
+        # verification accepted — the client badges them, and the
+        # honest-failure note is already in the reply text.
+        "deepthink_status": final.get("deepthink_status"),
+        "deepthink_verified": final.get("deepthink_verified", False),
         "trace": final.get("trace", []),
         "steps": len(final.get("trace", [])),
         "max_steps": MAX_STEPS,

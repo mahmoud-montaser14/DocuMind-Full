@@ -28,7 +28,11 @@ at 12,000 chars (the notebooks._notebook_context cap), stated
 in the prompt when the cap cuts; a card the model returns
 malformed (empty question/answer, not an object) is dropped,
 never saved; when nothing usable parses, the call is a 502,
-not a fake deck.
+not a fake deck — EXCEPT on the library topic path (§90),
+where an uncovered topic falls back to general-knowledge
+cards (grounded: false) instead of failing, because a study
+deck about a normal topic is expected to exist; a notebook
+deck never falls back, and an LLM failure (503) never does.
 """
 from __future__ import annotations
 
@@ -100,6 +104,31 @@ _TOPIC_RULE = (
     "topic, write fewer cards rather than padding the deck "
     "with off-topic cards.")
 
+# §90: the library topic endpoint falls back to general
+# knowledge when the library does not cover the topic (see
+# _generate_cards_general_knowledge and
+# generate_topic_flashcards). The system prompt says so in
+# plain words — there are no documents to ground in — and the
+# topic rule still binds every card to the topic, so the
+# fallback can never pad the deck with off-topic cards either.
+_GENERATE_GENERAL_SYSTEM = (
+    "You write flashcards about {topic} in {lang}, from your "
+    "own general knowledge. "
+    "Write {count_word} flashcards about {topic} as JSON only: "
+    "{{\"cards\": [{{\"question\": ..., \"answer\": ...}}]}}. "
+    "Each question tests one fact about the topic; each "
+    "answer is short — one sentence or a short phrase — and "
+    "correct. Write the questions and answers in {lang}.{terms}"
+    "{topic_rule}")
+
+# The topic rule for the general-knowledge prompt: the same
+# every-card binding as _TOPIC_RULE, without any mention of
+# documents (there are none on this path).
+_TOPIC_RULE_GENERAL = (
+    " Every card must be about {topic}. If you cannot write "
+    "{count} distinct on-topic cards, write fewer cards rather "
+    "than padding the deck with off-topic cards.")
+
 
 class GenerateRequest(BaseModel):
     count: int = 10
@@ -167,6 +196,43 @@ def _generate_cards_from_text(text: str, truncated: bool,
     return cards
 
 
+def _generate_cards_general_knowledge(topic: str, count: int) \
+        -> list[dict]:
+    """One LLM call -> [{question, answer}] from the model's own
+    general knowledge — no documents at all. The §90 fallback
+    for the library topic endpoint when the library does not
+    cover the topic: flashcards are a study tool, and a user
+    asking for cards about a normal topic expects cards, not
+    a 400/502. The topic rule still binds every card to the
+    topic, and the language still follows the request (an
+    Arabic topic gets Arabic cards). 502 when the model
+    returns nothing usable; 503 (RuntimeError) when the LLM
+    call itself fails — same contract as the grounded call."""
+    topic = (topic or "").strip()
+    lang = _request_language(topic, "")
+    lang_name = "Arabic" if lang == "ar" else "English"
+    system = _GENERATE_GENERAL_SYSTEM.format(
+        lang=lang_name,
+        count_word=f"up to {count}",
+        topic=topic,
+        terms=_AR_TERMS_RULE if lang == "ar" else "",
+        topic_rule=_TOPIC_RULE_GENERAL.format(topic=topic,
+                                              count=count))
+    try:
+        reply = llm.chat(
+            [{"role": "system", "content": system},
+             {"role": "user", "content": f"Topic: {topic}"}],
+            temperature=0.0, max_tokens=4096)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    cards = _parse_cards(reply)
+    if not cards:
+        raise HTTPException(
+            status_code=502,
+            detail="The model did not return usable flashcards.")
+    return cards
+
+
 @router.post("/notebooks/flashcards")
 def generate_topic_flashcards(req: TopicGenerateRequest,
                               user: Principal = Depends(
@@ -176,15 +242,32 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
     notebook-bound endpoint), otherwise from the library
     documents that cover the topic (returned only, stored
     false — there is no notebook to attach them to). 400
-    when count is not 1–20, the topic is empty without a
-    notebook, or (without a notebook) nothing in the library
-    covers the topic; 404 when the notebook is not the
-    caller's; 503 with no LLM; 502 when the model returns
-    nothing usable or Supabase fails. With a notebook and no
-    topic the cards cover the whole notebook (the Studio tab
-    never asks for a topic) and are stored. Returns {"cards":
+    when count is not 1–20 or the topic is empty without a
+    notebook; 404 when the notebook is not the caller's; 503
+    with no LLM; 502 when the model returns nothing usable or
+    Supabase fails. With a notebook and no topic the cards
+    cover the whole notebook (the Studio tab never asks for a
+    topic) and are stored. Returns {"cards":
     [{question, answer, id?}], "stored": bool, "notebook_id":
-    str | null} — the unstored cards carry no id."""
+    str | null, "grounded": bool} — the unstored cards carry
+    no id.
+
+    §90: "grounded" tells the client where the cards came
+    from. A library topic the library does not cover falls
+    back to the model's general knowledge (grounded false)
+    instead of failing: flashcards are a study tool and a
+    user asking for cards about a normal topic expects
+    cards. The fallback runs when the library has no
+    covering documents (the old 400) AND when the grounded
+    call returns nothing usable — the model, told never to
+    invent and never to pad off-topic, answers {"cards": []}
+    when the retrieved documents hold no facts about the
+    topic (the live water-cycle 502). A notebook deck never
+    falls back: cards from a notebook are that notebook's
+    sources by definition, so an uncovered notebook topic
+    still 502s. An LLM failure (503) never falls back either
+    — there is no second model to try.
+    """
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -208,24 +291,43 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
     if notebook_id is not None:
         text, truncated = _notebook_context(user, notebook_id)
-        source = "the notebook"
-    else:
-        text, truncated = _library_context_for_topic(user, topic)
-        source = "the library"
-    cards = _generate_cards_from_text(text, truncated, req.count,
-                                      topic=topic, source=source)
-    if notebook_id is None:
-        return {"cards": cards, "stored": False,
-                "notebook_id": None}
+        cards = _generate_cards_from_text(text, truncated, req.count,
+                                          topic=topic,
+                                          source="the notebook")
+        try:
+            rows = _sb.add_flashcards(cards, notebook_id,
+                                      user.user_id, user.token)
+        except SupabaseError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase unavailable: {exc}") from exc
+        return {"cards": [_card_shape(r) for r in rows], "stored": True,
+                "notebook_id": notebook_id, "grounded": True}
+    grounded = True
     try:
-        rows = _sb.add_flashcards(cards, notebook_id,
-                                  user.user_id, user.token)
-    except SupabaseError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Supabase unavailable: {exc}") from exc
-    return {"cards": [_card_shape(r) for r in rows], "stored": True,
-            "notebook_id": notebook_id}
+        text, truncated = _library_context_for_topic(user, topic)
+        cards = _generate_cards_from_text(text, truncated, req.count,
+                                          topic=topic,
+                                          source="the library")
+    except HTTPException as exc:
+        # §90 fallback (library scope only): no covering
+        # documents, or the grounded call returned nothing
+        # usable — generate from general knowledge instead.
+        # Anything else (an LLM failure is 503, a Supabase
+        # failure is a 502 with a different detail) is a real
+        # error and propagates untouched.
+        if (exc.status_code == 400
+                and "cover this topic" in (exc.detail or "")):
+            cards = _generate_cards_general_knowledge(topic, req.count)
+            grounded = False
+        elif (exc.status_code == 502
+                and "usable flashcards" in (exc.detail or "")):
+            cards = _generate_cards_general_knowledge(topic, req.count)
+            grounded = False
+        else:
+            raise
+    return {"cards": cards, "stored": False,
+            "notebook_id": None, "grounded": grounded}
 
 
 @router.post("/notebooks/{notebook_id}/flashcards")

@@ -555,6 +555,7 @@ def test_topic_flashcards_with_notebook_stores(llm_env):
     body = r.json()
     assert body["stored"] is True
     assert body["notebook_id"] == nb_id
+    assert body["grounded"] is True
     assert len(body["cards"]) == 2
     assert all(c["id"] for c in body["cards"])
     assert body["cards"][0]["question"] == \
@@ -587,6 +588,7 @@ def test_topic_flashcards_without_notebook_not_stored(llm_env):
     body = r.json()
     assert body["stored"] is False
     assert body["notebook_id"] is None
+    assert body["grounded"] is True
     assert len(body["cards"]) == 2
     assert all("id" not in c for c in body["cards"])
     assert body["cards"][0]["answer"] == "21 days."
@@ -597,15 +599,32 @@ def test_topic_flashcards_without_notebook_not_stored(llm_env):
     assert LEAVE_TEXT in messages[1]["content"]
 
 
-def test_topic_flashcards_library_without_coverage_400(llm_env):
-    """A topic nothing in the library covers is a 400, not
-    invented cards from the model's own knowledge."""
+def test_topic_flashcards_library_without_coverage_falls_back(llm_env):
+    """§90 supersedes the decision-84 contract pinned here
+    before: a topic nothing in the library covers is NO
+    LONGER a 400. Flashcards are a study tool — a user
+    asking for cards about a normal topic expects cards —
+    so the library path falls back to general knowledge
+    (grounded false) instead of failing. The old 400
+    ("cover this topic") must never surface for a library
+    topic again. (Fails on pre-change code with the 400.)"""
     _fake, _sb, calls = llm_env
     assert _upload(A, "leave.txt", LEAVE_TEXT).status_code == 200
-    r = _generate_topic(A, "quantum entanglement")
-    assert r.status_code == 400, r.text
-    assert "cover this topic" in r.json()["detail"]
-    assert calls == []
+    r = _generate_topic(A, "water cycle")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["grounded"] is False
+    assert body["stored"] is False
+    assert body["notebook_id"] is None
+    assert len(body["cards"]) == 2
+    assert len(calls) == 1
+    messages, _kwargs = calls[0]
+    # The one call is the general-knowledge call: no documents
+    # in the prompt at all, and no "from the documents" rule.
+    assert "from your own general knowledge" in messages[0]["content"]
+    assert "Documents" not in messages[1]["content"]
+    assert LEAVE_TEXT not in messages[1]["content"]
+    assert "Topic: water cycle" in messages[1]["content"]
 
 
 def test_topic_flashcards_unknown_and_cross_user_404(llm_env):

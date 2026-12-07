@@ -256,8 +256,11 @@ def test_tts_orpheus_terms_error_falls_back_to_gtts(groq_env,
 def test_tts_both_server_voices_down_uses_client_voice(groq_env,
                                                        monkeypatch):
     """Orpheus AND gTTS failing never fails the request: 200
-    with audio_available=false and voice_path="client", and
-    the browser speaks the text with SpeechSynthesis."""
+    with audio_available=false and voice_path="client" — but
+    §91: the failure is REPORTED (audio_status="failed" with
+    the cause from each voice), not silently degraded to the
+    browser voice. The client must show the error, not
+    auto-play SpeechSynthesis as if it were the feature."""
     _stub_orpheus(monkeypatch, fail_error="Orpheus down")
     monkeypatch.setattr(
         tts, "_synthesize_gtts",
@@ -270,6 +273,12 @@ def test_tts_both_server_voices_down_uses_client_voice(groq_env,
     assert body["audio_base64"] is None
     assert body["audio_mime"] is None
     assert body["voice_path"] == "client"
+    assert body["audio_status"] == "failed", body
+    assert "orpheus_failed" in body["audio_error"], body
+    assert "gtts_failed" in body["audio_error"], body
+    assert body["voice_engine"] == "client", body
+    assert body["voice_model"] is None, body
+    assert body["voice_name"] is None, body
 
 
 def test_tts_skips_orpheus_without_groq(tts_env, monkeypatch):
@@ -339,4 +348,8 @@ def test_tts_hung_synthesis_still_answers(monkeypatch, groq_env):
     assert r.status_code == 200, r.text
     assert r.json()["audio_available"] is False
     assert r.json()["voice_path"] == "client"
+    # §91: the timeout is a reported failure, not a silent
+    # fallback — the error names the timeout.
+    assert r.json()["audio_status"] == "failed", r.json()
+    assert "timed_out" in r.json()["audio_error"], r.json()
     assert elapsed < 5, elapsed

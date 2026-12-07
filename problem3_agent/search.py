@@ -65,6 +65,7 @@ chain behaves exactly as decision 59.
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -265,7 +266,7 @@ def searxng_config() -> str | None:
 
 
 def serper_search(query: str, api_key: str, http_post=None,
-                  http_get=None) -> list[dict]:
+                  http_get=None, timeout: float = 10.0) -> list[dict]:
     """Search the web via Serper. Returns up to MAX_RESULTS
     results as {title, snippet, link} — snippets only, no page
     text. Raises on any API or network failure — the caller
@@ -277,7 +278,7 @@ def serper_search(query: str, api_key: str, http_post=None,
                 json={"q": query, "num": MAX_RESULTS},
                 headers={"X-API-KEY": api_key,
                          "Content-Type": "application/json"},
-                timeout=10.0)
+                timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
     results = []
@@ -294,7 +295,7 @@ def serper_search(query: str, api_key: str, http_post=None,
 
 
 def tavily_search(query: str, api_key: str, http_post=None,
-                  http_get=None) -> list[dict]:
+                  http_get=None, timeout: float = 10.0) -> list[dict]:
     """Search the web via Tavily. Returns up to MAX_RESULTS
     results as {title, snippet, link, content} — Tavily returns
     a content summary per result, so `content` carries page
@@ -310,7 +311,7 @@ def tavily_search(query: str, api_key: str, http_post=None,
                       "include_raw_content": False},
                 headers={"Authorization": f"Bearer {api_key}",
                          "Content-Type": "application/json"},
-                timeout=10.0)
+                timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
     results = []
@@ -327,7 +328,7 @@ def tavily_search(query: str, api_key: str, http_post=None,
 
 
 def exa_search(query: str, api_key: str, http_post=None,
-               http_get=None) -> list[dict]:
+               http_get=None, timeout: float = 10.0) -> list[dict]:
     """Search the web via Exa. Returns up to MAX_RESULTS results
     as {title, snippet, link, content} — the highlights Exa
     picks per result are the page text, so `content` is the
@@ -340,7 +341,7 @@ def exa_search(query: str, api_key: str, http_post=None,
                       "contents": {"highlights": True}},
                 headers={"x-api-key": api_key,
                          "Content-Type": "application/json"},
-                timeout=10.0)
+                timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
     results = []
@@ -362,7 +363,7 @@ def exa_search(query: str, api_key: str, http_post=None,
 
 
 def firecrawl_search(query: str, api_key: str, http_post=None,
-                     http_get=None) -> list[dict]:
+                     http_get=None, timeout: float = 10.0) -> list[dict]:
     """Search the web via Firecrawl. Returns up to MAX_RESULTS
     results as {title, snippet, link} — snippets only (the
     description of each web result), no page text. A response
@@ -374,7 +375,7 @@ def firecrawl_search(query: str, api_key: str, http_post=None,
                       "sources": [{"type": "web"}]},
                 headers={"Authorization": f"Bearer {api_key}",
                          "Content-Type": "application/json"},
-                timeout=10.0)
+                timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
     if not data.get("success", True):
@@ -394,7 +395,7 @@ def firecrawl_search(query: str, api_key: str, http_post=None,
 
 
 def searxng_search(query: str, base_url: str, http_post=None,
-                   http_get=None) -> list[dict]:
+                   http_get=None, timeout: float = 10.0) -> list[dict]:
     """Search the web via a SearXNG instance at `base_url`
     (GET {base_url}/search?q=...&format=json). Returns up to
     MAX_RESULTS results as {title, snippet, link, content} —
@@ -404,7 +405,7 @@ def searxng_search(query: str, base_url: str, http_post=None,
     get = http_get or httpx.get
     resp = get(f"{base_url}/search",
                params={"q": query, "format": "json"},
-               timeout=10.0)
+               timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
     results = []
@@ -477,6 +478,18 @@ _PROVIDERS = (
 )
 
 
+# §91: the fallback chain's own budget. Five providers at 10 s
+# each is 50 s of search alone — plus Gemini (30 s) and the main
+# model call, the Search-forced turn blew past the ~60 s function
+# timeout and died with no answer at all (live 2026-12-07). The
+# chain now has one deadline from its start: each provider gets
+# at most the remaining time (never more than its 10 s), and the
+# chain stops when the budget is spent. The return shape is
+# unchanged — {"provider", "results", "failed"} — so callers
+# that never pass a budget see the same contract.
+_FALLBACK_BUDGET_S = 20.0
+
+
 def fallback_search(message: str, http_post=None,
                     http_get=None) -> dict:
     """The fallback, used when Gemini grounding is out (no key,
@@ -485,16 +498,25 @@ def fallback_search(message: str, http_post=None,
     SearXNG — and returns {"provider": <name>|None, "results":
     [...], "failed": [...]}. The message itself is the query —
     no decide step. `http_get` is used by SearXNG (and kept in
-    the signature for the tests' call shape)."""
+    the signature for the tests' call shape). §91: the chain is
+    bounded by _FALLBACK_BUDGET_S from its start — a provider
+    that would run past the budget is skipped, so a turn that
+    searches can never eat the whole function timeout before
+    the answer call starts."""
     failed = []
+    deadline = time.monotonic() + _FALLBACK_BUDGET_S
     for name, config_fn, search_fn in _PROVIDERS:
         credential = config_fn()
         if credential is None:
             continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            results = search_fn(message, credential,
-                                http_post=http_post,
-                                http_get=http_get)
+            results = search_fn(
+                message, credential,
+                http_post=http_post, http_get=http_get,
+                timeout=min(10.0, remaining))
             if results:
                 return {"provider": name, "results": results,
                         "failed": failed}

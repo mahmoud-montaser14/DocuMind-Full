@@ -1,7 +1,10 @@
 """Short-text speech (decision 86, Orpheus maximum use).
 
 POST /tts -> {"audio_base64" | null, "audio_mime" | null,
-  "audio_available", "voice_path" ("orpheus" | "gtts" | "client")}
+  "audio_available", "voice_path" ("orpheus" | "gtts" | "client"),
+  "audio_status" ("ok" | "failed"), "audio_error" | null,
+  "voice_engine", "voice_model" | null, "voice_name" | null,
+  "language"}
 
 One short text, one Orpheus request: the endpoint speaks the
 short texts the browser cannot speak well — voice-mode
@@ -20,9 +23,11 @@ one request; an overview script is 10-15.
 
 Fallback order, per surface the same as the overview's:
 Orpheus first, gTTS second, the browser's SpeechSynthesis
-last (audio_available=false, voice_path="client" — the
-caller then speaks the text itself). ANY Orpheus failure —
-429, terms, timeout, bad audio — falls back silently, and a
+last (audio_available=false, voice_path="client" — §91 adds
+audio_status="failed" and audio_error with the cause, so
+the caller shows the failure instead of silently falling
+back to the browser voice). ANY Orpheus failure —
+429, terms, timeout, bad audio — falls back to gTTS, and a
 failure of both server voices never fails the request. The
 synthesis runs in a daemon thread with a bounded wait, the
 same pattern as audio_overview._synthesize: a blocked
@@ -81,18 +86,22 @@ class SpeakRequest(BaseModel):
 
 
 def _synthesize_short_orpheus(text: str, lang: str) \
-        -> tuple[bytes, str] | None:
-    """One Orpheus request for one short text, or None on ANY
-    failure (no Groq config, 429, timeout, bad audio) — the
-    caller then tries gTTS. The text is already capped at
-    the per-request limit by the endpoint, so there is no
-    chunking here: a text that somehow exceeds the cap is
-    refused rather than split."""
+        -> tuple[tuple[bytes, str] | None, str | None]:
+    """One Orpheus request for one short text, or (None, reason)
+    on ANY failure (no Groq config, 429, timeout, bad audio) —
+    the caller then tries gTTS. The reason is the honest cause
+    (§91): the old code returned bare None and the failure
+    vanished into a silent browser-voice fallback. The text is
+    already capped at the per-request limit by the endpoint, so
+    there is no chunking here: a text that somehow exceeds the
+    cap is refused rather than split."""
     if len(text) > ORPHEUS_MAX_INPUT_CHARS:
-        return None
+        return None, ("orpheus_failed: text over the "
+                      f"{ORPHEUS_MAX_INPUT_CHARS}-character cap")
     cfg = _orpheus_config(lang)
     if cfg is None:
-        return None
+        return None, ("orpheus_unavailable: the LLM endpoint is "
+                      "not Groq, so no shared key exists for voice")
     try:
         data = _orpheus_request_chunk(
             cfg["api_key"], cfg["model"], cfg["voice"], text,
@@ -102,49 +111,80 @@ def _synthesize_short_orpheus(text: str, lang: str) \
         # request.
         logger.info("Short-text Orpheus TTS failed (%s); falling "
                     "back to gTTS", exc)
-        return None
+        return None, f"orpheus_failed: {exc}"
     if not data:
         logger.info("Short-text Orpheus TTS returned empty audio; "
                     "falling back to gTTS")
-        return None
+        return None, "orpheus_failed: empty audio"
     logger.info("Short-text speech voice path=orpheus model=%s "
                 "voice=%s", cfg["model"], cfg["voice"])
-    return (data, "audio/wav")
+    return (data, "audio/wav"), None
 
 
 def _synthesize_short(text: str, lang: str) \
-        -> tuple[bytes, str, str] | None:
+        -> tuple[dict | None, str | None]:
     """Best-effort server audio in a daemon thread with a
     bounded wait — a blocked network must never hang the
-    request. Order: Orpheus first, then gTTS; None when
-    neither produced audio (or the wait ran out), and the
-    client speaks the text with SpeechSynthesis instead.
-    Returns (audio_bytes, mime, voice_path) with voice_path
-    "orpheus" or "gtts"."""
+    request. Order: Orpheus first, then gTTS. Returns
+    (result, None) with result {"audio", "mime", "voice_path",
+    "voice_engine", "voice_model", "voice_name"}, or (None,
+    error) when neither produced audio (or the wait ran out).
+    §91: the error is the honest cause, so the endpoint can
+    report the failure instead of silently handing the text to
+    the browser voice."""
     result: list = []
+    errors: list = []
 
     def _work() -> None:
         try:
-            audio = _synthesize_short_orpheus(text, lang)
+            out = _synthesize_short_orpheus(text, lang)
+            if out is None:
+                audio, orpheus_reason = (
+                    None, "orpheus_failed: no audio (see server log)")
+            else:
+                audio, orpheus_reason = out
             if audio:
-                result.append((audio[0], audio[1], "orpheus"))
+                cfg = _orpheus_config(lang)
+                result.append({
+                    "audio": audio[0], "mime": audio[1],
+                    "voice_path": "orpheus",
+                    "voice_engine": "orpheus",
+                    "voice_model": cfg["model"] if cfg else None,
+                    "voice_name": cfg["voice"] if cfg else None})
                 return
+            if orpheus_reason:
+                errors.append(orpheus_reason)
+        except Exception as exc:  # noqa: BLE001 — the reason,
+            # not a crash: gTTS is still tried.
+            errors.append(f"orpheus_failed: {exc}")
+        try:
             audio = _synthesize_gtts(text, lang)
             if audio:
                 logger.info("Short-text speech voice path=gtts")
-                result.append((audio[0], audio[1], "gtts"))
-        except Exception:  # noqa: BLE001 — any synthesis
-            # failure means "no audio", never a failed request.
-            pass
+                result.append({
+                    "audio": audio[0], "mime": audio[1],
+                    "voice_path": "gtts", "voice_engine": "gtts",
+                    "voice_model": "gtts", "voice_name": None})
+                return
+            errors.append("gtts_failed: no audio produced")
+        except ImportError:
+            errors.append("gtts_unavailable: gtts package "
+                          "not installed")
+        except Exception as exc:  # noqa: BLE001 — the reason,
+            # not a crash: the endpoint reports it.
+            errors.append(f"gtts_failed: {exc}")
 
     thread = threading.Thread(target=_work, daemon=True)
     thread.start()
     thread.join(timeout=TTS_TIMEOUT_SECONDS)
     if thread.is_alive():
-        return None
+        return None, ("synthesis_timed_out: neither voice "
+                      "answered within "
+                      f"{TTS_TIMEOUT_SECONDS:.0f} s")
     if result and result[0]:
-        return result[0]
-    return None
+        return result[0], None
+    return None, "; ".join(errors) if errors else (
+        "synthesis_failed: no server voice produced audio")
 
 
 @router.post("/tts")
@@ -155,10 +195,14 @@ def speak_short(req: SpeakRequest,
     caller speaks longer texts with the browser voice);
     503 when anonymous or the user is not signed in. Any
     synthesis failure still answers 200 with
-    audio_available=false and voice_path="client" — the
-    caller falls back to the browser's SpeechSynthesis.
+    audio_available=false and voice_path="client" — but §91
+    adds audio_status="failed" and audio_error with the cause,
+    so the caller shows the failure instead of silently
+    falling back to the browser's SpeechSynthesis.
     Returns {"audio_base64" | null, "audio_mime" | null,
-    "audio_available", "voice_path", "language"}."""
+    "audio_available", "voice_path", "audio_status",
+    "audio_error", "voice_engine", "voice_model",
+    "voice_name", "language"}."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -176,20 +220,25 @@ def speak_short(req: SpeakRequest,
     lang = (req.lang or "").strip().lower()
     if lang not in ("ar", "en"):
         lang = "ar" if _has_arabic(text) else "en"
-    audio = _synthesize_short(text, lang)
+    audio, audio_error = _synthesize_short(text, lang)
     if audio is None:
         logger.info("Short-text speech voice path=client (no "
-                    "server audio); the browser speaks the text.")
+                    "server audio): %s", audio_error)
     return {
         "audio_base64": (
-            base64.b64encode(audio[0]).decode("ascii")
+            base64.b64encode(audio["audio"]).decode("ascii")
             if audio else None),
-        "audio_mime": audio[1] if audio else None,
+        "audio_mime": audio["mime"] if audio else None,
         "audio_available": audio is not None,
         # Which voice actually spoke — orpheus / gtts / client
-        # (client = no server audio, the browser's
-        # SpeechSynthesis speaks the text). Live verification
-        # reads this instead of guessing from the MIME type.
-        "voice_path": audio[2] if audio else "client",
+        # (client = no server audio). Live verification reads
+        # this instead of guessing from the MIME type.
+        "voice_path": audio["voice_path"] if audio else "client",
+        # §91: the honest audio status and the voice label.
+        "audio_status": "ok" if audio else "failed",
+        "audio_error": audio_error,
+        "voice_engine": audio["voice_engine"] if audio else "client",
+        "voice_model": audio["voice_model"] if audio else None,
+        "voice_name": audio["voice_name"] if audio else None,
         "language": lang,
     }

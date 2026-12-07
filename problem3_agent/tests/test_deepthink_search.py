@@ -435,7 +435,13 @@ def test_deepthink_falls_back_when_reasoning_model_fails(monkeypatch):
                         _boom)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
     body = _chat("deep-2", "what is 2+2?", deepthink=True)
-    assert body["reply"] == "The answer is 4.", body
+    # §91: the answer is the default chain's, and the reply says
+    # so honestly (the note is appended, so the reply is not
+    # exactly the answer) — a silent default after a long wait
+    # was the live failure.
+    assert body["reply"].startswith("The answer is 4."), body
+    assert "DeepThink did not run" in body["reply"], body
+    assert body["deepthink_status"] == "reasoning_failed", body
     assert body["thinking"] == "step one", body
     assert "Think step by step" in seen["system"]
     # (The "deepthink_fallback" trace step is not asserted: the
@@ -1843,7 +1849,13 @@ def test_handle_message_no_rewrite_when_fallback(monkeypatch):
                             None, False))
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _must_not_run)
     body = _chat("rw-4", "اشرح لي YOLO", deepthink=True)
-    assert body["reply"] == "YOLO هو نموذج كشف أجسام سريع يعمل على GPU."
+    # §91: the default-chain answer stands, with the honest
+    # DeepThink note appended (no rewrite call, no model call
+    # for the note itself).
+    assert body["reply"].startswith(
+        "YOLO هو نموذج كشف أجسام سريع يعمل على GPU."), body
+    assert "التفكير العميق لم يعمل" in body["reply"], body
+    assert body["deepthink_status"] == "reasoning_failed", body
     assert body["thinking"] is None
 
 

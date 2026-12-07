@@ -32,6 +32,8 @@ from problem3_agent.agent import (
 )
 from problem3_agent.app import router as agent_router
 from problem3_agent.modes import (
+    LEGACY_MODE_IDS,
+    LEGACY_MODES,
     MODE_IDS,
     MODE_MARKERS,
     PILL_MODES,
@@ -88,21 +90,28 @@ def _no_llm(monkeypatch):
 # --- Registry ---------------------------------------------------------
 
 
-EXPECTED_IDS = {
-    "free", "documents", "tutor", "deep_research", "quiz",
-    "flashcards", "audio_overview", "socratic", "voice",
-    "study_plan", "writing", "summarize", "translate",
-    "simplify",
+# §92: the slider lists exactly these 5 modes. The other 9
+# live in LEGACY_MODES — still accepted by POST /agent/chat,
+# never listed.
+KEPT_IDS = {
+    "free", "documents", "tutor", "deep_research", "writing",
+}
+
+LEGACY_IDS = {
+    "quiz", "flashcards", "audio_overview", "socratic", "voice",
+    "study_plan", "summarize", "translate", "simplify",
 }
 
 
-def test_modes_endpoint_returns_all_fourteen():
+def test_modes_endpoint_returns_five_listed():
     r = client.get("/agent/modes")
     assert r.status_code == 200, r.text
     payload = r.json()
     modes = payload["modes"]
-    assert {m["id"] for m in modes} == EXPECTED_IDS, modes
-    assert len(modes) == 14
+    assert {m["id"] for m in modes} == KEPT_IDS, modes
+    assert len(modes) == 5
+    # §92: no legacy id is ever listed.
+    assert not ({m["id"] for m in modes} & LEGACY_IDS), modes
     # Change 7 verdict, pinned: no document_questions mode —
     # the standalone "أسئلة المستندات" tool is the same
     # feature as Documents mode (both POST /qa/ask over the
@@ -128,13 +137,19 @@ def test_modes_endpoint_returns_all_fourteen():
             if m["pills"]["search"]} == pill_modes
     assert {m["id"] for m in modes
             if m["pills"]["deepthink"]} == pill_modes
-    # §86: the Documents pill is in every mode.
+    # §86: the Documents pill is in every LISTED mode — and
+    # in every legacy mode too (it rides on the message, never
+    # on the mode).
     assert {m["id"] for m in modes
-            if m["pills"]["documents"]} == EXPECTED_IDS
+            if m["pills"]["documents"]} == KEPT_IDS
+    assert all(m["pills"].get("documents") is True
+               for m in LEGACY_MODES), LEGACY_MODES
 
 
 def test_modes_registry_helpers():
-    assert MODE_IDS == EXPECTED_IDS
+    assert MODE_IDS == KEPT_IDS
+    assert LEGACY_MODE_IDS == LEGACY_IDS
+    assert MODE_IDS & LEGACY_MODE_IDS == set()
     assert PILL_MODES == {"free", "documents", "deep_research"}
     assert pills_allowed("free") and pills_allowed("documents")
     assert pills_allowed("deep_research")
@@ -146,11 +161,18 @@ def test_modes_registry_helpers():
     assert get_mode("nope") is None
     assert get_mode(None) is None
     assert get_mode("document_questions") is None
+    # §92: legacy ids still resolve — get_mode searches both
+    # lists, so a legacy mode is known, just never listed.
     assert get_mode("simplify")["group"] == "learn"
+    assert get_mode("translate")["group"] == "create"
+    assert get_mode("audio_overview")["group"] == "create"
+    assert get_mode("QUIZ")["id"] == "quiz"
     assert not pills_allowed("simplify")
     assert MODE_MARKERS == {"deep_research": "/notebooks/research",
                             "audio_overview": "studio"}
-    assert len(list_modes()) == 14
+    assert len(list_modes()) == 5
+    assert {m["id"] for m in list_modes()} == KEPT_IDS
+    assert not ({m["id"] for m in list_modes()} & LEGACY_IDS)
     # list_modes returns copies: mutating one must not corrupt
     # the registry.
     listed = list_modes()
@@ -164,6 +186,11 @@ def test_normalize_mode_legacy_free_flag():
     # Explicit mode wins; without it the legacy free flag decides.
     assert normalize_mode("tutor", free=True) == "tutor"
     assert normalize_mode("quiz", free=False) == "quiz"
+    # §92: a legacy id is returned as-is — never collapsed
+    # to free.
+    assert normalize_mode("translate") == "translate"
+    assert normalize_mode("simplify") == "simplify"
+    assert normalize_mode("audio_overview") == "audio_overview"
     assert normalize_mode(None, free=True) == "free"
     assert normalize_mode(None, free=False) == "tutor"
     assert normalize_mode("unknown-mode") == "free"
@@ -297,10 +324,11 @@ def test_tutor_state_preserved_across_switch(monkeypatch):
     body = _chat("m-switch", "quiz me on algebra", mode="tutor")
     assert body["intent"] == "generate_quiz", body
     # §88: data.quiz.questions carries only the question being
-    # asked (1); the quiz size rides as total_questions (3).
-    # current_index still lives on the grade payload.
+    # asked (1); the quiz size rides as total_questions (§91
+    # default: 10). current_index still lives on the grade
+    # payload.
     assert len(body["data"]["quiz"]["questions"]) == 1, body
-    assert body["data"]["quiz"]["total_questions"] == 3, body
+    assert body["data"]["quiz"]["total_questions"] == 10, body
     # Tutor: answer the first question.
     body = _chat("m-switch", "a", mode="tutor")
     assert body["intent"] == "evaluate_answer", body
@@ -326,7 +354,7 @@ def test_tutor_state_preserved_across_switch(monkeypatch):
     body = _chat("m-switch", "b", mode="tutor")
     assert body["intent"] == "evaluate_answer", body
     assert body["data"]["quiz"]["current_index"] == 2, body
-    assert body["data"]["quiz"]["total"] == 3, body
+    assert body["data"]["quiz"]["total"] == 10, body
 
 
 def _make_pdf_bytes(text: str) -> bytes:
@@ -419,17 +447,16 @@ def test_quiz_mode_full_loop(monkeypatch):
     assert body["chat_mode"] == "quiz", body
     assert body["intent"] == "generate_quiz", body
     assert len(body["data"]["quiz"]["questions"]) == 1, body
-    assert body["data"]["quiz"]["total_questions"] == 3, body
+    assert body["data"]["quiz"]["total_questions"] == 10, body
     assert "Question 1" in body["reply"], body
-    body = _chat("m-quiz", "a", mode="quiz")
-    assert body["intent"] == "evaluate_answer", body
-    assert body["data"]["quiz"]["current_index"] == 1, body
-    assert "Question 2" in body["reply"], body
-    body = _chat("m-quiz", "b", mode="quiz")
-    assert body["data"]["quiz"]["current_index"] == 2, body
-    assert "Question 3" in body["reply"], body
-    body = _chat("m-quiz", "c", mode="quiz")
-    assert body["data"]["quiz"]["current_index"] == 3, body
+    # §91: the default quiz is 10 questions — answer all 10.
+    for i, letter in enumerate(
+            ["a", "b", "c", "d", "a", "b", "c", "d", "a", "b"]):
+        body = _chat("m-quiz", letter, mode="quiz")
+        assert body["intent"] == "evaluate_answer", body
+        assert body["data"]["quiz"]["current_index"] == i + 1, body
+        if i < 9:
+            assert f"Question {i + 2}" in body["reply"], body
     assert "Quiz finished" in body["reply"], body
     assert body["data"]["evaluation"]["finished"] is True, body
 
@@ -445,7 +472,7 @@ def test_quiz_mode_asks_for_topic_then_starts(monkeypatch):
     body = _chat("m-quiz-2", "algebra", mode="quiz")
     assert body["intent"] == "generate_quiz", body
     assert len(body["data"]["quiz"]["questions"]) == 1, body
-    assert body["data"]["quiz"]["total_questions"] == 3, body
+    assert body["data"]["quiz"]["total_questions"] == 10, body
 
 
 def test_quiz_mode_fresh_request_restarts(monkeypatch):
@@ -457,7 +484,7 @@ def test_quiz_mode_fresh_request_restarts(monkeypatch):
     body = _chat("m-quiz-3", "quiz me on fractions", mode="quiz")
     assert body["intent"] == "generate_quiz", body
     assert len(body["data"]["quiz"]["questions"]) == 1, body
-    assert body["data"]["quiz"]["total_questions"] == 3, body
+    assert body["data"]["quiz"]["total_questions"] == 10, body
     assert body["data"]["quiz"]["topic"] == "fractions", body
 
 
@@ -861,8 +888,9 @@ def _llm_on(monkeypatch):
         min_interval=None, exclude=None, **kwargs: "The capital is Paris.")
 
 
-def test_per_message_mode_all_fourteen_one_session(monkeypatch):
-    """Change 2: ONE session, all 14 modes — every reply is
+def test_per_message_mode_all_modes_one_session(monkeypatch):
+    """Change 2: ONE session, all modes (5 listed + 9 legacy) —
+    every reply is
     badged with the mode of ITS OWN message, and the tutor
     quiz started first resumes after every switch. One chat
     that uses 10 modes must not become 10 chats: the whole
@@ -930,18 +958,24 @@ def test_per_message_mode_all_fourteen_one_session(monkeypatch):
     assert "approximately" not in body["reply"], body
     assert body["data"]["simplify"]["level"] == "very_simple", body
     assert body["data"]["simplify"]["age_group"] == "7-9", body
-    # Back to tutor: the quiz resumes at question 3 and
-    # finishes — nothing in between reset it.
+    # Back to tutor: the quiz resumes at question 3 — nothing
+    # in between reset it — and finishes on the 10th answer
+    # (§91 default quiz size).
     _no_llm(monkeypatch)
     body = _chat("m-13", "c", mode="tutor")
     assert body["chat_mode"] == "tutor", body
     assert body["intent"] == "evaluate_answer", body
     assert body["data"]["quiz"]["current_index"] == 3, body
+    assert body["data"]["evaluation"]["finished"] is False, body
+    for letter in ["d", "a", "b", "c", "d", "a", "b"]:
+        body = _chat("m-13", letter, mode="tutor")
+        assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["quiz"]["current_index"] == 10, body
     assert body["data"]["evaluation"]["finished"] is True, body
     # One thread: the checkpoint still holds the finished quiz
     # for this session id.
     session = get_session("m-13")
-    assert session["current_quiz"]["current_index"] == 3, session
+    assert session["current_quiz"]["current_index"] == 10, session
 
 
 def test_tutor_resumes_after_interleaved_free_modes(monkeypatch):
@@ -1150,7 +1184,8 @@ def test_tutor_quiz_uses_message_language_not_note(monkeypatch):
     monkeypatch.setattr("problem3_agent.agent._llm_json", _fake_json)
     note = {"key": "photo.txt",
             "text": "Photosynthesis is how plants make food."}
-    _llm_quiz("photosynthesis", note, message="اختبرني في التمثيل الضوئي")
+    _llm_quiz("photosynthesis", note,
+              message="اختبرني في التمثيل الضوئي", count=3)
     assert "Write the questions in Arabic" in seen["prompt"], seen
 
 

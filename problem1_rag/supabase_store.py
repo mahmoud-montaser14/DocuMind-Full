@@ -317,17 +317,21 @@ class SupabaseStore:
         84: mode rides along (None for pre-mode threads) — it
         is the LATEST mode used in the session, not the mode
         the session belongs to: one thread holds many modes
-        (change 2)."""
+        (change 2). §91: soft-deleted rows (deleted_at set) are
+        excluded — by the PostgREST filter and, as defence in
+        depth, by the Python filter below, the same pattern as
+        the user_id check."""
         params = {"select": "session_id,title,messages,updated_at,"
-                            "user_id,notebook_id,mode",
-                  "order": "updated_at.desc"}
+                            "user_id,notebook_id,mode,deleted_at",
+                  "order": "updated_at.desc",
+                  "deleted_at": "is.null"}
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
         rows = self._paged_get("/rest/v1/chat_sessions", params,
                                token=token)
         if user_id is not None:
             rows = [r for r in rows if r.get("user_id") == user_id]
-        return rows
+        return [r for r in rows if not r.get("deleted_at")]
 
     def upsert_chat_session(self, session_id: str, title: str,
                             messages: list, user_id=None,
@@ -341,7 +345,10 @@ class SupabaseStore:
         passed through the same way (p_mode); omitted
         otherwise. Change 2: mode is the LATEST mode used in
         the session, overwritten on every upsert — the
-        per-message modes live on the messages themselves."""
+        per-message modes live on the messages themselves.
+        §91: the upsert also CLEARS deleted_at — that is the
+        restore contract: the client restores a deleted chat
+        by re-PUTting it, and the row comes back alive."""
         body = {"p_session_id": session_id, "p_title": title,
                 "p_messages": messages}
         if user_id is not None:
@@ -355,10 +362,14 @@ class SupabaseStore:
 
     def delete_chat_session(self, session_id: str, user_id=None,
                             token=None) -> dict | None:
-        """Delete one session via the delete_chat_session RPC;
-        None when the caller does not own it (the handler's 404
-        path). The returned row's user_id is verified here too,
-        so a foreign row can never be acted on."""
+        """Soft-delete one session via the delete_chat_session
+        RPC (§91: it sets deleted_at, it no longer removes the
+        row — the 2026-12-07 bulk-delete incident deleted the
+        wrong chats and a hard delete has no undo). None when
+        the caller does not own it, or when it is already
+        deleted (the handler's 404 path). The returned row's
+        user_id is verified here too, so a foreign row can
+        never be acted on."""
         body = {"p_session_id": session_id}
         if user_id is not None:
             body["p_user_id"] = user_id
@@ -371,6 +382,31 @@ class SupabaseStore:
         if user_id is not None and row.get("user_id") != user_id:
             raise SupabaseError(
                 "delete_chat_session returned a row for another user")
+        return row
+
+    def restore_chat_session(self, session_id: str, user_id=None,
+                             token=None) -> dict | None:
+        """Restore a soft-deleted session via the
+        restore_chat_session RPC (§91): it clears deleted_at
+        when the row belongs to the caller, is deleted, and was
+        deleted within the last 30 days. None when the caller
+        does not own it, when it was never deleted, when it is
+        already active, or when the 30-day window has passed
+        (the handler's 404 path). The returned row's user_id is
+        verified here too, so a foreign row can never be acted
+        on."""
+        body = {"p_session_id": session_id}
+        if user_id is not None:
+            body["p_user_id"] = user_id
+        resp = self._request("POST", "/rest/v1/rpc/restore_chat_session",
+                             json=body, token=token)
+        rows = resp.json()
+        if not rows:
+            return None
+        row = rows[0]
+        if user_id is not None and row.get("user_id") != user_id:
+            raise SupabaseError(
+                "restore_chat_session returned a row for another user")
         return row
 
     def list_memories(self, user_id=None, token=None) -> list[dict]:

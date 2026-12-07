@@ -785,7 +785,10 @@ QUIZ_BANK = {
 
 
 def _generic_quiz(topic: str) -> list:
-    """Three generic study questions for a topic with no bank.
+    """Ten generic study questions for a topic with no bank
+    (§91: the bank held 3, so a request for 10 fell back to 3
+    — the default is 10 now, and the fallback must genuinely
+    produce 10).
 
     Labelled as generic by the question wording — they test study
     method for the topic, not facts about it, so nothing is invented.
@@ -829,6 +832,90 @@ def _generic_quiz(topic: str) -> list:
                 "explanation": "اختبار سريع لنفسك يوضح ما ثبت في "
                                "ذهنك وما يحتاج مراجعة أخرى.",
             },
+            {
+                "question": f"ماذا تفعل عندما تتعثر في فهم {t}؟",
+                "options": [
+                    "أتوقف عن المذاكرة",
+                    "أقسم الموضوع لأجزاء صغيرة وأجرب جزءاً واحداً",
+                    "أتخطى كل شيء",
+                    "أحفظ الإجابة",
+                ],
+                "correct": 1,
+                "explanation": "تقسيم الموضوع الصعب لأجزاء صغيرة "
+                               "يجعل كل جزء أسهل للفهم.",
+            },
+            {
+                "question": f"كيف تتأكد أنك فهمت {t} فعلاً؟",
+                "options": [
+                    "أشرحه بكلماتي الخاصة",
+                    "أعيد قراءته مرة واحدة",
+                    "أنسخ الملاحظات",
+                    "أظلله",
+                ],
+                "correct": 0,
+                "explanation": "شرح الموضوع بكلماتك الخاصة يكشف "
+                               "ما فهمته فعلاً وما حفظته فقط.",
+            },
+            {
+                "question": f"متى أفضل وقت لمراجعة {t} بعد تعلمه أول مرة؟",
+                "options": [
+                    "بعد أسبوع فقط",
+                    "فوراً ثم مرة أخرى بعد يوم",
+                    "أبداً",
+                    "قبل الامتحان فقط",
+                ],
+                "correct": 1,
+                "explanation": "مراجعة سريعة فوراً ثم بعد يوم "
+                               "تثبت المعلومة أفضل من تأجيلها.",
+            },
+            {
+                "question": f"أي ملاحظات تساعد أكثر عند مراجعة {t}؟",
+                "options": [
+                    "ملخص قصير بكلماتي الخاصة",
+                    "نسخة من الفصل كاملاً",
+                    "ملاحظات لا أقرأها أبداً",
+                    "العنوان فقط",
+                ],
+                "correct": 0,
+                "explanation": "ملخص قصير بكلماتك الخاصة يراجع "
+                               "أسرع من الفصل كاملاً.",
+            },
+            {
+                "question": f"ما أفضل طريقة للتدرب على {t} قبل الاختبار؟",
+                "options": [
+                    "أجيب عن الأسئلة دون النظر إلى الإجابات أولاً",
+                    "أقرأ الأسئلة والإجابات معاً",
+                    "أقرأ العناوين فقط",
+                    "أخمن دون مذاكرة",
+                ],
+                "correct": 0,
+                "explanation": "الإجابة دون النظر أولاً تدرب "
+                               "الذاكرة كما يفعل الاختبار الحقيقي.",
+            },
+            {
+                "question": f"لماذا يساعد توزيع مذاكرة {t} على فترات؟",
+                "options": [
+                    "يعطي الذاكرة وقتاً لتثبيت المعلومة بين الجلسات",
+                    "يجعل الموضوع أقصر",
+                    "يلغي الحاجة إلى التدريب",
+                    "ينفع للمواضيع السهلة فقط",
+                ],
+                "correct": 0,
+                "explanation": "فترات الراحة بين الجلسات تساعد "
+                               "الذاكرة على تثبيت المعلومة.",
+            },
+            {
+                "question": f"ماذا تفعل مع الأخطاء التي تقع فيها أثناء التدرب على {t}؟",
+                "options": [
+                    "أتجاهلها",
+                    "أراجعها وأعرف سببها",
+                    "أخفيها",
+                    "أكرر الخطأ نفسه",
+                ],
+                "correct": 1,
+                "explanation": "مراجعة الخطأ ومعرفة سببه تمنع "
+                               "تكراره في الاختبار.",
+            },
         ]
     return [
         {
@@ -864,13 +951,97 @@ def _generic_quiz(topic: str) -> list:
             "correct": 1,
             "explanation": "A quick self-quiz shows what stuck and what needs another look.",
         },
+        {
+            "question": f"What should you do when you get stuck on {t}?",
+            "options": [
+                "Give up",
+                "Break it into smaller parts and try one part",
+                "Skip everything",
+                "Memorise the answer",
+            ],
+            "correct": 1,
+            "explanation": "A hard topic broken into smaller parts is a set of easy ones.",
+        },
+        {
+            "question": f"How can you check you really understand {t}?",
+            "options": [
+                "Explain it in your own words",
+                "Re-read it once",
+                "Copy the notes",
+                "Highlight it",
+            ],
+            "correct": 0,
+            "explanation": "Explaining in your own words exposes what you memorised without understanding.",
+        },
+        {
+            "question": f"When is the best time to review {t} after first learning it?",
+            "options": [
+                "A week later only",
+                "Right away and again after a day",
+                "Never",
+                "Only before the exam",
+            ],
+            "correct": 1,
+            "explanation": "A quick review right away, then again after a day, beats one late review.",
+        },
+        {
+            "question": f"Which notes help most when revising {t}?",
+            "options": [
+                "Your own short summary in your own words",
+                "A photocopy of the whole chapter",
+                "Notes you never read",
+                "Only the title",
+            ],
+            "correct": 0,
+            "explanation": "A short summary in your own words revises faster than the whole chapter.",
+        },
+        {
+            "question": f"What is a good way to practise {t} before a test?",
+            "options": [
+                "Answer questions without looking at the answers first",
+                "Read the questions and answers together",
+                "Only read the headings",
+                "Guess without studying",
+            ],
+            "correct": 0,
+            "explanation": "Answering without peeking trains recall the way the test itself does.",
+        },
+        {
+            "question": f"Why does spacing out your study of {t} help?",
+            "options": [
+                "It gives memory time to settle between sessions",
+                "It makes the topic shorter",
+                "It removes the need to practise",
+                "It works only for easy topics",
+            ],
+            "correct": 0,
+            "explanation": "Gaps between sessions give memory time to consolidate what you learned.",
+        },
+        {
+            "question": f"What should you do with mistakes you make while practising {t}?",
+            "options": [
+                "Ignore them",
+                "Review them and find out why they happened",
+                "Hide them",
+                "Repeat the same mistake",
+            ],
+            "correct": 1,
+            "explanation": "Reviewing a mistake and its cause stops it coming back in the test.",
+        },
     ]
 
 
 def generate_quiz(topic: str, count: int = 3) -> dict:
     """Return `count` multiple-choice questions for a topic
     (§88: the student may ask for one question — the bank is
-    sliced to the requested count, at most the 3 it holds).
+    sliced to the requested count. §91: the bank holds 3 per
+    topic and the generic bank held 3, so a request for 10
+    silently came back as 3 — a topic bank is now PADDED with
+    distinct generic questions up to the requested count, so
+    the fallback genuinely produces `count` questions, never
+    fewer. The padding questions are study-method questions,
+    labelled generic by their wording, so no fact about the
+    topic is invented).
 
     Deterministic: from QUIZ_BANK for a known topic, otherwise the
     generic bank. The LLM (in agent.py) may replace this content when
@@ -879,12 +1050,17 @@ def generate_quiz(topic: str, count: int = 3) -> dict:
     count = max(1, min(10, count))
     topic = canonical_topic(topic) or "general study"
     questions = _bank_lookup(QUIZ_BANK, topic)
-    if questions is not None:
-        return {"topic": topic,
-                "questions": [dict(q) for q in questions[:count]],
-                "bank": "topic"}
-    return {"topic": topic, "questions": _generic_quiz(topic)[:count],
-            "bank": "generic"}
+    picked = [dict(q) for q in (questions or [])]
+    if len(picked) < count:
+        seen = {q["question"] for q in picked}
+        for q in _generic_quiz(topic):
+            if len(picked) >= count:
+                break
+            if q["question"] not in seen:
+                picked.append(dict(q))
+                seen.add(q["question"])
+    return {"topic": topic, "questions": picked[:count],
+            "bank": "topic" if questions is not None else "generic"}
 
 
 def _finish_grading(quiz: dict, is_correct: bool, feedback: str) -> dict:

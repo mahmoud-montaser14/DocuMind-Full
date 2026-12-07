@@ -3,7 +3,9 @@
 POST /notebooks/{notebook_id}/audio-overview -> {
   "script", "language", "audio_base64" | null,
   "audio_mime" | null, "audio_available", "voice_path"
-  ("orpheus" | "gtts" | "client")
+  ("orpheus" | "gtts" | "client"), "audio_status"
+  ("ok" | "failed"), "audio_error" | null, "voice_engine",
+  "voice_model" | null, "voice_name" | null
 }
 
 The script is a spoken-style overview (2-4 minutes, ~300-450
@@ -36,14 +38,16 @@ the whole script and falls back to gTTS, never a half-spoken
 script in two voices. gTTS is remote, so the whole synthesis
 runs in a daemon thread with a bounded wait: a blocked
 network (or a service that never answers) can never hang
-the request. When both server voices fail or time out, the
-endpoint still returns the script with
-audio_available=false, and the client speaks it with the
-browser's SpeechSynthesis instead — the feature never
-fails for want of audio. Every generation logs its voice
-path (orpheus / gtts / client) and the response carries it
-as "voice_path", so live verification can confirm which
-voice actually spoke.
+the request. §91: when both server voices fail or time out,
+the endpoint still returns the script — but it REPORTS the
+failure (audio_status "failed", audio_error with the cause
+from each voice) instead of silently degrading to the browser
+voice. The client must show that error, not auto-play the
+browser voice as if it were the feature. Every generation logs
+its voice path (orpheus / gtts / client) and the response
+carries it as "voice_path" plus the voice label
+(voice_engine / voice_model / voice_name), so live
+verification can confirm which voice actually spoke.
 
 Orpheus limits (live-read from the Groq console limits page
 2026-12-06): 10 RPM, 100 requests/day, 1.2K TPM, 3.6K TPD
@@ -179,29 +183,42 @@ def _overview_response(text: str, lang: str,
                        topic: str | None = None) -> dict:
     """Script + best-effort audio for one context text — the
     shared core of both overview endpoints. 502 when the
-    script comes back empty; audio failure never fails the
-    request (audio_available=false, browser TTS fallback)."""
+    script comes back empty. §91: audio failure never fails
+    the request — the script is still returned — but it is
+    REPORTED, not silent: audio_status "failed" with
+    audio_error naming the cause (Orpheus reason + gTTS
+    reason), and voice_path "client". The client must show
+    that error instead of silently reading the script with
+    the browser voice; it may offer the browser voice only as
+    an explicit user choice. On success the response carries
+    the voice label (voice_engine / voice_model / voice_name)
+    so the user can see which real voice spoke."""
     script = _script(text, lang, topic)
     if not script:
         raise HTTPException(
             status_code=502, detail="The overview came back empty.")
-    audio = _synthesize(script, lang)
+    audio, audio_error = _synthesize(script, lang)
     if audio is None:
         logger.info("Audio overview voice path=client (no server "
-                    "audio); the browser speaks the script.")
+                    "audio): %s", audio_error)
     return {
         "script": script,
         "language": lang,
         "audio_base64": (
-            base64.b64encode(audio[0]).decode("ascii")
+            base64.b64encode(audio["audio"]).decode("ascii")
             if audio else None),
-        "audio_mime": audio[1] if audio else None,
+        "audio_mime": audio["mime"] if audio else None,
         "audio_available": audio is not None,
         # Which voice actually spoke — orpheus / gtts / client
-        # (client = no server audio, the browser's
-        # SpeechSynthesis speaks the script). Live verification
-        # reads this instead of guessing from the MIME type.
-        "voice_path": audio[2] if audio else "client",
+        # (client = no server audio). Live verification reads
+        # this instead of guessing from the MIME type.
+        "voice_path": audio["voice_path"] if audio else "client",
+        # §91: the honest audio status and the voice label.
+        "audio_status": "ok" if audio else "failed",
+        "audio_error": audio_error,
+        "voice_engine": audio["voice_engine"] if audio else "client",
+        "voice_model": audio["voice_model"] if audio else None,
+        "voice_name": audio["voice_name"] if audio else None,
     }
 
 
@@ -470,19 +487,23 @@ def _combine_wav(chunks: list[bytes]) -> bytes:
     return out.getvalue()
 
 
-def _synthesize_orpheus(script: str, lang: str) -> tuple[bytes, str] | None:
-    """Orpheus for the whole script, or None on ANY failure
-    (no Groq config, terms not accepted, 429, timeout, bad
-    audio) — the caller then tries gTTS. A failure part-way
-    through abandons the chunks already spoken: the fallback
-    speaks the whole script in one voice, never half Orpheus
-    and half gTTS."""
+def _synthesize_orpheus(script: str, lang: str) \
+        -> tuple[tuple[bytes, str] | None, str | None]:
+    """Orpheus for the whole script, or (None, reason) on ANY
+    failure (no Groq config, terms not accepted, 429, timeout,
+    bad audio) — the caller then tries gTTS. The reason is the
+    honest cause (§91): the old code returned bare None and the
+    failure vanished into a silent browser-voice fallback. A
+    failure part-way through abandons the chunks already spoken:
+    the fallback speaks the whole script in one voice, never
+    half Orpheus and half gTTS."""
     cfg = _orpheus_config(lang)
     if cfg is None:
-        return None
+        return None, ("orpheus_unavailable: the LLM endpoint is "
+                      "not Groq, so no shared key exists for voice")
     chunks = _split_orpheus_chunks(script)
     if not chunks:
-        return None
+        return None, "orpheus_failed: empty script"
     started = time.monotonic()
     audio_chunks: list[bytes] = []
     for i, chunk in enumerate(chunks):
@@ -492,7 +513,9 @@ def _synthesize_orpheus(script: str, lang: str) -> tuple[bytes, str] | None:
             logger.info(
                 "Orpheus TTS budget exhausted after %d/%d chunks; "
                 "falling back to gTTS", i, len(chunks))
-            return None
+            return None, ("orpheus_failed: synthesis budget "
+                          f"exhausted after {i}/{len(chunks)} chunks "
+                          "(10 RPM / 100-per-day caps)")
         try:
             audio_chunks.append(_orpheus_request_chunk(
                 cfg["api_key"], cfg["model"], cfg["voice"], chunk,
@@ -504,60 +527,103 @@ def _synthesize_orpheus(script: str, lang: str) -> tuple[bytes, str] | None:
             logger.info(
                 "Orpheus TTS failed on chunk %d/%d (%s); falling "
                 "back to gTTS", i + 1, len(chunks), exc)
-            return None
+            return None, f"orpheus_failed: {exc}"
     try:
         data = _combine_wav(audio_chunks)
     except Exception as exc:  # noqa: BLE001 — same fallback.
         logger.info("Orpheus TTS audio could not be combined "
                     "(%s); falling back to gTTS", exc)
-        return None
+        return None, f"orpheus_failed: {exc}"
     logger.info("Audio overview voice path=orpheus model=%s "
                 "voice=%s chunks=%d", cfg["model"], cfg["voice"],
                 len(chunks))
-    return (data, "audio/wav")
+    return (data, "audio/wav"), None
 
 
 def _synthesize_gtts(script: str, lang: str) -> tuple[bytes, str] | None:
-    """gTTS into memory. None on any failure."""
-    try:
-        from gtts import gTTS
-    except ImportError:
-        return None
+    """gTTS into memory. None when it produces no audio. An
+    ImportError (the gtts package is not installed) propagates
+    — the caller records it as the cause (§91) instead of
+    swallowing it into a silent fallback."""
+    from gtts import gTTS
     buf = io.BytesIO()
     gTTS(script, lang="ar" if lang == "ar" else "en").write_to_fp(buf)
     data = buf.getvalue()
     return (data, "audio/mpeg") if data else None
 
 
-def _synthesize(script: str, lang: str) -> tuple[bytes, str, str] | None:
+def _audio_label(voice_path: str, lang: str) -> dict:
+    """The voice label for a synthesised result (§91): which
+    engine spoke, and which model/voice — so the client can
+    show it instead of the user guessing from the sound. The
+    Orpheus model/voice come from the live config (the same
+    one the request used); gTTS has no voice name; a client
+    fallback has neither."""
+    if voice_path == "orpheus":
+        cfg = _orpheus_config(lang)
+        return {"voice_engine": "orpheus",
+                "voice_model": cfg["model"] if cfg else None,
+                "voice_name": cfg["voice"] if cfg else None}
+    if voice_path == "gtts":
+        return {"voice_engine": "gtts", "voice_model": "gtts",
+                "voice_name": None}
+    return {"voice_engine": "client", "voice_model": None,
+            "voice_name": None}
+
+
+def _synthesize(script: str, lang: str) \
+        -> tuple[dict | None, str | None]:
     """Best-effort server audio in a daemon thread with a
     bounded wait — a blocked network must never hang the
-    request. Order: Orpheus first, then gTTS; None when
-    neither produced audio (or the wait ran out), and the
-    client speaks the script with SpeechSynthesis instead.
-    Returns (audio_bytes, mime, voice_path) with voice_path
-    "orpheus" or "gtts"."""
+    request. Order: Orpheus first, then gTTS. Returns
+    (result, None) with result {"audio", "mime", "voice_path",
+    "voice_engine", "voice_model", "voice_name"}, or (None,
+    error) when neither produced audio (or the wait ran out).
+    §91: the error is the honest cause — Orpheus's reason plus
+    gTTS's — so the endpoint can report the failure instead of
+    silently handing the script to the browser voice."""
     result: list = []
+    errors: list = []
 
     def _work() -> None:
         try:
-            audio = _synthesize_orpheus(script, lang)
+            audio, orpheus_reason = _synthesize_orpheus(script, lang)
             if audio:
-                result.append((audio[0], audio[1], "orpheus"))
+                result.append({
+                    "audio": audio[0], "mime": audio[1],
+                    "voice_path": "orpheus",
+                    **_audio_label("orpheus", lang)})
                 return
+            if orpheus_reason:
+                errors.append(orpheus_reason)
+        except Exception as exc:  # noqa: BLE001 — the reason,
+            # not a crash: gTTS is still tried.
+            errors.append(f"orpheus_failed: {exc}")
+        try:
             audio = _synthesize_gtts(script, lang)
             if audio:
                 logger.info("Audio overview voice path=gtts")
-                result.append((audio[0], audio[1], "gtts"))
-        except Exception:  # noqa: BLE001 — any synthesis
-            # failure means "no audio", never a failed request.
-            pass
+                result.append({
+                    "audio": audio[0], "mime": audio[1],
+                    "voice_path": "gtts",
+                    **_audio_label("gtts", lang)})
+                return
+            errors.append("gtts_failed: no audio produced")
+        except ImportError:
+            errors.append("gtts_unavailable: gtts package "
+                          "not installed")
+        except Exception as exc:  # noqa: BLE001 — the reason,
+            # not a crash: the endpoint reports it.
+            errors.append(f"gtts_failed: {exc}")
 
     thread = threading.Thread(target=_work, daemon=True)
     thread.start()
     thread.join(timeout=SYNTH_TIMEOUT_SECONDS)
     if thread.is_alive():
-        return None
+        return None, ("synthesis_timed_out: neither voice "
+                      "answered within "
+                      f"{SYNTH_TIMEOUT_SECONDS:.0f} s")
     if result and result[0]:
-        return result[0]
-    return None
+        return result[0], None
+    return None, "; ".join(errors) if errors else (
+        "synthesis_failed: no server voice produced audio")

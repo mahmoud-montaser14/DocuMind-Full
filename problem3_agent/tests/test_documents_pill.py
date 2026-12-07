@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 from problem3_agent.agent import clear_sessions
 from problem3_agent.app import router as agent_router
-from problem3_agent.modes import MODES, PILL_MODES
+from problem3_agent.modes import LEGACY_MODES, MODES, PILL_MODES
 
 app = FastAPI()
 app.include_router(agent_router)
@@ -128,11 +128,17 @@ def test_use_documents_on_prompt_mode_routes_too(_stubbed):
 
 
 def test_documents_pill_allowed_in_every_mode():
-    """The registry: every one of the 14 modes allows the
-    Documents pill, while PILL_MODES (the Search/DeepThink
-    gate) is unchanged — free, documents, deep_research only."""
-    assert len(MODES) == 14
+    """The registry: every one of the 5 listed modes (§92)
+    allows the Documents pill, and so does every legacy mode —
+    while PILL_MODES (the Search/DeepThink gate) is unchanged
+    — free, documents, deep_research only."""
+    assert len(MODES) == 5
     assert all(m["pills"].get("documents") is True for m in MODES), \
         [m["id"] for m in MODES if not m["pills"].get("documents")]
+    assert len(LEGACY_MODES) == 9
+    assert all(m["pills"].get("documents") is True
+               for m in LEGACY_MODES), \
+        [m["id"] for m in LEGACY_MODES
+         if not m["pills"].get("documents")]
     assert PILL_MODES == frozenset({"free", "documents",
                                     "deep_research"})

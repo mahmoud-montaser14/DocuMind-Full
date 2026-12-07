@@ -1,10 +1,18 @@
 """Unified-modes registry (server P3 build).
 
-The 14 modes of the unified chat, shared contract with the
-client: GET /agent/modes returns this registry, and POST
-/agent/chat accepts `mode` (plus an optional `scope`) and
+The 5 listed modes of the unified chat (§92), shared contract
+with the client: GET /agent/modes returns this registry, and
+POST /agent/chat accepts `mode` (plus an optional `scope`) and
 answers in that mode. The client renders the mode picker from
 the registry — the server never hardcodes the UI.
+
+§92: 9 more modes live in LEGACY_MODES — removed from the
+slider and never listed, but still ACCEPTED by POST /agent/chat
+with their existing behaviour (composer tools send
+mode=translate / mode=summarize, the Studio calls the
+flashcards / audio paths, old clients may send any of them).
+get_mode() / normalize_mode() resolve both lists; list_modes()
+returns the 5 listed modes only.
 
 Groups: learn (تعلّم), search (بحث), create (إنشاء), chat
 (محادثة). Pills (Search + DeepThink) are allowed only in free,
@@ -103,6 +111,33 @@ MODES = [
         ],
         "pills": dict(_PILLS_FULL),
     },
+    {
+        "id": "writing",
+        "label_ar": "كتابة",
+        "label_en": "Writing",
+        "group": "create",
+        "icon": "pen",
+        "placeholder_ar": "اكتب أو حسّن نصاً…",
+        "placeholder_en": "Write or improve a text…",
+        "suggestions": [
+            _s("اكتب مقدمة عن الذكاء الاصطناعي",
+               "Write an introduction about AI"),
+            _s("حسّن هذا النص", "Improve this text"),
+            _s("اكتب إيميل رسمي", "Write a formal email"),
+        ],
+        "pills": dict(_PILLS_CHAT),
+    },
+]
+
+# §92: the 9 modes removed from the slider. They stay
+# ACCEPTED by POST /agent/chat (get_mode / normalize_mode
+# resolve them) and keep their existing behaviour — the
+# composer tools still send mode=translate / mode=summarize,
+# the Studio still calls the flashcards / audio paths, and
+# old clients may still send any of these ids. They are
+# never listed: list_modes() returns MODES only, and GET
+# /agent/modes never shows them.
+LEGACY_MODES = [
     {
         "id": "quiz",
         "label_ar": "اختبار",
@@ -207,22 +242,6 @@ MODES = [
         "pills": dict(_PILLS_CHAT),
     },
     {
-        "id": "writing",
-        "label_ar": "كتابة",
-        "label_en": "Writing",
-        "group": "create",
-        "icon": "pen",
-        "placeholder_ar": "اكتب أو حسّن نصاً…",
-        "placeholder_en": "Write or improve a text…",
-        "suggestions": [
-            _s("اكتب مقدمة عن الذكاء الاصطناعي",
-               "Write an introduction about AI"),
-            _s("حسّن هذا النص", "Improve this text"),
-            _s("اكتب إيميل رسمي", "Write a formal email"),
-        ],
-        "pills": dict(_PILLS_CHAT),
-    },
-    {
         "id": "summarize",
         "label_ar": "تلخيص",
         "label_en": "Summarize",
@@ -284,7 +303,10 @@ MODES = [
 ]
 
 MODE_IDS = frozenset(m["id"] for m in MODES)
-_BY_ID = {m["id"]: m for m in MODES}
+LEGACY_MODE_IDS = frozenset(m["id"] for m in LEGACY_MODES)
+# Lookups cover both lists: a legacy id is a known mode (accepted
+# by POST /agent/chat), it is only never LISTED.
+_BY_ID = {m["id"]: m for m in MODES + LEGACY_MODES}
 
 # Modes whose /agent/chat turn is a routing marker, not an answer:
 # the client calls another endpoint for the real work (deep
@@ -304,14 +326,16 @@ PILL_MODES = frozenset(
 
 
 def get_mode(mode_id: str | None) -> dict | None:
-    """The registry entry for a mode id, or None when unknown."""
+    """The registry entry for a mode id — listed or legacy —
+    or None when unknown."""
     if not mode_id:
         return None
     return _BY_ID.get(str(mode_id).strip().lower())
 
 
 def list_modes() -> list[dict]:
-    """The full registry (copies — callers must not mutate it)."""
+    """The LISTED registry — the 5 slider modes only (copies —
+    callers must not mutate it). Legacy modes are never listed."""
     return [dict(m, pills=dict(m["pills"]),
                  suggestions=[dict(s) for s in m["suggestions"]])
             for m in MODES]
@@ -325,8 +349,10 @@ def pills_allowed(mode_id: str | None) -> bool:
 def normalize_mode(mode: str | None, free: bool = False) -> str:
     """Resolve the chat mode for a turn.
 
-    An explicit, known `mode` wins. An unknown `mode` falls back
-    to free (the app layer rejects it with 400 first — this is
+    An explicit, known `mode` wins — listed or legacy (§92: a
+    legacy id is returned as-is and runs its existing behaviour,
+    never collapsed to free). An unknown `mode` falls back to
+    free (the app layer rejects it with 400 first — this is
     defence only). Without `mode`, the legacy `free` flag decides:
     free chat, or the tutor — so old clients keep working."""
     entry = get_mode(mode)

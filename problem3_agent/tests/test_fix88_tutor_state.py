@@ -83,11 +83,11 @@ _COUNT_CASES = [
     ("خمسة أسئلة عن دورة الماء", 5),
     ("Give me 10 questions on chemistry", 10),
     ("Give me 11 questions on chemistry", 10),  # clamped
-    ("quiz me on photosynthesis", 3),  # no count noun: default
-    ("Give me questions on gravity", 3),  # bare plural: default
-    ("quiz me on chapter 5", 3),  # a number that is NOT a count
-    ("Give me a quiz on photosynthesis", 3),
-    ("اختبرني في الكسور", 3),
+    ("quiz me on photosynthesis", 10),  # no count noun: default (§91: 10)
+    ("Give me questions on gravity", 10),  # bare plural: default (§91: 10)
+    ("quiz me on chapter 5", 10),  # a number that is NOT a count (§91: 10)
+    ("Give me a quiz on photosynthesis", 10),
+    ("اختبرني في الكسور", 10),
 ]
 
 
@@ -147,16 +147,17 @@ def test_arabic_one_question_request(monkeypatch):
     assert "سؤال واحد" in body["reply"], body
 
 
-def test_default_quiz_is_still_three(monkeypatch):
-    """No count asked: the default is unchanged — 3 generated,
-    1 shown, total_questions 3."""
+def test_default_quiz_is_ten(monkeypatch):
+    """§91 (user instruction "خليهم ١٠ علي الأقل"): no count
+    asked — the default is 10 generated, 1 shown,
+    total_questions 10."""
     _no_llm(monkeypatch)
     body = _chat("q3", "quiz me on photosynthesis", mode="tutor")
     assert body["intent"] == "generate_quiz", body
     quiz = body["data"]["quiz"]
     assert len(quiz["questions"]) == 1, quiz
-    assert quiz["total_questions"] == 3, quiz
-    assert "3 questions" in body["reply"], body
+    assert quiz["total_questions"] == 10, quiz
+    assert "10 questions" in body["reply"], body
 
 
 # --- Supabase-backed tutor state --------------------------------------
@@ -262,7 +263,7 @@ def test_persist_failure_never_breaks_the_turn(monkeypatch):
             tutor_store.TutorStoreError("boom")))
     body = _chat("cold4", "quiz me on photosynthesis", mode="tutor")
     assert body["intent"] == "generate_quiz", body
-    assert body["data"]["quiz"]["total_questions"] == 3, body
+    assert body["data"]["quiz"]["total_questions"] == 10, body
 
 
 def test_arabic_bare_letter_grades_after_cold_start(monkeypatch,

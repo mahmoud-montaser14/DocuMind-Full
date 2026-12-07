@@ -180,9 +180,10 @@ def test_scenario1_plan_then_quiz():
     assert second["data"]["quiz"]["topic"] == "photosynthesis"
     assert second["data"]["quiz"]["topic"] == first["data"]["plan"]["topic"]
     # §88: data.quiz.questions carries only the question being
-    # asked (1); the quiz size rides as total_questions (3).
+    # asked (1); the quiz size rides as total_questions (§91
+    # default: 10).
     assert len(second["data"]["quiz"]["questions"]) == 1
-    assert second["data"]["quiz"]["total_questions"] == 3
+    assert second["data"]["quiz"]["total_questions"] == 10
     assert second["steps"] <= MAX_STEPS
 
     session = get_session("s1")
@@ -282,16 +283,17 @@ def test_evaluate_answer_right_and_wrong(monkeypatch):
 
 def test_evaluate_answer_finishes_quiz_with_summary(monkeypatch):
     # Same as above: the B/C/B answers are the bank's, so force the
-    # fallback path for this test.
+    # fallback path for this test. §91: the default quiz is 10
+    # questions — answer all 10 (fractions bank keys, then the
+    # generic padding: b c b b b b b a b a).
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: False)
     _chat("q2", "Give me a quiz on fractions")
-    # Fractions answers: Q1 B, Q2 C, Q3 B.
-    _chat("q2", "b")
-    _chat("q2", "c")
-    last = _chat("q2", "b")
+    for letter in ["b", "c", "b", "b", "b", "b", "b", "a", "b"]:
+        _chat("q2", letter)
+    last = _chat("q2", "a")
     assert last["data"]["evaluation"]["finished"] is True
-    assert "Quiz finished: 3/3" in last["reply"]
-    assert last["data"]["evaluation"]["score"] == 3
+    assert "Quiz finished: 10/10" in last["reply"]
+    assert last["data"]["evaluation"]["score"] == 10
 
 
 def test_evaluate_without_quiz():
@@ -310,7 +312,7 @@ def test_quiz_unknown_topic_uses_generic_bank(monkeypatch):
     assert body["intent"] == "generate_quiz"
     assert body["data"]["quiz"]["bank"] == "generic"
     assert len(body["data"]["quiz"]["questions"]) == 1
-    assert body["data"]["quiz"]["total_questions"] == 3
+    assert body["data"]["quiz"]["total_questions"] == 10
 
 
 # --- Max-steps guard, session isolation, misc -----------------------
@@ -409,7 +411,7 @@ def test_invalid_llm_quiz_json_falls_back(monkeypatch):
     body = _chat("badjson2", "Give me a quiz on photosynthesis")
     assert body["mode"] == "rule-based-fallback"
     assert len(body["data"]["quiz"]["questions"]) == 1
-    assert body["data"]["quiz"]["total_questions"] == 3
+    assert body["data"]["quiz"]["total_questions"] == 10
 
 
 # --- LLM router -------------------------------------------------------
@@ -561,7 +563,13 @@ def test_keyword_router_never_calls_llm(monkeypatch):
 # prompt with the caller-chosen re-answers.
 
 def _quiz_fake(verify_answers=None, verify_garbage=False):
-    quiz_json = json.dumps({"questions": [
+    """A stubbed LLM quiz: generates exactly the count the
+    prompt asks for (cycling 3 templates, distinct question
+    text), and re-answers with verify_answers — padded with
+    the stored correct answers when the caller passes fewer
+    than the count (§91: the default count is 10 now, so a
+    3-answer stub must not break the shape check)."""
+    templates = [
         {"question": "Where does photosynthesis take place?",
          "options": ["Mitochondria", "Chloroplast", "Nucleus", "Vacuole"],
          "correct": 1, "explanation": "Chloroplasts hold chlorophyll."},
@@ -570,16 +578,29 @@ def _quiz_fake(verify_answers=None, verify_garbage=False):
          "correct": 2, "explanation": "Plants take in CO2."},
         {"question": "What is produced by photosynthesis?",
          "options": ["Glucose", "Protein", "Fat", "Salt"],
-         "correct": 0, "explanation": "Glucose is the product."}]})
+         "correct": 0, "explanation": "Glucose is the product."}]
+    state = {"count": len(templates)}
 
     def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
         prompt = messages[-1]["content"]
-        if "Write 3 multiple-choice" in prompt:
-            return quiz_json
+        match = re.search(r"Write (\d+) multiple-choice", prompt)
+        if match:
+            count = int(match.group(1))
+            state["count"] = count
+            questions = []
+            for i in range(count):
+                t = dict(templates[i % len(templates)])
+                t["question"] = f"{t['question']} ({i + 1})"
+                t["options"] = list(t["options"])
+                questions.append(t)
+            return json.dumps({"questions": questions})
         if "Answer each multiple-choice" in prompt:
             if verify_garbage:
                 return "not json {"
-            return json.dumps({"answers": verify_answers})
+            answers = list(verify_answers or [])
+            while len(answers) < state["count"]:
+                answers.append(templates[len(answers) % len(templates)]["correct"])
+            return json.dumps({"answers": answers})
         raise AssertionError(f"unexpected LLM call: {prompt[:80]!r}")
 
     return _chat
@@ -597,28 +618,32 @@ def test_llm_quiz_verification_drops_wrong_answer(monkeypatch):
     assert body["mode"] == "llm", body
     quiz = body["data"]["quiz"]
     # §88: one question dropped by verification, so the quiz
-    # holds 2 — but data.quiz.questions carries only the
+    # holds 9 of 10 — but data.quiz.questions carries only the
     # current one.
     assert len(quiz["questions"]) == 1, quiz
-    assert quiz["total_questions"] == 2, quiz
-    assert quiz["verified"] == 2
+    assert quiz["total_questions"] == 9, quiz
+    assert quiz["verified"] == 9
     assert quiz["dropped"] == 1
     assert quiz["bank"] == "llm"
     assert "llm_verify" in [t["action"] for t in body["trace"]]
-    assert "2 questions" in body["reply"]
+    assert "9 questions" in body["reply"]
 
 
 def test_llm_quiz_verification_all_dropped_falls_back(monkeypatch):
     """Every generated question fails verification: the generation
     is not trusted and the deterministic bank is used instead."""
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
+    # §91: the default quiz is 10 — all 10 re-answers must be
+    # wrong for the "every question dropped" case (correct keys
+    # cycle [1, 2, 0, ...]).
     monkeypatch.setattr("problem3_agent.agent.llm.chat",
-                        _quiz_fake(verify_answers=[0, 1, 1]))
+                        _quiz_fake(verify_answers=[0, 1, 1, 0, 1,
+                                                   1, 0, 1, 1, 0]))
     body = _chat("v2", "Give me a quiz on photosynthesis")
     assert body["mode"] == "rule-based-fallback", body
     quiz = body["data"]["quiz"]
     assert len(quiz["questions"]) == 1
-    assert quiz["total_questions"] == 3
+    assert quiz["total_questions"] == 10
     assert quiz["bank"] != "llm"
     assert "llm_fallback" in [t["action"] for t in body["trace"]]
 
@@ -634,7 +659,7 @@ def test_llm_quiz_verification_failure_keeps_quiz(monkeypatch):
     assert body["mode"] == "llm", body
     quiz = body["data"]["quiz"]
     assert len(quiz["questions"]) == 1
-    assert quiz["total_questions"] == 3
+    assert quiz["total_questions"] == 10
     assert "verified" not in quiz
     assert "llm_verify_failed" in [t["action"] for t in body["trace"]]
 
@@ -918,7 +943,7 @@ def test_llm_quiz_grounded_stubbed(monkeypatch):
     quiz = body["data"]["quiz"]
     assert quiz["grounded"] is True
     assert quiz["source"] == "photosynthesis"
-    assert quiz["verified"] == 3
+    assert quiz["verified"] == 10
     assert quiz["dropped"] == 0
     assert any("Source notes" in p for p in prompts)
     assert any("chloroplast" in p.lower() for p in prompts)
@@ -938,7 +963,7 @@ def test_llm_quiz_ungrounded_no_note(monkeypatch):
     quiz = body["data"]["quiz"]
     assert quiz["grounded"] is False
     assert quiz["source"] is None
-    assert quiz["verified"] == 3
+    assert quiz["verified"] == 10
     assert "llm_ungrounded" in [t["action"] for t in body["trace"]]
 
 
@@ -1807,7 +1832,10 @@ def test_llm_explain_arabic_ungrounded_stubbed(monkeypatch):
 
 
 def _arabic_quiz_fake(verify_answers=None):
-    quiz_json = json.dumps({"questions": [
+    """Count-aware like _quiz_fake (§91): generates exactly
+    the count the prompt asks for, re-answers padded with the
+    stored correct answers."""
+    templates = [
         {"question": "أين يحدث التمثيل الضوئي؟",
          "options": ["الميتوكوندريا", "البلاستيدة الخضراء",
                      "النواة", "الفجوة"],
@@ -1819,14 +1847,27 @@ def _arabic_quiz_fake(verify_answers=None):
          "correct": 2, "explanation": "النباتات تمتص ثاني أكسيد الكربون."},
         {"question": "ما الذي ينتجه التمثيل الضوئي؟",
          "options": ["الجلوكوز", "البروتين", "الدهون", "الملح"],
-         "correct": 0, "explanation": "الجلوكوز هو الناتج."}]})
+         "correct": 0, "explanation": "الجلوكوز هو الناتج."}]
+    state = {"count": len(templates)}
 
     def _chat(messages, temperature=0.0, max_tokens=1024, min_interval=None, **kwargs):
         prompt = messages[-1]["content"]
-        if "Write 3 multiple-choice" in prompt:
-            return quiz_json
+        match = re.search(r"Write (\d+) multiple-choice", prompt)
+        if match:
+            count = int(match.group(1))
+            state["count"] = count
+            questions = []
+            for i in range(count):
+                t = dict(templates[i % len(templates)])
+                t["question"] = f"{t['question']} ({i + 1})"
+                t["options"] = list(t["options"])
+                questions.append(t)
+            return json.dumps({"questions": questions})
         if "Answer each multiple-choice" in prompt:
-            return json.dumps({"answers": verify_answers})
+            answers = list(verify_answers or [])
+            while len(answers) < state["count"]:
+                answers.append(templates[len(answers) % len(templates)]["correct"])
+            return json.dumps({"answers": answers})
         raise AssertionError(f"unexpected LLM call: {prompt[:80]!r}")
 
     return _chat
@@ -1838,12 +1879,12 @@ def test_llm_quiz_arabic_grounded_stubbed(monkeypatch):
     reports grounded=True with the Arabic note's key, and the
     reply asks the first question in Arabic."""
     prompts = []
+    fake = _arabic_quiz_fake(verify_answers=[1, 2, 0])
 
     def _llm_chat(messages, temperature=0.0, max_tokens=1024,
                   min_interval=None, **kwargs):
         prompts.append(messages[-1]["content"])
-        return _arabic_quiz_fake(verify_answers=[1, 2, 0])(
-            messages, temperature, max_tokens, min_interval)
+        return fake(messages, temperature, max_tokens, min_interval)
 
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _llm_chat)
@@ -1853,7 +1894,7 @@ def test_llm_quiz_arabic_grounded_stubbed(monkeypatch):
     quiz = body["data"]["quiz"]
     assert quiz["grounded"] is True
     assert quiz["source"] == "التمثيل الضوئي"
-    assert quiz["verified"] == 3
+    assert quiz["verified"] == 10
     assert quiz["dropped"] == 0
     assert any("Source notes" in p for p in prompts)
     assert any("التمثيل الضوئي" in p for p in prompts)
@@ -1875,7 +1916,7 @@ def test_llm_quiz_arabic_ungrounded_stubbed(monkeypatch):
     quiz = body["data"]["quiz"]
     assert quiz["grounded"] is False
     assert quiz["source"] is None
-    assert quiz["verified"] == 3
+    assert quiz["verified"] == 10
     assert "السؤال 1:" in body["reply"], body
 
 

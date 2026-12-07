@@ -5,9 +5,17 @@ the source of truth; the browser keeps localStorage as an
 offline cache and merges on sign-in (server wins per id;
 local-only sessions are uploaded once, never overwriting
 server data). PUT /chat/sessions/{id} upserts one session
-(whole message array, capped at 200 messages); DELETE removes
-one. Writes go through SECURITY DEFINER RPCs
-(upsert_chat_session / delete_chat_session), mirroring the
+(whole message array, capped at 200 messages); DELETE
+soft-deletes one (§91: it sets deleted_at, the row stays,
+and a restore within 30 days brings it back — the
+2026-12-07 bulk-delete incident deleted the wrong chats and
+a hard delete has no undo). POST
+/chat/sessions/{id}/restore restores a soft-deleted session
+explicitly; the PUT upsert restores it too, because the
+upsert clears deleted_at. Writes go through SECURITY DEFINER
+RPCs
+(upsert_chat_session / delete_chat_session /
+restore_chat_session), mirroring the
 document library's ingest/delete RPCs — a raw PATCH must never
 decide ownership (decision-70 delete lesson).
 
@@ -230,6 +238,38 @@ def delete_session(session_id: str,
     try:
         row = _sb.delete_chat_session(session_id, user.user_id,
                                       user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown chat session '{session_id}'.")
+    return {"session_id": session_id}
+
+
+@router.post("/sessions/{session_id}/restore")
+def restore_session(session_id: str,
+                    user: Principal = Depends(require_account_user)):
+    """Restore a soft-deleted session (§91): it was hidden by
+    DELETE, not removed, and comes back when it belongs to the
+    caller, is still deleted, and was deleted within the last
+    30 days. A session the caller does not own, one that was
+    never deleted, one that is already active, or one whose
+    window has passed is treated exactly as absent (404) —
+    nothing of the other user's is touched. The client restores
+    through the existing PUT upsert too (it clears deleted_at);
+    this endpoint is the explicit restore for a row the client
+    no longer holds a copy of."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Chat sync is not configured.")
+    try:
+        row = _sb.restore_chat_session(session_id, user.user_id,
+                                       user.token)
     except SupabaseError as exc:
         raise HTTPException(
             status_code=502,

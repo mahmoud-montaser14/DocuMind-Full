@@ -62,12 +62,16 @@ class ChatRequest(BaseModel):
     # reply) and the caller runs the library search instead —
     # the main chat never searches the library unasked.
     check_documents: bool = False
-    # Unified modes (server P3 build): the chat mode for this
-    # turn — one of the 14 ids in GET /agent/modes. `chat_mode`
-    # is the contract field name (the client sends it on every
-    # message); `mode` is the legacy alias from the 0f85ac9
-    # build, kept so older clients keep working. When both are
-    # present they carry the same value and `chat_mode` wins.
+    # Unified modes (server P3 build, §92): the chat mode for
+    # this turn — one of the 5 listed ids in GET /agent/modes,
+    # or one of the 9 legacy ids (socratic, quiz, flashcards,
+    # audio_overview, voice, study_plan, summarize, translate,
+    # simplify), which stay accepted with their existing
+    # behaviour. `chat_mode` is the contract field name (the
+    # client sends it on every message); `mode` is the legacy
+    # alias from the 0f85ac9 build, kept so older clients keep
+    # working. When both are present they carry the same value
+    # and `chat_mode` wins.
     # The mode is a property of the MESSAGE, not of the
     # conversation: one session serves every mode, and the
     # response echoes the mode actually used for this message.
@@ -91,8 +95,11 @@ class ChatRequest(BaseModel):
 @router.get("/modes")
 def modes():
     """The unified-modes registry the client renders its mode
-    picker from: all 14 modes with labels, groups, placeholders,
-    suggestion chips and which pills each mode allows."""
+    picker from: the 5 listed modes (§92) with labels, groups,
+    placeholders, suggestion chips and which pills each mode
+    allows. The 9 legacy modes are never listed here — they
+    stay accepted by POST /agent/chat, not shown in the
+    picker."""
     from .modes import MODE_GROUPS
     return {"modes": list_modes(), "groups": MODE_GROUPS}
 
@@ -110,6 +117,9 @@ def chat(req: ChatRequest):
     # both); chat_mode wins when they do not.
     mode = ((req.chat_mode or req.mode) or "").strip().lower() \
         or None
+    # §92: get_mode covers the 9 legacy ids too, so they are
+    # accepted here on purpose — only a genuinely unknown id
+    # is a 400.
     if mode is not None and get_mode(mode) is None:
         raise HTTPException(
             status_code=400,

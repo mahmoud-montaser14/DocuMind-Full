@@ -179,6 +179,8 @@ class FakeSupabase:
             return self._upsert_chat_session(request)
         if path == "/rest/v1/rpc/delete_chat_session":
             return self._delete_chat_session(request)
+        if path == "/rest/v1/rpc/restore_chat_session":
+            return self._restore_chat_session(request)
         if path == "/rest/v1/user_memories":
             return self._user_memories(method, params, request)
         if path == "/rest/v1/rpc/add_memory":
@@ -402,6 +404,11 @@ class FakeSupabase:
         if params.get("session_id", "").startswith("eq."):
             rows = [r for r in rows
                     if r["session_id"] == params["session_id"][3:]]
+        # §91: the store asks for deleted_at=is.null — a soft-
+        # deleted row never lists. The Python filter is the
+        # same defence in depth the store applies.
+        if params.get("deleted_at") == "is.null":
+            rows = [r for r in rows if not r.get("deleted_at")]
         rows.sort(key=lambda r: r["updated_at"], reverse=True)
         rows = self._project(rows, params.get("select", "*"))
         offset = int(params.get("offset", 0))
@@ -433,16 +440,21 @@ class FakeSupabase:
             # Decision 84: the unified-mode label round-trips
             # (None for a pre-mode thread).
             "mode": body.get("p_mode"),
+            # §91: the upsert clears deleted_at — the
+            # restore-via-PUT contract: re-PUTting a deleted
+            # chat brings it back.
+            "deleted_at": None,
             "created_at": old.get("created_at", now),
             "updated_at": now}
         return httpx.Response(204)
 
     def _delete_chat_session(self, request):
-        """The delete_chat_session RPC (decision 73): mirrors
-        _delete_document — 403 on a user mismatch, a real
-        DELETE of only the (p_user_id, p_session_id) row,
-        returning it; empty list when the caller does not own
-        the session."""
+        """The delete_chat_session RPC (§91, soft delete):
+        mirrors _delete_document — 403 on a user mismatch,
+        sets deleted_at on only the (p_user_id, p_session_id)
+        row that is still live, returning it; empty list when
+        the caller does not own the session or it is already
+        deleted."""
         user, _service = self._caller(request)
         body = json.loads(request.content or b"{}")
         p_session_id = body.get("p_session_id")
@@ -455,15 +467,53 @@ class FakeSupabase:
             return httpx.Response(
                 403, json={"message": "delete_chat_session: user mismatch"})
         # Mirrors the SQL: with no p_user_id (service role) the
-        # id alone matches; with one, only that user's row.
+        # id alone matches; with one, only that user's row — and
+        # only while it is still live.
         deleted = []
         for key in [k for k in self.chat_sessions
                     if k[1] == p_session_id
-                    and (p_user_id is None or k[0] == p_user_id)]:
-            row = self.chat_sessions.pop(key)
+                    and (p_user_id is None or k[0] == p_user_id)
+                    and not self.chat_sessions[k].get("deleted_at")]:
+            row = self.chat_sessions[key]
+            row["deleted_at"] = self._tick()
             deleted.append({"user_id": row["user_id"],
                             "session_id": row["session_id"]})
         return httpx.Response(200, json=deleted)
+
+    def _restore_chat_session(self, request):
+        """The restore_chat_session RPC (§91): mirrors
+        _delete_chat_session — 403 on a user mismatch, clears
+        deleted_at on only the (p_user_id, p_session_id) row
+        that is deleted and was deleted within the last 30
+        days, returning it; empty list otherwise (not owned,
+        never deleted, already active, or too old)."""
+        user, _service = self._caller(request)
+        body = json.loads(request.content or b"{}")
+        p_session_id = body.get("p_session_id")
+        p_user_id = body.get("p_user_id")
+        if p_user_id is None:
+            if user is not None:
+                return httpx.Response(
+                    403, json={"message": "restore_chat_session: user mismatch"})
+        elif user is not None and p_user_id != user:
+            return httpx.Response(
+                403, json={"message": "restore_chat_session: user mismatch"})
+        restored = []
+        now = self._clock
+        for key in [k for k in self.chat_sessions
+                    if k[1] == p_session_id
+                    and (p_user_id is None or k[0] == p_user_id)]:
+            row = self.chat_sessions[key]
+            deleted_at = row.get("deleted_at")
+            if not deleted_at:
+                continue
+            when = datetime.fromisoformat(deleted_at)
+            if (now - when).days > 30:
+                continue
+            row["deleted_at"] = None
+            restored.append({"user_id": row["user_id"],
+                             "session_id": row["session_id"]})
+        return httpx.Response(200, json=restored)
 
     # -- Decision 74: memories ---------------------------------------
     def _user_memories(self, method, params, request):

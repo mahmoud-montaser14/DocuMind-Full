@@ -424,15 +424,20 @@ def test_bare_letter_without_quiz_says_so():
     assert "I am not sure what you mean" not in body["reply"], body
 
 
-def test_bare_letter_without_quiz_arabic_topic():
-    """Same, after an Arabic explanation set the session topic:
-    the no-quiz reply follows the topic's language."""
+def test_bare_letter_after_explanation_grades_check_question():
+    """§91: a tutor explanation now ENDS with one check question
+    and starts a quiz in the session state — so the follow-up
+    "a" is graded, not "مفيش اختبار شغال دلوقتي". The no-quiz
+    reply still exists for a thread with no explanation and no
+    quiz (see test_bare_letter_without_quiz_says_so)."""
     sid = "quiz-nostate-2"
     expl = handle_message(sid, "اشرح الفيزياء", mode="tutor")
     assert expl["intent"] == "explain_topic", expl
+    assert expl["data"]["quiz"]["total_questions"] == 1, expl
     body = handle_message(sid, "a", mode="tutor")
-    assert "مفيش اختبار شغال دلوقتي" in body["reply"], body
-    assert "مش متأكد قصدك إيه" not in body["reply"], body
+    assert body["intent"] == "evaluate_answer", body
+    assert body["data"]["evaluation"] is not None, body
+    assert "مفيش اختبار شغال دلوقتي" not in body["reply"], body
 
 
 def test_generic_unknown_reply_unchanged():

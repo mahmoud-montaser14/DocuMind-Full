@@ -279,8 +279,11 @@ def test_overview_audio_from_gtts(llm_env, monkeypatch):
 def test_overview_gtts_failing_returns_script_without_audio(
         llm_env, monkeypatch):
     """gTTS down means no server audio — the endpoint still
-    returns the script with audio_available=false, and the
-    client speaks it via SpeechSynthesis instead."""
+    returns the script with audio_available=false. §91: the
+    failure is REPORTED (audio_status="failed" with the gTTS
+    cause) — the old docstring's "the client speaks it via
+    SpeechSynthesis instead" was the silent degradation the
+    user complained about; the client must show the error."""
     _fake, _sb, _calls = llm_env
     _no_audio(monkeypatch)
     nb_id = _seed_notebook(A)
@@ -291,6 +294,10 @@ def test_overview_gtts_failing_returns_script_without_audio(
     assert body["audio_available"] is False
     assert body["audio_base64"] is None
     assert body["audio_mime"] is None
+    assert body["audio_status"] == "failed", body
+    assert "gtts_failed" in body["audio_error"], body
+    assert body["voice_path"] == "client", body
+    assert body["voice_engine"] == "client", body
 
 
 def test_overview_gtts_failing_still_returns_script(
@@ -302,6 +309,9 @@ def test_overview_gtts_failing_still_returns_script(
     assert r.status_code == 200, r.text
     assert r.json()["script"] == SCRIPT_EN
     assert r.json()["audio_available"] is False
+    # §91: reported, not silent.
+    assert r.json()["audio_status"] == "failed", r.json()
+    assert "gtts_failed" in r.json()["audio_error"], r.json()
 
 
 def test_overview_hung_synthesis_does_not_hang_the_request(
@@ -322,6 +332,10 @@ def test_overview_hung_synthesis_does_not_hang_the_request(
     elapsed = time.monotonic() - started
     assert r.status_code == 200, r.text
     assert r.json()["audio_available"] is False
+    # §91: the timeout is a reported failure, not a silent
+    # fallback — the error names the timeout.
+    assert r.json()["audio_status"] == "failed", r.json()
+    assert "timed_out" in r.json()["audio_error"], r.json()
     assert elapsed < 10, f"took {elapsed:.1f}s"
 
 
@@ -720,8 +734,10 @@ def test_overview_orpheus_mid_script_failure_falls_back_to_gtts(
 def test_overview_orpheus_and_gtts_failing_uses_client_voice(
         groq_env, monkeypatch):
     """Both server voices down: the script still returns with
-    audio_available=false and voice_path=client — the
-    browser's SpeechSynthesis speaks it instead."""
+    audio_available=false and voice_path=client. §91: the
+    failure is REPORTED (audio_status="failed", the error
+    naming both causes) — the browser's SpeechSynthesis is no
+    longer the silent default; the client must show the error."""
     _fake, _sb, _calls = groq_env
     _stub_orpheus(monkeypatch, fail_on=1,
                   fail_error="Orpheus TTS HTTP 500: boom")
@@ -735,6 +751,9 @@ def test_overview_orpheus_and_gtts_failing_uses_client_voice(
     assert body["audio_base64"] is None
     assert body["audio_mime"] is None
     assert body["voice_path"] == "client"
+    assert body["audio_status"] == "failed", body
+    assert "orpheus_failed" in body["audio_error"], body
+    assert "gtts_failed" in body["audio_error"], body
 
 
 def test_overview_orpheus_skipped_without_groq_config(
