@@ -68,6 +68,7 @@ from .tools import (
     extract_topic,
     generate_quiz,
     is_arabic,
+    strip_stray_tokens,
     study_plan,
 )
 
@@ -569,7 +570,16 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
     """
     session = session or {}
     text = (message or "").strip()
-    lower = text.lower()
+    # §94: stray tokens (test ids, parentheticals, counts — see
+    # strip_stray_tokens) are dropped from the copy the router
+    # reads, so "اختبار91-2: علمني عن الجبر" routes as the teach
+    # request it is, not as a quiz, and "علمني عن الجبر (91-2ب)"
+    # still finds its topic. The routing decision depends on the
+    # intent words, never on a stray token. The ORIGINAL text is
+    # kept for the answer check below: a bare "3" is still an
+    # answer, even though "3" is a stray token for routing.
+    cleaned = strip_stray_tokens(text)
+    lower = cleaned.lower()
     session_topic = session.get("last_topic") or ""
 
     # A greeting only wins when the message IS a greeting. A leading
@@ -597,7 +607,7 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
         if not rest or (not _has_strong_intent(rest)
                         and not extract_topic(rest)):
             return "greeting", "", "message is a greeting"
-    topic = extract_topic(text)
+    topic = extract_topic(cleaned)
 
     # Strong intent keywords first: a quiz/plan/explain request beats
     # an answer-shaped message (e.g. "quiz me on gravity"). The
@@ -1233,15 +1243,58 @@ def _verify_explanation(exp: dict, note: dict) -> dict:
     return out
 
 
-def _format_plan(plan: dict) -> str:
+def _format_plan(plan: dict, message: str = "") -> str:
+    """Render a study plan as a markdown table (§94: the old
+    renderer emitted an English bullet list — "Day 1: ..." — so
+    no study plan ever showed a table, whatever the tutor was
+    asked. The plan is structured data (template or LLM JSON),
+    so the table is produced HERE, the one rendering point for
+    every plan path — tutor action and notebook Studio alike —
+    not by asking the model for markdown).
+
+    Columns are اليوم | الموضوع | المهمة in the message's
+    language (Day | Topic | Task in English), one row per
+    activity plus a review row per day. A "|" inside cell text
+    is replaced with ｜ so a cell can never split the table,
+    and newlines collapse to spaces — the §91 md() renderer
+    needs a header row + separator row + "|" rows, nothing
+    else."""
+    ar = is_arabic(message or plan.get("topic") or "")
+
+    def cell(value) -> str:
+        return str(value or "").replace("|", "｜").replace(
+            "\n", " ").strip()
+
+    if ar:
+        level = {"beginner": "مبتدئ", "intermediate": "متوسط",
+                 "advanced": "متقدم"}.get(plan["level"], plan["level"])
+        lines = [f"إليك خطة الدراسة لـ {plan['topic']} لمدة "
+                 f"{plan['days']} أيام (مستوى {level}):",
+                 "",
+                 "| اليوم | الموضوع | المهمة |",
+                 "| --- | --- | --- |"]
+        for day in plan["plan"]:
+            for act in day["activities"]:
+                lines.append(f"| {day['day']} | {cell(day['topic'])} "
+                             f"| {cell(act)} |")
+            lines.append(f"| {day['day']} | {cell(day['topic'])} "
+                         f"| مراجعة: {cell(day['review'])} |")
+        lines.append("")
+        lines.append(f"نصيحة: {plan['tip']}")
+        return "\n".join(lines)
     lines = [f"Here is your {plan['days']}-day study plan for "
-             f"{plan['topic']} ({plan['level']} level):"]
+             f"{plan['topic']} ({plan['level']} level):",
+             "",
+             "| Day | Topic | Task |",
+             "| --- | --- | --- |"]
     for day in plan["plan"]:
-        lines.append(f"\nDay {day['day']}: {day['topic']}")
         for act in day["activities"]:
-            lines.append(f"  - {act}")
-        lines.append(f"  Review: {day['review']}")
-    lines.append(f"\nTip: {plan['tip']}")
+            lines.append(f"| {day['day']} | {cell(day['topic'])} "
+                         f"| {cell(act)} |")
+        lines.append(f"| {day['day']} | {cell(day['topic'])} "
+                     f"| Review: {cell(day['review'])} |")
+    lines.append("")
+    lines.append(f"Tip: {plan['tip']}")
     return "\n".join(lines)
 
 
@@ -1315,6 +1368,11 @@ def _node_route(state: dict) -> dict:
     router and the router trace steps."""
     trace = _new_trace(state)
     clean = state["message"]
+    # §94: the router reads the stray-token-free copy (see
+    # classify_message) — a "Quiz 7:" label or "(test)" aside
+    # must not flip the routing. The original message is kept
+    # for the LLM router and for history.
+    routed = strip_stray_tokens(clean)
     session = state  # the graph state IS the session
     chat_mode = state.get("chat_mode") or "free"
     if chat_mode == "quiz":
@@ -1329,7 +1387,7 @@ def _node_route(state: dict) -> dict:
         # A pending clarification (topic supplied after the
         # ask) completes exactly like the tutor's.
         pending = state.get("pending_clarification")
-        if pending and not _has_strong_intent(clean):
+        if pending and not _has_strong_intent(routed):
             pending_topic = extract_topic(clean)
             if pending_topic:
                 trace.add("router",
@@ -1341,12 +1399,12 @@ def _node_route(state: dict) -> dict:
                         "topic": pending_topic, "router": "keyword",
                         "pending_clarification": None,
                         "trace": trace.steps}
-        norm = _norm_ar(clean.lower())
+        norm = _norm_ar(routed.lower())
         quiz_topic = extract_topic(clean) or ""
         current = state.get("current_quiz") or {}
         fresh_request = (
             (any(_norm_ar(w) in norm for w in _QUIZ_WORDS)
-             or _QUIZ_REQUEST_RE_EN.search(clean.lower()) is not None
+             or _QUIZ_REQUEST_RE_EN.search(routed.lower()) is not None
              or _QUIZ_REQUEST_RE_AR.search(norm) is not None)
             and bool(quiz_topic)
             and quiz_topic != (current.get("topic") or ""))
@@ -1388,7 +1446,7 @@ def _node_route(state: dict) -> dict:
     intent = topic = reason = None
     router_used = "keyword"
     updates: dict = {}
-    if pending and not _has_strong_intent(clean):
+    if pending and not _has_strong_intent(routed):
         pending_topic = extract_topic(clean)
         if pending_topic:
             intent = pending.get("intent") or "study_plan"
@@ -1412,7 +1470,7 @@ def _node_route(state: dict) -> dict:
         # ("make a quiz") — the LLM must not invent one.
         needs_llm = (intent == "unknown"
                      or (intent == "clarify" and topic
-                         and not _has_strong_intent(clean)))
+                         and not _has_strong_intent(routed)))
         if needs_llm and llm.available():
             # Keyword rules found nothing: one constrained LLM call
             # may route the paraphrase. Any failure or invalid
@@ -5516,7 +5574,7 @@ def _node_study_plan(state: dict) -> dict:
             "last_tool": "study_plan",
             "mode": mode,
             "data": {"plan": plan},
-            "reply": _format_plan(plan),
+            "reply": _format_plan(plan, message=clean),
             "trace": trace.steps,
         }
     except ToolError as exc:
@@ -5921,7 +5979,13 @@ def _node_grade(state: dict) -> dict:
         if not quiz:
             return {
                 "tool": "evaluate_answer",
-                "reply": ("There is no active quiz right now. Ask me "
+                # §94: the reply follows the message's language
+                # (decision 85) — same wording as _node_unknown.
+                "reply": ("مفيش اختبار شغال دلوقتي. اطلب اختبار "
+                          "جديد — مثلاً: 'اختبرني في التمثيل الضوئي' "
+                          "— وبعدها جاوب بحرف الإجابة.")
+                         if is_arabic(clean) else
+                         ("There is no active quiz right now. Ask me "
                           "for a quiz first, for example 'Quiz me on "
                           "photosynthesis', then answer its questions."),
                 "data": {"evaluation": None},
@@ -5945,6 +6009,12 @@ def _node_grade(state: dict) -> dict:
                 lambda: evaluate_answer(quiz, clean), force_error)
         else:
             question = quiz["questions"][quiz.get("current_index", 0)]
+            # §94: the free-text grading wrapper follows the
+            # QUESTION's language (decision 85) — _llm_grade
+            # already writes its feedback in that language, but
+            # the "Correct!" / "The correct answer is" wrapper
+            # around it was always English.
+            ar = is_arabic(question["question"])
             graded = False
             if llm.available():
                 trace.add("llm_grade",
@@ -5954,10 +6024,17 @@ def _node_grade(state: dict) -> dict:
                     grade = _llm_grade(question, clean)
                     correct_idx = question["correct"]
                     if grade["correct"]:
-                        feedback = (f"Correct! {grade['feedback']} "
+                        feedback = (f"صحيح! {grade['feedback']} "
+                                    f"{question['explanation']}" if ar
+                                    else f"Correct! {grade['feedback']} "
                                     f"{question['explanation']}")
                     else:
                         feedback = (
+                            f"{grade['feedback']} الإجابة الصحيحة هي "
+                            f"{chr(97 + correct_idx).upper()}) "
+                            f"{question['options'][correct_idx]}. "
+                            f"{question['explanation']}"
+                        ) if ar else (
                             f"{grade['feedback']} The correct "
                             f"answer is "
                             f"{chr(97 + correct_idx).upper()}) "
@@ -5976,6 +6053,9 @@ def _node_grade(state: dict) -> dict:
                     "finished": False,
                     "correct": None,
                     "feedback": (
+                        "مقدرتش أصحح دي كإجابة — رد بحرف الإجابة "
+                        "(a أو b أو c أو d) أو بنص الاختيار بالظبط."
+                    ) if ar else (
                         "I could not grade that as an answer — "
                         "reply with the letter of your answer "
                         "(a, b, c or d), or the exact option "

@@ -47,6 +47,45 @@ def is_arabic(text: str) -> bool:
     return bool(text) and re.search(r"[\u0600-\u06FF]", text) is not None
 
 
+# §94: stray tokens that are not part of the topic or the intent.
+# A digit anywhere in a token marks it a test id / count
+# ("91-2", "3", "2ب", "٧"), never a topic word — in Arabic and
+# in English alike, and whether the digits are ASCII or
+# Arabic-Indic.
+_DIGIT_IN_TOKEN_RE = re.compile(r"[0-9٠-٩]")
+
+
+def strip_stray_tokens(message: str) -> str:
+    """Drop the tokens that are not part of the topic or the
+    intent, before routing and topic extraction — by their
+    SHAPE, not by a list of known ids:
+
+    - parenthetical asides "(...)" / "（...）" — an aside, never
+      the request ("علمني عن الجبر (91-2ب)" is a request about
+      الجبر, the "(91-2ب)" is a test id);
+    - a leading label ending in ":" when the label carries a
+      digit ("Quiz 7:", "اختبار91-2:") — a test id in front of
+      the real request, not the request itself. A label with no
+      digit ("اختبار:") is left alone: it may BE the intent;
+    - any remaining token that contains a digit ("91-2", "3",
+      "2ب") — a test id or a count, never the topic.
+
+    Counts and day numbers are read from the ORIGINAL message
+    elsewhere (extract_days, _requested_quiz_count), so dropping
+    them from this routing copy loses nothing. The original
+    message is never rewritten — this is only the copy the
+    router and the topic extractor read."""
+    text = (message or "").strip()
+    text = re.sub(r"\([^)]*\)", " ", text)
+    text = re.sub(r"（[^）]*）", " ", text)
+    label = re.match(r"^[^:\n]{1,40}:\s*", text)
+    if label and _DIGIT_IN_TOKEN_RE.search(label.group(0)):
+        text = text[label.end():]
+    words = [w for w in text.split()
+             if not _DIGIT_IN_TOKEN_RE.search(w)]
+    return " ".join(words).strip()
+
+
 def _bank_lookup(bank: dict, topic: str):
     """Substring match on the lower-cased topic string, so a topic
     the LLM router phrases freely ("mitosis and meiosis") still
@@ -76,8 +115,12 @@ def extract_topic(message: str) -> str:
     Looks for a known topic first; otherwise takes the words after
     "about", "on", "for" or "of", or the whole message if it is short.
     Returns "" when nothing usable is found.
+
+    Stray tokens (test ids, parentheticals, counts — see
+    strip_stray_tokens) are dropped first, so "علمني عن الجبر
+    (91-2ب)" yields الجبر instead of nothing.
     """
-    text = (message or "").strip()
+    text = strip_stray_tokens(message)
     lower = text.lower()
     # Word-initial لل is the preposition لِـ merged with the article
     # ("للجاذبية" = ل + الجاذبية): restore ال so known topics match.
@@ -107,6 +150,12 @@ def extract_topic(message: str) -> str:
     if m:
         candidate = m.group(1).strip()
         candidate = re.sub(r"\s+(من فضلك|لو سمحت)$", "", candidate)
+        # §94: "علمني عن X" — the preposition is not part of the
+        # topic. The English branch below strips its leading
+        # preposition ("on it" -> "it") the same way; the Arabic
+        # branch never did, so "علمني عن التكامل" came back as
+        # the topic "عن التكامل".
+        candidate = re.sub(r"^(عن|حول|في|على|من)\s+", "", candidate)
         if candidate and candidate not in {"ال", "هذا", "هذه", "ذلك"}:
             return candidate
     m = re.search(
@@ -1063,18 +1112,34 @@ def generate_quiz(topic: str, count: int = 3) -> dict:
             "bank": "topic" if questions is not None else "generic"}
 
 
+def _quiz_is_arabic(quiz: dict) -> bool:
+    """The quiz's language, from its first question — the same
+    language-of-message rule the rest of the tutor uses (decision
+    85): an Arabic question is graded in Arabic, an English one
+    in English. Falls back to the topic when the quiz has no
+    questions yet."""
+    questions = quiz.get("questions") or []
+    if questions:
+        return is_arabic(questions[0].get("question") or "")
+    return is_arabic(quiz.get("topic") or "")
+
+
 def _finish_grading(quiz: dict, is_correct: bool, feedback: str) -> dict:
     """Advance the quiz after a graded answer and build the result
     dict. Shared by the letter grader and the LLM free-text grader,
     so both update score/index/summary the same way. Mutates the
-    quiz dict."""
+    quiz dict. The finished summary follows the quiz's language
+    (§94): an Arabic quiz ends with an Arabic summary, not
+    "Quiz finished: ..."."""
     questions = quiz.get("questions") or []
     idx = quiz.get("current_index", 0)
     if idx >= len(questions):
         return {
             "finished": True,
             "correct": None,
-            "feedback": "That quiz is already finished.",
+            "feedback": ("الاختبار ده خلص خلاص."
+                         if _quiz_is_arabic(quiz)
+                         else "That quiz is already finished."),
             "score": quiz.get("score", 0),
             "total": len(questions),
             "next_question": None,
@@ -1094,10 +1159,15 @@ def _finish_grading(quiz: dict, is_correct: bool, feedback: str) -> dict:
         "next_question": None if finished else questions[quiz["current_index"]],
     }
     if finished:
-        result["summary"] = (
-            f"Quiz finished: {quiz.get('score', 0)}/{len(questions)} correct "
-            f"on {quiz.get('topic', 'this topic')}."
-        )
+        if _quiz_is_arabic(quiz):
+            result["summary"] = (
+                f"انتهى الاختبار: {quiz.get('score', 0)}/"
+                f"{len(questions)} إجابة صحيحة في "
+                f"{quiz.get('topic', 'هذا الموضوع')}.")
+        else:
+            result["summary"] = (
+                f"Quiz finished: {quiz.get('score', 0)}/{len(questions)} "
+                f"correct on {quiz.get('topic', 'this topic')}.")
     return result
 
 
@@ -1106,7 +1176,11 @@ def evaluate_answer(quiz: dict, answer_text: str) -> dict:
 
     Returns correct/incorrect + feedback + the next question, or a
     score summary when the quiz is finished. Mutates the quiz dict
-    (advances the index, updates the score).
+    (advances the index, updates the score). The feedback follows
+    the QUESTION's language (§94, decision 85): an Arabic question
+    is graded with Arabic feedback, an English one with English —
+    the answer's own language does not decide it, so an Arabic
+    "الإجابة هي b" to an English question still gets "Correct!".
     """
     questions = quiz.get("questions") or []
     idx = quiz.get("current_index", 0)
@@ -1114,7 +1188,9 @@ def evaluate_answer(quiz: dict, answer_text: str) -> dict:
         return {
             "finished": True,
             "correct": None,
-            "feedback": "That quiz is already finished.",
+            "feedback": ("الاختبار ده خلص خلاص."
+                         if _quiz_is_arabic(quiz)
+                         else "That quiz is already finished."),
             "score": quiz.get("score", 0),
             "total": len(questions),
             "next_question": None,
@@ -1123,18 +1199,30 @@ def evaluate_answer(quiz: dict, answer_text: str) -> dict:
     chosen = _parse_answer(answer_text, question)
     correct_idx = question["correct"]
     is_correct = chosen is not None and chosen == correct_idx
+    ar = is_arabic(question["question"])
     if chosen is None:
         feedback = (
+            f"مش قادر أحدد قصدك أنهي اختيار. الإجابة الصحيحة كانت "
+            f"{chr(97 + correct_idx).upper()}) "
+            f"{question['options'][correct_idx]}. "
+            f"{question['explanation']}"
+        ) if ar else (
             f"I could not tell which option you meant. The correct "
             f"answer was {chr(97 + correct_idx).upper()}) "
             f"{question['options'][correct_idx]}. "
             f"{question['explanation']}"
         )
     elif is_correct:
-        feedback = f"Correct! {question['explanation']}"
+        feedback = (f"صحيح! {question['explanation']}" if ar
+                    else f"Correct! {question['explanation']}")
     else:
         picked = question["options"][chosen] if 0 <= chosen < len(question["options"]) else answer_text
         feedback = (
+            f"مش بالظبط — اخترت {picked}. الإجابة الصحيحة هي "
+            f"{chr(97 + correct_idx).upper()}) "
+            f"{question['options'][correct_idx]}. "
+            f"{question['explanation']}"
+        ) if ar else (
             f"Not quite — you picked {picked}. The correct answer is "
             f"{chr(97 + correct_idx).upper()}) "
             f"{question['options'][correct_idx]}. "

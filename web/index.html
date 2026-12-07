@@ -1251,7 +1251,14 @@ function md(text) {
       continue;
     }
     const h = line.match(/^(#{1,3})\s+(.*)$/);
-    const ul = line.match(/^\s*[-•]\s+(.*)$/);
+    // §94 (item 3): `* ` is a bullet too — the model's
+    // summaries come back as `* ` lines, and the old
+    // `[-•]`-only pattern left a literal `*` at the start of
+    // every line. A lone `*` (no space after it) never
+    // matches, so `*word*` emphasis and `*` alone are
+    // untouched; the emphasis pass above already ran, so a
+    // `* ` line carrying `*emphasis*` still listifies.
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
     const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
     // Unified modes (md diagnosis, proven with a test — see the
     // harness checks 102-105/118): the model's literal numbers
@@ -2183,6 +2190,17 @@ $("account-theme-dark").addEventListener("click", () => applyTheme("dark"));
 
 async function api(path, options) {
   const isAuthed = /^\/(qa|chat|memory|notebooks)(\/|$)/.test(path);
+  // §94 (item 6): whether a session was live when this call
+  // started. A 401 for a user who was ALREADY signed out (no
+  // session at all) must not wipe the open thread — there is
+  // no session to clear and no user switch; the caller handles
+  // the signed-out error in the thread it belongs to (the
+  // Documents fallback answers free there). Only a session
+  // that JUST died gets the reset (its thread belonged to the
+  // signed-in user). Live, the unconditional reset blanked
+  // the main area after every signed-out Documents send and
+  // the answer only appeared after reopening the chat.
+  const hadSession = !!authSession();
   if (isAuthed) {
     const s = authSession();
     if (s && s.access_token && s.expires_at && s.expires_at - Date.now() < 60000) {
@@ -2198,7 +2216,7 @@ async function api(path, options) {
       saveCurrentChat();
       clearAuthSession();
       userMemories = [];
-      resetChatForUser();
+      if (hadSession) resetChatForUser();
       syncTopbar();
       const err = new Error(t("auth_need_sign_in"));
       err.signedOut = true;
@@ -4229,6 +4247,15 @@ loadModes();
 // DeepThink, persisted per user in localStorage. The flag rides
 // on the next /agent/chat request only; the global defaults
 // never change.
+// §94 (item 2): DeepThink defaults to OFF on a fresh load —
+// no stored choice means off, full stop. Nothing in the
+// code turns it on except an explicit user pick (the pill
+// toggle or a level in the effort picker), and once picked
+// the choice persists as before. A fresh profile therefore
+// never gets a ~90 s Ultra answer by surprise; a stored
+// "on" from an earlier session (including a verification
+// session that picked Ultra) is an explicit pick, and is
+// respected — it is not a default.
 let pillDeepthink = false;
 try {
   pillDeepthink = localStorage.getItem("documind-deepthink") === "on";
@@ -4756,7 +4783,16 @@ function renderNotebookLog() {
     // general-knowledge deck's deliberate "Free chat" label
     // (same rule as the main log).
     const nbIsGeneralDeck = m.kind === "flashcards" && m.grounding && m.grounding.grounded === false;
-    if (m.who === "bot" && (!m.source || m.source === "free") && nbMsgMode && nbMsgMode !== "free" && !nbIsGeneralDeck) src = modeLabel(nbMsgMode);
+    // §94 (item 7): the mode override fires only when the
+    // message carries NO source at all (a mode-scoped answer
+    // whose provenance the ternary could not name, e.g. a quiz
+    // answer). A message WITH source "free" keeps its Free
+    // chat badge — it is a free answer, and re-badging it with
+    // the thread's mode would hide that (a free fallback
+    // inside a documents thread is stamped with the thread's
+    // mode, so without this guard its in-chat badge would read
+    // "المستندات" for model knowledge).
+    if (m.who === "bot" && !m.source && nbMsgMode && nbMsgMode !== "free" && !nbIsGeneralDeck) src = modeLabel(nbMsgMode);
     if (src || (m.citations && m.citations.length)) {
       html += '<div class="src-row">';
       if (src) html += badge(src, "blue");
@@ -4976,7 +5012,7 @@ async function sendNotebookMessage() {
   addChatMsg("user", text, { mode: "documents" });
   const typing = addNotebookTyping();
   try {
-    await routeDocuments(text, { notebookId: currentNotebook, noFallback: true, threadId: chatId });
+    await routeDocuments(text, { mode: "documents", notebookId: currentNotebook, noFallback: true, threadId: chatId });
   } catch (e) {
     addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)));
   } finally {
@@ -5531,6 +5567,17 @@ async function speakReply(text, lang) {
 // request per turn (the 100/day Orpheus budget).
 const voiceLive = { active: false, state: "idle", stream: null, recorder: null, busy: false };
 window.__voiceLive = voiceLive;
+// §94 (item 9): the voice this loop speaks with. The loop
+// always calls the server /tts endpoint with no voice
+// parameter, and the server's default voice is Orpheus
+// "fahad" (server contract, problem1_rag/tests/test_tts.py:
+// /tts defaults to voice fahad; test_fix91_voice.py: the
+// client can show it). The label shows that KNOWN default
+// from the moment the view opens; a successful turn replaces
+// it with the engine/voice the server actually used, and a
+// TTS failure clears it — never a label for a voice that
+// never spoke.
+const VOICE_LIVE_DEFAULT = { engine: "orpheus", voice: "fahad" };
 let voiceLiveChunks = [];
 let voiceLiveSession = 0; // bumped on open/close; async continuations check it
 function voiceLiveNote(text) {
@@ -5570,8 +5617,11 @@ function openVoiceLive() {
   const log = $("voice-transcript");
   if (log) log.innerHTML = "";
   voiceLiveNote("");
+  // §94 (item 9): the known default voice, from the moment
+  // the view opens — the view used to show no engine/voice
+  // name at all until a turn had played.
   const vl = $("voice-voice-label");
-  if (vl) vl.textContent = "";
+  if (vl) vl.textContent = audioVoiceLabel(VOICE_LIVE_DEFAULT);
   view.hidden = false;
   voiceLiveSetState("idle");
 }
@@ -5744,6 +5794,11 @@ async function voiceLiveOnRecording(blob) {
   } else {
     // TTS failed: the text reply stays visible; no browser
     // voice, ever — note it honestly and re-arm.
+    // §94 (item 9): clear the voice label too — the server
+    // did not speak, so no voice name may stand (not even
+    // the default: it would imply the default voice spoke).
+    const lbl = $("voice-voice-label");
+    if (lbl) lbl.textContent = "";
     voiceLiveNote(t("voice_tts_failed"));
   }
   voiceLive.busy = false;
@@ -6053,7 +6108,16 @@ function renderChatLog() {
     // "Free chat" source — that label is the honest marking,
     // not the meaningless default.
     const isGeneralDeck = m.kind === "flashcards" && m.grounding && m.grounding.grounded === false;
-    if (m.who === "bot" && (!m.source || m.source === "free") && msgMode && msgMode !== "free" && !isGeneralDeck) src = modeLabel(msgMode);
+    // §94 (item 7): the mode override fires only when the
+    // message carries NO source at all (a mode-scoped answer
+    // whose provenance the ternary could not name, e.g. a quiz
+    // answer). A message WITH source "free" keeps its Free
+    // chat badge — it is a free answer, and re-badging it with
+    // the thread's mode would hide that (a free fallback
+    // inside a documents thread is stamped with the thread's
+    // mode, so without this guard its in-chat badge would read
+    // "المستندات" for model knowledge).
+    if (m.who === "bot" && !m.source && msgMode && msgMode !== "free" && !isGeneralDeck) src = modeLabel(msgMode);
     const g = m.grounding;
     // §91 (2b): the "⚠ غير موثّق" badge only means something
     // for answers that claim grounding (free / documents, or
@@ -6440,7 +6504,7 @@ async function askAgentChat(text, opts) {
   // documents-mode messages there with needs_documents and an
   // empty reply. Search the library / notebook instead.
   if (mode === "documents") {
-    await routeDocuments(text, {});
+    await routeDocuments(text, { mode: storedMode });
     return { needsDocuments: false };
   }
   // Change 2: mode is per-MESSAGE. Every outgoing message
@@ -6589,6 +6653,12 @@ async function askAgentChat(text, opts) {
     msgOpts.mode = d.chat_mode;
     if (d.chat_mode !== storedMode) { currentMode = d.chat_mode; applyModeUI(); refreshTutorActions(); }
   }
+  // §94 (item 7): a free fallback stamped with the thread's
+  // mode keeps its honest provenance — the answer came from
+  // model knowledge, so its source stays "free" even though
+  // its mode is the thread's (the in-chat badge keeps saying
+  // Free chat; only the thread badge follows the mode).
+  if (opts.toolMode === "free" && storedMode !== "free") msgOpts.source = "free";
   if (d.scope) msgOpts.scope = d.scope;
   if (mode === "voice") msgOpts.speak = true;
   let replyText = d.reply || t("tut_no_reply");
@@ -6657,7 +6727,7 @@ async function routeText(text, opts) {
       // silently swallowed (routeDocuments falls back to the
       // free chat when there is no library to search).
       const r0 = await askAgentChat(text, { mode: "free", threadId: tid });
-      if (r0 && r0.needsDocuments) await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true, threadId: tid });
+      if (r0 && r0.needsDocuments) await routeDocuments(text, { mode: "free", freeFallback: pillDocuments, forceLibrary: true, threadId: tid });
       return;
     }
     // Search pill ON: force a web search for this message — skip
@@ -6678,7 +6748,7 @@ async function routeText(text, opts) {
       // it opts into receiving needsDocuments (every other
       // caller gets askAgentChat's auto-retry instead).
       const r = await askAgentChat(text, { mode: "free", threadId: tid, handleNeedsDocuments: true });
-      if (r && r.needsDocuments) await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid });
+      if (r && r.needsDocuments) await routeDocuments(text, { mode: "free", freeFallback: true, forceLibrary: true, threadId: tid });
       return;
     }
     // Decision 81: the main chat is free by default — the
@@ -6688,7 +6758,7 @@ async function routeText(text, opts) {
     // check_documents and reports needsDocuments).
     const checked = await askAgentChat(text, { mode: "free", checkDocuments: true, threadId: tid, handleNeedsDocuments: true });
     if (checked && checked.needsDocuments) {
-      await routeDocuments(text, { notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
+      await routeDocuments(text, { mode: "free", notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
     }
     return;
   }
@@ -6700,7 +6770,7 @@ async function routeText(text, opts) {
     // directly for that message, whole library, free fallback.
     // Pill OFF keeps the strict tutor exactly as before.
     if (pillDocuments) {
-      await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid });
+      await routeDocuments(text, { mode: "tutor", freeFallback: true, forceLibrary: true, threadId: tid });
       return;
     }
     await askAgentChat(text, { mode: "tutor", threadId: tid });
@@ -6714,7 +6784,7 @@ async function routeText(text, opts) {
       await askAgentChat(text, { mode: "free", threadId: tid });
       return;
     }
-    await routeDocuments(text, { freeFallback: true, notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
+    await routeDocuments(text, { mode: "documents", freeFallback: true, notebookId: nbId, forceLibrary: !!opts.forceLibrary, threadId: tid });
     return;
   }
   if (mode === "simplify") {
@@ -6737,18 +6807,25 @@ async function routeText(text, opts) {
   // the chunks would need a contract change; the uniform
   // documents-first answer is the pill's behaviour in every
   // mode, and the endpoint runs again once the pill is off.
+  // §94 (item 8): deep research NEVER takes a forced source
+  // — it always uses web + library, and the stored source
+  // selector must not leak a stale pick into it. The old
+  // pillDocuments detour answered a research ask
+  // documents-first whenever the derived pill flag was stale
+  // (a resumed deep_research send replayed while the current
+  // mode still carried a documents pick took the detour) —
+  // the research endpoint runs here unconditionally.
   if (mode === "deep_research") {
-    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid }); return; }
     await runUnifiedResearch(text, tid, nbId);
     return;
   }
   if (mode === "flashcards") {
-    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid }); return; }
+    if (pillDocuments) { await routeDocuments(text, { mode, freeFallback: true, forceLibrary: true, threadId: tid }); return; }
     await runUnifiedFlashcards(text, tid, nbId);
     return;
   }
   if (mode === "audio_overview") {
-    if (pillDocuments) { await routeDocuments(text, { freeFallback: true, forceLibrary: true, threadId: tid }); return; }
+    if (pillDocuments) { await routeDocuments(text, { mode, freeFallback: true, forceLibrary: true, threadId: tid }); return; }
     await runUnifiedAudio(text, tid, nbId);
     return;
   }
@@ -6767,7 +6844,7 @@ async function routeText(text, opts) {
   // opts into receiving needsDocuments (see askAgentChat).
   const r = await askAgentChat(text, { mode, threadId: tid, handleNeedsDocuments: true });
   if (r && r.needsDocuments) {
-    const ans = await routeDocuments(text, { freeFallback: pillDocuments, forceLibrary: true, threadId: tid });
+    const ans = await routeDocuments(text, { mode, freeFallback: pillDocuments, forceLibrary: true, threadId: tid });
     if (mode === "voice" && ans) speakReply(ans, null);
   }
 }
@@ -6788,6 +6865,17 @@ async function routeDocuments(text, opts) {
   opts = opts || {};
   const tid = opts.threadId || null;
   const freeFallback = !!opts.freeFallback;
+  // §94 (item 7): the mode the free-fallback replies are
+  // stamped with — the mode the user asked in (the thread's
+  // mode), passed in by the caller. A free fallback inside a
+  // documents thread is a free ANSWER, but the thread stays a
+  // documents thread: stamping the reply "free" flipped the
+  // history badge to Free chat on the next render/reload.
+  // The request still goes out as a free ask (toolMode
+  // "free" — the §92 tool mechanism); only the stamp
+  // follows the thread. Defaults to "free" for callers that
+  // never pass a mode (a free-mode send).
+  const threadMode = (typeof opts.mode === "string" && opts.mode.trim()) ? opts.mode.trim() : "free";
   const nbId = opts.forceLibrary ? null : (opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null));
   const noFallback = !!opts.noFallback || !!nbId;
   let docs = null;
@@ -6827,14 +6915,18 @@ async function routeDocuments(text, opts) {
         // (that would just get needs_documents back and cost
         // a second call; the retry in askAgentChat is only the
         // safety net for callers that forget this flag).
-        const fb = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, freeFallbackMarker: true, threadId: tid, noDocuments: true });
+        // §94 (item 7): sent as free, stamped with the
+        // thread's mode (see threadMode above).
+        const fb = await askAgentChat(text, { mode: threadMode, toolMode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, freeFallbackMarker: true, threadId: tid, noDocuments: true });
         return (fb && fb.reply) || null;
       }
       if (noFallback) {
         addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: "documents", threadId: tid });
         return d.answer;
       }
-      const fb2 = await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId: tid, noDocuments: true });
+      // §94 (item 7): sent as free, stamped with the
+      // thread's mode (see threadMode above).
+      const fb2 = await askAgentChat(text, { mode: threadMode, toolMode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId: tid, noDocuments: true });
       return (fb2 && fb2.reply) || null;
     } catch (e) {
       if (noFallback) {
@@ -6846,7 +6938,9 @@ async function routeDocuments(text, opts) {
     addChatMsg("bot", t("nb_no_docs"), { threadId: tid });
     return null;
   }
-  const fb3 = await askAgentChat(text, { mode: "free", threadId: tid, noDocuments: true });
+  // §94 (item 7): sent as free, stamped with the thread's
+  // mode (see threadMode above).
+  const fb3 = await askAgentChat(text, { mode: threadMode, toolMode: "free", threadId: tid, noDocuments: true });
   return (fb3 && fb3.reply) || null;
 }
 async function askRag(text, opts) {
@@ -6932,7 +7026,11 @@ async function sendChat() {
         } else {
           // §91: plain free fallback after a documents attempt
           // — no use_documents (see routeDocuments).
-          await askAgentChat(text, { mode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId, noDocuments: true });
+          // §94 (item 7): sent as free, stamped with the mode
+          // the user message was sent in (currentMode), so a
+          // file+question fallback in a documents thread does
+          // not flip the thread's badge to Free chat.
+          await askAgentChat(text, { mode: currentMode, toolMode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId, noDocuments: true });
         }
       } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId }); }
       finally { t2.remove(); }
