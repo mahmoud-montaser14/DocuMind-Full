@@ -1053,6 +1053,32 @@ function check(name, ok, extra) {
         !html.includes("gap: 2px; min-height: 0; }") ;
     })());
 
+  // Settings + typo round (item 1): the account sheet is a
+  // column flex container exactly one viewport tall, and its
+  // content is taller than the viewport — so the card MUST
+  // overflow and scroll. The .account-group cards carry
+  // overflow:hidden, which zeroes their automatic flex
+  // minimum size, so the column used to SHRINK them below
+  // their content instead of overflowing: rows were sliced
+  // mid-glyph (Workspace, Plan, Theme, About — 7-23px each)
+  // and the card never scrolled (scrollHeight ==
+  // clientHeight). flex-shrink: 0 on the sheet's direct
+  // children pins every section at its content height, so
+  // the card overflows honestly and scrolls. jsdom pins the
+  // rules; the measured proof (groups unclipped, card
+  // scrolls, all rows visible at 360/320, AR+EN) is the
+  // headless Chromium probe in /tmp/settings-measure/.
+  check("92 account-sheet sections never shrink below their content (flex-shrink 0) so the card overflows and scrolls instead of slicing rows",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const card = document.querySelector(".account-sheet-card");
+      return cs(document.querySelector(".account-group"), "flex-shrink") === "0" &&
+        cs(document.querySelector(".account-group-label"), "flex-shrink") === "0" &&
+        cs(document.querySelector(".account-sheet-head"), "flex-shrink") === "0" &&
+        cs(card, "overflow-y") === "auto" &&
+        cs(card, "height") === "100%";
+    })());
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR", e); process.exit(2); });

@@ -96,6 +96,7 @@ COMPARE_SYSTEM_PROMPT = """أنت مساعد بحثي يقارن بين أقوا
 - انقل قوائم كل مصدر كما هي: بنفس الترتيب والبنود، وضع إشارة [L<n>] بعد كل بند، واذكر عدد البنود كما ورد في المصدر نفسه، ولا تجمع عددين من مصدرين في جملة واحدة.
 - سطر «الخلاف الحقيقي: نعم» لا يُكتب إلا إذا سبقه في «أوجه الاختلاف» بيان ما هو الخلاف تحديدًا (في أي حكم، وبين من ومن) مستندًا إلى المصدرين؛ وإلا فاكتب «الخلاف الحقيقي: لا».
 - في «ملاحظات على اختلاف الطبعات أو النقل»: إذا كانت الأدلة من مصدر واحد فقل ذلك في سطر واحد ولا تسمها «المصدرين».
+- إذا اختلف إملاء مصطلح في المسألة عن إملائه في الأدلة، فاستخدم إملاء الأدلة فهي المرجع؛ لا تنسخ أخطاء المسألة الإملائية في العناوين أو في المتن. ولا تعيد صياغة المسألة حرفيًا في بداية المقارنة — ابدأ بأقسام المقارنة نفسها.
 - إذا سأل السؤال عن كل المذاهب وغطت الأدلة بعضها فقط فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه، ولا تقدم القائمة الجزئية على أنها كاملة.
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
@@ -130,6 +131,7 @@ RESEARCH_SYSTEM_PROMPT = """أنت مساعد بحثي يجمع ويرتب ال�
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
 - أجب بالعربية، بإيجاز، وبالألفاظ الواردة في الأدلة قدر الإمكان.
+- إذا اختلف إملاء مصطلح في الموضوع عن إملائه في الأدلة، فاستخدم إملاء الأدلة فهي المرجع؛ لا تنسخ أخطاء الموضوع الإملائية في العناوين أو في المتن. ولا تعيد صياغة الموضوع حرفيًا في بداية الملخص — ابدأ بالمواضيع الفرعية نفسها.
 """
 
 # One bounded LLM call proposes expansion queries; the gate
@@ -881,8 +883,9 @@ async def compare_from_libraries(
     # Each list restarts at 1; marking uses the passages PLUS
     # the grouped citation lines (volume/page the citation
     # itself states count as sourced).
-    from .citations import renumber_lists
+    from .citations import renumber_lists, strip_question_restatement
     from .rag import madhhab_coverage_note
+    comparison = strip_question_restatement(comparison, question)
     comparison = renumber_lists(comparison)
     comparison = _mark_unsourced(
         comparison, evidence_text + "\n" + grouped_context)
@@ -1183,8 +1186,9 @@ async def research_from_libraries(
     # at 1, repeated list items across themes are dropped (a
     # theme summarises, it does not re-list), and marking uses
     # the passages PLUS the grouped citation lines.
-    from .citations import renumber_lists
+    from .citations import renumber_lists, strip_question_restatement
     summary = _dedupe_repeated_lists(summary)
+    summary = strip_question_restatement(summary, topic)
     summary = renumber_lists(summary)
     summary = _mark_unsourced(summary, evidence_text + "\n"
                               + grouped_context)

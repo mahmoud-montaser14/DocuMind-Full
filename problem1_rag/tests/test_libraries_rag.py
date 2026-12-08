@@ -263,3 +263,31 @@ def test_spent_deadline_answers_immediately():
         embed_fn=_zero_embed))
     assert out["generation_failed"] is True
     assert "مهلة" in out["answer"]
+
+
+def test_echoing_title_stripped_from_returned_answer():
+    # Settings + typo round: the model opens by echoing the
+    # question as a title ("بحث شامل عن شروط صحة البيع") — the
+    # returned answer must not carry it, while the body and
+    # its citations stand.
+    seen = {}
+
+    def _chat_echo(messages, **kwargs):
+        seen["system"] = messages[0]["content"]
+        return ("بحث شامل عن شروط صحة البيع\n"
+                "---\n"
+                "شروط صحة البيع سبعة عند الفقهاء [L1].")
+
+    service = _service(
+        shamela=FakeProvider("shamela", _settings(), results=[RELEVANT]),
+        turath=FakeProvider("turath", _settings(), results=[OFF_TOPIC]))
+    out = _run(answer_from_libraries(
+        question=QUERY, chat=_chat_echo, chat_available=True,
+        service=service, embed_fn=_zero_embed))
+    assert out["abstained"] is False
+    assert "بحث شامل عن شروط صحة البيع" not in out["answer"]
+    assert "---" not in out["answer"].split("\n")[0]
+    assert "شروط صحة البيع سبعة عند الفقهاء [L1]." in out["answer"]
+    # The spelling rule actually reached the model: the
+    # evidence, not the question, is the spelling authority.
+    assert "إملاء الأدلة فهي المرجع" in seen["system"]

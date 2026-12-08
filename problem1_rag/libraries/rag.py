@@ -71,6 +71,7 @@ LIBRARY_GROUNDING_SYSTEM_PROMPT = """أنت مساعد بحثي يجيب بال�
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
 - أجب بالعربية، بإيجاز، وبالألفاظ الواردة في الأدلة قدر الإمكان.
+- إذا اختلف إملاء مصطلح في السؤال عن إملائه في الأدلة، فاستخدم إملاء الأدلة فهي المرجع؛ لا تنسخ أخطاء السؤال الإملائية في العناوين أو في المتن. ولا تعيد صياغة السؤال حرفيًا في بداية الإجابة — ابدأ بالإجابة نفسها.
 - انقل قوائم المصدر كما هي: بنفس الترتيب والبنود؛ لا تحذف بندًا ولا تضف بندًا ولا تعيد ترتيبها، ولا تعرض قائمة مصدر واحد على أنها القائمة الكاملة المعتمدة — قل «كما ورد في [L<n>]» واذكر عدد البنود كما ورد في المصدر نفسه، ولا تجمع عددين من مصدرين في جملة واحدة.
 - ضع إشارة [L<n>] بعد كل بند من بنود أي قائمة، لا في مقدمتها فقط.
 - غياب بند من قائمة مصدر لا يعني أنه ليس ركنًا أو حكمًا عند صاحبها: لا تعرض الغياب على أنه فرق أو نفي إلا إذا نص الدليل صراحة على النفي.
@@ -496,6 +497,11 @@ async def answer_from_libraries(
     # marking context is the evidence passages PLUS the
     # citation lines, so a volume/page the citation itself
     # states («الجزء 11، الصفحة 7440») counts as sourced.
+    # A first line that merely restates the question (and with
+    # it the user's spelling errors) is dropped first, so the
+    # marking never runs on an echo.
+    from .citations import strip_question_restatement
+    answer = strip_question_restatement(answer, question)
     answer = renumber_lists(answer)
     answer = _mark_unsourced(answer, evidence_text + "\n" + context)
     citations_verified = not missing and not unknown

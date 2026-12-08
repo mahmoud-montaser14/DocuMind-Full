@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .normalize import normalize_tokens
 from .ranking import RankedResult
 from .schema import LibraryResult
 
@@ -234,3 +235,67 @@ def renumber_lists(text: str) -> str:
         counter = 0
         out.append(line)
     return "\n".join(out)
+
+
+# A first line is a restatement of the question when most of
+# ITS tokens come from the question (stemmed, stopwords
+# removed — the same tokenisation ranking uses). A genuine
+# opening sentence shares only the topic words ("نواقض
+# الإسلام عشرة أُسس..." shares 1/9 with its question), while
+# a title that echoes the question ("بحثٌ شاملٌ ... عن نواقد
+# الإسلام والأقوال في المسألة ...") shares 8/11. The 0.6
+# line-side ratio is the discriminator, and a line shorter
+# than 4 tokens is never stripped: a short topic lead-in
+# ("نواقض الإسلام عشرة") is content, not an echo. The
+# comparison is token-based, never a word list — ANY question
+# restated this way is stripped, whatever its topic. A
+# separator-only line directly under the stripped title
+# ("---") goes with it. If stripping would leave the answer
+# empty, the original is kept.
+_QUESTION_RESTATEMENT_OVERLAP = 0.6
+_QUESTION_RESTATEMENT_MIN_TOKENS = 4
+_SEPARATOR_RE = re.compile(r"^\s*[-*_=\s]{3,}\s*$")
+
+
+def strip_question_restatement(answer: str, question: str) -> str:
+    """Drop a first line that merely restates `question`.
+
+    The model often opens a libraries answer by echoing the
+    user's question as a title — which also copies the user's
+    spelling errors into the reply ("عن نواقد الإسلام"). The
+    title carries no content, so it is removed; the body is
+    untouched. Only the FIRST non-empty line is ever examined,
+    and only when it is mostly question words.
+    """
+    if not answer or not question:
+        return answer
+    question_tokens = set(normalize_tokens(question))
+    if not question_tokens:
+        return answer
+    lines = answer.split("\n")
+    first_idx = next(
+        (i for i, line in enumerate(lines) if line.strip()), None)
+    if first_idx is None:
+        return answer
+    # Mandated section headings are never an echo: compare
+    # opens with "موضوع المسألة" and research themes with
+    # "الموضوع: <name>" — both are parsed by exact heading
+    # match downstream, so a first line that IS one of them
+    # (even with the topic appended on the same line) stays.
+    from .normalize import normalize_arabic
+    first_norm = normalize_arabic(lines[first_idx])
+    if (first_norm.startswith("موضوع المساله")
+            or first_norm.startswith("الموضوع")):
+        return answer
+    line_tokens = normalize_tokens(lines[first_idx])
+    if len(line_tokens) < _QUESTION_RESTATEMENT_MIN_TOKENS:
+        return answer
+    shared = len(set(line_tokens) & question_tokens)
+    if shared / len(line_tokens) < _QUESTION_RESTATEMENT_OVERLAP:
+        return answer
+    rest = lines[first_idx + 1:]
+    # A bare separator under the title ("---") belongs to it.
+    if rest and _SEPARATOR_RE.match(rest[0]):
+        rest = rest[1:]
+    stripped = "\n".join(rest).strip()
+    return stripped if stripped else answer
