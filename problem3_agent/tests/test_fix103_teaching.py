@@ -222,7 +222,9 @@ def test_learn_path_routing():
     intent, topic, _ = classify_message(
         "عايزك تاخدني من زيرو تو هيرو في الجبر الخطي")
     assert intent == "learn_path"
-    assert topic == "الجبر"
+    # §106 reversal: the full phrase survives routing now
+    # ("الجبر الخطي", not the truncated "الجبر").
+    assert topic == "الجبر الخطي"
     # The journey markers are not the topic.
     intent, topic, _ = classify_message(
         "learn python from scratch")
@@ -404,7 +406,8 @@ def test_tutor_learn_path_fresh_stage1(monkeypatch):
     assert "you now own" not in reply.lower()
     # The path state persists.
     lp = get_session(sid)["learn_path"]
-    assert lp["topic"] == "الجبر"
+    # §106 reversal: the full phrase is persisted now.
+    assert lp["topic"] == "الجبر الخطي"
     assert len(lp["stages"]) == 5
     assert lp["current"] == 0
     # The explain prompt was in Arabic (message-first language)
