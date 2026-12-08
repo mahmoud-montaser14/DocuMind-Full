@@ -258,6 +258,8 @@ class CompareRequest(BaseModel):
     source_scope: Literal["all", "shamela", "turath"] = "all"
     book_id: str | None = None
     limit: int | None = Field(default=None, ge=1, le=20)
+    deepthink: bool = False
+    deepthink_effort: str | None = None
 
 
 class CompareResponse(BaseModel):
@@ -279,6 +281,9 @@ class CompareResponse(BaseModel):
     insufficient_evidence: bool = False
     generation_failed: bool = False
     citations_verified: bool = True
+    thinking: str | None = None
+    deepthink_status: str | None = None
+    deepthink_effort: str | None = None
 
 
 class ResearchRequest(BaseModel):
@@ -291,6 +296,8 @@ class ResearchRequest(BaseModel):
     max_searches: int | None = Field(default=None, ge=1, le=10)
     max_candidates: int | None = Field(default=None, ge=1, le=50)
     max_tokens: int | None = Field(default=None, ge=256, le=4000)
+    deepthink: bool = False
+    deepthink_effort: str | None = None
 
 
 class ThemeOut(BaseModel):
@@ -317,6 +324,9 @@ class ResearchResponse(BaseModel):
     generation_failed: bool = False
     citations_verified: bool = True
     coverage_note: str = ""
+    thinking: str | None = None
+    deepthink_status: str | None = None
+    deepthink_effort: str | None = None
 
 
 def _providers_out(providers: dict) -> dict[str, ProviderReportOut]:
@@ -338,9 +348,23 @@ def _llm_for_request():
     return _llm.chat, _llm.available()
 
 
+def _validate_deepthink_effort(effort: str | None) -> None:
+    """Unknown effort is a 400, never a silent default
+    (mirrors problem3_agent/app.py)."""
+    if effort is None:
+        return
+    from .reasoning import DEEPTHINK_EFFORTS
+    if effort.strip().lower() not in DEEPTHINK_EFFORTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown deepthink_effort {effort!r}; "
+                   "use low, medium, high or ultra.")
+
+
 @router.post("/compare", response_model=CompareResponse)
 async def compare_libraries(body: CompareRequest) -> CompareResponse:
     request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
     from .research import compare_from_libraries
     chat, chat_available = _llm_for_request()
     try:
@@ -348,7 +372,9 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
             question=body.question.strip(),
             source_scope=body.source_scope, book_id=body.book_id,
             limit=body.limit, service=get_service(),
-            chat=chat, chat_available=chat_available)
+            chat=chat, chat_available=chat_available,
+            deepthink=body.deepthink,
+            deepthink_effort=body.deepthink_effort)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(
@@ -370,12 +396,16 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
         partial_failure=out["partial_failure"],
         insufficient_evidence=out["insufficient_evidence"],
         generation_failed=out["generation_failed"],
-        citations_verified=out["citations_verified"])
+        citations_verified=out["citations_verified"],
+        thinking=out.get("thinking"),
+        deepthink_status=out.get("deepthink_status"),
+        deepthink_effort=out.get("deepthink_effort"))
 
 
 @router.post("/research", response_model=ResearchResponse)
 async def research_libraries(body: ResearchRequest) -> ResearchResponse:
     request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
     from .research import research_from_libraries
     chat, chat_available = _llm_for_request()
     try:
@@ -385,7 +415,9 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
             max_searches=body.max_searches,
             max_candidates=body.max_candidates,
             max_tokens=body.max_tokens, service=get_service(),
-            chat=chat, chat_available=chat_available)
+            chat=chat, chat_available=chat_available,
+            deepthink=body.deepthink,
+            deepthink_effort=body.deepthink_effort)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(
@@ -408,4 +440,7 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
         insufficient_evidence=out["insufficient_evidence"],
         generation_failed=out["generation_failed"],
         citations_verified=out["citations_verified"],
-        coverage_note=out["coverage_note"])
+        coverage_note=out["coverage_note"],
+        thinking=out.get("thinking"),
+        deepthink_status=out.get("deepthink_status"),
+        deepthink_effort=out.get("deepthink_effort"))

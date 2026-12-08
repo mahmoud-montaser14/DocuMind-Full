@@ -196,3 +196,84 @@ def test_notebook_scope_without_id_still_400(monkeypatch):
     _fake_llm(monkeypatch)
     r = _ask({"question": QUERY, "scope": {"type": "notebook"}})
     assert r.status_code == 400
+
+
+# -- DeepThink ---------------------------------------------------------------
+
+def _with_fake_reasoning(monkeypatch):
+    def _fake_generate(messages, **kwargs):
+        chat = kwargs["chat"]
+        content = chat(messages, temperature=0.0, timeout_s=25.0,
+                       max_attempts=1, min_interval=0.0)
+        return content, "تفكير حول شروط البيع.", "ok"
+
+    monkeypatch.setattr(
+        "problem1_rag.libraries.reasoning.generate_with_reasoning",
+        _fake_generate)
+
+
+def test_libraries_scope_bad_deepthink_effort_is_400(monkeypatch):
+    _install_service(
+        monkeypatch,
+        shamela=FakeProvider("shamela", _settings(),
+                             results=[RELEVANT]),
+        turath=FakeProvider("turath", _settings(),
+                            results=[RELEVANT_TURATH]))
+    _fake_llm(monkeypatch)
+    r = _ask({"question": QUERY, "deepthink": True,
+              "deepthink_effort": "bogus",
+              "scope": {"type": "libraries", "source_scope": "all"}})
+    assert r.status_code == 400
+
+
+def test_libraries_scope_deepthink_surfaces_thinking(monkeypatch):
+    _install_service(
+        monkeypatch,
+        shamela=FakeProvider("shamela", _settings(),
+                             results=[RELEVANT]),
+        turath=FakeProvider("turath", _settings(),
+                            results=[RELEVANT_TURATH]))
+    _fake_llm(monkeypatch)
+    _with_fake_reasoning(monkeypatch)
+    r = _ask({"question": QUERY, "deepthink": True,
+              "scope": {"type": "libraries", "source_scope": "all"}})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["mode"] == "libraries"
+    assert body["thinking"] == "تفكير حول شروط البيع."
+    assert body["deepthink_status"] == "ok"
+    assert body["deepthink_effort"] == "high"
+    assert "[L1]" in body["answer"]
+
+
+def test_libraries_scope_no_deepthink_fields_are_null(monkeypatch):
+    _install_service(
+        monkeypatch,
+        shamela=FakeProvider("shamela", _settings(),
+                             results=[RELEVANT]),
+        turath=FakeProvider("turath", _settings(),
+                            results=[RELEVANT_TURATH]))
+    _fake_llm(monkeypatch)
+    r = _ask({"question": QUERY,
+              "scope": {"type": "libraries", "source_scope": "all"}})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["thinking"] is None
+    assert body["deepthink_status"] is None
+    assert body["deepthink_effort"] is None
+
+
+def test_libraries_scope_deepthink_ignored_for_library_scope(
+        monkeypatch):
+    # The fields are ignored outside the libraries scope: a bad
+    # effort on a plain library ask is never a deepthink 400.
+    # (The ask itself may still 400 for an empty store — that
+    # 400 is about the store, not the effort.)
+    _fake_llm(monkeypatch)
+    r = _ask({"question": QUERY, "deepthink": True,
+              "deepthink_effort": "bogus"})
+    if r.status_code == 400:
+        assert "deepthink_effort" not in r.json()["detail"]
+    else:
+        assert r.status_code == 200
+        assert r.json()["mode"] != "libraries"

@@ -1117,6 +1117,13 @@ class AskRequest(BaseModel):
     # default) the abstention is unchanged. Per-message, like
     # the pill that sends it.
     free_fallback: bool = False
+    # Libraries DeepThink: routed through the reasoning model
+    # for the libraries scope only; ignored for every other
+    # scope. `deepthink_effort` is one of low | medium | high |
+    # ultra (absent -> high); an unknown value is a 400 in the
+    # libraries branch. Effort `low` means DeepThink off.
+    deepthink: bool = False
+    deepthink_effort: str | None = None
 
 
 @router.post("/upload")
@@ -1572,10 +1579,21 @@ async def _ask_impl(req: AskRequest, user: Principal,
     # payload, exactly like the free-fallback path.
     if scope_type == "libraries":
         from .libraries.rag import answer_from_libraries
+        from .libraries.reasoning import DEEPTHINK_EFFORTS
+        if (req.deepthink_effort is not None
+                and req.deepthink_effort.strip().lower()
+                not in DEEPTHINK_EFFORTS):
+            raise HTTPException(
+                status_code=400,
+                detail=f"unknown deepthink_effort "
+                       f"{req.deepthink_effort!r}; use low, medium, "
+                       "high or ultra.")
         lib = await answer_from_libraries(
             question=question, source_scope=source_scope,
             book_id=libraries_book_id, deadline=deadline,
-            chat=llm.chat, chat_available=llm.available())
+            chat=llm.chat, chat_available=llm.available(),
+            deepthink=req.deepthink,
+            deepthink_effort=req.deepthink_effort)
         return {"trace_id": trace_id,
                 "answer": lib["answer"],
                 "abstained": lib["abstained"],
@@ -1592,6 +1610,9 @@ async def _ask_impl(req: AskRequest, user: Principal,
                 "rewritten_question": None,
                 "translated_question": None,
                 "stale_context": stale_context,
+                "thinking": lib.get("thinking"),
+                "deepthink_status": lib.get("deepthink_status"),
+                "deepthink_effort": lib.get("deepthink_effort"),
                 "libraries": {
                     "providers": lib["providers"],
                     "partial_failure": lib["partial_failure"],

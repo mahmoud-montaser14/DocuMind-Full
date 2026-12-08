@@ -294,3 +294,55 @@ def test_group_by_book_author_keeps_edition_in_key():
     assert groups[1].evidence_ids == ["L2"]
     assert groups[0].to_dict()["passages"][0]["text"].startswith(
         "شروط صحة البيع سبعة")
+
+
+# -- DeepThink ---------------------------------------------------------------
+
+def _reasoning_ok(content, reasoning):
+    calls = []
+
+    def _fake(messages, **kwargs):
+        calls.append(messages)
+        return content, reasoning, True
+
+    _fake.calls = calls
+    return _fake
+
+
+def test_deepthink_success_surfaces_thinking():
+    reasoning = _reasoning_ok(
+        _chat_disagreement([]),
+        "أقارن بين قولي المرداوي وابن قدامة في عدد الشروط.")
+    out = _compare(_service_two(), _chat_disagreement,
+                   deepthink=True, reasoning_chat=reasoning)
+    assert out["thinking"] is not None
+    assert "أقارن بين قولي" in out["thinking"]
+    assert out["deepthink_status"] == "ok"
+    assert out["deepthink_effort"] == "high"
+    assert out["disagreement_found"] is True
+    assert len(reasoning.calls) == 1
+
+
+def test_deepthink_single_source_never_calls_reasoning():
+    service = _service(
+        shamela=FakeProvider("shamela", _settings(), results=[POS_A]))
+    reasoning = _reasoning_ok("x [L1].", "تفكير.")
+    out = _compare(service, _chat_disagreement,
+                   deepthink=True, reasoning_chat=reasoning)
+    assert out["single_source"] is True
+    assert reasoning.calls == []
+    assert out["thinking"] is None
+    assert out["deepthink_status"] is None
+    assert out["deepthink_effort"] is None
+
+
+def test_deepthink_fallback_appends_honest_note():
+    def _fallback(messages, **kwargs):
+        return _chat_disagreement(messages), None, False
+
+    out = _compare(_service_two(), _chat_disagreement,
+                   deepthink=True, reasoning_chat=_fallback)
+    assert out["deepthink_status"] == "reasoning_failed"
+    assert out["thinking"] is None
+    assert "التفكير العميق لم يعمل هذه المرة" in out["comparison"]
+    assert out["disagreement_found"] is True

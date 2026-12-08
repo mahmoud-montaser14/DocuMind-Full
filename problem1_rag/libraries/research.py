@@ -675,7 +675,9 @@ async def compare_from_libraries(
         deadline: float | None = None, service=None,
         chat=None, chat_available: bool | None = None,
         settings: LibrarySettings | None = None,
-        embed_fn=None) -> dict:
+        embed_fn=None, deepthink: bool = False,
+        deepthink_effort: str | None = None,
+        reasoning_chat=None) -> dict:
     """One structured cross-book comparison (spec §8).
 
     Returns the compare payload: ``comparison`` (full Arabic
@@ -694,7 +696,10 @@ async def compare_from_libraries(
     def _base(*, comparison, sections, disagreement_found, groups,
               citations, retrieved, providers, partial_failure,
               insufficient=False, generation_failed=False,
-              citations_verified=True, single_source=False):
+              citations_verified=True, single_source=False,
+              thinking: str | None = None,
+              deepthink_status: str | None = None,
+              deepthink_effort: str | None = None):
         return {
             "comparison": comparison,
             "sections": sections,
@@ -710,6 +715,9 @@ async def compare_from_libraries(
             # True when the evidence holds a single distinct
             # source: no two-opinion comparison was generated.
             "single_source": single_source,
+            "thinking": thinking,
+            "deepthink_status": deepthink_status,
+            "deepthink_effort": deepthink_effort,
         }
 
     if deadline is not None and time.monotonic() >= deadline:
@@ -865,10 +873,27 @@ async def compare_from_libraries(
         {"role": "system", "content": COMPARE_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
+    # DeepThink routing (single-call-through-reasoning — see
+    # rag.py): the generation call itself goes through the
+    # reasoning model; the cleaned comparison then flows through
+    # the §108 guards unchanged.
+    from .reasoning import (
+        append_deepthink_note, generate_with_reasoning,
+        normalize_deepthink_effort,
+    )
+    _effort = (normalize_deepthink_effort(deepthink_effort)
+               if deepthink else None)
+    _want_reasoning = bool(deepthink) and _effort != "low"
+    _effort_used = _effort if _want_reasoning else None
+    thinking = None
+    deepthink_status = None
     try:
-        comparison = chat(messages, temperature=0.0,
-                          timeout_s=_llm_timeout(deadline),
-                          max_attempts=1, min_interval=0.0)
+        comparison, thinking, deepthink_status = (
+            generate_with_reasoning(
+                messages, chat=chat, deepthink=deepthink,
+                deepthink_effort=deepthink_effort, deadline=deadline,
+                system_prompt=COMPARE_SYSTEM_PROMPT,
+                reasoning_chat=reasoning_chat))
     except Exception as exc:  # noqa: BLE001 - generation failure
         logger.warning("library comparison generation failed: %r", exc)
         return _base(comparison=COMPARE_NO_LLM_AR + (note or ""),
@@ -876,7 +901,10 @@ async def compare_from_libraries(
                      groups=groups, citations=citation_dicts,
                      retrieved=retrieved, providers=providers,
                      partial_failure=partial_failure,
-                     generation_failed=True)
+                     generation_failed=True,
+                     deepthink_status=(
+                         "reasoning_failed" if _want_reasoning else None),
+                     deepthink_effort=_effort_used)
 
     comparison, citations_verified, stripped = _verify_and_repair(
         comparison, valid_ids, chat, messages, deadline)
@@ -915,13 +943,22 @@ async def compare_from_libraries(
           and not _disagreement_has_two_sides(sections, groups)):
         comparison += _DISAGREEMENT_UNGROUNDED_NOTE
         disagreement_found = None
+    # The DeepThink honesty note, if any, goes LAST — after
+    # every guard and note — so it is never mistaken for
+    # comparison content and never passes through citation
+    # verification or F-07 marking.
+    if deepthink_status in ("reasoning_failed", "no_thinking"):
+        comparison = append_deepthink_note(
+            comparison, deepthink_status)
     return _base(comparison=comparison,
                  sections=sections,
                  disagreement_found=disagreement_found,
                  groups=groups, citations=citation_dicts,
                  retrieved=retrieved, providers=providers,
                  partial_failure=partial_failure,
-                 citations_verified=citations_verified)
+                 citations_verified=citations_verified,
+                 thinking=thinking, deepthink_status=deepthink_status,
+                 deepthink_effort=_effort_used)
 
 
 # -- research ----------------------------------------------------------------
@@ -934,7 +971,9 @@ async def research_from_libraries(
         deadline: float | None = None, service=None,
         chat=None, chat_available: bool | None = None,
         settings: LibrarySettings | None = None,
-        embed_fn=None) -> dict:
+        embed_fn=None, deepthink: bool = False,
+        deepthink_effort: str | None = None,
+        reasoning_chat=None) -> dict:
     """One research-assistant turn (spec §9).
 
     Bounded expansion -> parallel searches -> merged ranking ->
@@ -968,7 +1007,10 @@ async def research_from_libraries(
     def _base(*, summary, themes, bibliography, groups, citations,
               retrieved, providers, partial_failure, queries_used,
               searches_run, coverage_note, insufficient=False,
-              generation_failed=False, citations_verified=True):
+              generation_failed=False, citations_verified=True,
+              thinking: str | None = None,
+              deepthink_status: str | None = None,
+              deepthink_effort: str | None = None):
         return {
             "summary": summary,
             "themes": themes,
@@ -984,6 +1026,9 @@ async def research_from_libraries(
             "insufficient_evidence": insufficient,
             "generation_failed": generation_failed,
             "citations_verified": citations_verified,
+            "thinking": thinking,
+            "deepthink_status": deepthink_status,
+            "deepthink_effort": deepthink_effort,
         }
 
     if deadline is not None and time.monotonic() >= deadline:
@@ -1160,11 +1205,29 @@ async def research_from_libraries(
         {"role": "system", "content": RESEARCH_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
+    # DeepThink routing (single-call-through-reasoning — see
+    # rag.py): the generation call itself goes through the
+    # reasoning model; the cleaned summary then flows through
+    # the §108 guards unchanged. Query expansion above stays
+    # plain chat and never consumes reasoning budget.
+    from .reasoning import (
+        append_deepthink_note, generate_with_reasoning,
+        normalize_deepthink_effort,
+    )
+    _effort = (normalize_deepthink_effort(deepthink_effort)
+               if deepthink else None)
+    _want_reasoning = bool(deepthink) and _effort != "low"
+    _effort_used = _effort if _want_reasoning else None
+    thinking = None
+    deepthink_status = None
     try:
-        summary = chat(messages, temperature=0.0,
-                       timeout_s=_llm_timeout(deadline),
-                       max_tokens=max_tokens,
-                       max_attempts=1, min_interval=0.0)
+        summary, thinking, deepthink_status = (
+            generate_with_reasoning(
+                messages, chat=chat, deepthink=deepthink,
+                deepthink_effort=deepthink_effort, deadline=deadline,
+                system_prompt=RESEARCH_SYSTEM_PROMPT,
+                gen_max_tokens=max_tokens,
+                reasoning_chat=reasoning_chat))
     except Exception as exc:  # noqa: BLE001 - generation failure
         logger.warning("library research generation failed: %r", exc)
         fallback_themes = [{
@@ -1178,7 +1241,10 @@ async def research_from_libraries(
                      partial_failure=partial_failure,
                      queries_used=queries, searches_run=searches_run,
                      coverage_note=coverage_note,
-                     generation_failed=True)
+                     generation_failed=True,
+                     deepthink_status=(
+                         "reasoning_failed" if _want_reasoning else None),
+                     deepthink_effort=_effort_used)
 
     summary, citations_verified, stripped = _verify_and_repair(
         summary, valid_ids, chat, messages, deadline)
@@ -1201,12 +1267,24 @@ async def research_from_libraries(
             summary += _UNCITED_NOTE
     if note:
         summary += note
+    # Themes are parsed BEFORE the DeepThink note: the note is
+    # turn metadata, not summary content, and must not land
+    # inside the last theme's text.
+    themes = _parse_themes(summary)
+    # The DeepThink honesty note, if any, goes LAST — after
+    # every guard and note — so it is never mistaken for summary
+    # content and never passes through citation verification or
+    # F-07 marking.
+    if deepthink_status in ("reasoning_failed", "no_thinking"):
+        summary = append_deepthink_note(summary, deepthink_status)
     return _base(summary=summary,
-                 themes=_parse_themes(summary),
+                 themes=themes,
                  bibliography=bibliography, groups=groups,
                  citations=citation_dicts, retrieved=retrieved,
                  providers=providers,
                  partial_failure=partial_failure,
                  queries_used=queries, searches_run=searches_run,
                  coverage_note=coverage_note,
-                 citations_verified=citations_verified)
+                 citations_verified=citations_verified,
+                 thinking=thinking, deepthink_status=deepthink_status,
+                 deepthink_effort=_effort_used)

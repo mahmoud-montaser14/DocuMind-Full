@@ -6123,14 +6123,14 @@ function applyModeUI() {
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const dt = $("pill-deepthink");
   // Libraries mode (2026-12-08): DeepThink is AVAILABLE here,
-  // like tutor and free chat — the pill shows (the old Phase 7
-  // rule hid it while the libraries override was on, because
-  // the libraries endpoints take no deepthink flag). The flag
-  // still rides only on /agent/chat turns; a libraries turn
-  // goes to the libraries endpoints, which do not consume it
-  // — the pill is the mode-level gate, not a per-turn effect
-  // on the libraries answer (server-side reasoning for
-  // libraries turns was not built in this round).
+  // like tutor and free chat — the pill shows, and the flag
+  // now rides on libraries turns too (sendLibraries sends
+  // deepthink + deepthink_effort to /libraries/compare,
+  // /libraries/research and /qa/ask, and renders the
+  // thinking trace / honesty note from the response).
+  // The old Phase 7 rule hid the pill while the libraries
+  // override was on, because the libraries endpoints took
+  // no deepthink flag — that is no longer true.
   if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
   // §92: the pill row is never hidden now — the source selector
   // is in every mode except deep_research (where DeepThink still
@@ -11776,15 +11776,25 @@ async function sendLibraries(text, opts) {
   const threadMode = (typeof opts.mode === "string" && opts.mode.trim()) ? opts.mode.trim() : currentMode;
   const scope = libScope;
   const bookId = libBookId();
+  // DeepThink in libraries mode (2026-12-08): the flag rides
+  // on libraries turns too, like /agent/chat turns — the
+  // resumed-send mode (threadMode) gates it, not the mode
+  // the user happens to be looking at now.
+  const deepthinkSent = pillDeepthink && pillEnabled(threadMode, "deepthink");
   const typing = addChatTyping(tid);
   try {
     if (libMode === "compare") {
       const body = { question: text, source_scope: scope, limit: 10 };
       if (bookId) body.book_id = bookId;
+      if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
       const d = await api("/libraries/compare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
       addChatMsg("bot", (d.comparison && d.comparison.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+        thinking: d.thinking || null,
+        deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
+        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.single_source)
+          ? (d.deepthink_note || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
         lib: { kind: "compare", sections: d.sections || {}, groups: d.groups || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, disagreement_found: (d.disagreement_found === undefined ? null : d.disagreement_found), empty: !(d.comparison && d.comparison.trim()) } });
       maybeExtractMemories(text);
       return;
@@ -11792,20 +11802,32 @@ async function sendLibraries(text, opts) {
     if (libMode === "research") {
       const body = { topic: text, source_scope: scope, max_searches: 5, max_candidates: 20 };
       if (bookId) body.book_id = bookId;
+      if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
       const d = await api("/libraries/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
       addChatMsg("bot", (d.summary && d.summary.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+        thinking: d.thinking || null,
+        deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
+        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence)
+          ? (d.deepthink_note || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
         lib: { kind: "research", themes: d.themes || [], groups: d.groups || [], bibliography: d.bibliography || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, coverage_note: d.coverage_note || "", empty: !(d.summary && d.summary.trim()) } });
       maybeExtractMemories(text);
       return;
     }
     const body = { question: text, scope: { type: "libraries", source_scope: scope, book_id: bookId } };
+    if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
     const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     typing.remove();
     const libProviders = (d.libraries && d.libraries.providers) || {};
     updateLibProvidersFromResponse(libProviders);
     addChatMsg("bot", (d.answer && d.answer.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+      thinking: d.thinking || null,
+      deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
+      // Abstention is not a DeepThink failure — no note when
+      // the answer abstained or the evidence was insufficient.
+      deepthinkNote: (!d.thinking && deepthinkSent && !d.abstained && !d.insufficient_evidence)
+        ? (d.deepthink_note || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
       lib: { kind: "question", citations: d.citations || [], retrieved: d.retrieved || [], providers: libProviders, partial_failure: !!(d.libraries && d.libraries.partial_failure), insufficient_evidence: !!d.insufficient_evidence, abstained: !!d.abstained, empty: !(d.citations && d.citations.length) } });
     maybeExtractMemories(text);
   } catch (e) {

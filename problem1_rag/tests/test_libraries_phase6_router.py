@@ -202,3 +202,93 @@ def test_research_partial_failure_still_200(monkeypatch):
     assert body["partial_failure"] is True
     assert body["providers"]["turath"]["status"] == "error"
     assert body["summary"] is not None
+
+
+# -- DeepThink ---------------------------------------------------------------
+# The router injects only the plain chat; the reasoning call
+# itself is faked at the generate_with_reasoning seam (the
+# module attribute the workflows import at call time).
+
+def _with_fake_reasoning(monkeypatch, thinking="تفكير حول المقارنة."):
+    def _fake_generate(messages, **kwargs):
+        chat = kwargs["chat"]
+        content = chat(messages, temperature=0.0, timeout_s=25.0,
+                       max_attempts=1, min_interval=0.0)
+        return content, thinking, "ok"
+
+    monkeypatch.setattr(
+        "problem1_rag.libraries.reasoning.generate_with_reasoning",
+        _fake_generate)
+
+
+def test_compare_bad_deepthink_effort_is_400(monkeypatch):
+    settings = _settings()
+    shamela, turath = _two_providers(settings)
+    client = _client_with(shamela, turath, settings)
+    _with_fake_llm(monkeypatch, _chat_disagreement)
+    assert client.post("/libraries/compare", json={
+        "question": "سؤال", "deepthink": True,
+        "deepthink_effort": "bogus"}).status_code == 400
+
+
+def test_research_bad_deepthink_effort_is_400(monkeypatch):
+    settings = _settings()
+    shamela, turath = _two_providers(settings)
+    client = _client_with(shamela, turath, settings)
+    _with_fake_llm(monkeypatch, _FakeChat())
+    assert client.post("/libraries/research", json={
+        "topic": "موضوع", "deepthink": True,
+        "deepthink_effort": "extreme"}).status_code == 400
+
+
+def test_compare_deepthink_fields_surface(monkeypatch):
+    settings = _settings()
+    shamela, turath = _two_providers(settings)
+    shamela._results = [POS_A]
+    turath._results = [POS_B]
+    client = _client_with(shamela, turath, settings)
+    _with_fake_llm(monkeypatch, _chat_disagreement)
+    _with_fake_reasoning(monkeypatch)
+    resp = client.post("/libraries/compare", json={
+        "question": "ما هي شروط صحة البيع؟",
+        "deepthink": True, "deepthink_effort": "medium"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["thinking"] == "تفكير حول المقارنة."
+    assert body["deepthink_status"] == "ok"
+    assert body["deepthink_effort"] == "medium"
+    assert body["disagreement_found"] is True
+
+
+def test_research_deepthink_fields_surface(monkeypatch):
+    settings = _settings()
+    shamela, turath = _two_providers(settings)
+    shamela._results = [POS_A]
+    turath._results = [POS_B]
+    client = _client_with(shamela, turath, settings)
+    _with_fake_llm(monkeypatch, _FakeChat())
+    _with_fake_reasoning(monkeypatch, thinking="تفكير حول البحث.")
+    resp = client.post("/libraries/research", json={
+        "topic": "شروط صحة البيع", "deepthink": True})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["thinking"] == "تفكير حول البحث."
+    assert body["deepthink_status"] == "ok"
+    assert body["deepthink_effort"] == "high"
+    assert body["summary"] is not None
+
+
+def test_compare_no_deepthink_fields_are_null(monkeypatch):
+    settings = _settings()
+    shamela, turath = _two_providers(settings)
+    shamela._results = [POS_A]
+    turath._results = [POS_B]
+    client = _client_with(shamela, turath, settings)
+    _with_fake_llm(monkeypatch, _chat_disagreement)
+    resp = client.post("/libraries/compare", json={
+        "question": "ما هي شروط صحة البيع؟"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["thinking"] is None
+    assert body["deepthink_status"] is None
+    assert body["deepthink_effort"] is None

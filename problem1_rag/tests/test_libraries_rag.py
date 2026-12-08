@@ -291,3 +291,140 @@ def test_echoing_title_stripped_from_returned_answer():
     # The spelling rule actually reached the model: the
     # evidence, not the question, is the spelling authority.
     assert "إملاء الأدلة فهي المرجع" in seen["system"]
+
+
+# -- DeepThink (unlisted topic: fasting while travelling) -------------------
+
+FASTING_QUERY = "ما أحكام الصيام في السفر؟"
+FASTING = LibraryResult(
+    source_library="shamela", book_id="7001",
+    book_title="كتاب الصيام", author="الكاتب الأول",
+    volume=1, page=40, printed_page=40,
+    text="أحكام الصيام في السفر: رخصة الفطر للمسافر.",
+    source_url="https://shamela.ws/book/7001/40",
+    citation_status="verified")
+FASTING_TURATH = LibraryResult(
+    source_library="turath", book_id="701", book_title="كتاب السفر",
+    author="الكاتب الثاني", page=9, printed_page=9,
+    text="أحكام الصيام في السفر عند الفقهاء.",
+    source_url="https://app.turath.io/book/701",
+    citation_status="verified")
+
+
+def _service_fasting():
+    return _service(
+        shamela=FakeProvider("shamela", _settings(), results=[FASTING]),
+        turath=FakeProvider("turath", _settings(),
+                            results=[FASTING_TURATH]))
+
+
+def _reasoning_ok(content, reasoning):
+    calls = []
+
+    def _fake(messages, **kwargs):
+        calls.append(messages)
+        return content, reasoning, True
+
+    _fake.calls = calls
+    return _fake
+
+
+def test_deepthink_success_surfaces_thinking():
+    reasoning = _reasoning_ok(
+        "الصيام في السفر رخصة للمسافر [L1].",
+        "أقارن بين الأدلة: الدليل الأول يذكر رخصة الفطر للمسافر.")
+    out = _run(answer_from_libraries(
+        question=FASTING_QUERY, chat=_chat_ok, chat_available=True,
+        service=_service_fasting(), embed_fn=_zero_embed,
+        deepthink=True, reasoning_chat=reasoning))
+    assert out["thinking"] is not None
+    assert "أقارن بين الأدلة" in out["thinking"]
+    assert out["deepthink_status"] == "ok"
+    assert out["deepthink_effort"] == "high"
+    assert "[L1]" in out["answer"]
+    assert "<think>" not in out["answer"]
+    assert len(reasoning.calls) == 1
+
+
+def test_deepthink_abstention_never_calls_reasoning():
+    service = _service(
+        turath=FakeProvider("turath", _settings(), results=[OFF_TOPIC]))
+    reasoning = _reasoning_ok("x [L1].", "تفكير.")
+    out = _run(answer_from_libraries(
+        question=FASTING_QUERY, chat=_chat_ok, chat_available=True,
+        service=service, embed_fn=_zero_embed,
+        deepthink=True, reasoning_chat=reasoning))
+    assert out["abstained"] is True
+    assert reasoning.calls == []
+    assert out["thinking"] is None
+    assert out["deepthink_status"] is None
+    assert out["deepthink_effort"] is None
+
+
+def test_deepthink_low_never_calls_reasoning():
+    reasoning = _reasoning_ok("x [L1].", "تفكير.")
+    out = _run(answer_from_libraries(
+        question=FASTING_QUERY, chat=_chat_ok, chat_available=True,
+        service=_service_fasting(), embed_fn=_zero_embed,
+        deepthink=True, deepthink_effort="low",
+        reasoning_chat=reasoning))
+    assert out["abstained"] is False
+    assert reasoning.calls == []
+    assert out["thinking"] is None
+    assert out["deepthink_status"] is None
+    assert out["deepthink_effort"] is None
+
+
+def test_deepthink_fallback_appends_honest_note():
+    def _fallback(messages, **kwargs):
+        return ("الصيام في السفر رخصة للمسافر [L1].", None, False)
+
+    out = _run(answer_from_libraries(
+        question=FASTING_QUERY, chat=_chat_ok, chat_available=True,
+        service=_service_fasting(), embed_fn=_zero_embed,
+        deepthink=True, reasoning_chat=_fallback))
+    assert out["deepthink_status"] == "reasoning_failed"
+    assert out["thinking"] is None
+    assert out["deepthink_effort"] == "high"
+    assert "التفكير العميق لم يعمل هذه المرة" in out["answer"]
+    assert "نموذج الاستدلال لم يرد" in out["answer"]
+    # The note is last, after the answer itself.
+    assert out["answer"].rstrip().endswith(
+        "وليست إجابة تفكير عميق.")
+
+
+def test_deepthink_repair_retry_still_uses_plain_chat():
+    plain_calls = []
+
+    def _plain(messages, **kwargs):
+        plain_calls.append(messages)
+        return "الصيام في السفر رخصة للمسافر [L1]."
+
+    reasoning = _reasoning_ok(
+        "الجواب هو كذا [L99] بلا دليل.",
+        "أقارن بين الأدلة حول الصيام في السفر.")
+    out = _run(answer_from_libraries(
+        question=FASTING_QUERY, chat=_plain, chat_available=True,
+        service=_service_fasting(), embed_fn=_zero_embed,
+        deepthink=True, reasoning_chat=reasoning))
+    assert "[L99]" not in out["answer"]
+    assert "[L1]" in out["answer"]
+    assert len(reasoning.calls) == 1  # generation only
+    assert len(plain_calls) == 1  # the repair retry, plain chat
+    assert "فقط هذه الإشارات" in plain_calls[0][-1]["content"]
+    assert out["deepthink_status"] == "ok"
+    assert out["thinking"] is not None
+
+
+def test_no_deepthink_defaults_to_null_fields():
+    out = _run(answer_from_libraries(
+        question=QUERY, chat=_chat_ok, chat_available=True,
+        service=_service(
+            shamela=FakeProvider(
+                "shamela", _settings(), results=[RELEVANT]),
+            turath=FakeProvider(
+                "turath", _settings(), results=[OFF_TOPIC])),
+        embed_fn=_zero_embed))
+    assert out["thinking"] is None
+    assert out["deepthink_status"] is None
+    assert out["deepthink_effort"] is None

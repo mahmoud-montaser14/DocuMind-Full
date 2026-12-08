@@ -277,7 +277,9 @@ async def answer_from_libraries(
         deadline: float | None = None, service=None,
         chat=None, chat_available: bool | None = None,
         settings: LibrarySettings | None = None,
-        embed_fn=None) -> dict:
+        embed_fn=None, deepthink: bool = False,
+        deepthink_effort: str | None = None,
+        reasoning_chat=None) -> dict:
     """One grounded libraries turn. Returns the /qa/ask-shaped
     payload for the libraries scope (see docs/libraries-phase4-5.md
     for the contract). `chat` is the LLM call
@@ -301,7 +303,10 @@ async def answer_from_libraries(
               retrieved: list, ranked, providers: dict,
               partial_failure: bool, best_score: float,
               insufficient: bool = False, generation_failed: bool = False,
-              citations_verified: bool = True) -> dict:
+              citations_verified: bool = True,
+              thinking: str | None = None,
+              deepthink_status: str | None = None,
+              deepthink_effort: str | None = None) -> dict:
         return {
             "answer": answer,
             "abstained": abstained,
@@ -316,6 +321,9 @@ async def answer_from_libraries(
             "insufficient_evidence": insufficient,
             "generation_failed": generation_failed,
             "citations_verified": citations_verified,
+            "thinking": thinking,
+            "deepthink_status": deepthink_status,
+            "deepthink_effort": deepthink_effort,
         }
 
     # A spent deadline answers immediately — no search, no LLM.
@@ -455,10 +463,27 @@ async def answer_from_libraries(
         {"role": "system", "content": LIBRARY_GROUNDING_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
+    # DeepThink routing (single-call-through-reasoning): the
+    # generation call itself goes through the reasoning model;
+    # the cleaned answer then flows through the §108 guards
+    # unchanged. Only when deepthink is requested and the effort
+    # is not "low" — otherwise this is the plain call as before.
+    from .reasoning import (
+        append_deepthink_note, generate_with_reasoning,
+        normalize_deepthink_effort,
+    )
+    _effort = (normalize_deepthink_effort(deepthink_effort)
+               if deepthink else None)
+    _want_reasoning = bool(deepthink) and _effort != "low"
+    _effort_used = _effort if _want_reasoning else None
+    thinking = None
+    deepthink_status = None
     try:
-        answer = chat(messages, temperature=0.0,
-                      timeout_s=_llm_timeout(deadline),
-                      max_attempts=1, min_interval=0.0)
+        answer, thinking, deepthink_status = generate_with_reasoning(
+            messages, chat=chat, deepthink=deepthink,
+            deepthink_effort=deepthink_effort, deadline=deadline,
+            system_prompt=LIBRARY_GROUNDING_SYSTEM_PROMPT,
+            reasoning_chat=reasoning_chat)
     except Exception as exc:  # noqa: BLE001 - generation failure
         # is an honest note, never a 500 and never a guess
         logger.warning("library generation failed: %r", exc)
@@ -467,7 +492,10 @@ async def answer_from_libraries(
                      retrieved=retrieved, ranked=ranked,
                      providers=providers,
                      partial_failure=partial_failure,
-                     best_score=best_score, generation_failed=True)
+                     best_score=best_score, generation_failed=True,
+                     deepthink_status=(
+                         "reasoning_failed" if _want_reasoning else None),
+                     deepthink_effort=_effort_used)
 
     # -- citation verification: repair once, then strip ---------
     cited, unknown, missing = verify_citations(answer, valid_ids)
@@ -517,8 +545,16 @@ async def answer_from_libraries(
         answer += coverage
     if note:
         answer += note
+    # The DeepThink honesty note, if any, goes LAST — after
+    # every guard and note — so it is never mistaken for answer
+    # content and never passes through citation verification or
+    # F-07 marking.
+    if deepthink_status in ("reasoning_failed", "no_thinking"):
+        answer = append_deepthink_note(answer, deepthink_status)
     return _base(answer, abstained=False, citations=citation_dicts,
                  retrieved=retrieved, ranked=ranked,
                  providers=providers, partial_failure=partial_failure,
                  best_score=best_score,
-                 citations_verified=citations_verified)
+                 citations_verified=citations_verified,
+                 thinking=thinking, deepthink_status=deepthink_status,
+                 deepthink_effort=_effort_used)

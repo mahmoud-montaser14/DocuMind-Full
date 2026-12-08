@@ -226,3 +226,56 @@ def test_no_llm_returns_groups_and_bibliography_without_summary():
     assert all(t["text"] == "" for t in out["themes"])
     assert {t["title"] for t in out["themes"]} == {
         "التحبير شرح التحرير", "المغني"}
+
+
+# -- DeepThink (unlisted topic: zakat on gold) -------------------------------
+
+def _reasoning_ok(content, reasoning):
+    calls = []
+
+    def _fake(messages, **kwargs):
+        calls.append(messages)
+        return content, reasoning, True
+
+    _fake.calls = calls
+    return _fake
+
+
+def test_deepthink_success_surfaces_thinking():
+    summary = _FakeChat().summary
+    reasoning = _reasoning_ok(
+        summary, "ألخص الأدلة حول زكاة الذهب من المصدرين.")
+    out = _research(_service_two(), _FakeChat(),
+                    deepthink=True, reasoning_chat=reasoning)
+    assert out["thinking"] is not None
+    assert "ألخص الأدلة" in out["thinking"]
+    assert out["deepthink_status"] == "ok"
+    assert out["deepthink_effort"] == "high"
+    assert out["themes"]
+    assert len(reasoning.calls) == 1
+
+
+def test_deepthink_expansion_stays_plain_chat():
+    chat = _FakeChat(proposals=["زكاة الذهب عند الفقهاء"])
+    reasoning = _reasoning_ok(
+        _FakeChat().summary, "ألخص الأدلة حول زكاة الذهب.")
+    out = _research(_service_two(), chat,
+                    deepthink=True, reasoning_chat=reasoning)
+    assert out["deepthink_status"] == "ok"
+    # Expansion ran through the plain chat (its system prompt
+    # asks for search phrasings); reasoning ran once, for the
+    # synthesis only — never for expansion.
+    assert any("صيغ بحث" in m[0]["content"]
+               for m in chat.calls)
+    assert len(reasoning.calls) == 1
+
+
+def test_deepthink_no_thinking_appends_honest_note():
+    def _no_thinking(messages, **kwargs):
+        return _FakeChat().summary, None, True
+
+    out = _research(_service_two(), _FakeChat(),
+                    deepthink=True, reasoning_chat=_no_thinking)
+    assert out["deepthink_status"] == "no_thinking"
+    assert out["thinking"] is None
+    assert "رد دون أي تفكير" in out["summary"]

@@ -54,6 +54,7 @@ let compareMode = "ok"; // "ok" | "error"
 let researchMode = "ok"; // "ok" | "error"
 let healthMode = "degraded"; // "degraded" | "error" (fetch fails)
 let providersMode = "ok"; // "ok" | "error" (fetch fails)
+let deepthinkMode = "off"; // "off" | "thinking" | "failed" | "no_status" (what the libraries mocks echo back for DeepThink)
 const keptServerPuts = []; // {id, reason} — every fake kept_server rejection, so a test can prove a PUT was accepted
 // Fake server-side session store implementing the REAL
 // chat_sync.py guards (§96 _is_stale_upsert, §98
@@ -94,6 +95,18 @@ const PROVIDERS_PARTIAL = {
   turath: { status: "error", timing_ms: 0, count: 0, error: "timeout" },
 };
 
+// DeepThink in libraries mode: the mocks echo the request's
+// effort back and, per deepthinkMode, a reasoning trace
+// ("thinking"), a failure status with the server's own note
+// ("failed"), or no status at all ("no_status" — the client
+// backstop case). "off" echoes nothing.
+const dtEcho = (body) => {
+  if (deepthinkMode === "thinking") return { thinking: "مسار تفكير تجريبي: قارنت الأدلة…", deepthink_status: "ok", deepthink_effort: body.deepthink_effort || "high" };
+  if (deepthinkMode === "failed") return { deepthink_status: "reasoning_failed", deepthink_note: "SERVER-DEEPTHINK-NOTE", deepthink_effort: body.deepthink_effort || "high" };
+  if (deepthinkMode === "no_status") return { deepthink_effort: body.deepthink_effort || "high" };
+  return {};
+};
+
 const qaAnswer = (body) => ({
   trace_id: "t-qa", answer: qaMode === "echo" ? `إجابة عن «${body.question}» [L1] [L2].` : "البيع صحيح بشروطه [L1] وعند بعض العلماء [L2].",
   abstained: false, free_fallback: false, best_score: 0.87,
@@ -102,6 +115,7 @@ const qaAnswer = (body) => ({
   question: body.question, retrieved: RETRIEVED,
   libraries: { providers: PROVIDERS_PARTIAL, partial_failure: true, source_scope: body.scope.source_scope, book_id: body.scope.book_id },
   insufficient_evidence: false,
+  ...dtEcho(body),
 });
 const qaEmpty = (body) => ({
   trace_id: "t-qa", answer: "لم يعثر البحث الحي على نتائج.", abstained: true,
@@ -127,6 +141,7 @@ const compareAnswer = (body) => ({
   disagreement_found: false, groups: GROUPS, citations: CITATIONS, retrieved: RETRIEVED,
   providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
   generation_failed: false, citations_verified: true,
+  ...dtEcho(body),
 });
 const researchAnswer = (body) => ({
   request_id: "r-r", topic: body.topic, source_scope: body.source_scope,
@@ -140,6 +155,7 @@ const researchAnswer = (body) => ({
   providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
   generation_failed: false, citations_verified: true,
   coverage_note: "أُجري بحثان واسترجع 4 نصوص؛ هذا الملخص مقتصر على ما أعاده المزوّدان في هذا الطلب وليس تغطية شاملة للموضوع.",
+  ...dtEcho(body),
 });
 
 const fakeFetch = async (path, opts = {}) => {
@@ -1172,6 +1188,105 @@ function check(name, ok, extra) {
   await enterFree();
   check("98 in libraries mode the source selector hides but DeepThink stays visible; both return in free mode",
     libDtVisible && !$("pill-deepthink").hidden && !$("source-selector").hidden);
+
+  // DeepThink in libraries mode (2026-12-08): the flag rides
+  // on libraries turns — all three endpoints get deepthink +
+  // deepthink_effort when the pill is on, and neither field
+  // when it is off. The pill is clicked (the real UI path);
+  // aria-pressed carries its on/off state.
+  const dtOn = () => $("pill-deepthink").getAttribute("aria-pressed") === "true";
+  const setDt = async (on) => { if (dtOn() !== on) { $("pill-deepthink").click(); await flush(30); } };
+  await enterLibraries();
+  modeSegs[0].click(); scopeSegs[0].click();
+  await setDt(true);
+  await send("ما هي شروط صحة البيع؟");
+  modeSegs[1].click();
+  await send("قارن بين أقوال العلماء في شروط صحة البيع");
+  modeSegs[2].click();
+  await send("شروط صحة البيع");
+  check("99 DeepThink ON: all three libraries request bodies carry deepthink:true + deepthink_effort",
+    dtOn() &&
+    lastCall("POST", "/qa/ask").body.deepthink === true &&
+    lastCall("POST", "/qa/ask").body.deepthink_effort === "high" &&
+    lastCall("POST", "/libraries/compare").body.deepthink === true &&
+    lastCall("POST", "/libraries/compare").body.deepthink_effort === "high" &&
+    lastCall("POST", "/libraries/research").body.deepthink === true &&
+    lastCall("POST", "/libraries/research").body.deepthink_effort === "high");
+  await setDt(false);
+  modeSegs[0].click();
+  await send("ما هي أركان الصلاة؟");
+  modeSegs[1].click();
+  await send("قارن بين المذاهب في أركان الصلاة");
+  modeSegs[2].click();
+  await send("أركان الصلاة");
+  check("100 DeepThink OFF: no libraries request body carries deepthink / deepthink_effort",
+    !dtOn() &&
+    lastCall("POST", "/qa/ask").body.deepthink === undefined &&
+    lastCall("POST", "/qa/ask").body.deepthink_effort === undefined &&
+    lastCall("POST", "/libraries/compare").body.deepthink === undefined &&
+    lastCall("POST", "/libraries/compare").body.deepthink_effort === undefined &&
+    lastCall("POST", "/libraries/research").body.deepthink === undefined &&
+    lastCall("POST", "/libraries/research").body.deepthink_effort === undefined);
+
+  // Rendering: a thinking trace renders the shared
+  // <details class="thinking"> with the effort label
+  // (the renderer block is shared with /agent/chat, so
+  // the libraries checks cover it too).
+  deepthinkMode = "thinking";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[0].click(); scopeSegs[0].click();
+  await setDt(true);
+  await send("ما هي شروط صحة البيع؟");
+  check("101 thinking response renders <details class=\"thinking\"> with the effort label",
+    logHtml().includes('<details class="thinking"') &&
+    logHtml().includes('data-effort="high"') &&
+    logHtml().includes(window.t("effort_high")) &&
+    logHtml().includes("مسار تفكير تجريبي"));
+
+  // reasoning_failed + no thinking: the server owns the
+  // honesty note (deepthink_note) — it renders exactly
+  // once, and the client adds no generic note on top.
+  deepthinkMode = "failed";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[0].click(); scopeSegs[0].click();
+  await setDt(true);
+  await send("ما هي شروط صحة البيع؟");
+  const failedHtml = logHtml();
+  check("102 reasoning_failed + no thinking renders the server note once (no duplicate generic note)",
+    (failedHtml.match(/SERVER-DEEPTHINK-NOTE/g) || []).length === 1 &&
+    !failedHtml.includes(window.t("deepthink_no_thinking")) &&
+    !failedHtml.includes('<details class="thinking"'));
+
+  // Abstention is not a DeepThink failure — an abstained
+  // answer with DeepThink ON carries no DeepThink note.
+  deepthinkMode = "off";
+  qaMode = "empty";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[0].click(); scopeSegs[0].click();
+  await setDt(true);
+  await send("سؤال بلا أدلة؟");
+  check("103 abstained response with DeepThink ON renders no DeepThink note",
+    !logHtml().includes("deepthink-note") &&
+    !logHtml().includes(window.t("deepthink_no_thinking")));
+  qaMode = "answer";
+
+  // Backstop: DeepThink ON, no thinking and NO status at
+  // all from the server — the generic note renders once.
+  deepthinkMode = "no_status";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[0].click(); scopeSegs[0].click();
+  await setDt(true);
+  await send("ما هي شروط صحة البيع؟");
+  const noStatusHtml = logHtml();
+  check("104 DeepThink ON with no thinking and no status renders the generic no-thinking note once",
+    (noStatusHtml.match(/deepthink-note/g) || []).length === 1 &&
+    noStatusHtml.includes(window.t("deepthink_no_thinking")) &&
+    !noStatusHtml.includes('<details class="thinking"'));
+  deepthinkMode = "off";
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
