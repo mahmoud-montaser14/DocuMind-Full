@@ -140,6 +140,7 @@ from problem1_rag.export_share import router as export_share_router
 from problem1_rag.flashcards import router as flashcards_router
 from problem1_rag.audio_overview import router as audio_overview_router
 from problem1_rag.diacritize import router as diacritize_router
+from problem1_rag.libraries.router import router as libraries_router
 from problem1_rag.tts import router as tts_router
 from problem2_audio.app import router as audio_router
 # NOTE (perf plan §3.6 / §6.3, 2026-12-08): problem3_agent is
@@ -193,6 +194,7 @@ app.include_router(share_public_router)
 app.include_router(flashcards_router)
 app.include_router(audio_overview_router)
 app.include_router(diacritize_router)
+app.include_router(libraries_router)
 app.include_router(tts_router)
 app.include_router(audio_router)
 # No agent_router include here — see the lazy-load note above.

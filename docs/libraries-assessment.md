@@ -4,6 +4,14 @@
 (stable-v105 tag) · **Status:** audit-only; no implementation code in this phase.
 **Spec:** `~/workspace/user/files/Docu-mind-to-hero.md` (§1–§19, 8 phases).
 
+> **Phases 2–3 implemented 2026-12-08** — see
+> [`docs/libraries-phase2-3.md`](libraries-phase2-3.md): provider
+> layer + unified live search on branch `libraries-shamela-turath`
+> (Shamela MCP adapter, Turath direct-REST adapter, `/libraries`
+> routes, 69 mocked + 3 live tests passing). `files.turath.io`
+> confirmed 404 (blocked); Turath sub-library field not found;
+> per-page deep link unverified (book-level URL used).
+
 ---
 
 ## 1. Current architecture (verified in the work clone)

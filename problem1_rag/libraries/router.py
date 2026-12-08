@@ -1,0 +1,209 @@
+"""Live Multi-Library Arabic RAG — HTTP routes (phase 3).
+
+Mounted at ``/libraries`` (no ``/api`` prefix — the backend uses
+``/qa/*`` and ``/agent/*``). Endpoints:
+
+* ``GET  /libraries/providers`` — provider list + capabilities.
+* ``POST /libraries/search``    — unified live search (spec §11).
+* ``POST /libraries/read``      — read one retrieved page/passage.
+* ``GET  /libraries/health``    — per-provider liveness.
+
+Compare / research endpoints (spec §11) come in phase 6 — the
+router is structured so they slot in here.
+
+Response contract (spec §11): request IDs, provider-level timing,
+result counts, safe error messages, bounded retries (in the
+adapters), no stack traces or secrets in responses. A dead provider
+never fails the whole search: its report says ``error`` and the
+working provider's results are returned.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from .config import get_settings
+from .providers import LibraryProviderError, UnsupportedOperation
+from .schema import LibraryResult
+from .service import UnifiedLibrarySearch, build_service
+
+logger = logging.getLogger("problem1_rag.libraries.router")
+
+router = APIRouter(prefix="/libraries", tags=["libraries"])
+
+# Module-level service (one per process — Vercel serverless: one per
+# invocation). Tests replace it via ``_set_service``.
+_service: UnifiedLibrarySearch | None = None
+
+
+def get_service() -> UnifiedLibrarySearch:
+    global _service
+    if _service is None:
+        _service = build_service()
+    return _service
+
+
+def _set_service(service: UnifiedLibrarySearch | None) -> None:
+    """Test seam: inject a service with fake providers."""
+    global _service
+    _service = service
+
+
+def _request_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    limit: int | None = Field(default=None, ge=1, le=20)
+    # Opaque per-provider pagination, passed back verbatim:
+    # {"shamela": "<next_cursor>", "turath": "page:<n>" | <n>}.
+    pagination: dict | None = None
+
+
+class ProviderReportOut(BaseModel):
+    status: str
+    timing_ms: float = 0.0
+    count: int = 0
+    total: int | None = None
+    error: str | None = None
+
+
+class SearchResponse(BaseModel):
+    request_id: str
+    query: str
+    source_scope: str
+    results: list[LibraryResult]
+    providers: dict[str, ProviderReportOut]
+    pagination: dict | None = None
+    cache_hit: bool = False
+
+
+class ReadRequest(BaseModel):
+    source_library: Literal["shamela", "turath"]
+    book_id: str = Field(min_length=1)
+    # Digital locator (Shamela/Turath ``page_id``). Required: a
+    # printed page alone cannot be resolved without a search first.
+    page_id: int | None = None
+    volume: int | None = None
+    page: int | None = None
+    max_chars: int = Field(default=10_000, ge=500, le=16_000)
+
+
+class ReadResponse(BaseModel):
+    request_id: str
+    result: LibraryResult | None = None
+    found: bool = False
+
+
+@router.get("/providers")
+def list_providers() -> dict:
+    """Providers, their enabled state and explicit capabilities."""
+    service = get_service()
+    settings = get_settings()
+    out = []
+    for name in service.provider_names():
+        provider = service.get_provider(name)
+        if provider is None:
+            continue
+        info = provider.info(enabled=service.is_enabled(name))
+        out.append({
+            "name": info.name,
+            "enabled": info.enabled,
+            "capabilities": {
+                "search_books": info.capabilities.search_books,
+                "search_in_book": info.capabilities.search_in_book,
+                "get_page": info.capabilities.get_page,
+                "get_book_info": info.capabilities.get_book_info,
+                "get_author": info.capabilities.get_author,
+                "get_edition_info": info.capabilities.get_edition_info,
+                "canonical_urls": info.capabilities.canonical_urls,
+            },
+            "base_url": info.base_url,
+        })
+    return {"request_id": _request_id(), "providers": out,
+            "defaults": {
+                "request_timeout_s": settings.request_timeout,
+                "max_results": settings.max_results,
+                "cache_ttl_s": settings.cache_ttl,
+            }}
+
+
+@router.post("/search", response_model=SearchResponse)
+async def search_libraries(body: SearchRequest) -> SearchResponse:
+    request_id = _request_id()
+    service = get_service()
+    try:
+        outcome = await service.search(
+            body.query, source_scope=body.source_scope,
+            book_id=body.book_id, limit=body.limit,
+            pagination=body.pagination)
+    except ValueError as exc:
+        # Bad input (empty/over-long query, unknown scope): 400 with
+        # a safe message, never a stack trace.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    providers = {
+        name: ProviderReportOut(
+            status=report.status, timing_ms=report.timing_ms,
+            count=report.count, total=report.total,
+            error=report.error)
+        for name, report in outcome.providers.items()
+    }
+    logger.info(
+        "libraries search request_id=%s scope=%s results=%d "
+        "providers=%s cache_hit=%s",
+        request_id, body.source_scope, len(outcome.results),
+        {name: r.status for name, r in outcome.providers.items()},
+        outcome.cache_hit,
+        extra={"event": "libraries_search", "request_id": request_id})
+    return SearchResponse(
+        request_id=request_id, query=body.query.strip(),
+        source_scope=body.source_scope, results=outcome.results,
+        providers=providers,
+        pagination=outcome.pagination or None,
+        cache_hit=outcome.cache_hit)
+
+
+@router.post("/read", response_model=ReadResponse)
+async def read_passage(body: ReadRequest) -> ReadResponse:
+    request_id = _request_id()
+    if body.page_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="page_id (digital locator) is required; resolve a "
+                   "printed page via search first")
+    service = get_service()
+    try:
+        result = await service.read(
+            body.source_library, body.book_id, page_id=body.page_id,
+            volume=body.volume, page=body.page,
+            max_chars=body.max_chars)
+    except UnsupportedOperation as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LibraryProviderError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if result is None:
+        return ReadResponse(request_id=request_id, found=False)
+    return ReadResponse(request_id=request_id, result=result, found=True)
+
+
+@router.get("/health")
+async def libraries_health() -> dict:
+    """Per-provider liveness. Overall is ok / degraded / down."""
+    request_id = _request_id()
+    reports = await get_service().health()
+    statuses = [r["status"] for r in reports.values()]
+    if statuses and all(s == "ok" for s in statuses):
+        overall = "ok"
+    elif any(s == "ok" for s in statuses):
+        overall = "degraded"
+    else:
+        overall = "down"
+    return {"request_id": request_id, "overall": overall,
+            "providers": reports}

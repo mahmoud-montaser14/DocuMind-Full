@@ -1,0 +1,68 @@
+"""Live Multi-Library Arabic RAG — configuration (phases 2–3).
+
+Both providers are verified keyless (see docs/libraries-assessment.md):
+Shamela's official MCP needs no key; Turath's direct public API needs
+no key. Env vars therefore carry only on/off switches, base URLs and
+shared limits — never secrets. A placeholder in .env.example is not a
+key; if a provider ever requires one, add it then, never commit it.
+
+All reads go through ``get_settings()`` (fresh ``os.environ`` reads)
+so tests can monkeypatch env vars per test without import reloads.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+def _as_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _as_int(value: str | None, default: int) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError, AttributeError):
+        return default
+
+
+@dataclass(frozen=True)
+class LibrarySettings:
+    shamela_enabled: bool = True
+    shamela_mcp_url: str = "https://mcp.shamela.ws"
+    turath_enabled: bool = True
+    turath_api_url: str = "https://api.turath.io"
+    # Per-provider request timeout (seconds). Must stay well inside
+    # the 45 s /qa/ask deadline and the 60 s Vercel function cap.
+    request_timeout: float = 20.0
+    max_results: int = 10
+    cache_ttl: float = 300.0
+    # Bounded retries on transient failures (timeout / 5xx / 429).
+    # Total attempts per call = 1 + max_retries. Never infinite.
+    max_retries: int = 2
+    # Live smoke tests (problem1_rag/tests/test_libraries_live_smoke.py)
+    # are DISABLED unless this is set to 1 — ordinary CI must never
+    # depend on the libraries being online.
+    live_smoke: bool = False
+
+
+def get_settings() -> LibrarySettings:
+    """Read the library env vars (safe defaults, no keys required)."""
+    return LibrarySettings(
+        shamela_enabled=_as_bool(os.environ.get("SHAMELA_ENABLED"), True),
+        shamela_mcp_url=(os.environ.get("SHAMELA_MCP_URL")
+                         or "https://mcp.shamela.ws").rstrip("/"),
+        turath_enabled=_as_bool(os.environ.get("TURATH_ENABLED"), True),
+        turath_api_url=(os.environ.get("TURATH_API_URL")
+                        or "https://api.turath.io").rstrip("/"),
+        request_timeout=float(
+            _as_int(os.environ.get("LIBRARY_REQUEST_TIMEOUT"), 20)),
+        max_results=_as_int(os.environ.get("LIBRARY_MAX_RESULTS"), 10),
+        cache_ttl=float(
+            _as_int(os.environ.get("LIBRARY_CACHE_TTL"), 300)),
+        max_retries=max(
+            0, _as_int(os.environ.get("LIBRARY_MAX_RETRIES"), 2)),
+        live_smoke=_as_bool(os.environ.get("LIBRARY_LIVE_SMOKE"), False),
+    )
