@@ -1,4 +1,4 @@
-"""Live Multi-Library Arabic RAG — HTTP routes (phase 3).
+"""Live Multi-Library Arabic RAG — HTTP routes (phases 3 + 6).
 
 Mounted at ``/libraries`` (no ``/api`` prefix — the backend uses
 ``/qa/*`` and ``/agent/*``). Endpoints:
@@ -7,14 +7,13 @@ Mounted at ``/libraries`` (no ``/api`` prefix — the backend uses
 * ``POST /libraries/search``    — unified live search (spec §11).
 * ``POST /libraries/read``      — read one retrieved page/passage.
 * ``GET  /libraries/health``    — per-provider liveness.
-
-Compare / research endpoints (spec §11) come in phase 6 — the
-router is structured so they slot in here.
+* ``POST /libraries/compare``   — cross-book comparison (§8).
+* ``POST /libraries/research``  — research assistant (§9).
 
 Response contract (spec §11): request IDs, provider-level timing,
 result counts, safe error messages, bounded retries (in the
 adapters), no stack traces or secrets in responses. A dead provider
-never fails the whole search: its report says ``error`` and the
+never fails the whole request: its report says ``error`` and the
 working provider's results are returned.
 """
 from __future__ import annotations
@@ -207,3 +206,198 @@ async def libraries_health() -> dict:
         overall = "down"
     return {"request_id": request_id, "overall": overall,
             "providers": reports}
+
+
+# -- phase 6: compare + research (spec §8–§9, §11) -----------------------
+
+class GroupPassageOut(BaseModel):
+    evidence_id: str
+    text: str
+    volume: int | None = None
+    volume_label: str | None = None
+    page: int | None = None
+    printed_page: int | None = None
+    source_url: str | None = None
+    citation_status: str = "partial"
+
+
+class SourceGroupOut(BaseModel):
+    source_library: str
+    book_id: str
+    book_title: str | None = None
+    author: str | None = None
+    edition: str | None = None
+    publisher: str | None = None
+    editor: str | None = None
+    edition_note: str
+    evidence_ids: list[str] = []
+    passages: list[GroupPassageOut] = []
+
+
+class CitationOut(BaseModel):
+    evidence_id: str
+    citation: str
+    book_title: str | None = None
+    author: str | None = None
+    volume: int | None = None
+    volume_label: str | None = None
+    page: int | None = None
+    printed_page: int | None = None
+    edition: str | None = None
+    publisher: str | None = None
+    source_url: str | None = None
+    source_library: str
+    citation_status: str
+
+
+class CompareRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    limit: int | None = Field(default=None, ge=1, le=20)
+
+
+class CompareResponse(BaseModel):
+    request_id: str
+    question: str
+    source_scope: str
+    comparison: str | None = None
+    sections: dict[str, str] = {}
+    disagreement_found: bool | None = None
+    groups: list[SourceGroupOut] = []
+    citations: list[CitationOut] = []
+    retrieved: list[LibraryResult] = []
+    providers: dict[str, ProviderReportOut] = {}
+    partial_failure: bool = False
+    insufficient_evidence: bool = False
+    generation_failed: bool = False
+    citations_verified: bool = True
+
+
+class ResearchRequest(BaseModel):
+    topic: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    # Request-controlled counts (env defaults apply when omitted);
+    # hard-capped in the workflow (10 searches / 50 candidates /
+    # 4000 tokens) so one request cannot multiply provider usage.
+    max_searches: int | None = Field(default=None, ge=1, le=10)
+    max_candidates: int | None = Field(default=None, ge=1, le=50)
+    max_tokens: int | None = Field(default=None, ge=256, le=4000)
+
+
+class ThemeOut(BaseModel):
+    title: str = ""
+    text: str = ""
+    evidence_ids: list[str] = []
+
+
+class ResearchResponse(BaseModel):
+    request_id: str
+    topic: str
+    source_scope: str
+    queries_used: list[str] = []
+    searches_run: int = 0
+    summary: str | None = None
+    themes: list[ThemeOut] = []
+    bibliography: list[CitationOut] = []
+    groups: list[SourceGroupOut] = []
+    citations: list[CitationOut] = []
+    retrieved: list[LibraryResult] = []
+    providers: dict[str, ProviderReportOut] = {}
+    partial_failure: bool = False
+    insufficient_evidence: bool = False
+    generation_failed: bool = False
+    citations_verified: bool = True
+    coverage_note: str = ""
+
+
+def _providers_out(providers: dict) -> dict[str, ProviderReportOut]:
+    return {
+        name: ProviderReportOut(
+            status=rep.get("status", "error"),
+            timing_ms=rep.get("timing_ms", 0.0),
+            count=rep.get("count", 0), total=rep.get("total"),
+            error=rep.get("error"))
+        for name, rep in (providers or {}).items()
+    }
+
+
+def _llm_for_request():
+    """The existing LLM chain (lazy import — the router stays
+    importable without the LLM stack). Returns
+    ``(chat, chat_available)``."""
+    from .. import llm as _llm
+    return _llm.chat, _llm.available()
+
+
+@router.post("/compare", response_model=CompareResponse)
+async def compare_libraries(body: CompareRequest) -> CompareResponse:
+    request_id = _request_id()
+    from .research import compare_from_libraries
+    chat, chat_available = _llm_for_request()
+    try:
+        out = await compare_from_libraries(
+            question=body.question.strip(),
+            source_scope=body.source_scope, book_id=body.book_id,
+            limit=body.limit, service=get_service(),
+            chat=chat, chat_available=chat_available)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(
+        "libraries compare request_id=%s scope=%s groups=%d "
+        "disagreement=%s providers=%s",
+        request_id, body.source_scope, len(out["groups"]),
+        out["disagreement_found"],
+        {n: r["status"] for n, r in out["providers"].items()},
+        extra={"event": "libraries_compare", "request_id": request_id})
+    return CompareResponse(
+        request_id=request_id, question=body.question.strip(),
+        source_scope=body.source_scope,
+        comparison=out["comparison"], sections=out["sections"],
+        disagreement_found=out["disagreement_found"],
+        groups=out["groups"], citations=out["citations"],
+        retrieved=out["retrieved"],
+        providers=_providers_out(out["providers"]),
+        partial_failure=out["partial_failure"],
+        insufficient_evidence=out["insufficient_evidence"],
+        generation_failed=out["generation_failed"],
+        citations_verified=out["citations_verified"])
+
+
+@router.post("/research", response_model=ResearchResponse)
+async def research_libraries(body: ResearchRequest) -> ResearchResponse:
+    request_id = _request_id()
+    from .research import research_from_libraries
+    chat, chat_available = _llm_for_request()
+    try:
+        out = await research_from_libraries(
+            topic=body.topic.strip(),
+            source_scope=body.source_scope, book_id=body.book_id,
+            max_searches=body.max_searches,
+            max_candidates=body.max_candidates,
+            max_tokens=body.max_tokens, service=get_service(),
+            chat=chat, chat_available=chat_available)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(
+        "libraries research request_id=%s scope=%s searches=%d "
+        "themes=%d providers=%s",
+        request_id, body.source_scope, out["searches_run"],
+        len(out["themes"]),
+        {n: r["status"] for n, r in out["providers"].items()},
+        extra={"event": "libraries_research", "request_id": request_id})
+    return ResearchResponse(
+        request_id=request_id, topic=body.topic.strip(),
+        source_scope=body.source_scope,
+        queries_used=out["queries_used"],
+        searches_run=out["searches_run"],
+        summary=out["summary"], themes=out["themes"],
+        bibliography=out["bibliography"], groups=out["groups"],
+        citations=out["citations"], retrieved=out["retrieved"],
+        providers=_providers_out(out["providers"]),
+        partial_failure=out["partial_failure"],
+        insufficient_evidence=out["insufficient_evidence"],
+        generation_failed=out["generation_failed"],
+        citations_verified=out["citations_verified"],
+        coverage_note=out["coverage_note"])

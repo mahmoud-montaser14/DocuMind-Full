@@ -23,6 +23,10 @@ from .ranking import (
     LibraryReranker, NoOpReranker, RankedResult, apply_reranker,
     is_answerable, rank_candidates, resolve_reranker,
 )
+from .research import (
+    SourceGroup, compare_from_libraries, expand_queries,
+    group_by_book_author, research_from_libraries,
+)
 from .schema import BookInfo, LibraryResult
 from .service import UnifiedLibrarySearch, build_service
 from .shamela import ShamelaProvider
@@ -38,21 +42,26 @@ __all__ = [
     "NoOpReranker",
     "RankedResult",
     "ShamelaProvider",
+    "SourceGroup",
     "TurathProvider",
     "UnifiedLibrarySearch",
     "answer_from_libraries",
     "apply_reranker",
     "build_evidence_context",
     "build_service",
+    "compare_from_libraries",
+    "expand_queries",
     "extract_cited_ids",
     "extract_quoted_phrases",
     "format_citation",
     "get_settings",
+    "group_by_book_author",
     "is_answerable",
     "normalize_arabic",
     "normalize_tokens",
     "phrase_in",
     "rank_candidates",
+    "research_from_libraries",
     "resolve_reranker",
     "strip_unknown_citations",
     "verify_citations",

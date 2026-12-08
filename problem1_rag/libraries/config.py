@@ -81,6 +81,23 @@ class LibrarySettings:
     # no-op reranker. See libraries/ranking.py resolve_reranker).
     reranker_provider: str = ""
     reranker_model: str = ""
+    # -- Phase 6: comparison + research (see libraries/research.py)
+    # Evidence passages fed to the comparison LLM (top of the
+    # fused ranking). More than /qa/ask's 5: a comparison needs
+    # at least two positions, each with its own passages.
+    compare_max_evidence: int = 8
+    # Total comparison evidence-context characters.
+    compare_max_evidence_chars: int = 16_000
+    # Research defaults (request values override, hard-capped in
+    # the workflow): parallel searches, candidates kept after
+    # fusion, evidence passages fed to synthesis, synthesis
+    # context characters, and the LLM token budget for the
+    # synthesis call (passed as max_tokens to the chat call).
+    research_max_searches: int = 5
+    research_max_candidates: int = 20
+    research_max_evidence: int = 10
+    research_max_evidence_chars: int = 16_000
+    research_max_tokens: int = 2000
 
 
 def get_settings() -> LibrarySettings:
@@ -115,4 +132,18 @@ def get_settings() -> LibrarySettings:
         reranker_provider=(os.environ.get("LIBRARY_RERANKER_PROVIDER")
                            or ""),
         reranker_model=(os.environ.get("LIBRARY_RERANKER_MODEL") or ""),
+        compare_max_evidence=_as_int(
+            os.environ.get("LIBRARY_COMPARE_MAX_EVIDENCE"), 8),
+        compare_max_evidence_chars=_as_int(
+            os.environ.get("LIBRARY_COMPARE_MAX_EVIDENCE_CHARS"), 16_000),
+        research_max_searches=_as_int(
+            os.environ.get("LIBRARY_RESEARCH_MAX_SEARCHES"), 5),
+        research_max_candidates=_as_int(
+            os.environ.get("LIBRARY_RESEARCH_MAX_CANDIDATES"), 20),
+        research_max_evidence=_as_int(
+            os.environ.get("LIBRARY_RESEARCH_MAX_EVIDENCE"), 10),
+        research_max_evidence_chars=_as_int(
+            os.environ.get("LIBRARY_RESEARCH_MAX_EVIDENCE_CHARS"), 16_000),
+        research_max_tokens=_as_int(
+            os.environ.get("LIBRARY_RESEARCH_MAX_TOKENS"), 2000),
     )
