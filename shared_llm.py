@@ -48,10 +48,12 @@ copies. The only shared mutable state is none.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -137,16 +139,42 @@ def clean_key(name: str, placeholders) -> str:
 
 
 def throttle(last_call_at: float,
-             min_interval: float | None = None) -> float:
+             min_interval: float | None = None,
+             sleep=None) -> float:
     """Space LLM calls by `min_interval` (default MIN_INTERVAL_S)
     after `last_call_at`; returns the new clock value. Pure:
     the caller owns the clock (each llm.py keeps its own
-    module-global _last_call_at)."""
+    module-global _last_call_at). `sleep` defaults to
+    time.sleep resolved at CALL time (not bound at import),
+    so tests that patch time.sleep still neutralise waits."""
     interval = MIN_INTERVAL_S if min_interval is None else min_interval
     wait = interval - (time.monotonic() - last_call_at)
     if wait > 0:
-        time.sleep(wait)
+        (sleep if sleep is not None else time.sleep)(wait)
     return time.monotonic()
+
+
+# Per-(provider, model) throttle clocks (§perf, streaming round):
+# the same MIN_INTERVAL_S spacing as throttle(), but keyed by
+# (provider name, model) instead of the process-global last
+# call. Two different models never wait on each other; a
+# same-model repeat still spaces. Tests clear this dict.
+_per_model_last_call_at: dict[tuple[str, str], float] = {}
+
+
+def throttle_per_model(provider_name: str, model: str,
+                       min_interval: float | None = None,
+                       sleep=None) -> float:
+    """The per-model form of throttle(): wait out the spacing
+    since the last call to THIS (provider, model) pair and
+    record the new clock value for it. Other pairs are
+    untouched — a tutor turn that just called Qwen does not
+    delay a call to the utility model, and vice versa."""
+    key = (provider_name or "", model or "")
+    last = _per_model_last_call_at.get(key, 0.0)
+    _per_model_last_call_at[key] = throttle(last, min_interval,
+                                            sleep=sleep)
+    return _per_model_last_call_at[key]
 
 
 # --- Groq helpers -----------------------------------------------------------
@@ -356,6 +384,114 @@ def payload(provider: dict, messages: list[dict],
     return body
 
 
+def parse_sse_line(line: str) -> tuple[str | None, str | None]:
+    """Parse one SSE text line from an OpenAI-compatible chat
+    stream (Groq / NVIDIA / Gemini / OpenAI all speak this
+    shape: `data: {json}` frames, `[DONE]` terminator).
+
+    Returns (kind, text): ("delta", content) for a reply-text
+    delta, ("reasoning", text) for a reasoning_content /
+    reasoning delta (a reasoning model's thinking — captured,
+    never shown as reply text), ("done", None) for the [DONE]
+    terminator, (None, None) for blank lines, non-data lines,
+    usage-only final chunks (empty choices), content None,
+    and malformed JSON. A bad line is skipped, never raises —
+    one corrupt frame must not kill the stream."""
+    if not isinstance(line, str):
+        return None, None
+    stripped = line.strip()
+    if not stripped.startswith("data:"):
+        return None, None
+    data = stripped[len("data:"):].strip()
+    if data == "[DONE]":
+        return "done", None
+    if not data:
+        return None, None
+    try:
+        obj = json.loads(data)
+    except Exception:  # noqa: BLE001 - malformed frame: skip it
+        return None, None
+    if not isinstance(obj, dict):
+        return None, None
+    choices = obj.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        return None, None
+    delta = choices[0].get("delta") or {}
+    if not isinstance(delta, dict):
+        return None, None
+    content = delta.get("content")
+    if isinstance(content, str) and content:
+        return "delta", content
+    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+    if isinstance(reasoning, str) and reasoning:
+        return "reasoning", reasoning
+    return None, None
+
+
+def stream_provider(provider: dict, messages: list[dict],
+                    temperature: float, max_tokens: int | None,
+                    *, timeout_s: float | None = None,
+                    on_token: Callable[[str], None] | None = None,
+                    capture_reasoning: bool = False,
+                    logger=None):
+    """Stream ONE provider's reply via httpx.stream
+    (OpenAI-compatible SSE, `stream: true` in the payload).
+
+    Each content delta is passed to `on_token` in arrival
+    order as it arrives; the full text is accumulated and
+    returned — or (content, reasoning-or-None) when
+    capture_reasoning is True (reasoning deltas are captured
+    like call_provider's reasoning_content, never emitted to
+    on_token). Raises on HTTP error / empty reply, like
+    call_provider (an OTPM 429 raises OTPMExhausted so the
+    chain fails over at once); a caller that already emitted
+    deltas must NOT retry this provider — the next provider
+    streams its own full reply and the emitted deltas stay
+    emitted (see run_chain). max_tokens=None sends no cap,
+    so the reply length is the provider's default (free reply
+    length — Mahmoud's standing rule: no output cap on
+    free-text chat replies). `timeout_s` is the per-read
+    timeout (a steady token flow never trips it); the default
+    is TIMEOUT_S."""
+    timeout = TIMEOUT_S if timeout_s is None else timeout_s
+    body = payload(provider, messages, temperature, max_tokens)
+    body["stream"] = True
+    parts: list[str] = []
+    reasoning_parts: list[str] = []
+    try:
+        with httpx.stream(
+                "POST", f"{provider['base_url']}/chat/completions",
+                headers={"Authorization":
+                         f"Bearer {provider['api_key']}"},
+                json=body, timeout=timeout) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                kind, text = parse_sse_line(line)
+                if kind == "done":
+                    break
+                if kind == "delta" and text:
+                    parts.append(text)
+                    if on_token is not None:
+                        on_token(text)
+                elif kind == "reasoning" and text:
+                    reasoning_parts.append(text)
+    except OTPMExhausted:
+        raise
+    except Exception as exc:
+        if is_otpm_error(exc):
+            raise OTPMExhausted(
+                f"provider {provider['name']} hit its "
+                f"output-tokens-per-minute cap: {exc}") from exc
+        raise
+    content = "".join(parts)
+    if not content.strip():
+        raise RuntimeError("LLM returned an empty reply")
+    if capture_reasoning:
+        reasoning = "".join(reasoning_parts).strip() or None
+        return content, reasoning
+    return content
+
+
 def call_provider(provider: dict, messages: list[dict],
                   temperature: float, max_tokens: int | None,
                   *, timeout_s: float | None = None,
@@ -365,6 +501,7 @@ def call_provider(provider: dict, messages: list[dict],
                   throttle_mode: str = "first_gated",
                   otp_mode: str = "failover",
                   capture_reasoning: bool = False,
+                  per_model_throttle: bool = False,
                   logger=None, sleep=None):
     """One provider, with the existing bounded retries. Returns
     the reply content — or (content, reasoning_content-or-None)
@@ -401,19 +538,38 @@ def call_provider(provider: dict, messages: list[dict],
     no OTPM detection; a 429 waits 10 s / 20 s across the
     attempts, anything else 1 s / 2 s. `sleep` defaults to
     time.sleep resolved at CALL time (not bound at import),
-    so tests that patch time.sleep still neutralise waits."""
+    so tests that patch time.sleep still neutralise waits.
+
+    per_model_throttle (§perf, streaming round — contract
+    with the tutor worker): when True, the throttle wait is
+    keyed by (provider name, model) via throttle_per_model()
+    with the same MIN_INTERVAL_S spacing, INSTEAD of the
+    process-global clock (throttle_fn is not called at all);
+    when False (the default) the behaviour above is
+    byte-identical — throttle_fn with the same attempt
+    gating. A same-model repeat still waits; a different
+    model never waits on this provider's clock."""
     attempts = MAX_RETRIES + 1 if max_attempts is None else max_attempts
     timeout = TIMEOUT_S if timeout_s is None else timeout_s
     last_exc: Exception | None = None
     sleep_fn = sleep if sleep is not None else time.sleep
     for attempt in range(attempts):
         try:
-            if throttle_fn is not None:
-                if throttle_mode == "every":
-                    throttle_fn(min_interval)
-                elif attempt == 0 and (
-                        throttle_mode == "first"
-                        or (throttle_mode == "first_gated" and throttle)):
+            if throttle_mode == "every":
+                _should_throttle = True
+            elif attempt == 0 and (
+                    throttle_mode == "first"
+                    or (throttle_mode == "first_gated" and throttle)):
+                _should_throttle = True
+            else:
+                _should_throttle = False
+            if _should_throttle:
+                if per_model_throttle:
+                    throttle_per_model(provider["name"],
+                                       provider["model"],
+                                       min_interval,
+                                       sleep=sleep_fn)
+                elif throttle_fn is not None:
                     throttle_fn(min_interval)
             resp = httpx.post(
                 f"{provider['base_url']}/chat/completions",
@@ -529,6 +685,8 @@ def run_chain(chain: list[dict], messages: list[dict], *,
               min_interval_for=None, call_kwargs_for=None,
               exclude=None, groq_failover: bool = True,
               no_key_message: str = "No LLM API key is set.",
+              on_token: Callable[[str], None] | None = None,
+              per_model_throttle: bool = False,
               logger=None):
     """Walk the failover chain (decision 66): the primary first,
     then each next provider — each with its own bounded
@@ -568,7 +726,40 @@ def run_chain(chain: list[dict], messages: list[dict], *,
     deadline. Without it the walk reuses `timeout_s` per
     provider, so a hung chain of N providers can take N x
     `timeout_s` — past the caller's overall budget. None (the
-    default) keeps that old per-provider behaviour exactly."""
+    default) keeps that old per-provider behaviour exactly.
+
+    `on_token` (§perf, streaming round): when set, the FINAL
+    successful attempt streams — each provider is tried with
+    stream_provider() and its content deltas are passed to
+    on_token in arrival order, instead of the non-streaming
+    call_fn. Retries/failover keep working, with one rule a
+    caller must know: once a provider has emitted ANY delta,
+    it is never retried — a retry would re-emit the prefix
+    the user already saw. The next provider then streams its
+    own FULL reply from scratch and the deltas already
+    emitted STAY emitted (they are not retracted); the
+    authoritative full text is whatever the winning provider
+    returned, which the endpoint sends as its `done` payload
+    — the streamed text is progressive display only. A
+    provider that fails BEFORE emitting anything is retried
+    like the non-stream path (up to max_attempts), since
+    nothing was shown yet. An OTPM 429 fails over at once,
+    streamed or not (§88).
+
+    `per_model_throttle` (§perf — contract with the tutor
+    worker): when True, the throttle wait before each
+    provider attempt is keyed by (provider name, model) via
+    throttle_per_model() with the same MIN_INTERVAL_S
+    spacing, instead of the process-global clock — and the
+    global throttle inside call_fn is skipped for that
+    attempt (min_interval 0.0), so the wait is never paid
+    twice. When False (the default) the walk is
+    byte-identical to today: call_fn throttles exactly as
+    before. On the streaming path (on_token set) call_fn is
+    bypassed, so per_model_throttle=True is the way to get
+    any spacing there; with False the stream path performs
+    no throttle wait of its own (provider 429s still fail
+    over as usual)."""
     log = logger or logging.getLogger(__name__)
     if not chain:
         raise RuntimeError(no_key_message)
@@ -598,6 +789,71 @@ def run_chain(chain: list[dict], messages: list[dict], *,
                  if call_kwargs_for is not None else {})
         per_provider_timeout = chain_walk_timeout(
             cap, deadline, len(to_try) - pos, attempts)
+        if on_token is not None:
+            # Streaming path: stream_provider() instead of
+            # call_fn (call_fn cannot stream — it is the
+            # non-streaming httpx.post). The per-model wait
+            # below is the only throttle on this path (see
+            # the docstring); with per_model_throttle=False
+            # there is no wait here.
+            if per_model_throttle:
+                throttle_per_model(provider["name"],
+                                   provider["model"], mi)
+            emitted: list[bool] = [False]
+
+            def _emit(text: str, _emitted=emitted) -> None:
+                _emitted[0] = True
+                on_token(text)
+
+            for attempt in range(attempts):
+                try:
+                    content = stream_provider(
+                        provider, messages, temperature, max_tokens,
+                        timeout_s=per_provider_timeout,
+                        on_token=_emit)
+                except OTPMExhausted as exc:
+                    attempted += 1
+                    errors.append(f"{provider['name']}: {exc}")
+                    log.info("LLM provider %s hit its OTPM cap; "
+                             "failing over immediately",
+                             provider["name"],
+                             extra={"event": "llm_otpm_429",
+                                    "provider": provider["name"]})
+                    break
+                except Exception as exc:
+                    attempted += 1
+                    errors.append(f"{provider['name']}: {exc}")
+                    if emitted[0]:
+                        # Deltas already shown — a retry would
+                        # re-emit the prefix, so fail over now.
+                        log.info("LLM provider %s failed mid-stream "
+                                 "(%s); failing over, emitted deltas "
+                                 "stay emitted",
+                                 provider["name"], exc,
+                                 extra={"event": "llm_failover",
+                                        "provider": provider["name"]})
+                        break
+                    if attempt >= attempts - 1:
+                        log.info("LLM provider %s failed (%s); "
+                                 "trying next provider",
+                                 provider["name"], exc,
+                                 extra={"event": "llm_failover",
+                                        "provider": provider["name"]})
+                        break
+                    continue
+                log.info("LLM answered via provider %s (model %s)",
+                         provider["name"], provider["model"],
+                         extra={"event": "llm_answered",
+                                "provider": provider["name"]})
+                return content, provider["name"]
+            continue
+        if per_model_throttle:
+            # The per-model wait replaces the global one for
+            # this attempt: call_fn gets min_interval 0.0 so
+            # its own throttle_fn call is a no-op wait.
+            throttle_per_model(provider["name"],
+                               provider["model"], mi)
+            mi = 0.0
         try:
             content = call_fn(provider, messages, temperature,
                               max_tokens,

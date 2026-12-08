@@ -47,6 +47,7 @@ import math
 import re
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -185,24 +186,43 @@ def _semantic_model():
     return _SEMANTIC_MODEL or None
 
 
+def _semantic_similarities(topic: str, chunks: list[str]) \
+        -> list[float | None]:
+    """§perf (plan §3.8b): the BATCH form of _semantic_similarity
+    — ONE model.encode call for the topic + all chunks, instead
+    of one call per (topic, chunk) pair (up to 50 separate
+    encodes per research). Returns one cosine per chunk, None
+    per chunk when the model is unavailable, the texts are
+    empty, or the encode fails — the caller treats None as 'no
+    semantic evidence' and keeps the IDF decision. Never
+    raises. NOTE: the gate is inert on Vercel (§99 Option 1 —
+    the model is not in the serverless bundle), so this helps
+    local/dev most; the behaviour is identical either way."""
+    model = _semantic_model()
+    if model is None:
+        return [None] * len(chunks)
+    topic = (topic or "").strip()
+    texts = [(c or "").strip()[:_SEMANTIC_MAX_CHARS] for c in chunks]
+    if not topic or not any(texts):
+        return [None] * len(texts)
+    try:
+        vecs = model.encode([topic, *texts], convert_to_numpy=True,
+                            normalize_embeddings=True)
+        topic_vec = vecs[0]
+        return [float(topic_vec @ vecs[i + 1]) if texts[i] else None
+                for i in range(len(texts))]
+    except Exception:  # noqa: BLE001 - encode failure is fail-open
+        return [None] * len(texts)
+
+
 def _semantic_similarity(topic: str, chunk: str) -> float | None:
     """Cosine similarity between the topic and one chunk under
     MiniLM, or None when the model is unavailable or either
     text is empty. Never raises — the caller treats None as
-    'no semantic evidence' and keeps the IDF decision."""
-    model = _semantic_model()
-    if model is None:
-        return None
-    topic = (topic or "").strip()
-    chunk = (chunk or "").strip()[:_SEMANTIC_MAX_CHARS]
-    if not topic or not chunk:
-        return None
-    try:
-        vecs = model.encode([topic, chunk], convert_to_numpy=True,
-                            normalize_embeddings=True)
-        return float(vecs[0] @ vecs[1])
-    except Exception:  # noqa: BLE001 - encode failure is fail-open
-        return None
+    'no semantic evidence' and keeps the IDF decision. Kept
+    as the one-pair form of _semantic_similarities (one batched
+    encode of a single chunk)."""
+    return _semantic_similarities(topic, [chunk])[0]
 
 
 def embedding_gate_status() -> dict:
@@ -350,29 +370,52 @@ def _run_searches(questions: list[str],
         -> list[tuple[str, list[dict]]]:
     """One `fallback_search` call per question (at most 5 total).
 
+    §perf (plan §3.8a): the 5 searches run CONCURRENTLY
+    (ThreadPoolExecutor, max 5 workers) instead of
+    sequentially — the sub-questions are independent, so five
+    ~3 s searches cost ~3 s of wall time instead of ~15 s.
     A failed search is skipped, never fatal — the provider
     failover already lives inside fallback_search, and a stub
     that raises (a dead provider) is treated the same way.
-    Returns [(question, results)] with results deduplicated by
-    URL across all questions, so the evidence numbering matches
-    the returned `sources` list exactly. Each search gets the
-    time left on the research deadline (never more than the
-    chain's own 20 s), so five searches can never sum past it."""
+    Returns [(question, results)] in QUESTION order (the
+    results are gathered by index, not by completion order)
+    with results deduplicated by URL across all questions, so
+    the evidence numbering matches the returned `sources` list
+    exactly. Each search gets the time left on the research
+    deadline at submit time (never more than the chain's own
+    20 s), so five searches can never sum past it — and a
+    question is no longer starved by an earlier slow search:
+    the deadline is checked once, before submitting, instead
+    of per question inside the loop."""
+    results: list[list[dict]] = [[] for _ in questions]
+    todo: list[tuple[int, str, float | None]] = []
+    for i, question in enumerate(questions):
+        if _deadline_spent(deadline):
+            continue
+        budget = None if deadline is None else max(
+            0.0, min(20.0, deadline - time.monotonic()))
+        todo.append((i, question, budget))
+    if todo:
+        # One worker per question, capped at 5 (MAX_QUESTIONS):
+        # a research turn cannot multiply provider spend past
+        # the 5 searches it already made sequentially.
+        with ThreadPoolExecutor(
+                max_workers=min(MAX_QUESTIONS, len(todo))) as pool:
+            futures = {pool.submit(fallback_search, question,
+                                   budget_s=budget): i
+                       for i, question, budget in todo}
+            for done in as_completed(futures):
+                i = futures[done]
+                try:
+                    out = done.result()
+                except Exception:  # noqa: BLE001 - one dead search skips
+                    continue
+                results[i] = out.get("results") or []
     seen: set[str] = set()
     per_question: list[tuple[str, list[dict]]] = []
-    for question in questions:
-        if _deadline_spent(deadline):
-            per_question.append((question, []))
-            continue
-        try:
-            budget = None if deadline is None else max(
-                0.0, min(20.0, deadline - time.monotonic()))
-            out = fallback_search(question, budget_s=budget)
-        except Exception:  # noqa: BLE001 - one dead search skips
-            per_question.append((question, []))
-            continue
+    for question, res in zip(questions, results):
         kept = []
-        for result in (out.get("results") or []):
+        for result in res:
             url = (result.get("link") or "").strip()
             title = (result.get("title") or "").strip()
             if not url or not title or url in seen:
@@ -545,10 +588,21 @@ def _library_context_best_effort(
     docs: list[dict] = []
     seen: set[str] = set()
     total = 0
+    # §perf (plan §3.8b): the semantic gate used to encode one
+    # (topic, chunk) pair per chunk — up to 50 separate
+    # model.encode calls. Pass 1 runs the token rules and
+    # COLLECTS the gate candidates; one batched encode then
+    # scores them all at once; pass 2 walks the rows in order
+    # and resolves each candidate from the batched scores. The
+    # order, the cap, and the MAX_CONTEXT_CHARS break are
+    # identical to the old inline loop — only the encode is
+    # batched.
     # §99 (F-06): semantic rescues attempted so far in this
     # call — capped, so a huge library cannot turn one
     # research into hundreds of encodes.
-    semantic_tries = 0
+    decisions: list[bool | None] = []
+    semantic_rows: list[int] = []
+    semantic_texts: list[str] = []
     for row in chunks:
         text = (row.get("text") or "")
         chunk_tokens = tokenize(text)
@@ -563,7 +617,7 @@ def _library_context_best_effort(
             # they no longer do.
             idf_score = sum(_idf(t, doc_freq, n_docs)
                             for t in shared)
-            counts = idf_score >= _IDF_MIN_SCORE
+            decisions.append(idf_score >= _IDF_MIN_SCORE)
         elif shared:
             # One topic token only: demand real evidence that
             # the chunk is about the topic, not a stray mention.
@@ -574,12 +628,11 @@ def _library_context_best_effort(
             # only corroborate a recurring token.
             tok = next(iter(shared))
             occurrences = chunk_tokens.count(tok)
-            counts = (occurrences >= 3
-                      or tok in title_tokens.get(row["doc_id"],
-                                                 set())
-                      or (occurrences >= 2
-                          and len(chunk_set
-                                  & distinctive_support) >= 3))
+            decisions.append(
+                occurrences >= 3
+                or tok in title_tokens.get(row["doc_id"], set())
+                or (occurrences >= 2
+                    and len(chunk_set & distinctive_support) >= 3))
         else:
             # No shared token at all: the token rules have
             # nothing to say. §99 (F-06): the semantic gate
@@ -591,14 +644,27 @@ def _library_context_best_effort(
             # unrelated chunk scores far under it and stays
             # out. Model unavailable -> None -> the IDF
             # decision (no) stands: fail-open, never a crash.
-            counts = False
-            if semantic_tries < _SEMANTIC_MAX_CHUNKS:
-                semantic_tries += 1
-                sim = _semantic_similarity(topic, text)
-                counts = (sim is not None
-                          and sim >= _SEMANTIC_MIN_SIM)
+            # None here means "decide from the batched score
+            # in pass 2"; past the cap the decision is False,
+            # exactly as the old inline counter did.
+            if len(semantic_rows) < _SEMANTIC_MAX_CHUNKS:
+                semantic_rows.append(len(decisions))
+                semantic_texts.append(text)
+                decisions.append(None)
+            else:
+                decisions.append(False)
+    sims = (_semantic_similarities(topic, semantic_texts)
+            if semantic_texts else [])
+    sim_by_row = {row_i: sim
+                  for row_i, sim in zip(semantic_rows, sims)}
+    for row_i, (row, counts) in enumerate(zip(chunks, decisions)):
+        if counts is None:
+            sim = sim_by_row.get(row_i)
+            counts = (sim is not None
+                      and sim >= _SEMANTIC_MIN_SIM)
         if not counts:
             continue
+        text = (row.get("text") or "")
         doc_id = row["doc_id"]
         piece = (f"--- {names.get(doc_id, doc_id)} ---\n{text}")
         if total + len(piece) + 2 > MAX_CONTEXT_CHARS:

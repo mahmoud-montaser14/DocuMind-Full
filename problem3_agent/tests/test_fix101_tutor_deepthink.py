@@ -4,13 +4,15 @@ and DeepThink working in tutor + writing (user request
 
 Item 1 — the live tutor+search failure, reproduced: with
 force_search on, the search RAN and grounded the draft, but
-verification dropped the definition and the web note's
-doc_id ("") took the TEMPLATE branch — a generic ungrounded
-answer with no badge, no sources, and a check question citing
-sources that were never shown. The fix keeps a web-grounded
-explanation that fails verification (grounded, unverified)
+the check dropped a core part and the web note's doc_id ("")
+took the TEMPLATE branch — a generic ungrounded answer with
+no badge, no sources, and a check question citing sources
+that were never shown. The fix keeps a web-grounded
+explanation that fails the check (grounded, unverified)
 instead of the template, and a check question may only cite
-sources the answer actually used.
+sources the answer actually used. (§perf: the LLM verify pass
+is gone — the rule check is the check now, and the question
+rides in the merged explain call.)
 
 Item 2 — DeepThink in tutor + writing: the explanation /
 writing answer is generated through the reasoning model and
@@ -128,11 +130,15 @@ def test_tutor_search_verify_drops_core_keeps_grounded(monkeypatch):
     """The live failure, reproduced on the CURRENT code path:
     tutor + force_search on the unlisted live topic, search
     returns results, the explanation is generated from them,
-    but verification drops the definition sentence. The answer
-    must stay the web-grounded explanation (grounded,
-    unverified) — NOT the generic template — and the search
-    evidence must ride on the reply so the client badges it
-    and lists the sources."""
+    but the rule check drops a core part (§perf: the old LLM
+    verdict is gone — here the generated example is empty, so
+    _rule_check_explanation raises). The answer must stay the
+    web-grounded explanation (grounded, unverified) — NOT the
+    generic template — and the search evidence must ride on the
+    reply so the client badges it and lists the sources. The
+    check question rides in the SAME merged call now (no
+    separate _llm_quiz call): a grounded turn may keep a
+    source-citing question."""
     monkeypatch.setattr("problem3_agent.agent.fallback_search",
                         _search(DL_RESULTS))
     seen = {}
@@ -140,22 +146,11 @@ def test_tutor_search_verify_drops_core_keeps_grounded(monkeypatch):
     def _fake_chat(messages, temperature=0.0, max_tokens=None,
                    min_interval=None, exclude=None, **kwargs):
         text = "\n".join(m["content"] for m in messages)
-        if "For each numbered sentence below" in text:
-            # Verifier drops the FIRST sentence (the
-            # definition) as unsupported, keeps the rest.
-            after = text.split("Sentences:", 1)[1]
-            lines = [ln for ln in after.splitlines()
-                     if ln.split(".")[0].strip().isdigit()]
-            return json.dumps(
-                {"verdicts": [False] + [True] * (len(lines) - 1)})
         if "Explain the topic below" in text:
             seen["explain"] = text
-            return json.dumps(DL_EXPLANATION)
-        if "Answer each multiple-choice" in text:
-            return _quiz_verify_ok()
-        if "multiple-choice questions" in text:
-            return json.dumps(
-                {"questions": [SOURCE_CITING_QUESTION]})
+            merged = dict(DL_EXPLANATION, example="",
+                          check_question=SOURCE_CITING_QUESTION)
+            return json.dumps(merged)
         raise AssertionError("unexpected LLM call: " + text[:120])
 
     monkeypatch.setattr("problem3_agent.agent.llm.chat", _fake_chat)
@@ -182,9 +177,9 @@ def test_tutor_search_verify_drops_core_keeps_grounded(monkeypatch):
     assert body["grounding"]["grounded"] is True, body
     assert body["grounding"]["source"] == "web search", body
     # The trace names the web core-drop branch, not the template.
-    assert "llm_verify_dropped_core_web" in _actions(body), \
+    assert "rule_verify_dropped_core_web" in _actions(body), \
         body["trace"]
-    assert "llm_verify_dropped_core" not in _actions(body), \
+    assert "rule_verify_dropped_core" not in _actions(body), \
         body["trace"]
     # Grounded turn: the check question MAY cite the sources
     # the answer actually used.

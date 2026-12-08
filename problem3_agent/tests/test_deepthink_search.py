@@ -416,8 +416,12 @@ def test_deepthink_reasoning_model_and_trace(monkeypatch):
 
 def test_deepthink_falls_back_when_reasoning_model_fails(monkeypatch):
     """Reasoning model down: the default chain answers with the
-    same think-step-by-step instruction, and its <think> block
-    still fills the trace."""
+    same think-step-by-step instruction. §102: the fallback's
+    think-tag content is NOT surfaced as a thinking block — a
+    thinking block is shown only when DeepThink actually ran
+    OK, so a failed attempt shows the honesty note and no
+    block at all (the old assertion that the block "still
+    fills the trace" is reversed by that decision)."""
     _no_search(monkeypatch)
     seen = {}
 
@@ -442,7 +446,7 @@ def test_deepthink_falls_back_when_reasoning_model_fails(monkeypatch):
     assert body["reply"].startswith("The answer is 4."), body
     assert "DeepThink did not run" in body["reply"], body
     assert body["deepthink_status"] == "reasoning_failed", body
-    assert body["thinking"] == "step one", body
+    assert body["thinking"] is None, body
     assert "Think step by step" in seen["system"]
     # (The "deepthink_fallback" trace step is not asserted: the
     # trace caps at MAX_STEPS — decision 68. The thinking field

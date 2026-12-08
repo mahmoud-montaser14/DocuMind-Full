@@ -16,8 +16,10 @@ restart. Loading never happens on import.
 """
 from __future__ import annotations
 
+import importlib
 import json
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -137,9 +139,21 @@ from problem1_rag.export_share import public_router as share_public_router
 from problem1_rag.export_share import router as export_share_router
 from problem1_rag.flashcards import router as flashcards_router
 from problem1_rag.audio_overview import router as audio_overview_router
+from problem1_rag.diacritize import router as diacritize_router
 from problem1_rag.tts import router as tts_router
 from problem2_audio.app import router as audio_router
-from problem3_agent.app import router as agent_router
+# NOTE (perf plan §3.6 / §6.3, 2026-12-08): problem3_agent is
+# NOT imported here. It pulls langgraph + langchain + langsmith
+# (~0.8 s of the ~1.7 s `import main` on this VM — the only
+# heavy marginal import; every other router costs <=0.05 s
+# once the problem1_rag base is loaded), and its routes are
+# only needed for /agent/* calls. The router is loaded lazily
+# by _LazyAgentRouterMiddleware below, on the first request
+# whose path actually needs it. Light endpoints (/health,
+# /config, /quota, /qa/*, /notebooks/*, static) never pay it.
+# The diacritize router above is problem1_rag, stays eager,
+# and owns /agent/diacritize — so that one /agent/* path does
+# NOT trigger the lazy load.
 from problem4_inclusive.app import router as learn_router
 # NOTE (decision 40): the invoice-extraction UI and endpoint were
 # removed at the user's request. The problem5_extraction package
@@ -178,10 +192,81 @@ app.include_router(export_share_router)
 app.include_router(share_public_router)
 app.include_router(flashcards_router)
 app.include_router(audio_overview_router)
+app.include_router(diacritize_router)
 app.include_router(tts_router)
 app.include_router(audio_router)
-app.include_router(agent_router)
+# No agent_router include here — see the lazy-load note above.
 app.include_router(learn_router)
+
+
+# --- Lazy /agent router (perf plan §6.3) ---------------------------
+# problem3_agent.app imports langgraph/langchain/langsmith
+# (~0.8 s). Loading it on the first /agent/* request instead
+# of at import keeps `import main` (and every light endpoint
+# on a fresh serverless invocation) fast, while every /agent
+# route keeps working — the first /agent call pays the import
+# once per process, then the routes are registered for good.
+# A pure ASGI middleware (not BaseHTTPMiddleware): it only
+# inspects the scope and passes messages through untouched,
+# so it cannot disturb streaming responses. Lock-guarded +
+# double-checked: two concurrent first requests load the
+# router exactly once. If the import itself raises, the
+# exception propagates as a 500 — a failed agent import is
+# a real outage for /agent routes, not a 404 to hide.
+# Known limit: /openapi.json requested before any /agent
+# call lists no /agent routes (the app's own client never
+# reads it; the routes appear after the first /agent call).
+_agent_router_lock = threading.Lock()
+_agent_router_loaded = False
+
+
+def _ensure_agent_router() -> None:
+    global _agent_router_loaded
+    if _agent_router_loaded:
+        return
+    with _agent_router_lock:
+        if _agent_router_loaded:
+            return
+        module = importlib.import_module("problem3_agent.app")
+        app.include_router(module.router)
+        # include_router appends AFTER the static mount ("/",
+        # added last in main.py), and the mount matches every
+        # path — so the agent routes would 404 behind it.
+        # Move the new entry in front of the mount instead.
+        # The route list is replaced atomically (one
+        # assignment) so a concurrent request sees either the
+        # old list or the new one, never a torn middle state.
+        routes = list(app.router.routes)
+        entry = routes.pop()
+        for i, route in enumerate(routes):
+            if getattr(route, "name", None) == "web-ui":
+                routes.insert(i, entry)
+                break
+        else:
+            routes.append(entry)
+        app.router.routes = routes
+        _agent_router_loaded = True
+
+
+class _LazyAgentRouterMiddleware:
+    """Load the /agent router on the first request that needs
+    it. /agent/diacritize is eager (problem1_rag router) and
+    must NOT trigger the load."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if (path == "/agent" or path.startswith("/agent/")) \
+                    and path != "/agent/diacritize" \
+                    and not path.startswith("/agent/diacritize/"):
+                _ensure_agent_router()
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_LazyAgentRouterMiddleware)
 
 
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):

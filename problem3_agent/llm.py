@@ -82,6 +82,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -328,7 +329,8 @@ def _call_provider_full(provider: dict, messages: list[dict],
                         temperature: float, max_tokens: int | None,
                         min_interval: float | None,
                         timeout_s: float | None = None,
-                        max_attempts: int | None = None
+                        max_attempts: int | None = None,
+                        per_model_throttle: bool = False
                         ) -> tuple[str, str | None]:
     """One provider, with the existing bounded retries. Returns
     (reply content, reasoning_content or None): reasoning models
@@ -365,7 +367,8 @@ def _call_provider_full(provider: dict, messages: list[dict],
         timeout_s=timeout_s, max_attempts=max_attempts,
         throttle_fn=_throttle, min_interval=min_interval,
         throttle_mode="first", otp_mode="failover",
-        capture_reasoning=True, logger=logger)
+        capture_reasoning=True, logger=logger,
+        per_model_throttle=per_model_throttle)
 
 
 def _call_provider(provider: dict, messages: list[dict],
@@ -389,7 +392,9 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                         timeout_s: float | None = None,
                         max_attempts: int | None = None,
                         exclude: set[str] | frozenset | None = None,
-                        deadline: float | None = None
+                        deadline: float | None = None,
+                        on_token: Callable[[str], None] | None = None,
+                        per_model_throttle: bool = False
                         ) -> tuple[str, str | None, bool]:
     """DeepThink (decision 74-memory-UI, item B): answer with the
     reasoning model already in the failover chain (NVIDIA
@@ -446,6 +451,8 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                 provider_kwargs["timeout_s"] = timeout_s
             if max_attempts is not None:
                 provider_kwargs["max_attempts"] = max_attempts
+            if per_model_throttle:
+                provider_kwargs["per_model_throttle"] = True
             content, reasoning = _call_provider_full(
                 target, _guard_prompt_size(messages), temperature,
                 max_tokens, min_interval, **provider_kwargs)
@@ -485,6 +492,13 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
         # by the chain length, so the walk fits inside it
         # instead of multiplying timeout_s per provider.
         fallback_kwargs["deadline"] = time.monotonic() + timeout_s
+    if on_token is not None:
+        # §perf: the reasoning-model attempt above is not
+        # streamed (single provider call) — only the fallback
+        # chain streams, token by token.
+        fallback_kwargs["on_token"] = on_token
+    if per_model_throttle:
+        fallback_kwargs["per_model_throttle"] = True
     content = chat(fallback_messages, **fallback_kwargs)
     return content, None, False
 
@@ -494,7 +508,8 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
                  min_interval: float | None = None,
                  exclude: set[str] | frozenset | None = None,
                  timeout_s: float | None = None,
-                 max_attempts: int | None = None) -> str:
+                 max_attempts: int | None = None,
+                 per_model_throttle: bool = False) -> str:
     """One SMALL utility call on the Groq utility model
     (allam-2-7b, §86): router JSON, memory extraction,
     simplification, and other short structured calls — 6/6
@@ -530,6 +545,8 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
         kwargs["timeout_s"] = timeout_s
     if max_attempts is not None:
         kwargs["max_attempts"] = max_attempts
+    if per_model_throttle:
+        kwargs["per_model_throttle"] = True
     return chat(messages, **kwargs)
 
 
@@ -593,7 +610,9 @@ def chat(messages: list[dict], temperature: float = 0.0,
          timeout_s: float | None = None,
          max_attempts: int | None = None,
          groq_failover: bool = True,
-         deadline: float | None = None) -> str:
+         deadline: float | None = None,
+         on_token: Callable[[str], None] | None = None,
+         per_model_throttle: bool = False) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -645,6 +664,13 @@ def chat(messages: list[dict], temperature: float = 0.0,
     max_tokens=None (the default) sends no cap, so the model is free
     in reply length; pass a value only for calls whose output must
     stay short (JSON, single-question rewrites, translations).
+
+    `on_token` (§perf, streaming): when set, the final reply is
+    streamed token-by-token to the callback (see
+    shared_llm.run_chain); None (the default) keeps the old
+    non-streaming behaviour. `per_model_throttle` (§perf): when
+    True, the throttle wait is keyed per (provider, model)
+    instead of the process-global last call.
     """
     global _last_provider
     chain = resolve_llm_chain()
@@ -652,7 +678,8 @@ def chat(messages: list[dict], temperature: float = 0.0,
         chain, messages, call_fn=_call_provider,
         guard_fn=_guard_prompt_size, temperature=temperature,
         max_tokens=max_tokens, timeout_s=timeout_s,
-        deadline=deadline,
+        deadline=deadline, on_token=on_token,
+        per_model_throttle=per_model_throttle,
         max_attempts=max_attempts, min_interval=min_interval,
         min_interval_for=lambda i, attempted: (
             min_interval if attempted == 0 else 0.0),

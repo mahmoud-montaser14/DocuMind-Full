@@ -1,0 +1,10 @@
+name: tiny_voca_frontend_web
+description: >-
+  Web (dart2js) build of the tiny-voca text frontend for the DocuMind
+  website. Copy of the Flutter demo's `tiny_voca_frontend` package
+  (`~/workspace/flutter-tiny-voca/app/lib/frontend/`) with the `dart:io`
+  seams replaced by fetch / JS-interop equivalents. No dependencies.
+version: 0.1.0
+
+environment:
+  sdk: ^3.14.0

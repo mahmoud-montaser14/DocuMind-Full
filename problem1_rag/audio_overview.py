@@ -62,20 +62,55 @@ the notebook must belong to the caller or 404 (the same
 ownership check as notebooks.py); anonymous is 503, like
 the other notebook writes. No new Supabase tables, no new
 SQL, no new paid service.
+
+Perf (plan §3.6, 2026-12-08 — the 10x round):
+- POST /notebooks/audio-overview/stream — the same request
+  shape as POST /audio-overview, answered as server-sent
+  events: one `chunk` {"index", "audio_b64", "mime"} per
+  synthesised sentence, then `done` {"chunks", "cached",
+  "script"} — the script rides in `done` so the client can
+  put it in the chat log;
+  a mid-stream synthesis failure ends the stream with an
+  `error` {"message"} event. The first chunk is emitted as
+  soon as the first sentence is synthesised, so the client
+  plays it while the rest synthesises (time-to-first-audio
+  is the 10x lever; total time is still bounded by script +
+  synthesis). POST /audio-overview is unchanged (the
+  fallback) — same response body as before.
+- Per-stage server timers (LOG-ONLY): every audio-overview
+  call logs script_ms / synth_ms / transfer_ms (+
+  context_ms), so the live ~90 s vs 55 s gap can be
+  explained after push.
+- Audio cache: a synthesised overview is cached per
+  notebook fingerprint (user + scope + context hash +
+  language + preferred voice) in memory and in the existing
+  Supabase Storage bucket (documind-uploads, the same
+  put_object/get_object the library docs use — no new
+  bucket, no new table). A repeat press of an unchanged
+  notebook returns the cached audio without re-running the
+  LLM or the synthesis.
+- Script cap: the script generation is capped at 800 output
+  tokens (under Groq's 1,000 OTPM cap). This is an INTERNAL
+  generation, not a free-text chat reply — the no-cap rule
+  covers chat replies only.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import logging
 import os
 import re
 import threading
 import time
 import wave
+from collections import OrderedDict
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import llm
@@ -87,6 +122,7 @@ from .notebooks import (
     _LANG_NAMES, _coverage_for_topic, _library_context_for_topic,
     _library_context_whole, _notebook_context,
     NO_LLM_DETAIL)
+from .supabase_store import SupabaseError, supabase as _sb
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +204,15 @@ _SCRIPT_SYSTEM = (
 )
 
 
+# §perf (plan §3.6c): the script is an INTERNAL generation,
+# not a free-text chat reply — Mahmoud's no-cap rule covers
+# chat replies only. 800 output tokens stays under Groq's
+# hidden 1,000 output-tokens/min cap, so the script call no
+# longer 429s and restarts on another provider (the old 1200
+# exceeded the cap by itself).
+SCRIPT_MAX_TOKENS = 800
+
+
 def _script(text: str, lang: str, topic: str | None = None) -> str:
     """One LLM call for the spoken script. `topic` narrows
     the overview to that topic ("" when the whole context is
@@ -190,12 +235,32 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
               lang=_LANG_NAMES[lang],
               terms=_AR_TERMS_RULE if lang == "ar" else "")},
          {"role": "user", "content": user_content}],
-        budget_s=15.0, temperature=0.3, max_tokens=1200)
+        budget_s=15.0, temperature=0.3, max_tokens=SCRIPT_MAX_TOKENS)
     return (reply or "").strip()
 
 
+# --- Per-stage server timers (perf plan §3.6, LOG-ONLY) --------
+def _log_audio_timers(endpoint: str, *, cached: bool = False,
+                      **ms) -> None:
+    """One log line per audio-overview call: script_ms /
+    synth_ms / transfer_ms (+ context_ms when the caller
+    measured it). LOG-ONLY — no behaviour change. The timers
+    explain the live ~90 s vs 55 s gap after push: they say
+    which stage ate the time. transfer_ms is the server-side
+    serialisation (base64 encode); the network transfer
+    itself is not visible server-side and is NOT in this
+    number."""
+    parts = " ".join(
+        f"{k}={v}" if isinstance(v, int) else f"{k}={v:.1f}"
+        for k, v in ms.items())
+    logger.info("audio_overview timers endpoint=%s cached=%s %s",
+                endpoint, cached, parts)
+
+
 def _overview_response(text: str, lang: str,
-                       topic: str | None = None) -> dict:
+                       topic: str | None = None,
+                       timers: dict | None = None,
+                       log_endpoint: str = "audio-overview") -> dict:
     """Script + best-effort audio for one context text — the
     shared core of both overview endpoints. 502 when the
     script comes back empty. §91: audio failure never fails
@@ -207,21 +272,31 @@ def _overview_response(text: str, lang: str,
     the browser voice; it may offer the browser voice only as
     an explicit user choice. On success the response carries
     the voice label (voice_engine / voice_model / voice_name)
-    so the user can see which real voice spoke."""
+    so the user can see which real voice spoke. `timers`
+    (perf, LOG-ONLY) carries the caller's context_ms in and
+    the script/synthesis/transfer timings are added here."""
+    timers = dict(timers or {})
+    t0 = time.monotonic()
     script = _script(text, lang, topic)
+    timers["script_ms"] = (time.monotonic() - t0) * 1000.0
     if not script:
         raise HTTPException(
             status_code=502, detail="The overview came back empty.")
+    t0 = time.monotonic()
     audio, audio_error = _synthesize(script, lang)
+    timers["synth_ms"] = (time.monotonic() - t0) * 1000.0
     if audio is None:
         logger.info("Audio overview voice path=client (no server "
                     "audio): %s", audio_error)
+    t0 = time.monotonic()
+    audio_b64 = (base64.b64encode(audio["audio"]).decode("ascii")
+                 if audio else None)
+    timers["transfer_ms"] = (time.monotonic() - t0) * 1000.0
+    _log_audio_timers(log_endpoint, cached=False, **timers)
     return {
         "script": script,
         "language": lang,
-        "audio_base64": (
-            base64.b64encode(audio["audio"]).decode("ascii")
-            if audio else None),
+        "audio_base64": audio_b64,
         "audio_mime": audio["mime"] if audio else None,
         "audio_available": audio is not None,
         # Which voice actually spoke — orpheus / gtts / client
@@ -245,6 +320,186 @@ def _overview_response(text: str, lang: str,
         # the causes instead).
         "voice_note": audio.get("voice_note") if audio else None,
     }
+
+
+# --- Audio cache (perf plan §3.6b) --------------------------------
+# A synthesised overview is cached per notebook fingerprint
+# so a repeat press of an unchanged notebook returns the
+# cached audio without re-running the LLM or the synthesis
+# (~90 s -> ~1 s). Two layers: an in-memory OrderedDict
+# (per-process, FIFO cap — on Vercel serverless this only
+# helps warm re-presses in the same instance) and the
+# EXISTING Supabase Storage bucket (documind-uploads — the
+# same put_object/get_object the library docs use, same
+# user-prefixed keys; no new bucket, no new table, no new
+# SQL). Storage is the durable layer; any Storage failure
+# is a cache miss / a skipped store, never an error — the
+# cache must never break generation.
+_AUDIO_CACHE_MEMORY_MAX = 32
+_AUDIO_CACHE_MEMORY: OrderedDict[str, dict] = OrderedDict()
+_AUDIO_CACHE_PREFIX = "audio-overview"
+
+
+def _preferred_voice(lang: str) -> str:
+    """The voice the next synthesis would prefer — Orpheus
+    when the LLM endpoint is Groq, else gTTS. Part of the
+    cache key: the same notebook cached under Orpheus must
+    not be served when the endpoint has moved to gTTS (and
+    vice versa)."""
+    return "orpheus" if _orpheus_config(lang) is not None else "gtts"
+
+
+def _audio_fingerprint(user: Principal, scope: str,
+                       context_text: str, lang: str) -> str:
+    """SHA-256 over user + scope + context hash + language +
+    preferred voice. The lookup key is computed BEFORE the
+    script is generated: the script is LLM output (temp 0.3,
+    non-deterministic), so a script hash in the lookup key
+    would miss on every repeat press and the cache would
+    never hit. The script hash is stored IN the cached entry
+    instead (manifest "script_sha"), so a cached entry is
+    still identifiable. A repeat press of an unchanged
+    notebook — same docs, same language, same voice — hits.
+    `scope` is "notebook:<id>", "topic:<topic>" or
+    "library:whole", so the two endpoints share one key
+    space without colliding."""
+    context_sha = hashlib.sha256(
+        (context_text or "").encode("utf-8")).hexdigest()
+    raw = "|".join([user.user_id or "anon", scope, context_sha,
+                    lang, _preferred_voice(lang)])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _cache_entry_from_audio(script: str, lang: str,
+                            audio: dict) -> dict:
+    """The cache entry shape (memory + Storage manifest share
+    it; the audio bytes ride alongside in memory and as the
+    sibling object in Storage)."""
+    return {
+        "script": script,
+        "language": lang,
+        "mime": audio["mime"],
+        "voice_path": audio["voice_path"],
+        "voice_engine": audio["voice_engine"],
+        "voice_model": audio["voice_model"],
+        "voice_name": audio["voice_name"],
+        "voice_note": audio.get("voice_note"),
+        "audio": audio["audio"],
+        "script_sha": hashlib.sha256(
+            script.encode("utf-8")).hexdigest(),
+    }
+
+
+def _cached_response_body(entry: dict) -> dict:
+    """The _overview_response response dict for a cache hit —
+    byte-identical in shape (same keys, same meanings),
+    built from the stored entry instead of a fresh
+    generation."""
+    return {
+        "script": entry["script"],
+        "language": entry["language"],
+        "audio_base64": base64.b64encode(
+            entry["audio"]).decode("ascii"),
+        "audio_mime": entry["mime"],
+        "audio_available": True,
+        "voice_path": entry["voice_path"],
+        "audio_status": "ok",
+        "audio_error": None,
+        "voice_engine": entry["voice_engine"],
+        "voice_model": entry["voice_model"],
+        "voice_name": entry["voice_name"],
+        "voice_note": entry.get("voice_note"),
+    }
+
+
+def _cache_lookup(fingerprint: str, user: Principal) -> dict | None:
+    """Cached entry or None. Memory first, then Supabase
+    Storage (manifest JSON + audio object); a Storage hit
+    back-fills memory. Any Storage failure is a miss, never
+    an error. Anonymous users get the memory layer only —
+    Storage objects are user-prefixed and an anonymous entry
+    would land outside any owner's prefix."""
+    entry = _AUDIO_CACHE_MEMORY.get(fingerprint)
+    if entry is not None:
+        _AUDIO_CACHE_MEMORY.move_to_end(fingerprint)
+        return entry
+    if not _sb.enabled() or user.user_id is None:
+        return None
+    try:
+        manifest_raw = _sb.get_object(
+            f"{_AUDIO_CACHE_PREFIX}/{fingerprint}.json",
+            user_id=user.user_id, token=user.token)
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+        audio_bytes = _sb.get_object(
+            manifest["audio_key"],
+            user_id=user.user_id, token=user.token)
+    except Exception as exc:  # noqa: BLE001 — any Storage
+        # failure is a miss, never an error (the client itself
+        # can raise outside SupabaseError, e.g. httpx.InvalidURL
+        # on a malformed base URL — a cache path must not 500
+        # the overview).
+        logger.info("audio cache miss (storage): %s",
+                    type(exc).__name__)
+        return None
+    entry = dict(manifest)
+    entry["audio"] = audio_bytes
+    entry.pop("audio_key", None)
+    if len(_AUDIO_CACHE_MEMORY) >= _AUDIO_CACHE_MEMORY_MAX:
+        _AUDIO_CACHE_MEMORY.popitem(last=False)
+    _AUDIO_CACHE_MEMORY[fingerprint] = entry
+    return entry
+
+
+def _cache_store(fingerprint: str, user: Principal,
+                 entry: dict) -> None:
+    """Store in memory (FIFO cap) + Supabase Storage (audio
+    object, then the manifest as the commit marker — a
+    manifest without audio is never written first, so a
+    lookup never finds a manifest pointing at a missing
+    object). Best-effort throughout: a Storage failure is
+    logged and the in-memory entry still serves this
+    process."""
+    if len(_AUDIO_CACHE_MEMORY) >= _AUDIO_CACHE_MEMORY_MAX:
+        _AUDIO_CACHE_MEMORY.popitem(last=False)
+    _AUDIO_CACHE_MEMORY[fingerprint] = entry
+    if not _sb.enabled() or user.user_id is None:
+        return
+    mime = entry["mime"]
+    ext = ("wav" if mime == "audio/wav" else
+           "mp3" if mime == "audio/mpeg" else "bin")
+    audio_key = f"{_AUDIO_CACHE_PREFIX}/{fingerprint}.{ext}"
+    manifest = {k: v for k, v in entry.items() if k != "audio"}
+    manifest["audio_key"] = audio_key
+    try:
+        _sb.put_object(audio_key, entry["audio"], mime,
+                       user_id=user.user_id, token=user.token)
+        _sb.put_object(
+            f"{_AUDIO_CACHE_PREFIX}/{fingerprint}.json",
+            json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+            "application/json",
+            user_id=user.user_id, token=user.token)
+    except Exception as exc:  # noqa: BLE001 — best-effort
+        # store (see _cache_lookup: any Storage failure is
+        # logged and the in-memory entry still serves).
+        logger.info("audio cache store failed (storage): %s", exc)
+
+
+def _topic_context(user: Principal, topic: str,
+                   notebook_id: str | None) -> tuple[str, str]:
+    """(context text, cache scope) for a topic overview —
+    shared by /audio-overview and /audio-overview/stream, so
+    the two can never disagree about what grounds the
+    script."""
+    if notebook_id is not None:
+        text, _truncated = _notebook_context(user, notebook_id)
+        return text, f"notebook:{notebook_id}"
+    if is_library_meta_question(topic):
+        # §97 (item 4): a meta question / whole-scope overview
+        # is grounded in the WHOLE library.
+        text, _truncated = _library_context_whole(user)
+        return text, "library:whole"
+    text, _truncated = _library_context_for_topic(user, topic)
+    return text, f"topic:{topic}"
 
 
 class TopicOverviewRequest(BaseModel):
@@ -316,24 +571,48 @@ def audio_overview_topic(req: TopicOverviewRequest,
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
     notebook_id = (req.notebook_id or "").strip() or None
-    if notebook_id is not None:
-        text, _truncated = _notebook_context(user, notebook_id)
-    elif is_library_meta_question(topic):
-        # §97 (item 4): a meta question / whole-scope overview
-        # ("summarize my documents") is grounded in the WHOLE
-        # library — the topic retrieval gate has no topic to
-        # match, and the coverage pre-check promises this
-        # generates. The script is still documents-only.
-        text, _truncated = _library_context_whole(user)
-    else:
-        text, _truncated = _library_context_for_topic(user, topic)
+    t0 = time.monotonic()
+    text, scope = _topic_context(user, topic, notebook_id)
+    context_ms = (time.monotonic() - t0) * 1000.0
     # The script's language follows the request (the topic),
     # not the documents — see _request_language.
     lang = _request_language(topic, text)
-    body = _overview_response(text, lang, topic)
+    # §perf (§3.6b): a repeat press of an unchanged notebook
+    # returns the cached audio — no LLM call, no synthesis.
+    fingerprint = _audio_fingerprint(user, scope, text, lang)
+    cached = _cache_lookup(fingerprint, user)
+    if cached is not None:
+        _log_audio_timers("topic-audio-overview", cached=True,
+                          context_ms=context_ms, script_ms=0.0,
+                          synth_ms=0.0, transfer_ms=0.0)
+        body = _cached_response_body(cached)
+    else:
+        body = _overview_response(
+            text, lang, topic,
+            timers={"context_ms": context_ms},
+            log_endpoint="topic-audio-overview")
+        if body["audio_available"]:
+            _cache_store(fingerprint, user,
+                         _cache_entry_from_body(body))
     body["topic"] = topic
     body["notebook_id"] = notebook_id
     return body
+
+
+def _cache_entry_from_body(body: dict) -> dict:
+    """A cache entry from a just-generated response body —
+    the audio bytes ride base64 in the body, so they are
+    decoded back once here (symmetric with the encode the
+    timers measured as transfer_ms)."""
+    return _cache_entry_from_audio(
+        body["script"], body["language"],
+        {"audio": base64.b64decode(body["audio_base64"]),
+         "mime": body["audio_mime"],
+         "voice_path": body["voice_path"],
+         "voice_engine": body["voice_engine"],
+         "voice_model": body["voice_model"],
+         "voice_name": body["voice_name"],
+         "voice_note": body.get("voice_note")})
 
 
 class NotebookOverviewRequest(BaseModel):
@@ -356,14 +635,305 @@ def audio_overview(notebook_id: str,
     `lang` when given, else the documents' language."""
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    t0 = time.monotonic()
     text, _truncated = _notebook_context(user, notebook_id)
+    context_ms = (time.monotonic() - t0) * 1000.0
     lang = (req.lang or "").strip().lower() \
         if req is not None else ""
     if lang not in _LANG_NAMES:
         # No (valid) request language: the documents decide,
         # as before.
         lang = "ar" if _is_arabic(text) else "en"
-    return _overview_response(text, lang)
+    # §perf (§3.6b): a repeat press of an unchanged notebook
+    # returns the cached audio — no LLM call, no synthesis.
+    fingerprint = _audio_fingerprint(
+        user, f"notebook:{notebook_id}", text, lang)
+    cached = _cache_lookup(fingerprint, user)
+    if cached is not None:
+        _log_audio_timers("notebook-audio-overview", cached=True,
+                          context_ms=context_ms, script_ms=0.0,
+                          synth_ms=0.0, transfer_ms=0.0)
+        return _cached_response_body(cached)
+    body = _overview_response(
+        text, lang, timers={"context_ms": context_ms},
+        log_endpoint="notebook-audio-overview")
+    if body["audio_available"]:
+        _cache_store(fingerprint, user,
+                     _cache_entry_from_body(body))
+    return body
+
+
+class _StreamAbort(RuntimeError):
+    """Mid-stream synthesis failure: the generator turns it
+    into an `error` SSE event instead of raising (the HTTP
+    status is already 200 — the stream has begun)."""
+
+
+# The stream's whole synthesis budget: the SSE response must
+# finish inside Vercel's ~60 s function cap, so the per-chunk
+# synthesis stops with an honest `error` event at 45 s
+# instead of being killed mid-stream with no event at all.
+_STREAM_SYNTH_BUDGET_SECONDS = 45.0
+
+
+def _split_script_sentences(script: str) -> list[str]:
+    """The script as sentences (the gTTS streaming unit):
+    sentence boundaries first; a script with no sentence
+    punctuation is one chunk."""
+    text = " ".join((script or "").split())
+    if not text:
+        return []
+    return [s for s in _SENTENCE_SPLIT_RE.split(text) if s]
+
+
+def _gtts_sentence_timed(sentence: str, lang: str,
+                         timeout: float = 15.0) -> tuple[bytes, str]:
+    """One gTTS sentence call in a daemon thread with a
+    bounded wait — the same pattern as _synthesize: a hung
+    network must stall one chunk, never the whole stream."""
+    result: list = []
+    errors: list = []
+
+    def _work() -> None:
+        try:
+            result.append(_synthesize_gtts(sentence, lang))
+        except Exception as exc:  # noqa: BLE001 — the reason,
+            # not a crash: the caller turns it into an error
+            # event.
+            errors.append(exc)
+
+    thread = threading.Thread(target=_work, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout)
+    if thread.is_alive():
+        raise RuntimeError(
+            f"gTTS timed out after {timeout:.0f} s on a sentence")
+    if errors:
+        raise RuntimeError(f"gTTS failed: {errors[0]}")
+    if not result or not result[0]:
+        raise RuntimeError("gTTS produced no audio")
+    return result[0]
+
+
+def _sse(event: str, payload: dict) -> str:
+    """One server-sent event: `event: <name>` + a JSON `data:`
+    line. The client reads the event name from the `event:`
+    line and the fields from the JSON — the JSON carries
+    exactly the contract fields, nothing extra."""
+    return (f"event: {event}\n"
+            f"data: {json.dumps(payload, ensure_ascii=False)}\n\n")
+
+
+def _combine_stream_audio(chunks: list[tuple[bytes, str]],
+                          voice_path: str) -> tuple[bytes, str]:
+    """One blob for the cache from per-sentence stream chunks:
+    Orpheus WAVs combine with the stdlib wave join; gTTS MP3
+    frames concatenate (each frame is independently
+    decodable)."""
+    if voice_path == "orpheus":
+        return _combine_wav([c[0] for c in chunks]), "audio/wav"
+    return b"".join(c[0] for c in chunks), "audio/mpeg"
+
+
+def _stream_audio_events(script: str, lang: str,
+                         fingerprint: str, user: Principal,
+                         timers: dict):
+    """Yield SSE strings for one script: one `chunk` event per
+    synthesised sentence, then `done` {"chunks", "cached":
+    false, "script": <the script text>} — the script rides
+    in `done` so the client can put it in the chat log
+    instead of the generic "ready" fallback. The FIRST chunk is yielded as soon as the first
+    sentence is synthesised — the client plays it while the
+    rest synthesises (that is the 10x lever:
+    time-to-first-audio, not total time). Voice choice is
+    made before the first chunk: Orpheus when the LLM
+    endpoint is Groq AND the script needs <=10 chunks (the
+    10/min RPM cap — the §97 fail-fast, which IS the pacing:
+    chunks fire sequentially, never in parallel, and never
+    more than 10 in the rolling minute); otherwise gTTS per
+    sentence. When Orpheus fails on the FIRST chunk, nothing
+    has been emitted yet, so the whole script falls back to
+    gTTS in one voice (the no-mixed-voice rule from
+    _synthesize). When it fails on a LATER chunk, the chunks
+    already sent cannot be unsent: the stream ends with an
+    `error` event and the client plays what it has plus the
+    honest note. On full success the combined audio is
+    cached (same entry shape as the non-streaming
+    endpoint)."""
+    started = time.monotonic()
+    synth_ms = 0.0
+    transfer_ms = 0.0
+    chunks: list[tuple[bytes, str]] = []
+    voice_path = "gtts"
+    try:
+        orpheus_chunks = _split_orpheus_chunks(script)
+        cfg = _orpheus_config(lang)
+        use_orpheus = (cfg is not None and 0 < len(orpheus_chunks)
+                       <= ORPHEUS_RPM_LIMIT)
+        fell_back = False
+        if use_orpheus:
+            voice_path = "orpheus"
+            for i, piece in enumerate(orpheus_chunks):
+                if (time.monotonic() - started
+                        > _STREAM_SYNTH_BUDGET_SECONDS):
+                    raise _StreamAbort(
+                        "stream synthesis budget exhausted")
+                if not try_consume(cfg["model"]):
+                    if i == 0:
+                        logger.info(
+                            "stream: Orpheus budget refused on "
+                            "first chunk; falling back to gTTS")
+                        fell_back = True
+                        break
+                    raise _StreamAbort(
+                        "orpheus_failed: "
+                        + budget_exhausted_note(lang))
+                t0 = time.monotonic()
+                try:
+                    audio = _orpheus_request_chunk(
+                        cfg["api_key"], cfg["model"], cfg["voice"],
+                        piece, timeout=ORPHEUS_CHUNK_TIMEOUT_SECONDS)
+                except Exception as exc:  # noqa: BLE001 — a
+                    # first-chunk failure falls back to gTTS
+                    # (nothing emitted yet); a later one ends
+                    # the stream with an error event.
+                    if i == 0:
+                        logger.info(
+                            "stream: Orpheus failed on first "
+                            "chunk (%s); falling back to gTTS", exc)
+                        fell_back = True
+                        break
+                    raise _StreamAbort(
+                        f"orpheus_failed: {exc}") from exc
+                synth_ms += (time.monotonic() - t0) * 1000.0
+                t0 = time.monotonic()
+                b64 = base64.b64encode(audio).decode("ascii")
+                transfer_ms += (time.monotonic() - t0) * 1000.0
+                chunks.append((audio, "audio/wav"))
+                yield _sse("chunk", {"index": i, "audio_b64": b64,
+                                     "mime": "audio/wav"})
+            if fell_back:
+                use_orpheus = False
+        if not use_orpheus:
+            voice_path = "gtts"
+            for i, sentence in enumerate(
+                    _split_script_sentences(script)):
+                if (time.monotonic() - started
+                        > _STREAM_SYNTH_BUDGET_SECONDS):
+                    raise _StreamAbort(
+                        "stream synthesis budget exhausted")
+                t0 = time.monotonic()
+                audio = _gtts_sentence_timed(sentence, lang)
+                synth_ms += (time.monotonic() - t0) * 1000.0
+                t0 = time.monotonic()
+                b64 = base64.b64encode(audio[0]).decode("ascii")
+                transfer_ms += (time.monotonic() - t0) * 1000.0
+                chunks.append((audio[0], audio[1]))
+                yield _sse("chunk", {"index": i, "audio_b64": b64,
+                                     "mime": audio[1]})
+        combined, mime = _combine_stream_audio(chunks, voice_path)
+        _cache_store(fingerprint, user, {
+            "script": script, "language": lang, "mime": mime,
+            "voice_path": voice_path,
+            **_audio_label(voice_path, lang),
+            "voice_note": None,
+            "audio": combined,
+            "script_sha": hashlib.sha256(
+                script.encode("utf-8")).hexdigest(),
+        })
+        timers["synth_ms"] = synth_ms
+        timers["transfer_ms"] = transfer_ms
+        _log_audio_timers("audio-overview-stream", cached=False,
+                          **timers)
+        yield _sse("done", {"chunks": len(chunks),
+                            "cached": False, "script": script})
+    except _StreamAbort as exc:
+        timers["synth_ms"] = synth_ms
+        timers["transfer_ms"] = transfer_ms
+        _log_audio_timers("audio-overview-stream", cached=False,
+                          **timers)
+        yield _sse("error", {"message": str(exc)})
+    except Exception as exc:  # noqa: BLE001 — a mid-stream
+        # failure must end the stream with an error event,
+        # never a half-open response.
+        timers["synth_ms"] = synth_ms
+        timers["transfer_ms"] = transfer_ms
+        _log_audio_timers("audio-overview-stream", cached=False,
+                          **timers)
+        yield _sse("error", {"message": f"synthesis_failed: {exc}"})
+
+
+def _cached_stream_events(entry: dict):
+    """The stream for a cache hit: the whole cached audio as
+    one chunk, then done {"chunks": 1, "cached": true,
+    "script": <the cached script>} — the script rides in
+    `done` (same as the fresh stream) so the client can put
+    the script text in the chat log instead of the generic
+    "ready" fallback."""
+    yield _sse("chunk", {
+        "index": 0,
+        "audio_b64": base64.b64encode(entry["audio"]).decode("ascii"),
+        "mime": entry["mime"]})
+    yield _sse("done", {"chunks": 1, "cached": True,
+                        "script": entry.get("script")})
+
+
+@router.post("/audio-overview/stream")
+def audio_overview_stream(req: TopicOverviewRequest,
+                          user: Principal = Depends(
+                              require_account_user)):
+    """The STREAMED spoken overview (perf plan §3.6a): the
+    same request shape as POST /audio-overview, answered as
+    server-sent events — one `chunk` event per synthesised
+    sentence ({"index", "audio_b64", "mime"}), then `done`
+    {"chunks", "cached", "script"} (the script rides in
+    `done` so the client can put it in the chat log); a
+    mid-stream synthesis failure
+    ends the stream with an `error` {"message"} event
+    instead. The first chunk is emitted as soon as the first
+    sentence is synthesised, so the client plays it while
+    the rest synthesises — time-to-first-audio is the 10x
+    lever; total time is still bounded by script +
+    synthesis. A repeat press of an unchanged notebook hits
+    the audio cache and streams one chunk + done {"cached":
+    true}. Errors BEFORE the stream starts (empty topic,
+    unknown notebook, no LLM, empty script) are plain HTTP
+    errors, exactly like /audio-overview."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Audio Overview is not configured.")
+    topic = (req.topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    if not llm.available():
+        raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    notebook_id = (req.notebook_id or "").strip() or None
+    t0 = time.monotonic()
+    text, scope = _topic_context(user, topic, notebook_id)
+    context_ms = (time.monotonic() - t0) * 1000.0
+    lang = _request_language(topic, text)
+    fingerprint = _audio_fingerprint(user, scope, text, lang)
+    cached = _cache_lookup(fingerprint, user)
+    if cached is not None:
+        _log_audio_timers("audio-overview-stream", cached=True,
+                          context_ms=context_ms, script_ms=0.0,
+                          synth_ms=0.0, transfer_ms=0.0)
+        return StreamingResponse(_cached_stream_events(cached),
+                                 media_type="text/event-stream")
+    t0 = time.monotonic()
+    script = _script(text, lang, topic)
+    script_ms = (time.monotonic() - t0) * 1000.0
+    if not script:
+        raise HTTPException(
+            status_code=502, detail="The overview came back empty.")
+    timers = {"context_ms": context_ms, "script_ms": script_ms}
+    return StreamingResponse(
+        _stream_audio_events(script, lang, fingerprint, user,
+                             timers),
+        media_type="text/event-stream")
 
 
 # --- Orpheus TTS on Groq (§86, conditional wiring) ---------------

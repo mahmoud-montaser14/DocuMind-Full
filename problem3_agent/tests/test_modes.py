@@ -443,7 +443,8 @@ def test_tutor_upload_keyed_by_chat_thread(monkeypatch):
                         lambda: True)
     seen = {}
 
-    def _fake_explain(topic, note=None, message="", reasoning=False):
+    def _fake_explain(topic, note=None, message="", reasoning=False,
+                      **kwargs):
         seen["note"] = note
         seen["reasoning"] = reasoning
         return {"topic": topic or "notes.pdf",

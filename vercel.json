@@ -1,1 +1,1 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"main.py":{"maxDuration":60}}}
+{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"main.py":{"maxDuration":60}},"headers":[{"headers":[{"key":"Cache-Control","value":"public, max-age=3600"}],"source":"/index.html"}]}

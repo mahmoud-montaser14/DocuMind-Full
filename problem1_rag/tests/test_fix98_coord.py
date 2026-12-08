@@ -80,7 +80,7 @@ def test_audio_script_uses_bounded_call(monkeypatch):
     assert seen["max_attempts"] == 1
     assert seen["min_interval"] == 0.0
     assert seen["temperature"] == 0.3
-    assert seen["max_tokens"] == 1200
+    assert seen["max_tokens"] == 800  # §105.5: script cap 1200 → 800
     assert seen["messages"][0]["role"] == "system"
     assert "Some context text." in seen["messages"][1]["content"]
 

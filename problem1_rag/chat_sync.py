@@ -364,6 +364,51 @@ def list_sessions(user: Principal = Depends(require_account_user),
     return out
 
 
+@router.get("/sessions/meta")
+def list_sessions_meta(user: Principal = Depends(require_account_user),
+                       limit: int | None = None,
+                       offset: int = 0):
+    """Metadata-only list (perf plan §3.1c/§3.9a): the caller's
+    sessions newest first, WITHOUT message bodies — id, title,
+    updated_at, mode, notebook_id only. The client loads this
+    on start (~10 KB at 85 chats instead of ~400 KB of full
+    bodies) and fetches a thread's messages lazily on open.
+    Pagination mirrors list_sessions (limit/offset, max 200);
+    the paginated response adds `total`. Anonymous returns an
+    empty list, like list_sessions."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        return {"sessions": []}
+    paginated = limit is not None or offset != 0
+    if limit is None:
+        limit = DEFAULT_LIST_LIMIT
+    if limit < 1 or limit > MAX_LIST_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"limit must be 1–{MAX_LIST_LIMIT}.")
+    if offset < 0:
+        raise HTTPException(
+            status_code=400, detail="offset must be >= 0.")
+    try:
+        rows = _sb.list_chat_sessions(user.user_id, user.token)
+    except SupabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase unavailable: {exc}") from exc
+    page = rows[offset:offset + limit] if paginated else rows
+    sessions = [{"session_id": r["session_id"],
+                 "title": r.get("title", ""),
+                 "updated_at": r.get("updated_at"),
+                 "mode": r.get("mode"),
+                 "notebook_id": r.get("notebook_id")}
+                for r in page]
+    out = {"sessions": sessions}
+    if paginated:
+        out["total"] = len(rows)
+    return out
+
+
 def list_deleted_sessions(user_id, limit=50, token=None) -> list[dict]:
     """Soft-deleted sessions from the last 30 days, newest
     first (§98, F-26) — the server side of the "restore

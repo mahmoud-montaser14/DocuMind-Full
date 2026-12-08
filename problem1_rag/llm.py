@@ -48,6 +48,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -309,7 +310,8 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
                  max_tokens: int | None = None,
                  timeout_s: float | None = None,
                  max_attempts: int | None = None,
-                 min_interval: float | None = None) -> str:
+                 min_interval: float | None = None,
+                 per_model_throttle: bool = False) -> str:
     """One SMALL utility call on the Groq utility model
     (allam-2-7b, §86): memory extraction here (router JSON /
     simplification live in problem3_agent) — 6/6 passed live,
@@ -334,7 +336,8 @@ def chat_utility(messages: list[dict], temperature: float = 0.0,
         return content
     return chat(messages, temperature, max_tokens,
                 timeout_s=timeout_s, max_attempts=max_attempts,
-                min_interval=min_interval)
+                min_interval=min_interval,
+                per_model_throttle=per_model_throttle)
 
 
 def chat(messages: list[dict], temperature: float = 0.0,
@@ -342,7 +345,9 @@ def chat(messages: list[dict], temperature: float = 0.0,
          timeout_s: float | None = None,
          max_attempts: int | None = None,
          min_interval: float | None = None,
-         deadline: float | None = None) -> str:
+         deadline: float | None = None,
+         on_token: Callable[[str], None] | None = None,
+         per_model_throttle: bool = False) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -378,6 +383,13 @@ def chat(messages: list[dict], temperature: float = 0.0,
     `min_interval` overrides the 7 s throttle for this call —
     intra-request calls pass 0.0 (§96) so the throttle cannot
     eat the request deadline.
+
+    `on_token` (§perf, streaming): when set, the final reply is
+    streamed token-by-token to the callback (see
+    shared_llm.run_chain); None (the default) keeps the old
+    non-streaming behaviour. `per_model_throttle` (§perf): when
+    True, the throttle wait is keyed per (provider, model)
+    instead of the process-global last call.
     """
     global _last_provider
     chain = resolve_llm_chain()
@@ -385,7 +397,8 @@ def chat(messages: list[dict], temperature: float = 0.0,
         chain, messages, call_fn=_call_provider,
         guard_fn=_guard_prompt_size, temperature=temperature,
         max_tokens=max_tokens, timeout_s=timeout_s,
-        deadline=deadline,
+        deadline=deadline, on_token=on_token,
+        per_model_throttle=per_model_throttle,
         max_attempts=max_attempts, min_interval=min_interval,
         call_kwargs_for=lambda i, attempted: {"throttle": i == 0},
         no_key_message="No LLM API key is set "

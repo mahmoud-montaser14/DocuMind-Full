@@ -1,0 +1,459 @@
+// Website tiny-voca TTS — in-browser Egyptian voice for DocuMind.
+// Orchestrator only: it wires together the pieces the assets worker
+// ships under /tts/ (ONNX Runtime Web, the compiled Dart frontend,
+// espeak WASM data) and the server's /agent/diacritize endpoint.
+// It never speaks by itself: the page (web/index.html) calls it from
+// the audio surfaces, and any failure here must surface as a plain
+// rejection so the caller can fall back to the server audio path
+// (Orpheus -> gTTS) — never silence, never a crash.
+//
+// Pipeline (Mahmoud's spec, WEBSITE_TTS_PLAN.md):
+//   raw text -> splitText() -> POST /agent/diacritize per chunk
+//   -> TinyVocaFrontend.textToTokenIds(diacritized, voice)
+//   -> ONNX session (tokens/stress/voice/speed -> audio)
+//   -> WAV Blob, played in order. onFirstAudio fires when the
+//   first chunk's audio is ready (time-to-first-audio is the
+//   #1 requirement: diacritize + synthesize chunk 1 first,
+//   the rest streams after it).
+//
+// Contracts (grounded in the Flutter demo's verified reports,
+// ~/workspace/flutter-tiny-voca/docs/PHASE_B_REPORT.md and
+// PHASE_E_REPORT.md, and app/lib/frontend/INPUT_CONTRACT.md):
+//   - ONNX graph: inputs tokens int64 [1,N], stress int64 [1,N],
+//     voice int64 [1], speed float32 [1]; outputs audio float32
+//     [1, T] at 24000 Hz and durations int64 [1,N]; max 512 tokens.
+//   - Voice index: 0 = arzcs_male, 1 = arzcs_female (read from
+//     the checkpoint speakers=('arzcs_male','arzcs_female')).
+//   - The frontend contract gives token ids AND real stress:
+//     textToTokenIds(text, voice) -> Promise<{ids, stress,
+//     symbols, voiceIndex, unknown}> — ids are the ONNX
+//     `tokens`, stress is the frontend's real per-token stress
+//     (Egyptian 1/2, English 0/1/2), voiceIndex is the ONNX
+//     `voice` (0 = arzcs_male, 1 = arzcs_female). All three
+//     are fed to the session as returned; a bare number[]
+//     return is still accepted defensively (stress zeros).
+//   - If the frontend also exposes synthesize(text, voice), it is
+//     preferred over the token-id path (the assets worker owns
+//     that choice); its return is normalised to a WAV Blob.
+//   - Model file: /tts/assets/tiny-voca-neural-egyptian.onnx.
+//     ort: /tts/ort/ort.min.js (+ wasm files alongside);
+//     gunzip.js loads before frontend.js (required).
+//     espeak data: /tts/assets/espeak/ (loaded by the frontend).
+//
+// Chunking mirrors the server rule (problem1_rag/diacritize.py
+// split_diacritize_chunks — the file did not exist in the tree
+// when this was written; this implementation IS the reference
+// the server worker should match): sentence boundaries,
+// <=600 chars, never mid-word. A single sentence over 600
+// chars splits at word (space) boundaries; a single word over
+// 600 chars is the only case ever cut mid-word.
+(function (global) {
+  "use strict";
+
+  var MODEL_URL = "/tts/assets/tiny-voca-neural-egyptian.onnx";
+  var ORT_SCRIPT_URL = "/tts/ort/ort.min.js";
+  var ORT_WASM_PATH = "/tts/ort/";
+  var GUNZIP_SCRIPT_URL = "/tts/gunzip.js";
+  var ESPEAK_SCRIPT_URL = "/tts/espeak.js";
+  var FRONTEND_SCRIPT_URL = "/tts/frontend.js";
+  var SAMPLE_RATE = 24000;
+  var MAX_CHUNK_CHARS = 600;
+  var MAX_TOKENS = 512;
+  var DEFAULT_VOICE = "arzcs_female";
+  var VOICE_INDEX = { arzcs_male: 0, arzcs_female: 1 };
+  // Token ids from the shared 84-symbol inventory
+  // (INPUT_CONTRACT.md): <sp> separates words, 5-11 are pause
+  // punctuation — the only safe cut points inside a token stream.
+  var TOKEN_SP = 3;
+  var TOKEN_PUNCT_MIN = 5;
+  var TOKEN_PUNCT_MAX = 11;
+  var LOAD_TIMEOUT_MS = 20000;
+  var SESSION_TIMEOUT_MS = 60000;
+
+  var _scriptCache = {};
+  var _supportedCache = null; // null = unchecked, else boolean
+  var _sessionPromise = null;
+  var _diacritizeCache = new Map();
+
+  function _isFn(v) { return typeof v === "function"; }
+
+  function _loadScript(url) {
+    if (_scriptCache[url]) return _scriptCache[url];
+    var p = new Promise(function (resolve, reject) {
+      if (typeof document === "undefined" || !document.createElement) {
+        reject(new Error("tiny-voca: no document to load " + url));
+        return;
+      }
+      var s = document.createElement("script");
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) { done = true; reject(new Error("tiny-voca: timed out loading " + url)); }
+      }, LOAD_TIMEOUT_MS);
+      s.onload = function () { if (!done) { done = true; clearTimeout(timer); resolve(); } };
+      s.onerror = function () { if (!done) { done = true; clearTimeout(timer); reject(new Error("tiny-voca: failed to load " + url)); } };
+      s.src = url;
+      s.async = true;
+      (document.head || document.documentElement).appendChild(s);
+    });
+    // A rejected load must not poison the cache: a later retry
+    // (e.g. after the network recovers) gets a fresh attempt.
+    p.catch(function () { delete _scriptCache[url]; });
+    _scriptCache[url] = p;
+    return p;
+  }
+
+  function _withTimeout(promise, ms, message) {
+    return Promise.race([
+      promise,
+      new Promise(function (_, reject) {
+        setTimeout(function () { reject(new Error(message)); }, ms);
+      }),
+    ]);
+  }
+
+  // Split raw text into synthesis chunks. Sentence boundaries
+  // first (Arabic + Latin terminators, plus newlines); a long
+  // sentence then splits at word boundaries. Every chunk is
+  // <= MAX_CHUNK_CHARS and never ends mid-word, except a
+  // single word longer than the cap (uncuttable by definition).
+  function splitText(text) {
+    var s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    if (!s) return [];
+    // Sentences keep their terminator; a trailing fragment
+    // without one is a sentence too.
+    var sentences = s.match(/[^.!?؟۔…]+[.!?؟۔…]*/g) || [s];
+    var chunks = [];
+    var cur = "";
+    function flush() {
+      var t = cur.trim();
+      if (t) chunks.push(t);
+      cur = "";
+    }
+    function pushSentence(sentence) {
+      sentence = sentence.trim();
+      if (!sentence) return;
+      if (sentence.length <= MAX_CHUNK_CHARS) {
+        if (cur && (cur + " " + sentence).length > MAX_CHUNK_CHARS) flush();
+        cur = cur ? cur + " " + sentence : sentence;
+        return;
+      }
+      // One long sentence: split at word boundaries.
+      flush();
+      var words = sentence.split(" ");
+      var piece = "";
+      for (var i = 0; i < words.length; i++) {
+        var w = words[i];
+        if (!w) continue;
+        if (!piece) {
+          // A single word over the cap: cut it (only case).
+          while (w.length > MAX_CHUNK_CHARS) { chunks.push(w.slice(0, MAX_CHUNK_CHARS)); w = w.slice(MAX_CHUNK_CHARS); }
+          piece = w;
+          continue;
+        }
+        if ((piece + " " + w).length > MAX_CHUNK_CHARS) { chunks.push(piece); piece = w; }
+        else piece = piece + " " + w;
+      }
+      if (piece) chunks.push(piece);
+    }
+    for (var i = 0; i < sentences.length; i++) pushSentence(sentences[i]);
+    flush();
+    return chunks;
+  }
+
+  async function _ensureOrt() {
+    if (global.ort && global.ort.InferenceSession) return global.ort;
+    await _loadScript(ORT_SCRIPT_URL);
+    if (!global.ort || !global.ort.InferenceSession) {
+      throw new Error("tiny-voca: ONNX Runtime Web did not load");
+    }
+    try {
+      if (global.ort.env && global.ort.env.wasm) global.ort.env.wasm.wasmPaths = ORT_WASM_PATH;
+    } catch (e) { /* wasm path hint is best-effort */ }
+    return global.ort;
+  }
+
+  async function _ensureFrontend() {
+    if (global.TinyVocaFrontend) return global.TinyVocaFrontend;
+    // Load order (web/tts/README.md §5): gunzip.js -> espeak.js
+    // -> frontend.js -> ort.min.js. espeak.js installs
+    // window.__tinyVocaEspeak, which the compiled frontend's
+    // WasmEspeakBridge calls during textToTokenIds — it must
+    // load before the first textToTokenIds call. (Coordinator
+    // assembly fix: no code loaded espeak.js at all, so the
+    // Egyptian option would have stayed hidden at runtime.)
+    await _loadScript(GUNZIP_SCRIPT_URL);
+    await _loadScript(ESPEAK_SCRIPT_URL);
+    await _loadScript(FRONTEND_SCRIPT_URL);
+    if (!global.TinyVocaFrontend) {
+      throw new Error("tiny-voca: frontend bridge did not load");
+    }
+    return global.TinyVocaFrontend;
+  }
+
+  // Feature-detect EVERY piece. Any failure -> false, never
+  // throw: the page hides the Egyptian voice option instead.
+  // Checked lazily on the first audio action; the result is
+  // cached (the page also caches it).
+  async function supported() {
+    if (_supportedCache !== null) return _supportedCache;
+    var ok = false;
+    try {
+      if (typeof WebAssembly === "undefined") throw new Error("no WebAssembly");
+      await _ensureOrt();
+      var fe = await _ensureFrontend();
+      if (!_isFn(fe.textToTokenIds) && !_isFn(fe.synthesize)) {
+        throw new Error("frontend exposes neither textToTokenIds nor synthesize");
+      }
+      if (_isFn(fe.supported)) {
+        var r = fe.supported();
+        if (r && _isFn(r.then)) r = await r;
+        if (r === false) throw new Error("frontend reports unsupported");
+      }
+      ok = true;
+    } catch (e) {
+      ok = false;
+    }
+    _supportedCache = ok;
+    return ok;
+  }
+
+  function _resetCache() {
+    _supportedCache = null;
+    _sessionPromise = null;
+    _diacritizeCache = new Map();
+  }
+
+  // Warm the pieces (scripts + model session) without speaking.
+  // Returns true when synthesis is ready, false otherwise.
+  async function init() {
+    try {
+      if (!(await supported())) return false;
+      await _ensureSession();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function _ensureSession() {
+    if (_sessionPromise) return _sessionPromise;
+    _sessionPromise = (async function () {
+      var ort = await _ensureOrt();
+      var session = await _withTimeout(
+        ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"] }),
+        SESSION_TIMEOUT_MS,
+        "tiny-voca: timed out loading the model"
+      );
+      return session;
+    })();
+    _sessionPromise.catch(function () { _sessionPromise = null; });
+    return _sessionPromise;
+  }
+
+  // POST /agent/diacritize for one chunk. The server worker
+  // owns the endpoint; the response shape is read defensively
+  // (diacritized_text wins, then diacritized / text / result).
+  // A failure rejects — the caller falls back to server audio
+  // rather than synthesising undiacritized text (the phone
+  // test proved diacritized text sounds much better). Results
+  // are cached per chunk text (repeated overviews re-use them).
+  async function _diacritizeChunk(text) {
+    var key = String(text);
+    if (_diacritizeCache.has(key)) return _diacritizeCache.get(key);
+    var body = { text: key };
+    var d;
+    if (global.api && _isFn(global.api)) {
+      d = await global.api("/agent/diacritize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } else {
+      var res = await fetch("/agent/diacritize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error("tiny-voca: diacritize failed (" + res.status + ")");
+      d = await res.json();
+    }
+    var out = d && (d.diacritized_text || d.diacritized || d.text || d.result);
+    if (typeof out !== "string" || !out.trim()) {
+      throw new Error("tiny-voca: diacritize returned no text");
+    }
+    _diacritizeCache.set(key, out);
+    return out;
+  }
+
+  function _floatToWav(samples, sampleRate) {
+    var n = samples.length;
+    // Peak-normalise to 0.99 when the utterance clips (the
+    // ONNX contract's rule); otherwise write as-is.
+    var peak = 0;
+    for (var k = 0; k < n; k++) {
+      var a = samples[k] < 0 ? -samples[k] : samples[k];
+      if (a > peak) peak = a;
+    }
+    var gain = peak > 1 ? 0.99 / peak : 1;
+    var buf = new ArrayBuffer(44 + n * 2);
+    var v = new DataView(buf);
+    function wstr(off, s) { for (var i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); }
+    wstr(0, "RIFF");
+    v.setUint32(4, 36 + n * 2, true);
+    wstr(8, "WAVE");
+    wstr(12, "fmt ");
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); // PCM
+    v.setUint16(22, 1, true); // mono
+    v.setUint32(24, sampleRate, true);
+    v.setUint32(28, sampleRate * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    wstr(36, "data");
+    v.setUint32(40, n * 2, true);
+    for (var i = 0; i < n; i++) {
+      var x = samples[i] * gain;
+      if (x > 1) x = 1;
+      else if (x < -1) x = -1;
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  // Cut a token stream into <=MAX_TOKENS pieces at word
+  // boundaries (<sp> / pause punctuation). A 600-char chunk
+  // can exceed the graph's 512-token cap in dense Arabic;
+  // cutting mid-word would corrupt the phonemes, so the cut
+  // falls back to the last word boundary seen, else the cap.
+  function _splitTokens(ids) {
+    var pieces = [];
+    var start = 0;
+    while (start < ids.length) {
+      if (ids.length - start <= MAX_TOKENS) { pieces.push(ids.slice(start)); break; }
+      var end = start + MAX_TOKENS;
+      var cut = -1;
+      for (var i = end - 1; i > start; i--) {
+        if (ids[i] === TOKEN_SP || (ids[i] >= TOKEN_PUNCT_MIN && ids[i] <= TOKEN_PUNCT_MAX)) { cut = i + 1; break; }
+      }
+      if (cut <= start) cut = end;
+      pieces.push(ids.slice(start, cut));
+      start = cut;
+    }
+    return pieces;
+  }
+
+  async function _synthesizeTokens(tokenIds, voice, stressIn, voiceIndexIn) {
+    var ort = await _ensureOrt();
+    var session = await _ensureSession();
+    var voiceIdx = (typeof voiceIndexIn === "number")
+      ? voiceIndexIn
+      : (VOICE_INDEX[voice] !== undefined ? VOICE_INDEX[voice] : VOICE_INDEX[DEFAULT_VOICE]);
+    var waves = [];
+    var pieces = _splitTokens(tokenIds);
+    for (var p = 0; p < pieces.length; p++) {
+      var ids = pieces[p];
+      var n = ids.length;
+      // Stress comes from the frontend when it gave one of
+      // matching length; otherwise zeros (unstressed) — the
+      // token stream is cut at word boundaries, so the stress
+      // slice stays aligned with its tokens.
+      var stressVals;
+      if (Array.isArray(stressIn) && stressIn.length === tokenIds.length) {
+        var off = 0;
+        for (var q = 0; q < p; q++) off += pieces[q].length;
+        stressVals = stressIn.slice(off, off + n);
+      } else {
+        stressVals = new Array(n).fill(0);
+      }
+      var feeds = {
+        tokens: new ort.Tensor("int64", new BigInt64Array(ids.map(function (x) { return BigInt(x); })), [1, n]),
+        stress: new ort.Tensor("int64", new BigInt64Array(stressVals.map(function (x) { return BigInt(x); })), [1, n]),
+        voice: new ort.Tensor("int64", new BigInt64Array([BigInt(voiceIdx)]), [1]),
+        speed: new ort.Tensor("float32", new Float32Array([1.0]), [1]),
+      };
+      var results = await session.run(feeds);
+      var out = results.audio || results[Object.keys(results)[0]];
+      if (!out || !out.data) throw new Error("tiny-voca: model returned no audio");
+      waves.push(out.data);
+    }
+    var total = 0;
+    for (var i = 0; i < waves.length; i++) total += waves[i].length;
+    var all = new Float32Array(total);
+    var off = 0;
+    for (var j = 0; j < waves.length; j++) { all.set(waves[j], off); off += waves[j].length; }
+    return _floatToWav(all, SAMPLE_RATE);
+  }
+
+  // Synthesize already-diacritized text -> WAV Blob.
+  // Prefer the frontend's own synthesize() when it exists;
+  // otherwise token ids + the ONNX session (see header).
+  async function synthesize(diacritizedText, voice) {
+    var text = String(diacritizedText == null ? "" : diacritizedText).trim();
+    if (!text) throw new Error("tiny-voca: nothing to synthesize");
+    var v = voice || DEFAULT_VOICE;
+    var fe = await _ensureFrontend();
+    if (_isFn(fe.synthesize)) {
+      var r = await fe.synthesize(text, v);
+      if (r instanceof Blob) return r;
+      if (r instanceof ArrayBuffer) return new Blob([r], { type: "audio/wav" });
+      if (r && r.data instanceof Float32Array) return _floatToWav(r.data, SAMPLE_RATE);
+      if (r instanceof Float32Array) return _floatToWav(r, SAMPLE_RATE);
+      throw new Error("tiny-voca: frontend synthesize returned an unknown type");
+    }
+    if (!_isFn(fe.textToTokenIds)) throw new Error("tiny-voca: frontend has no textToTokenIds");
+    var res = await fe.textToTokenIds(text, v);
+    // As built, the frontend resolves {ids, stress, symbols,
+    // voiceIndex, unknown}; a bare number[] is still accepted.
+    var ids = Array.isArray(res) ? res : (res && res.ids);
+    var stress = (res && !Array.isArray(res)) ? res.stress : null;
+    var voiceIndex = (res && !Array.isArray(res)) ? res.voiceIndex : null;
+    if (!Array.isArray(ids) || !ids.length) throw new Error("tiny-voca: frontend returned no tokens");
+    return _synthesizeTokens(ids, v, stress, voiceIndex);
+  }
+
+  // Full pipeline for raw text: split -> diacritize each chunk
+  // (in order, so chunk 1 is ready first) -> synthesize each
+  // chunk as its diacritized text returns -> queue the audio
+  // in order. onFirstAudio(firstBlob) fires as soon as the
+  // first chunk's audio exists, so playback starts while the
+  // rest is still synthesising. Resolves to all blobs in
+  // order. Rejects on the FIRST failure (diacritize or
+  // synthesis) — the caller then falls back to server audio
+  // for the whole request; partial audio already handed to
+  // onFirstAudio keeps playing.
+  async function synthesizeChunks(chunks, voice, onFirstAudio) {
+    var list = Array.isArray(chunks) ? chunks.slice() : splitText(chunks);
+    if (!list.length) throw new Error("tiny-voca: nothing to synthesize");
+    var v = voice || DEFAULT_VOICE;
+    var blobs = [];
+    for (var i = 0; i < list.length; i++) {
+      var dia = await _diacritizeChunk(list[i]);
+      var blob = await synthesize(dia, v);
+      blobs.push(blob);
+      if (i === 0 && _isFn(onFirstAudio)) {
+        try { onFirstAudio(blob); } catch (e) { /* a listener must never fail synthesis */ }
+      }
+    }
+    return blobs;
+  }
+
+  global.TinyVoca = {
+    supported: supported,
+    init: init,
+    synthesize: synthesize,
+    synthesizeChunks: synthesizeChunks,
+    splitText: splitText,
+    _diacritizeChunk: _diacritizeChunk,
+    _resetCache: _resetCache,
+    MODEL_URL: MODEL_URL,
+    ORT_SCRIPT_URL: ORT_SCRIPT_URL,
+    GUNZIP_SCRIPT_URL: GUNZIP_SCRIPT_URL,
+    ESPEAK_SCRIPT_URL: ESPEAK_SCRIPT_URL,
+    FRONTEND_SCRIPT_URL: FRONTEND_SCRIPT_URL,
+    SAMPLE_RATE: SAMPLE_RATE,
+    MAX_CHUNK_CHARS: MAX_CHUNK_CHARS,
+    MAX_TOKENS: MAX_TOKENS,
+    DEFAULT_VOICE: DEFAULT_VOICE,
+    VOICES: ["arzcs_female", "arzcs_male"],
+  };
+})(typeof window !== "undefined" ? window : this);

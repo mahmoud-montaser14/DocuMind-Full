@@ -15,14 +15,21 @@ in the response/history and in the generation prompt.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
+import json
+import queue
 import re
 import secrets
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import llm
@@ -1386,8 +1393,39 @@ def delete_document(doc_id: str,
 @router.post("/ask")
 async def ask(req: AskRequest,
               user: Principal = Depends(require_library_user)):
+    """POST /qa/ask — the non-streaming endpoint, contract
+    unchanged (this wrapper is the only change to it; the
+    body lives in _ask_impl so /ask/stream can run the same
+    turn with an on_token callback)."""
+    return await _ask_impl(req, user)
+
+
+async def _ask_impl(req: AskRequest, user: Principal,
+                    on_token=None):
+    """One /qa/ask turn: retrieval, generation, abstention /
+    free-fallback handling — exactly what POST /ask returned
+    before, as the same dict. `on_token`, when set, is the
+    streaming callback: the final generation llm.chat call(s)
+    pass it through (shared_llm.run_chain contract), so the
+    caller sees the reply's deltas in order as the model
+    generates them. The returned dict stays authoritative —
+    a generation retry (abstention / access-refusal) streams
+    its own deltas after the first call's, and the `done`
+    payload carries the retry's answer. The free-fallback
+    path (generation failed) streams nothing: it answers
+    from a different call, and its text rides in `done`."""
     if not isinstance(user, Principal):
         user = Principal()
+    # §perf (streaming): llm.chat gains on_token in the same
+    # round (shared_llm.run_chain contract — the parameter
+    # lands in problem1_rag/llm.py alongside this change).
+    # Until it does, the generation calls below run exactly
+    # as before and only the `done` event carries the answer
+    # — the endpoint never 500s on the missing parameter.
+    _stream_kwargs = ({"on_token": on_token}
+                      if on_token is not None and "on_token" in
+                      inspect.signature(llm.chat).parameters
+                      else {})
     user_store, _user_history, _loaded = _context_for(user)
     trace_id = new_trace_id()
     # §96 (P0-2): the request deadline — every LLM call below
@@ -1761,7 +1799,8 @@ async def ask(req: AskRequest,
                         [{"role": "system", "content": _gen_system},
                          {"role": "user", "content": _gen_user}],
                         timeout_s=_remaining_timeout(deadline, cap=25.0),
-                        max_attempts=1, min_interval=0.0)
+                        max_attempts=1, min_interval=0.0,
+                        **_stream_kwargs)
                     # §98 (C2): the Groq TPD estimate for this
                     # call (chars/4 of prompt + reply).
                     _record_llm_tokens_estimate(len(_gen_system)
@@ -1796,7 +1835,8 @@ async def ask(req: AskRequest,
                                   "content": _retry_user}],
                                 timeout_s=_remaining_timeout(deadline,
                                                              cap=20.0),
-                                max_attempts=1, min_interval=0.0)
+                                max_attempts=1, min_interval=0.0,
+                                **_stream_kwargs)
                             _record_llm_tokens_estimate(
                                 len(_gen_system) + len(_retry_user),
                                 len(retry_answer or ""))
@@ -1837,7 +1877,8 @@ async def ask(req: AskRequest,
                           "files.")},
                      {"role": "user", "content": _refusal_user}],
                     timeout_s=_remaining_timeout(deadline, cap=20.0),
-                    max_attempts=1, min_interval=0.0)
+                    max_attempts=1, min_interval=0.0,
+                    **_stream_kwargs)
                 _record_llm_tokens_estimate(
                     len(SYSTEM_PROMPT) + len(DATA_ONLY_INSTRUCTION)
                     + len(_refusal_user), len(retry_answer or ""))
@@ -1940,3 +1981,98 @@ async def ask(req: AskRequest,
             "translated_question": translated_question,
             "generation_retried": generation_retried,
                     "stale_context": stale_context}
+
+
+def _sse_event(event: str, data: str) -> str:
+    """One SSE frame: `event: <name>` + a single-line JSON
+    `data:` + a blank line. json.dumps never emits a literal
+    newline, so one frame is always exactly three lines."""
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+@router.post("/ask/stream")
+def ask_stream(req: AskRequest,
+               user: Principal = Depends(require_library_user)):
+    """Streaming twin of POST /qa/ask (§perf, streaming
+    round): the same request body, the same turn — but the
+    reply arrives as Server-Sent Events on
+    `text/event-stream`, with the same event contract as
+    POST /agent/chat/stream:
+
+    - `token` — data {"text": "..."}: one incremental reply
+      delta, in order, as the model generates it (the final
+      generation call's deltas; a generation retry streams
+      its own deltas after the first call's).
+    - `done` — data = the FULL final JSON payload exactly as
+      /qa/ask returns it (answer, citations, retrieved,
+      abstained, mode, ...). The client renders
+      badges/sources/citations from THIS, never from the
+      token stream — the token text is progressive display
+      only.
+    - `error` — data {"message": "..."}: the turn failed
+      (no `done` follows).
+
+    /ask stays the untouched fallback (its body is shared
+    via _ask_impl, not duplicated). The cheap pre-validation
+    below mirrors /ask's own 400s (empty question, bad
+    scope) so a malformed request is a real HTTP 400 before
+    the stream starts; failures inside the turn (unknown
+    notebook, Supabase outage, generation failure without
+    free fallback) are error events. The turn runs in a
+    worker thread (asyncio.run — _ask_impl awaits nothing)
+    and pushes (kind, payload) into a queue the generator
+    drains. The free-fallback answer (generation failed)
+    streams no tokens; its text rides in `done`."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    question = (req.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question is empty.")
+    if req.scope is not None:
+        scope_type = (req.scope.type or "").strip().lower()
+        if scope_type not in {"library", "notebook"}:
+            raise HTTPException(
+                status_code=400,
+                detail="scope.type must be 'library' or 'notebook'.")
+        if scope_type == "notebook":
+            notebook_id = ((req.scope.notebook_id or req.notebook_id
+                            or "").strip() or None)
+            if notebook_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="scope 'notebook' needs a notebook_id.")
+    events: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        try:
+            payload = asyncio.run(_ask_impl(
+                req, user,
+                on_token=lambda text: events.put(("token", text))))
+            events.put(("done", payload))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    def _generate() -> Iterator[str]:
+        while True:
+            kind, payload = events.get()
+            if kind == "token":
+                yield _sse_event(
+                    "token",
+                    json.dumps({"text": payload}, ensure_ascii=False))
+            elif kind == "done":
+                yield _sse_event(
+                    "done", json.dumps(payload, ensure_ascii=False))
+                return
+            else:  # error
+                yield _sse_event(
+                    "error", json.dumps(payload, ensure_ascii=False))
+                return
+
+    return StreamingResponse(
+        _generate(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache",
+                 "X-Accel-Buffering": "no"})

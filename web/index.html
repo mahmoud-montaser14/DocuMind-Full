@@ -8,10 +8,17 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <!-- KaTeX (change 4): math in answers renders as formatted math.
-     Loaded from CDN — the app is online. If the CDN fails, md()
-     falls back to a clean plain-text form, never raw $$ \text{}. -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+     Perf §3.1a: loaded LAZILY, on first math content, by
+     ensureKaTeX() near renderMath() — the synchronous <head>
+     tags gated first paint for a feature most answers never
+     use. The CDN URLs live in the loader (not in <head> tags)
+     so a failed CDN still falls back to clean plain text,
+     never raw $$ \text{}. -->
+<!-- (KaTeX CDN: https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css + katex.min.js — see ensureKaTeX.) -->
+<!-- Website tiny-voca: in-browser Egyptian voice (web/tts/tiny-voca.js).
+     Loaded deferred; the page only touches window.TinyVoca lazily on
+     audio actions, and treats its absence as "unsupported". -->
+<script src="tts/tiny-voca.js" defer></script>
 <title>DocuMind — Document Q&amp;A, Audio Notes, Study Tutor, Simplifier</title>
 <style>
   * { box-sizing: border-box; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
@@ -702,6 +709,7 @@
     </div>
     <div class="recent-select-bar" id="recent-select-bar" hidden>
       <span id="recent-select-count"></span>
+      <button type="button" class="secondary" id="recent-select-all">Select all</button>
       <button type="button" class="primary" id="recent-select-delete" data-i18n="recent_delete_selected">Delete selected</button>
       <button type="button" class="secondary" id="recent-select-cancel" data-i18n="recent_cancel">Cancel</button>
     </div>
@@ -841,6 +849,11 @@
       <div id="voice-state" class="voice-state" aria-live="polite" data-i18n="voice_state_idle">Tap to start talking</div>
       <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
       <div id="voice-voice-label" class="voice-voice-label"></div>
+      <!-- Website tiny-voca: the Egyptian voice alongside
+           Orpheus in the live loop. Hidden until the lazy
+           support check passes (openVoiceLive); aria-pressed
+           tracks whether the loop speaks with tiny-voca. -->
+      <button type="button" id="voice-tinyvoca-btn" class="secondary" hidden aria-pressed="false" data-i18n="audio_voice_tinyvoca">المصرية (tiny-voca)</button>
       <div id="voice-note" class="voice-note" aria-live="polite"></div>
       <div class="voice-controls">
         <button type="button" id="voice-rec-btn" class="voice-rec-btn"><span data-i18n="voice_tap_to_talk">Tap to talk</span></button>
@@ -1351,6 +1364,58 @@ function latexToText(tex) {
   return s.replace(/\s+/g, " ").trim();
 }
 
+// Perf §3.1a: KaTeX loads lazily, on first math content —
+// the synchronous <head> scripts gated first paint for a
+// feature most answers never use. renderMath() triggers the
+// load and returns the plain-text fallback for this render;
+// when the library arrives, upgradeMathFallbacks() re-renders
+// the fallback spans in place (no log rebuild, no audio
+// pause). A failed CDN load leaves the fallback text — never
+// raw LaTeX, never a hang: the promise resolves false.
+const KATEX_CSS_URL = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css";
+const KATEX_JS_URL = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js";
+let _katexState = "idle"; // idle | loading | ready | failed
+let _katexWaiters = [];
+function ensureKaTeX() {
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.renderToString === "function") { _katexState = "ready"; return Promise.resolve(true); }
+  if (_katexState === "ready") return Promise.resolve(true);
+  if (_katexState === "failed") return Promise.resolve(false);
+  if (_katexState === "loading") return new Promise((res) => _katexWaiters.push(res));
+  _katexState = "loading";
+  return new Promise((resolve) => {
+    _katexWaiters.push(resolve);
+    const done = (ok) => {
+      _katexState = ok ? "ready" : "failed";
+      const w = _katexWaiters; _katexWaiters = [];
+      w.forEach((r) => { try { r(ok); } catch (e) {} });
+      if (ok) upgradeMathFallbacks();
+    };
+    try {
+      const link = document.createElement("link");
+      link.rel = "stylesheet"; link.href = KATEX_CSS_URL;
+      document.head.appendChild(link);
+      const s = document.createElement("script");
+      s.src = KATEX_JS_URL; s.async = true;
+      s.onload = () => done(true);
+      s.onerror = () => done(false);
+      document.head.appendChild(s);
+    } catch (e) { done(false); }
+  });
+}
+function upgradeMathFallbacks() {
+  if (typeof window === "undefined" || !window.katex || typeof window.katex.renderToString !== "function") return;
+  document.querySelectorAll(".math-fallback[data-tex]").forEach((el) => {
+    let raw = "";
+    try { raw = decodeURIComponent(el.getAttribute("data-tex") || ""); } catch (e) { return; }
+    const display = el.classList.contains("math-display");
+    try {
+      el.innerHTML = window.katex.renderToString(raw, { displayMode: display, throwOnError: false });
+      el.classList.remove("math-fallback");
+      el.removeAttribute("data-tex");
+    } catch (e) {}
+  });
+}
+
 // Change 4: render one math span. KaTeX when it loaded,
 // clean plain text otherwise — never raw LaTeX.
 function renderMath(tex, display) {
@@ -1362,7 +1427,13 @@ function renderMath(tex, display) {
         window.katex.renderToString(raw, { displayMode: !!display, throwOnError: false }) + "</span>";
     } catch (e) { /* fall through to the plain-text form */ }
   }
-  return '<span class="' + cls + ' math-fallback" dir="ltr">' + esc(latexToText(raw)) + "</span>";
+  // Perf §3.1a: no KaTeX yet — start the lazy load and render
+  // the plain-text fallback for now. The raw TeX rides on
+  // data-tex (URL-encoded, so it is attribute-safe) and the
+  // upgrade pass converts this span in place when the
+  // library arrives.
+  try { ensureKaTeX(); } catch (e) {}
+  return '<span class="' + cls + ' math-fallback" dir="ltr" data-tex="' + encodeURIComponent(raw) + '">' + esc(latexToText(raw)) + "</span>";
 }
 
 function codeBlockHtml(lang, escapedCode, rawCode) {
@@ -1727,6 +1798,9 @@ const I18N = {
     recent_delete_selected: "Delete selected",
     recent_cancel: "Cancel",
     recent_selected_n: "{n} selected",
+    recent_select_all: "Select all",
+    recent_deselect_all: "Deselect all",
+    recent_select_all_failed: "Couldn't load all chats — select-all was not applied. Check your connection and try again.",
     recent_delete_n_q: "Delete {n} chats?",
     recent_delete_titles_q: "Delete {n} chats: {titles}?",
     recent_delete_mismatch: "The list changed while the confirmation was open — nothing was deleted. {detail}",
@@ -2007,6 +2081,17 @@ const I18N = {
     audio_server_voice: "Server voice",
     audio_server_failed: "Server voice unavailable — playing with the browser voice.",
     audio_listen: "Listen",
+    // Website tiny-voca: the in-browser Egyptian voice, offered
+    // ALONGSIDE Orpheus, never instead of it. The label mirrors
+    // the Orpheus "engine · voice" pattern.
+    audio_voice_tinyvoca: "Egyptian (tiny-voca)",
+    audio_listen_tinyvoca: "Listen in Egyptian (tiny-voca)",
+    audio_tinyvoca_voice_female: "Egyptian female",
+    audio_tinyvoca_voice_male: "Egyptian male",
+    audio_tinyvoca_fallback: "Egyptian voice unavailable — playing the server voice instead.",
+    audio_stream_ready: "Audio overview ready — press play to listen again.",
+    audio_stream_cutoff: "The audio stream cut off partway — this is only part of the overview.",
+    audio_stream_replay: "Replay overview",
     chat_needs_docs_failed: "The server asked for a documents search for this question but returned no answer — try again in Documents mode.",
     deepthink_no_thinking: "DeepThink was on, but the server returned no reasoning trace for this answer.",
     footer_a: "DocuMind — one demo server for the five problems. The language model is configured on the server (see ",
@@ -2198,6 +2283,9 @@ const I18N = {
     recent_delete_selected: "حذف المحدد",
     recent_cancel: "إلغاء",
     recent_selected_n: "{n} محدد",
+    recent_select_all: "تحديد الكل",
+    recent_deselect_all: "إلغاء تحديد الكل",
+    recent_select_all_failed: "تعذّر تحميل كل المحادثات — لم يتم تحديد الكل. تحقق من الاتصال وحاول مجدداً.",
     recent_delete_n_q: "حذف {n} محادثات؟",
     recent_delete_titles_q: "حذف {n} محادثات: {titles}؟",
     recent_delete_mismatch: "تغيّرت القائمة أثناء التأكيد — لم يُحذف شيء. {detail}",
@@ -2479,6 +2567,14 @@ const I18N = {
     audio_server_voice: "صوت الخادم",
     audio_server_failed: "تعذّر توليد الصوت من الخادم — يتم التشغيل بصوت المتصفح.",
     audio_listen: "استمع",
+    audio_voice_tinyvoca: "المصرية (tiny-voca)",
+    audio_listen_tinyvoca: "استمع بالمصرية (tiny-voca)",
+    audio_tinyvoca_voice_female: "مصرية",
+    audio_tinyvoca_voice_male: "مصري",
+    audio_tinyvoca_fallback: "الصوت المصري غير متاح الآن — يتم التشغيل بصوت الخادم بدلاً منه.",
+    audio_stream_ready: "الملخص الصوتي جاهز — اضغط تشغيل للاستماع مرة أخرى.",
+    audio_stream_cutoff: "انقطع بث الصوت في المنتصف — هذا جزء فقط من الملخص.",
+    audio_stream_replay: "إعادة تشغيل الملخص",
     chat_needs_docs_failed: "طلب الخادم البحث في المستندات لهذا السؤال لكنه لم يُرجع إجابة — جرّب مرة أخرى في وضع المستندات.",
     deepthink_no_thinking: "كان التفكير العميق مفعّلاً، لكن الخادم لم يُرجع مسار تفكير لهذه الإجابة.",
     footer_a: "دوكو مايند — خادم تجريبي واحد للمشكلات الخمس. النموذج اللغوي مضبوط على الخادم (انظر ",
@@ -2811,8 +2907,222 @@ function fetchWithAuth(path, options) {
   }
   return fetch(path, opts);
 }
+
+// Perf §3.1b: client cache for idempotent GETs. In-memory +
+// localStorage, versioned so a deploy can invalidate stale
+// reads, TTL per endpoint (quota is the most staleness-
+// sensitive at 60 s; config/modes/voices at 5 min). Only the
+// four idempotent config-ish GETs use it — dynamic user data
+// keeps cache:"no-store" (fix round 6). A failed fetch returns
+// the cached copy when one exists (stale-while-error), else
+// throws like before.
+const PERF_CACHE_VERSION = "perf-v1";
+const PERF_CACHE_TTL_MS = { "/config": 300000, "/agent/modes": 300000, "/quota": 60000, "/audio/voices": 300000 };
+const _perfCacheMem = new Map();
+function perfCacheKey(path) { return "documind-cache:" + PERF_CACHE_VERSION + ":" + path; }
+function perfCacheRead(path) {
+  const ttl = PERF_CACHE_TTL_MS[path];
+  if (!ttl) return null;
+  const mem = _perfCacheMem.get(path);
+  if (mem && (Date.now() - mem.at) < ttl) return mem.data;
+  try {
+    const raw = localStorage.getItem(perfCacheKey(path));
+    if (!raw) return null;
+    const entry = JSON.parse(raw);
+    if (!entry || entry.v !== PERF_CACHE_VERSION || typeof entry.at !== "number" || (Date.now() - entry.at) >= ttl) return null;
+    _perfCacheMem.set(path, { at: entry.at, data: entry.data });
+    return entry.data;
+  } catch (e) { return null; }
+}
+function perfCacheWrite(path, data) {
+  const at = Date.now();
+  _perfCacheMem.set(path, { at, data });
+  try { localStorage.setItem(perfCacheKey(path), JSON.stringify({ v: PERF_CACHE_VERSION, at, data })); } catch (e) {}
+}
+function perfCacheClear(path) {
+  _perfCacheMem.delete(path);
+  try { localStorage.removeItem(perfCacheKey(path)); } catch (e) {}
+}
+async function cachedApi(path, opts) {
+  opts = opts || {};
+  if (!opts.force) {
+    const hit = perfCacheRead(path);
+    if (hit !== null && hit !== undefined) return hit;
+  }
+  try {
+    const d = await api(path, opts);
+    perfCacheWrite(path, d);
+    return d;
+  } catch (e) {
+    const hit = perfCacheRead(path);
+    if (hit !== null && hit !== undefined) return hit;
+    throw e;
+  }
+}
+// Harness hook: clear the whole perf cache between checks.
+window.__perfCacheClearAll = () => { for (const k of Object.keys(PERF_CACHE_TTL_MS)) perfCacheClear(k); };
+
+// Perf §3.2a/§3.4a: SSE consumer for the streaming endpoints.
+// Contract (stream worker): text/event-stream; events `token`
+// {text} (incremental deltas), `done` (the FULL final JSON
+// payload, exactly as the non-stream endpoint returns),
+// `error` {message}. The event name may arrive as an `event:`
+// line or as a `type` field inside the JSON data — both are
+// accepted. ANY failure (non-200, no stream body, an `error`
+// event, the stream ending with no `done`) throws, and the
+// caller falls back to the existing non-stream call.
+async function fetchStream(path, options) {
+  const isAuthed = /^\/(qa|chat|memory|notebooks|quota|agent)(\/|$)/.test(path);
+  if (isAuthed) {
+    const s = authSession();
+    if (s && s.access_token && s.expires_at && s.expires_at - Date.now() < 60000) {
+      await refreshAuth();
+    }
+  }
+  let res = await fetchWithAuth(path, options);
+  if (res.status === 401 && isAuthed) {
+    if (await refreshAuth()) {
+      res = await fetchWithAuth(path, options);
+    }
+    if (res.status === 401) {
+      // The signed-out reset belongs to api(), which the
+      // caller's non-stream fallback runs — report it here.
+      const err = new Error(t("auth_need_sign_in"));
+      err.signedOut = true;
+      throw err;
+    }
+  }
+  return res;
+}
+async function streamJsonEvents(path, body, onEvent) {
+  const res = await fetchStream(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error("stream failed (" + res.status + ")");
+  if (!res.body || typeof res.body.getReader !== "function") throw new Error("stream body unavailable");
+  const reader = res.body.getReader();
+  const decoder = (typeof TextDecoder !== "undefined") ? new TextDecoder() : null;
+  let buf = "";
+  let donePayload = null, sawDone = false;
+  const decodeChunk = (value) => {
+    if (typeof value === "string") return value;
+    if (decoder) { try { return decoder.decode(value, { stream: true }); } catch (e) {} }
+    // No TextDecoder: byte-wise decode (last resort).
+    let s = "";
+    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value || []);
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return s;
+  };
+  const handleFrame = (frame) => {
+    let name = null;
+    const dataLines = [];
+    for (const line of frame.split("\n")) {
+      if (line.indexOf("event:") === 0) name = line.slice(6).trim();
+      else if (line.indexOf("data:") === 0) dataLines.push(line.slice(5).replace(/^ /, ""));
+      // ":" comment lines are ignored.
+    }
+    if (!dataLines.length) return;
+    const raw = dataLines.join("\n");
+    let data = raw;
+    try { data = JSON.parse(raw); } catch (e) {}
+    const type = name || (data && typeof data === "object" && typeof data.type === "string" ? data.type : null) || "message";
+    if (type === "done") {
+      sawDone = true;
+      // Tolerate a wrapped shape {type:"done", payload:{...}}.
+      donePayload = (data && typeof data === "object" && data.type === "done" && data.payload && typeof data.payload === "object") ? data.payload : data;
+      return;
+    }
+    if (type === "error") {
+      const msg = (data && typeof data === "object" && data.message) ? String(data.message) : "stream error";
+      throw new Error(msg);
+    }
+    if (typeof onEvent === "function") onEvent(type, data);
+  };
+  while (true) {
+    let chunk;
+    try { chunk = await reader.read(); } catch (e) { throw new Error("stream read failed"); }
+    if (chunk.done) break;
+    buf += decodeChunk(chunk.value);
+    buf = buf.replace(/\r\n/g, "\n");
+    const parts = buf.split("\n\n");
+    buf = parts.pop();
+    for (const frame of parts) { if (frame.trim()) handleFrame(frame); }
+  }
+  if (decoder) { try { buf += decoder.decode(); } catch (e) {} }
+  if (buf.trim()) handleFrame(buf);
+  if (!sawDone) throw new Error("stream ended without done");
+  return donePayload;
+}
+// Perf: one token delta, from either event shape — {text} or a
+// bare string. Anything else is not a token.
+function sseTokenText(type, data) {
+  if (type !== "token") return "";
+  if (data && typeof data === "object") return typeof data.text === "string" ? data.text : "";
+  return typeof data === "string" ? data : "";
+}
+// Perf: the shared onToken handler for a chat stream —
+// accumulates into acc.text and renders the pending bubble.
+function sseChatToken(acc, threadId, type, data) {
+  const delta = sseTokenText(type, data);
+  if (!delta) return;
+  acc.text += delta;
+  if (!_streamBubble) showStreamBubble(threadId);
+  updateStreamBubble(acc.text);
+}
+// Perf §3.2a/§3.4a: the pending streaming bubble — DOM-only,
+// never in chatMsgs until the `done` payload is delivered
+// through the normal addChatMsg path (so a mid-stream reload,
+// a thread switch, or a fallback never persists or duplicates
+// a partial reply). Token deltas re-render the accumulated
+// text with the existing md() renderer, throttled to
+// animation frames; md() is idempotent on full text, so
+// re-rendering is safe for markdown/tables.
+let _streamBubble = null; // {nodes: [...], text: "", raf: false}
+function showStreamBubble(threadId) {
+  // The send's thread is not on screen — tokens only
+  // accumulate; the final delivery routes to the stored
+  // record through the normal path.
+  if (threadId && threadId !== chatId) return;
+  hideStreamBubble();
+  const nodes = [];
+  const mk = (log) => {
+    if (!log) return;
+    log.querySelectorAll(".typing").forEach((n) => n.remove());
+    const div = document.createElement("div");
+    div.className = "msg bot streaming";
+    log.appendChild(div);
+    nodes.push(div);
+    if (logNearBottom(log)) scrollLogToBottom(log);
+  };
+  mk($("chat-log"));
+  if (currentNotebook) mk($("notebook-log"));
+  pauseLogAudio();
+  _streamBubble = { nodes, text: "", raf: false };
+}
+function updateStreamBubble(text) {
+  if (!_streamBubble) return;
+  _streamBubble.text = text;
+  if (_streamBubble.raf) return;
+  _streamBubble.raf = true;
+  const render = () => {
+    if (!_streamBubble) return;
+    _streamBubble.raf = false;
+    const html = md(_streamBubble.text);
+    for (const n of _streamBubble.nodes) {
+      if (!n.isConnected) continue;
+      n.innerHTML = html;
+      const log = n.parentElement;
+      if (log && logNearBottom(log)) scrollLogToBottom(log);
+    }
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(render);
+  else setTimeout(render, 0);
+}
+function hideStreamBubble() {
+  if (!_streamBubble) return;
+  for (const n of _streamBubble.nodes) { try { n.remove(); } catch (e) {} }
+  _streamBubble = null;
+}
 async function loadConfig() {
-  try { supabaseCfg = await api("/config"); }
+  try { supabaseCfg = await cachedApi("/config"); }
   catch (e) { supabaseCfg = { supabase_configured: false }; }
   syncTopbar();
   loadDocs();
@@ -3119,7 +3429,7 @@ api("/health").then((h) => { lastHealth = h; renderHealth(); }).catch(() => { la
 let _quota = null;
 async function loadQuota() {
   let q = null;
-  try { q = await api("/quota"); } catch (e) { q = null; }
+  try { q = await cachedApi("/quota"); } catch (e) { q = null; }
   // §98 (C2): a 404/error hides the indicator entirely (and
   // clears any stale reading) — never an error state.
   if (!q || typeof q !== "object") { _quota = null; renderQuota(); return; }
@@ -3384,17 +3694,17 @@ function renderAudio(r) {
 async function loadVoices() {
   const box = $("voices-list");
   try {
-    const d = await api("/audio/voices");
+    const d = await cachedApi("/audio/voices");
     box.innerHTML = d.voices.length
       ? '<ul>' + d.voices.map((v) => "<li>" + esc(v) + ' <button class="secondary" data-del="' + esc(v) + '">' + esc(t("aud_delete")) + '</button></li>').join("") + '</ul>'
       : '<p class="muted">' + esc(t("aud_no_voices")) + '</p>';
     box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api("/audio/voices/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadVoices(); }
+      try { await api("/audio/voices/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); perfCacheClear("/audio/voices"); loadVoices(); }
       catch (e) { showError($("voice-result"), e); }
     }));
   } catch (e) { showError(box, e); }
 }
-$("voices-refresh-btn").addEventListener("click", loadVoices);
+$("voices-refresh-btn").addEventListener("click", () => { perfCacheClear("/audio/voices"); loadVoices(); });
 loadVoices();
 $("voice-enroll-btn").addEventListener("click", async () => {
   const name = $("voice-name").value.trim();
@@ -3406,7 +3716,7 @@ $("voice-enroll-btn").addEventListener("click", async () => {
   try {
     const d = await api("/audio/voices", { method: "POST", body: fd });
     box.innerHTML = '<div class="card">' + esc(d.message || t("aud_enrolled")) + '</div>';
-    loadVoices();
+    perfCacheClear("/audio/voices"); loadVoices();
   } catch (e) { showError(box, e); }
 });
 
@@ -3564,6 +3874,11 @@ function chatUserId() {
   return (payload && payload.sub) || (s.user && s.user.id) || "anon";
 }
 function chatsKey() { return CHATS_KEY_BASE + ":" + chatUserId(); }
+// Perf §3.9c: per-thread store — one key per thread + a small
+// index. chatsKey() above is the legacy single-key store,
+// read-only from here on.
+function chatIndexKey() { return CHATS_KEY_BASE + "-index:" + chatUserId(); }
+function chatThreadKey(id) { return CHATS_KEY_BASE + "-thread:" + chatUserId() + ":" + id; }
 function migrateLegacyChats() {
   try {
     const legacy = localStorage.getItem(CHATS_KEY_BASE);
@@ -3690,25 +4005,76 @@ function isChatDeleted(id) {
   return Object.prototype.hasOwnProperty.call(loadDeletedChats(), id);
 }
 function loadStoredChats() {
+  // Perf §3.9c: the store is one key per thread + a small
+  // index {activeId, ids} — a save rewrites ONLY the changed
+  // thread (+ the index when the id set changes), not the
+  // whole store. The legacy single-key store is still READ
+  // (old installs, and the harness seeds it): whenever it is
+  // present it wins — the page never writes it, so its
+  // presence means something else (a seed, an old tab) wrote
+  // it last. Any page write moves the data to per-thread keys
+  // and deletes the legacy key.
   try {
-    const raw = localStorage.getItem(chatsKey());
-    if (!raw) return { activeId: null, chats: [] };
-    const data = JSON.parse(raw);
-    if (!data || !Array.isArray(data.chats)) return { activeId: null, chats: [] };
-    return normalizeStoredChats(data);
+    const legacy = localStorage.getItem(chatsKey());
+    if (legacy) {
+      const data = JSON.parse(legacy);
+      if (data && Array.isArray(data.chats)) return normalizeStoredChats(data);
+    }
+  } catch (e) {}
+  try {
+    const rawIdx = localStorage.getItem(chatIndexKey());
+    if (!rawIdx) return { activeId: null, chats: [] };
+    const idx = JSON.parse(rawIdx);
+    if (!idx || !Array.isArray(idx.ids)) return { activeId: null, chats: [] };
+    const chats = [];
+    for (const id of idx.ids) {
+      try {
+        const raw = localStorage.getItem(chatThreadKey(id));
+        if (!raw) continue;
+        const c = JSON.parse(raw);
+        if (c && typeof c.id === "string" && c.id) chats.push(c);
+      } catch (e) {}
+    }
+    return normalizeStoredChats({ activeId: idx.activeId || null, chats });
   } catch (e) { return { activeId: null, chats: [] }; }
 }
 function storeChats(data) {
-  try { localStorage.setItem(chatsKey(), JSON.stringify(data)); } catch (e) {
+  const chats = (data && Array.isArray(data.chats)) ? data.chats : [];
+  try {
+    for (const c of chats) { if (c && c.id) localStorage.setItem(chatThreadKey(c.id), JSON.stringify(c)); }
+    localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: chats.map((c) => c.id).filter(Boolean) }));
+    try { localStorage.removeItem(chatsKey()); } catch (e) {}
+  } catch (e) {
     // §96 (P2-15): a quota error used to swallow history
     // silently. Evict the oldest threads, then trim messages,
     // and retry; if even that fails, warn once honestly.
     try {
-      const trimmed = Object.assign({}, data, { chats: (data.chats || []).slice(0, 20).map((c) => Object.assign({}, c, { msgs: (c.msgs || []).slice(-50) })) });
-      localStorage.setItem(chatsKey(), JSON.stringify(trimmed));
+      const trimmed = chats.slice(0, 20).map((c) => Object.assign({}, c, { msgs: (c.msgs || []).slice(-50) }));
+      for (const c of trimmed) { if (c && c.id) localStorage.setItem(chatThreadKey(c.id), JSON.stringify(c)); }
+      localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: trimmed.map((c) => c.id).filter(Boolean) }));
+      try { localStorage.removeItem(chatsKey()); } catch (e2) {}
       showQuotaWarningOnce();
     } catch (e2) { showQuotaWarningOnce(); }
   }
+}
+// Perf §3.9c: write ONE thread from `data` (+ the index, built
+// from data.chats exactly as storeChats builds it) — the
+// per-turn save path (saveCurrentChat, appendStoredMsg, the
+// sync-marked flag) uses this, never the whole-store writer.
+// When the legacy single-key store is still present, the
+// write goes through storeChats instead: that migrates ALL
+// threads to per-thread keys at once, so no thread is ever
+// lost between the legacy read and the per-thread write.
+function storeChatThread(data, id) {
+  try { if (localStorage.getItem(chatsKey())) { storeChats(data); return; } } catch (e) {}
+  const chats = (data && Array.isArray(data.chats)) ? data.chats : [];
+  const rec = chats.find((c) => c && c.id === id);
+  if (!rec) return;
+  try { localStorage.setItem(chatThreadKey(id), JSON.stringify(rec)); } catch (e) { showQuotaWarningOnce(); return; }
+  try {
+    localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: chats.map((c) => c.id).filter(Boolean) }));
+    try { localStorage.removeItem(chatsKey()); } catch (e) {}
+  } catch (e) {}
 }
 let _quotaWarned = false;
 function showQuotaWarningOnce() {
@@ -3764,6 +4130,13 @@ function saveCurrentChat() {
   const latestMode = threadModeFromMsgs(msgs, rec ? rec.mode : currentMode, !!(nbId || (rec && rec.notebook_id)));
   if (rec) {
     rec.msgs = msgs; rec.title = nbTitle || rec.title || chatTitle(msgs); rec.session = chatTutorSession; rec.updated = now; rec.notebook_id = nbId || null; rec.mode = latestMode; rec.scope = currentScope;
+    // Perf §3.1c: do NOT clear metaOnly here. A save runs when
+    // leaving a thread (openChat) as well as after a send, and
+    // the saved bodies may be the STALE local copy of a thread
+    // whose server copy is newer — clearing the flag would
+    // make ensureThreadMsgs() skip the lazy load and the newer
+    // server messages would never arrive (check 214b). Only
+    // the lazy loader clears it, after loading/merging.
   } else {
     data.chats.unshift({ id: chatId, title: nbTitle || chatTitle(msgs), session: chatTutorSession, updated: now, msgs, synced: false, notebook_id: nbId || null, mode: latestMode, scope: currentScope });
   }
@@ -3773,7 +4146,7 @@ function saveCurrentChat() {
   // oldest-first ONLY on a real localStorage quota error, and
   // says so via showQuotaWarningOnce.)
   data.activeId = chatId;
-  storeChats(data);
+  storeChatThread(data, chatId);
   updateRecentRow();
   syncChatToServer();
 }
@@ -3951,6 +4324,10 @@ function openChat(id) {
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === id);
   if (!rec) return;
+  // Perf §3.1c: a metadata-only thread loads its bodies lazily;
+  // the log renders from whatever is held now and re-renders
+  // when they land (ensureThreadMsgs re-renders if still open).
+  if (rec.metaOnly) ensureThreadMsgs(id);
   if (rec.notebook_id) { openNotebook(rec.notebook_id); return; }
   chatId = rec.id;
   chatTutorSession = rec.session || newSessionId();
@@ -4022,6 +4399,7 @@ async function deleteChat(id) {
 }
 $("recent-select-btn").addEventListener("click", () => setRecentSelecting(!recentSelecting));
 $("recent-select-cancel").addEventListener("click", () => setRecentSelecting(false));
+$("recent-select-all").addEventListener("click", () => toggleSelectAll());
 $("recent-select-delete").addEventListener("click", () => deleteSelectedChats());
 // §91 (1b): SAFE RESTORE. A chat that exists only in this
 // device's localStorage (synced once, then deleted from the
@@ -4163,10 +4541,21 @@ async function loadMoreChats() {
   const data = loadStoredChats();
   const visible = data.chats.filter((c) => recentModeFilter === "all" || chatModeOf(c) === recentModeFilter);
   if (visible.length > _recentVisible) { _recentVisible += CHATS_MAX; renderRecentChats(); return; }
-  if (!isSignedIn() || _chatsTotal === null || _chatsServerLoaded >= _chatsTotal) return;
+  await fetchNextChatPage();
+}
+// §104: fetch exactly one next server page (limit/offset) and
+// merge it into the local store. Returns true when a page was
+// fetched — or nothing was left to fetch — and false when the
+// fetch failed; the caller decides what a failure means.
+// Shared by Load more and by select-all, so the two can never
+// drift apart.
+async function fetchNextChatPage() {
+  if (!isSignedIn() || _chatsTotal === null || _chatsServerLoaded >= _chatsTotal) return true;
   let server;
-  try { server = await api("/chat/sessions?limit=" + CHATS_MAX + "&offset=" + _chatsServerLoaded); }
-  catch (e) { return; }
+  // Perf §3.1c: further pages are metadata-only too — the
+  // sidebar and select-all need ids/titles, not bodies.
+  try { server = await api("/chat/sessions/meta?limit=" + CHATS_MAX + "&offset=" + _chatsServerLoaded); }
+  catch (e) { return false; }
   const sessions = (server && Array.isArray(server.sessions)) ? server.sessions : [];
   _chatsServerLoaded += sessions.length;
   if (server && typeof server.total === "number") _chatsTotal = server.total;
@@ -4175,7 +4564,11 @@ async function loadMoreChats() {
     const m = {
       id: s.session_id, title: s.title || "", session: null,
       updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
-      msgs: dedupeChatMsgs(Array.isArray(s.messages) ? s.messages : []),
+      // Meta rows carry no messages; a local copy's messages
+      // survive the merge through betterCopy below (an
+      // answered local copy beats this meta-only one).
+      msgs: [],
+      metaOnly: true,
       notebook_id: s.notebook_id || null,
       mode: s.mode || (s.notebook_id ? "documents" : "free"),
       scope: s.scope || (s.notebook_id ? { type: "notebook", notebookId: s.notebook_id } : { type: "library", notebookId: null }),
@@ -4190,6 +4583,71 @@ async function loadMoreChats() {
   storeChats(d2);
   _recentVisible += CHATS_MAX;
   renderRecentChats();
+  return true;
+}
+// Perf §3.1c/§3.9a: lazy message bodies for a metadata-only
+// thread. The server has no single-session GET, so the full
+// list is paged until the id is found (a few GETs, once per
+// thread — afterwards the bodies live in the local store).
+// Returns true when the bodies landed. When the thread is
+// still open, its log re-renders from the fetched messages.
+async function ensureThreadMsgs(threadId) {
+  if (!threadId) return false;
+  const data = loadStoredChats();
+  const rec = data.chats.find((c) => c.id === threadId);
+  if (!rec || !rec.metaOnly) return !!rec;
+  let offset = 0;
+  while (true) {
+    let page;
+    try { page = await api("/chat/sessions?limit=" + CHATS_MAX + "&offset=" + offset); }
+    catch (e) { return false; }
+    const sessions = (page && Array.isArray(page.sessions)) ? page.sessions : [];
+    const hit = sessions.find((s) => s.session_id === threadId);
+    if (hit) {
+      const incoming = dedupeChatMsgs(Array.isArray(hit.messages) ? hit.messages : []);
+      const fresh = loadStoredChats();
+      const r2 = fresh.chats.find((c) => c.id === threadId);
+      if (!r2) return false;
+      const serverUpdated = typeof hit.updated_at === "number" ? hit.updated_at : (Date.parse(hit.updated_at) || 0);
+      const cand = { id: threadId, title: hit.title || r2.title || "", msgs: incoming, updated: serverUpdated || r2.updated || 0, notebook_id: (hit.notebook_id !== undefined && hit.notebook_id !== null) ? hit.notebook_id : r2.notebook_id, mode: hit.mode || r2.mode, synced: true };
+      // The local copy may be newer (a message sent while the
+      // pull was in flight) — betterCopy decides, never the
+      // merely longer or newer-looking one alone. A local copy
+      // with no messages at all never clears metaOnly: it is
+      // not a complete copy, and the next open retries.
+      if (betterCopy(cand, r2)) Object.assign(r2, cand, { metaOnly: false, scope: r2.scope || null });
+      else if ((r2.msgs || []).length) r2.metaOnly = false;
+      storeChatThread(fresh, threadId);
+      if (threadId === chatId) {
+        chatMsgs = (r2.msgs || []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, m));
+        renderChatLog();
+        if (currentNotebook) renderNotebookLog();
+      }
+      return true;
+    }
+    if (!sessions.length) return false;
+    offset += sessions.length;
+    if (page && typeof page.total === "number" && offset >= page.total) return false;
+    if (offset > 10000) return false; // never spin forever
+  }
+}
+// §104: load every remaining server page, so "select all" can
+// honestly mean ALL chats — not just the page already pulled.
+// Returns false when the full list could not be loaded (the
+// first pull failed, a page fetch failed, or the server stopped
+// advancing); the caller must then NOT select a partial set.
+async function loadAllServerChats() {
+  if (!isSignedIn()) return true; // signed out: the local store is the whole universe
+  if (_chatsTotal === null) {
+    await pullChatsFromServer();
+    if (_chatsTotal === null) return false;
+  }
+  while (_chatsServerLoaded < _chatsTotal) {
+    const before = _chatsServerLoaded;
+    if (!await fetchNextChatPage()) return false;
+    if (_chatsServerLoaded <= before) return false; // server gave nothing new — do not spin
+  }
+  return true;
 }
 $("recent-load-more").addEventListener("click", () => loadMoreChats());
 $("restore-dialog-ok").addEventListener("click", () => restoreSelectedChats());
@@ -4238,7 +4696,7 @@ function syncChatToServer() {
       if (res && res.kept_server) { pullChatsFromServer(); return; }
       const d2 = loadStoredChats();
       const r2 = d2.chats.find((c) => c.id === syncId);
-      if (r2) { r2.synced = true; storeChats(d2); }
+      if (r2) { r2.synced = true; storeChatThread(d2, syncId); }
     }).catch(() => {});
   }, 1000));
 }
@@ -4253,7 +4711,13 @@ async function pullChatsFromServer() {
   // §98 (F-30): pass limit/offset explicitly — the server
   // paginates (limit 100, max 200) and returns `total` when
   // limit is passed, so the sidebar can offer Load more.
-  try { server = await api("/chat/sessions?limit=" + CHATS_MAX + "&offset=0"); }
+  // Perf §3.1c/§3.9a: the startup list is metadata-only
+  // (id/title/updated_at/mode) — full message bodies are
+  // fetched lazily when a thread opens (ensureThreadMsgs).
+  // The merge below keeps a local copy's messages when they
+  // are at least as new as the server row; otherwise the
+  // record is metaOnly (msgs: []) until opened.
+  try { server = await api("/chat/sessions/meta?limit=" + CHATS_MAX + "&offset=0"); }
   catch (e) { return; }
   const serverSessions = (server && Array.isArray(server.sessions)) ? server.sessions : [];
   if (server && typeof server.total === "number") _chatsTotal = server.total;
@@ -4288,18 +4752,28 @@ async function pullChatsFromServer() {
     if (r.ok) byId.set(r.c.id, { session_id: r.c.id, title: r.freshUp.title || "", messages: r.freshUp.msgs || [], updated_at: r.freshUp.updated || 0, notebook_id: r.freshUp.notebook_id || null });
     else failedUploads.push(r.freshUp);
   }
-  const merged = [...byId.values()].map((s) => ({
-    id: s.session_id, title: s.title || "", session: null,
-    updated: typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0),
-    // §89 defect 3: a server copy saved before this fix can
-    // already carry a doubled message — clean it on merge, or
-    // every pull re-infects the local store with the double.
-    msgs: dedupeChatMsgs(Array.isArray(s.messages) ? s.messages : []),
-    notebook_id: s.notebook_id || null,
-    mode: s.mode || (s.notebook_id ? "documents" : "free"),
-    scope: s.scope || (s.notebook_id ? { type: "notebook", notebookId: s.notebook_id } : { type: "library", notebookId: null }),
-    synced: true
-  }));
+  const merged = [...byId.values()].map((s) => {
+    const serverUpdated = typeof s.updated_at === "number" ? s.updated_at : (Date.parse(s.updated_at) || 0);
+    // The meta row carries no messages: keep the local copy's
+    // when it is at least as new as the server row (it is the
+    // only copy of those messages this device has); otherwise
+    // the record is metaOnly and its bodies load on open. The
+    // fresh-local merge below still applies betterCopy, so an
+    // answered local copy always beats a meta-only row.
+    const localCopy = local.chats.find((c) => c.id === s.session_id);
+    const localUpdated = localCopy ? (localCopy.updated || 0) : 0;
+    const keepLocal = !!localCopy && Array.isArray(localCopy.msgs) && localCopy.msgs.length > 0 && localUpdated >= serverUpdated;
+    return {
+      id: s.session_id, title: s.title || "", session: null,
+      updated: serverUpdated,
+      msgs: keepLocal ? dedupeChatMsgs(localCopy.msgs) : [],
+      metaOnly: !keepLocal,
+      notebook_id: s.notebook_id || null,
+      mode: s.mode || (s.notebook_id ? "documents" : "free"),
+      scope: s.scope || (s.notebook_id ? { type: "notebook", notebookId: s.notebook_id } : { type: "library", notebookId: null }),
+      synced: true
+    };
+  });
   merged.push(...failedUploads);
   // §89 defect 2: the pull's snapshot predates anything saved
   // while it was in flight — a resumed reply that landed
@@ -4325,7 +4799,26 @@ async function pullChatsFromServer() {
     // empty newer local copy never wipes an answered server
     // one, and a longer-but-older copy never beats a newer
     // answered one.
-    if (betterCopy(c, merged[mi])) merged[mi] = Object.assign({}, c, { updated: freshUpdated });
+    if (betterCopy(c, merged[mi])) {
+      // Perf §3.1c: the merged record may be a meta-only row
+      // whose server copy is NEWER than this local copy — the
+      // meta row carries no bodies, so betterCopy cannot see
+      // the server's messages and the older local copy must
+      // not clear metaOnly, or the server's newer messages
+      // would never load (ensureThreadMsgs only runs for
+      // metaOnly records). Keep the local messages as the
+      // offline fallback and the server timestamp, and let
+      // the open-time load re-apply betterCopy with the full
+      // copies. A local copy NEWER than the server row still
+      // replaces it outright (the mid-pull reply case).
+      const srvNewerMeta = merged[mi].metaOnly && (merged[mi].updated || 0) > freshUpdated;
+      merged[mi] = Object.assign({}, c, { updated: freshUpdated });
+      // Keep the LOCAL (older) timestamp here, not the server's:
+      // ensureThreadMsgs re-applies betterCopy on open, and an
+      // equal timestamp would tie-break on length and let the
+      // older local copy win over the server's newer messages.
+      if (srvNewerMeta) merged[mi].metaOnly = true;
+    }
   }
   // §91 (1a/1d): a chat deleted while this pull was in flight
   // is absent from freshLocal but still present in the GET
@@ -4722,6 +5215,57 @@ function updateRecentSelectBar() {
   if (cnt) cnt.textContent = n ? t("recent_selected_n", { n }) : t("recent_select");
   const del = $("recent-select-delete");
   if (del) del.disabled = n === 0;
+  // §104: the select-all toggle is derived state, never stored —
+  // it reads "all selected" from the current filter's selectable
+  // set on every call, so a manual (de)select afterwards flips
+  // it back without any extra bookkeeping. No data-i18n on the
+  // button: its label depends on state, and this function runs
+  // on every render (including language switch, via
+  // renderRecentChats), so the label re-localizes by itself.
+  const allBtn = $("recent-select-all");
+  if (allBtn) {
+    const selectable = selectableChatIds();
+    const allSelected = selectable.length > 0 && selectable.every((id) => recentSelected.has(id));
+    allBtn.disabled = selectable.length === 0;
+    allBtn.textContent = allSelected ? t("recent_deselect_all") : t("recent_select_all");
+  }
+}
+// §104: every chat the current history filter covers, from the
+// local store — the store is kept whole (§98), so this is the
+// full set, not just the rows currently shown (_recentVisible
+// limits display only). With a mode filter on, select-all
+// covers that mode's chats only.
+function selectableChatIds() {
+  const data = loadStoredChats();
+  return (data.chats || [])
+    .filter((c) => recentModeFilter === "all" || chatModeOf(c) === recentModeFilter)
+    .map((c) => c.id);
+}
+// §104: "تحديد الكل" — a toggle. When not everything in the
+// current view is selected, it selects all of it; when it is,
+// it deselects all of it. Selecting first loads every
+// remaining server page (loadAllServerChats), so the selection
+// is the true server-wide set for the filter — never the
+// already-pulled page alone. On any load failure it selects
+// nothing new and says so: a partial select-all would be the
+// §91 incident class (the user believing all chats are
+// selected while some are not). Deletion itself is unchanged:
+// deleteSelectedChats still snapshots exact titles, shows the
+// exact count, re-validates, and deletes by id through the
+// §91 soft-delete path.
+async function toggleSelectAll() {
+  if (!recentSelecting) return;
+  let selectable = selectableChatIds();
+  if (!selectable.length) return;
+  if (selectable.every((id) => recentSelected.has(id))) {
+    for (const id of selectable) recentSelected.delete(id);
+    renderRecentChats();
+    return;
+  }
+  if (!await loadAllServerChats()) { showRecentError(t("recent_select_all_failed")); return; }
+  selectable = selectableChatIds();
+  for (const id of selectable) recentSelected.add(id);
+  renderRecentChats();
 }
 function setRecentSelecting(on) {
   recentSelecting = !!on;
@@ -4985,7 +5529,7 @@ try {
 modesReady = true;
 async function loadModes() {
   try {
-    const d = await api("/agent/modes");
+    const d = await cachedApi("/agent/modes");
     if (d && Array.isArray(d.modes) && d.modes.length) {
       serverModes = d.modes.map((m) => {
         const fb = MODE_FALLBACK.find((x) => x.id === m.id) || {};
@@ -5677,6 +6221,10 @@ async function openNotebook(id) {
   chatTutorSession = newSessionId();
   const data = loadStoredChats();
   const rec = data.chats.find((c) => c.id === chatId);
+  // Perf §3.1c: a metadata-only thread loads its bodies lazily;
+  // the notebook log renders from whatever is held now and
+  // re-renders when they land.
+  if (rec && rec.metaOnly) ensureThreadMsgs(chatId);
   chatMsgs = (rec && rec.msgs ? rec.msgs : []).map((m) => Object.assign({ who: "bot", text: "", source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false, kind: null }, m));
   data.activeId = chatId;
   storeChats(data);
@@ -6950,6 +7498,138 @@ async function postNotebookAudio(notebookId, topic) {
   if (notebookId) body.notebook_id = notebookId;
   return api("/notebooks/audio-overview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
+// Perf §3.6a: streamed audio overview. Contract (audio
+// worker): POST /notebooks/audio-overview/stream, SSE events
+// `chunk` {index, audio_b64, mime}, `done` {chunks, cached}
+// (+ script/language/voice when the server sends them),
+// `error` {message}. The FIRST chunk plays immediately — one
+// Audio element, sequential chaining via onended, the rest
+// queued — so time-to-first-audio is one chunk, not the whole
+// overview. Any failure BEFORE the first chunk plays falls
+// back to the non-stream postNotebookAudio; a failure AFTER
+// playback started keeps the chunks that played and reports
+// the cutoff honestly instead of re-running the whole
+// generation.
+let _streamAudioEl = null; // the single chained player
+let _streamAudioQueue = []; // pending {audio_b64, mime} in order
+let _streamAudioPlaying = false;
+function stopStreamAudio() {
+  _streamAudioQueue = [];
+  _streamAudioPlaying = false;
+  if (_streamAudioEl) { try { _streamAudioEl.pause(); } catch (e) {} }
+  _streamAudioEl = null;
+}
+function playNextStreamAudioChunk() {
+  if (_streamAudioPlaying) return;
+  const next = _streamAudioQueue.shift();
+  if (!next) { _streamAudioEl = null; return; }
+  _streamAudioPlaying = true;
+  const a = new Audio("data:" + (next.mime || "audio/mpeg") + ";base64," + (next.audio_b64 || ""));
+  _streamAudioEl = a;
+  a.onended = () => { _streamAudioPlaying = false; _streamAudioEl = null; playNextStreamAudioChunk(); };
+  const p = a.play();
+  if (p && typeof p.catch === "function") p.catch(() => { _streamAudioPlaying = false; _streamAudioEl = null; playNextStreamAudioChunk(); });
+}
+function queueStreamAudioChunk(chunk) {
+  const first = !_streamAudioPlaying && !_streamAudioQueue.length && !_streamAudioEl;
+  _streamAudioQueue.push({ audio_b64: chunk.audio_b64 || "", mime: chunk.mime || "audio/mpeg" });
+  if (first) {
+    try { window.__streamAudioFirstAt = Date.now(); } catch (e) {}
+    playNextStreamAudioChunk();
+  }
+}
+// Byte-concatenate base64 payloads into one base64 string.
+// Valid for frame-based audio (MP3) — NOT for WAV, whose
+// chunks each carry a header (those stay as audioChunks).
+function combineBase64Chunks(chunks) {
+  const bytes = [];
+  for (const c of chunks) {
+    const b64 = c.audio_b64 || "";
+    if (!b64) continue;
+    const bin = atob(b64);
+    for (let i = 0; i < bin.length; i++) bytes.push(bin.charCodeAt(i));
+  }
+  let out = "";
+  const CH = 8192;
+  for (let i = 0; i < bytes.length; i += CH) {
+    out += String.fromCharCode.apply(null, bytes.slice(i, i + CH));
+  }
+  return btoa(out);
+}
+async function streamAudioOverview(nbId, topic) {
+  stopStreamAudio();
+  const body = {};
+  if (topic) body.topic = topic;
+  if (nbId) body.notebook_id = nbId;
+  const chunks = [];
+  let doneInfo = null;
+  let streamError = null;
+  let donePayload = null;
+  const onEvent = (type, data) => {
+    if (type === "chunk" && data && typeof data === "object") {
+      const chunk = { index: (typeof data.index === "number") ? data.index : chunks.length, audio_b64: data.audio_b64 || "", mime: data.mime || "audio/mpeg" };
+      chunks.push(chunk);
+      queueStreamAudioChunk(chunk);
+    } else if ((type === "script" || type === "meta") && data && typeof data === "object") {
+      // Tolerated: the server may send the script ahead of the
+      // audio (it is generated first). Kept for the message.
+      doneInfo = Object.assign(doneInfo || {}, data);
+    }
+  };
+  try {
+    donePayload = await streamJsonEvents("/notebooks/audio-overview/stream", body, onEvent);
+  } catch (e) {
+    streamError = e;
+  }
+  return { chunks, done: Object.assign({}, doneInfo || {}, donePayload || {}), error: streamError };
+}
+// Perf §3.6a: the audio-overview fetch both runners share —
+// stream first (first audio in ~one chunk), non-stream fallback
+// when the stream fails before anything played. Returns the
+// postNotebookAudio shape, plus `streamed` and either a
+// combined audio blob (one MP3) or `audioChunks` (WAV).
+function audioOverviewFromChunks(chunks, done, cutoff, nbId, topic) {
+  const script = (done && typeof done.script === "string" && done.script.trim()) ? done.script : null;
+  const language = (done && typeof done.language === "string" && done.language.trim()) ? done.language : null;
+  const out = {
+    script: script || t("audio_stream_ready"),
+    language: language || (script && isArabicText(script) ? "ar" : "en"),
+    topic: (done && done.topic) || topic || null,
+    notebook_id: (done && done.notebook_id) || nbId || null,
+    audio_available: true,
+    voice_path: (done && (done.voice_path || done.engine)) || null,
+    voice_note: (done && done.voice_note) || null,
+    streamed: true,
+  };
+  if (done) {
+    if (done.voice_engine) out.voice_engine = done.voice_engine;
+    if (done.voice_name) out.voice_name = done.voice_name;
+    if (done.engine) out.engine = done.engine;
+    if (done.voice) out.voice = done.voice;
+  }
+  if (cutoff) out.streamCutoff = true;
+  // MP3 chunks concatenate into one valid MP3 — the message
+  // then renders the normal server player (replayable, synced,
+  // tiny-voca option intact). WAV chunks each carry a header,
+  // so they cannot be concatenated: they ride as audioChunks
+  // and replay through the chained player instead.
+  const mimes = new Set(chunks.map((c) => c.mime || "audio/mpeg"));
+  const singleMime = mimes.size === 1 ? (chunks[0].mime || "audio/mpeg") : null;
+  if (singleMime && !/wav/i.test(singleMime)) {
+    out.audio_base64 = combineBase64Chunks(chunks);
+    out.audio_mime = singleMime;
+  } else {
+    out.audioChunks = chunks;
+    out.audio_mime = singleMime || "audio/mpeg";
+  }
+  return out;
+}
+async function getAudioOverview(nbId, topic) {
+  const s = await streamAudioOverview(nbId, topic);
+  if (!s.chunks.length) return postNotebookAudio(nbId, topic); // empty stream, or failed before any audio — clean fallback
+  if (s.error) return audioOverviewFromChunks(s.chunks, s.done, true, nbId, topic); // partial: keep what played, note the cutoff
+  return audioOverviewFromChunks(s.chunks, s.done, false, nbId, topic);
+}
 // §88 item 5: the audio overview is document-grounded — ask
 // the server whether any document covers the topic BEFORE
 // generating. Returns true/false, or null when the check
@@ -7018,6 +7698,15 @@ function audioMsgOpts(d) {
   const audio = extractServerAudio(d);
   if (audio) {
     opts.audio = audio;
+  } else if (Array.isArray(d.audioChunks) && d.audioChunks.length) {
+    // Perf §3.6a: a streamed overview whose chunks could not
+    // be combined into one blob (WAV) — the renderer replays
+    // them through the chained player. The chunks themselves
+    // are NOT synced to the server (they are not in the sync
+    // allow-list); the script text still syncs.
+    opts.audioChunks = d.audioChunks;
+    const v = { engine: d.voice_engine || d.engine || d.voice_path || null, voice: d.voice_name || d.voice || null };
+    if (v.engine || v.voice) opts.audioVoice = v;
   } else {
     // §91 (voice): no server audio is an HONEST failure, not
     // a silent swap — the message carries the flag, and the
@@ -7026,6 +7715,9 @@ function audioMsgOpts(d) {
     opts.speak = true;
     opts.audio_failed = true;
   }
+  // Perf §3.6a: the stream cut off after some chunks played —
+  // the message says so honestly.
+  if (d.streamCutoff) opts.streamCutoff = true;
   return opts;
 }
 // Unified-mode runners (notebook scope): the mode's message IS
@@ -7084,7 +7776,7 @@ async function runUnifiedAudio(topic, threadId, notebookId) {
     addChatMsg("bot", t("audio_no_cover"), { threadId });
     return;
   }
-  const d = await postNotebookAudio(nbId, topic);
+  const d = await getAudioOverview(nbId, topic);
   addChatMsg("bot", d.script || t("tut_no_reply"), Object.assign(audioMsgOpts(d), { threadId }));
 }
 // Decision 78: Flashcards — one LLM call generates the deck,
@@ -7459,6 +8151,153 @@ async function speakReply(text, lang) {
   try { window.__lastVoice = { via: "browser", engine: null, voice: null }; } catch (e) {}
   speakText(text, lang);
 }
+// Website tiny-voca — the in-browser Egyptian voice
+// (web/tts/tiny-voca.js), offered ALONGSIDE the server
+// voices, never instead of them. Rules, mirroring §91:
+//  - The option only appears when TinyVoca.supported() is
+//    true (checked lazily on the first audio action, cached
+//    here and in the orchestrator); anything missing or
+//    failing at runtime reads as "unsupported", never a crash.
+//  - Only Arabic text qualifies — tiny-voca is Egyptian +
+//    code-switched English; long pure English stays Orpheus.
+//  - The server audio path is always the default and the
+//    fallback: a tiny-voca failure before the first chunk
+//    plays falls back to the server voice for that request
+//    with an honest note; a failure after playback started
+//    lets the queued chunks finish, then notes it — never
+//    silence with no explanation.
+//  - The voice that actually spoke is recorded in
+//    window.__lastVoice like the server voices ({via:
+//    "tiny-voca", engine, voice}), and labelled "tiny-voca ·
+//    مصرية" in the Orpheus "engine · voice" pattern.
+const TINY_VOCA_VOICE = "arzcs_female"; // default; arzcs_male is the other voice the orchestrator supports
+let _tinyVocaSupported = null; // tri-state cache: null = unchecked
+async function tinyVocaAvailable() {
+  if (_tinyVocaSupported !== null) return _tinyVocaSupported;
+  let ok = false;
+  try {
+    const tv = window.TinyVoca;
+    if (tv && typeof tv.supported === "function") ok = (await tv.supported()) === true;
+  } catch (e) { ok = false; }
+  _tinyVocaSupported = ok;
+  return ok;
+}
+// Test hook (the harness resets the cache between the
+// supported / unsupported checks); harmless in production.
+window.__tinyVocaResetCache = () => { _tinyVocaSupported = null; };
+function tinyVocaLabel(voice) {
+  return "tiny-voca · " + t(voice === "arzcs_male" ? "audio_tinyvoca_voice_male" : "audio_tinyvoca_voice_female");
+}
+// Speak text through tiny-voca. Playback of the first chunk
+// starts as soon as it is ready (onFirstAudio); the rest of
+// the chunks are queued behind it in order. Resolves when
+// synthesis finishes: {ok:true} when at least the first chunk
+// played (partial:true when a later chunk failed — the queued
+// audio keeps playing), {ok:false} when nothing played at all
+// (the caller falls back to the server audio path). onEngine
+// fires when the first chunk actually starts playing, so the
+// caller can label the voice that is speaking; onDone fires
+// when the queue drains (or immediately when nothing played).
+function tinyVocaSpeak(text, lang, opts) {
+  opts = opts || {};
+  const onEngine = opts.onEngine;
+  const onDone = opts.onDone;
+  const tv = window.TinyVoca;
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  let doneFired = false;
+  const finish = (result) => {
+    if (doneFired) return result;
+    doneFired = true;
+    try { if (typeof onDone === "function") onDone(result); } catch (e) {}
+    return result;
+  };
+  if (!tv || typeof tv.synthesizeChunks !== "function" || !clean) {
+    return Promise.resolve(finish({ ok: false, partial: false }));
+  }
+  // §89 defect 1, same as speakReply: silence everything
+  // already sounding first, so only this text is heard.
+  pauseLogAudio();
+  stopShortSpeech();
+  try { const synth = window.speechSynthesis; if (synth) synth.cancel(); } catch (e) {}
+  const chunks = (typeof tv.splitText === "function") ? tv.splitText(clean) : [clean];
+  const queue = [];
+  let next = 0;
+  let current = null;
+  let lastAudio = null;
+  let started = false;
+  let synthDone = false;
+  let failedAfterStart = false;
+  let engineFired = false;
+  const pump = () => {
+    if (current) return; // one chunk playing at a time
+    if (next < queue.length) {
+      const blob = queue[next++];
+      const a = new Audio(URL.createObjectURL(blob));
+      current = a;
+      lastAudio = a;
+      shortSpeechAudio = a;
+      try { window.__lastVoice = { via: "tiny-voca", engine: "tiny-voca", voice: TINY_VOCA_VOICE }; } catch (e) {}
+      if (!engineFired) {
+        engineFired = true;
+        try { if (typeof onEngine === "function") onEngine({ engine: "tiny-voca", voice: TINY_VOCA_VOICE }); } catch (e) {}
+      }
+      if (typeof a.addEventListener === "function") {
+        a.addEventListener("ended", () => { if (current === a) { current = null; pump(); } });
+        a.addEventListener("error", () => { if (current === a) { current = null; if (shortSpeechAudio === a) shortSpeechAudio = null; pump(); } });
+      }
+      let pr = null;
+      try { pr = a.play(); } catch (e) { current = null; pump(); return; }
+      if (pr && typeof pr.then === "function") pr.catch(() => { if (current === a) { current = null; pump(); } });
+      return;
+    }
+    if (synthDone) {
+      if (shortSpeechAudio === lastAudio) shortSpeechAudio = null;
+      current = null;
+      finish({ ok: started, partial: failedAfterStart });
+    }
+    // Else: waiting on later chunks — the resolve handler
+    // pumps again when they arrive.
+  };
+  return tv.synthesizeChunks(chunks, TINY_VOCA_VOICE, (firstBlob) => {
+    queue.push(firstBlob);
+    if (!started) { started = true; pump(); }
+  }).then((blobs) => {
+    // blobs[0] already went through onFirstAudio; queue the rest.
+    for (let i = 1; i < blobs.length; i++) queue.push(blobs[i]);
+    synthDone = true;
+    if (!started) return finish({ ok: false, partial: false });
+    pump();
+    return { ok: true, partial: false };
+  }).catch(() => {
+    synthDone = true;
+    if (!started) return finish({ ok: false, partial: false });
+    // Playback already started: let the queued chunks finish
+    // (pump drains them and fires onDone), and report the
+    // partial failure so the caller can show the honest note.
+    failedAfterStart = true;
+    pump();
+    return { ok: true, partial: true };
+  });
+}
+// Fire-and-forget wrapper for buttons (no end-of-playback wait).
+function playTinyVocaText(text, lang, onEngine) {
+  return tinyVocaSpeak(text, lang, { onEngine });
+}
+// Completion-tracked tiny-voca speech for the live voice loop:
+// same {ok, via, engine, voice, partial} shape as
+// speakReplyAwait, resolving when playback ENDS (or when
+// nothing could play, with {ok:false} and no browser voice
+// touched — the loop then falls back to the server path).
+function speakTinyVocaAwait(text, lang, onEngine) {
+  return new Promise((resolve) => {
+    tinyVocaSpeak(text, lang, {
+      onEngine,
+      onDone: (r) => resolve(r.ok
+        ? { ok: true, via: "tiny-voca", engine: "tiny-voca", voice: TINY_VOCA_VOICE, partial: !!r.partial }
+        : { ok: false, via: null, engine: null, voice: null, partial: false }),
+    });
+  });
+}
 // §93: live two-way voice conversation (turn-based loop).
 // record → Groq whisper STT → askAgentChat (mode "voice",
 // noSpeak) → speak the excerpt via /tts → re-arm the mic.
@@ -7470,6 +8309,17 @@ async function speakReply(text, lang) {
 // request per turn (the 100/day Orpheus budget).
 const voiceLive = { active: false, state: "idle", stream: null, recorder: null, busy: false };
 window.__voiceLive = voiceLive;
+// Website tiny-voca in the live loop: when on, an Arabic reply
+// excerpt speaks with the Egyptian voice instead of /tts; a
+// tiny-voca failure falls back to /tts for that turn. Opt-in
+// per session — every session starts on Orpheus.
+let voiceLiveTinyVoca = false;
+function syncTinyVocaToggle() {
+  const b = $("voice-tinyvoca-btn");
+  if (!b) return;
+  b.setAttribute("aria-pressed", voiceLiveTinyVoca ? "true" : "false");
+  b.classList.toggle("active", voiceLiveTinyVoca);
+}
 // §94 (item 9): the voice this loop speaks with. The loop
 // always calls the server /tts endpoint with no voice
 // parameter, and the server's default voice is Orpheus
@@ -7525,6 +8375,12 @@ function openVoiceLive() {
   // name at all until a turn had played.
   const vl = $("voice-voice-label");
   if (vl) vl.textContent = audioVoiceLabel(VOICE_LIVE_DEFAULT);
+  // Website tiny-voca: the Egyptian option appears only when
+  // supported; each session starts on Orpheus (opt-in).
+  voiceLiveTinyVoca = false;
+  syncTinyVocaToggle();
+  const tvb = $("voice-tinyvoca-btn");
+  if (tvb) tinyVocaAvailable().then((ok) => { if (voiceLive.active) tvb.hidden = !ok; });
   view.hidden = false;
   _dialogOpened("voice-view", closeVoiceLive);
   voiceLiveSetState("idle");
@@ -7543,6 +8399,8 @@ function closeVoiceLive() {
   voiceLiveSession++;
   voiceLive.active = false;
   voiceLive.busy = false;
+  voiceLiveTinyVoca = false;
+  syncTinyVocaToggle();
   // The recorder's onstop fires async after stop(); it calls
   // voiceLiveOnRecording, which returns early now that
   // active is false — so closing never re-arms or speaks.
@@ -7693,16 +8551,48 @@ async function voiceLiveOnRecording(blob) {
   // a gTTS turn never plays under the stale "orpheus ·
   // fahad" default. The post-turn update below stays as the
   // backstop (same value); a failed turn still clears it.
-  const spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
+  // Website tiny-voca: when the toggle is on and the excerpt
+  // is Arabic, the Egyptian voice speaks first; a failure
+  // BEFORE any audio falls back to the server /tts path for
+  // this turn, with the honest note (the label then names
+  // the server voice). A failure AFTER playback started
+  // (partial) keeps the queued audio and is noted like a
+  // truncation — the full reply text stays visible in the
+  // transcript.
+  let spoken;
+  let tvFallback = false;
+  if (voiceLiveTinyVoca && isArabicText(ex.excerpt)) {
+    spoken = await speakTinyVocaAwait(ex.excerpt, lang, () => {
+      if (!voiceLive.active || session !== voiceLiveSession) return;
+      const lbl = $("voice-voice-label");
+      if (lbl) lbl.textContent = tinyVocaLabel(TINY_VOCA_VOICE);
+    });
     if (!voiceLive.active || session !== voiceLiveSession) return;
-    const lbl = $("voice-voice-label");
-    if (lbl) lbl.textContent = audioVoiceLabel({ engine: (eng && eng.engine) || null, voice: (eng && eng.voice) || null });
-  });
+    if (!spoken.ok) {
+      tvFallback = true;
+      spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
+        if (!voiceLive.active || session !== voiceLiveSession) return;
+        const lbl = $("voice-voice-label");
+        if (lbl) lbl.textContent = audioVoiceLabel({ engine: (eng && eng.engine) || null, voice: (eng && eng.voice) || null });
+      });
+    }
+  } else {
+    spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
+      if (!voiceLive.active || session !== voiceLiveSession) return;
+      const lbl = $("voice-voice-label");
+      if (lbl) lbl.textContent = audioVoiceLabel({ engine: (eng && eng.engine) || null, voice: (eng && eng.voice) || null });
+    });
+  }
   if (!voiceLive.active || session !== voiceLiveSession) return;
   if (spoken && spoken.ok) {
     const lbl = $("voice-voice-label");
-    if (lbl) lbl.textContent = audioVoiceLabel({ engine: spoken.engine || null, voice: spoken.voice || null });
-    voiceLiveNote(ex.truncated ? t("voice_truncated") : "");
+    if (lbl) lbl.textContent = spoken.via === "tiny-voca"
+      ? tinyVocaLabel(TINY_VOCA_VOICE)
+      : audioVoiceLabel({ engine: spoken.engine || null, voice: spoken.voice || null });
+    const cutShort = ex.truncated || !!spoken.partial;
+    voiceLiveNote((tvFallback ? t("audio_tinyvoca_fallback") : "") +
+      ((tvFallback && cutShort) ? " " : "") +
+      (cutShort ? t("voice_truncated") : ""));
   } else {
     // TTS failed: the text reply stays visible; no browser
     // voice, ever — note it honestly and re-arm.
@@ -7809,6 +8699,11 @@ function speakReplyAwait(text, lang, onEngine) {
   }).catch(() => ({ ok: false, via: null, engine: null, voice: null, partial: false }));
 }
 $("voice-end-btn").addEventListener("click", () => closeVoiceLive());
+$("voice-tinyvoca-btn").addEventListener("click", () => {
+  if (!voiceLive.active) return;
+  voiceLiveTinyVoca = !voiceLiveTinyVoca;
+  syncTinyVocaToggle();
+});
 $("voice-close-btn").addEventListener("click", () => closeVoiceLive());
 $("voice-rec-btn").addEventListener("click", () => {
   if (!voiceLive.active) return;
@@ -7829,7 +8724,7 @@ async function runNotebookAudio() {
     // title is the topic when the user did not give one (same
     // fix as runNotebookFlashcards).
     const nb = notebooks.find((n) => n.id === currentNotebook);
-    const d = await postNotebookAudio(currentNotebook, (nb && nb.title) || null);
+    const d = await getAudioOverview(currentNotebook, (nb && nb.title) || null);
     typing.remove();
     addNotebookMsg("bot", d.script || t("tut_no_reply"), audioMsgOpts(d));
   } catch (e) {
@@ -8197,6 +9092,10 @@ function buildMessageNode(m, opts) {
     const audio = document.createElement("audio");
     audio.controls = true;
     audio.src = m.audio.url || ("data:" + (m.audio.mime || "audio/mpeg") + ";base64," + (m.audio.base64 || ""));
+    // Perf §3.6a: pressing play on this player stops the
+    // streamed chained player, so the two never talk over
+    // each other.
+    audio.addEventListener("play", () => stopStreamAudio());
     div.appendChild(audio);
     const label = document.createElement("span");
     label.className = "audio-label";
@@ -8215,6 +9114,85 @@ function buildMessageNode(m, opts) {
       vnote.textContent = m.audio.voiceNote;
       div.appendChild(vnote);
     }
+    // Perf §3.6a: the stream cut off after some chunks played
+    // — the message says so honestly, next to the player.
+    if (m.streamCutoff) {
+      const cnote = document.createElement("div");
+      cnote.className = "audio-note";
+      cnote.textContent = t("audio_stream_cutoff");
+      div.appendChild(cnote);
+    }
+    // Website tiny-voca: the Egyptian voice ALONGSIDE the
+    // server player — the script text IS this message's text
+    // (runUnifiedAudio / runNotebookAudio post d.script as
+    // the message), so no server change is needed. The button
+    // stays hidden until the lazy support check passes; the
+    // server player is untouched and stays the default. Only
+    // Arabic scripts qualify (tiny-voca is Egyptian +
+    // code-switched English).
+    if (isArabicText(text)) {
+      const tvBtn = document.createElement("button");
+      tvBtn.type = "button";
+      tvBtn.className = "secondary tinyvoca-btn";
+      tvBtn.hidden = true;
+      tvBtn.textContent = t("audio_listen_tinyvoca");
+      const tvLabel = document.createElement("span");
+      tvLabel.className = "audio-label tinyvoca-label";
+      tvLabel.hidden = true;
+      const tvNote = () => {
+        if (div.querySelector(".tinyvoca-note")) return;
+        const note = document.createElement("div");
+        note.className = "audio-note tinyvoca-note";
+        note.textContent = t("audio_tinyvoca_fallback");
+        div.appendChild(note);
+      };
+      tvBtn.addEventListener("click", async () => {
+        if (tvBtn.disabled) return;
+        tvBtn.disabled = true;
+        const r = await playTinyVocaText(text, m.lang, () => {
+          tvLabel.textContent = tinyVocaLabel(TINY_VOCA_VOICE);
+          tvLabel.hidden = false;
+        });
+        tvBtn.disabled = false;
+        if (!r.ok) {
+          // Fall back to the server player in this same
+          // message, with the honest note — never silence.
+          tvNote();
+          const player = div.querySelector("audio");
+          if (player) { try { await player.play(); } catch (e) {} }
+        } else if (r.partial) {
+          tvNote();
+        }
+      });
+      div.appendChild(tvBtn);
+      div.appendChild(tvLabel);
+      tinyVocaAvailable().then((ok) => { if (ok) tvBtn.hidden = false; });
+    }
+  } else if (m.who === "bot" && Array.isArray(m.audioChunks) && m.audioChunks.length) {
+    // Perf §3.6a: a streamed overview whose chunks could not
+    // be combined into one blob (WAV) — replay through the
+    // chained player instead of a <audio> element. The
+    // tiny-voca option is NOT offered here: the script text
+    // may be the generic ready-line, not the spoken script.
+    const replay = document.createElement("button");
+    replay.type = "button";
+    replay.className = "secondary";
+    replay.textContent = t("audio_stream_replay");
+    const rlabel = document.createElement("span");
+    rlabel.className = "audio-label";
+    rlabel.textContent = audioVoiceLabel(m.audioVoice || null);
+    replay.addEventListener("click", () => {
+      stopStreamAudio();
+      for (const c of m.audioChunks) queueStreamAudioChunk(c);
+    });
+    div.appendChild(replay);
+    div.appendChild(rlabel);
+    if (m.streamCutoff) {
+      const cnote = document.createElement("div");
+      cnote.className = "audio-note";
+      cnote.textContent = t("audio_stream_cutoff");
+      div.appendChild(cnote);
+    }
   } else if (m.who === "bot" && m.speak) {
     if (m.audio_failed) {
       const note = document.createElement("div");
@@ -8227,7 +9205,38 @@ function buildMessageNode(m, opts) {
     listen.className = "secondary";
     if (m.audio_failed || m.kind === "audio") {
       listen.textContent = t("nb_audio_listen");
-      listen.addEventListener("click", () => speakText(text, m.lang));
+      // Website tiny-voca: when the Egyptian voice is
+      // supported, this Listen offers it instead of the
+      // browser voice (the server audio already failed for
+      // this message, so the browser voice stays the fallback
+      // here — there is no server player to fall back to).
+      let useTinyVoca = false;
+      listen.addEventListener("click", async () => {
+        if (useTinyVoca) {
+          const r = await playTinyVocaText(text, m.lang, null);
+          if (r.ok) {
+            if (r.partial && !div.querySelector(".tinyvoca-note")) {
+              const note = document.createElement("div");
+              note.className = "audio-note tinyvoca-note";
+              note.textContent = t("audio_tinyvoca_fallback");
+              div.appendChild(note);
+            }
+            return;
+          }
+          if (!div.querySelector(".tinyvoca-note")) {
+            const note = document.createElement("div");
+            note.className = "audio-note tinyvoca-note";
+            note.textContent = t("audio_tinyvoca_fallback");
+            div.appendChild(note);
+          }
+        }
+        speakText(text, m.lang);
+      });
+      if (isArabicText(text)) {
+        tinyVocaAvailable().then((ok) => {
+          if (ok) { useTinyVoca = true; listen.textContent = t("audio_listen_tinyvoca"); }
+        });
+      }
     } else {
       listen.textContent = t("audio_listen");
       listen.addEventListener("click", () => speakReply(text, m.lang));
@@ -8339,7 +9348,9 @@ function appendStoredMsg(threadId, msg) {
   rec.title = rec.title || chatTitle(rec.msgs);
   rec.mode = latestMsgMode(rec.msgs, rec.mode, !!rec.notebook_id);
   rec.updated = Date.now();
-  storeChats(data);
+  // Perf §3.1c: this thread now holds full bodies again.
+  rec.metaOnly = false;
+  storeChatThread(data, threadId);
   renderRecentChats();
   syncThreadToServer(threadId);
 }
@@ -8787,8 +9798,27 @@ async function askAgentChat(text, opts) {
     const ctx = await notebookContext(currentScope.notebookId);
     if (ctx) body.context = ctx;
   }
-  const d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body) });
+  // Perf §3.2a: stream the reply when the server offers it —
+  // token deltas render into the pending bubble as they arrive
+  // and the `done` payload is processed EXACTLY like the
+  // non-stream response below. ANY stream failure falls back
+  // to the existing non-stream call; the bubble is hidden
+  // before any final delivery, so a fallback never duplicates
+  // it. The bubble stays up while the fallback runs, so the
+  // user still sees what arrived instead of a dead gap.
+  let d = null;
+  const acc = { text: "" };
+  try {
+    d = await streamJsonEvents("/agent/chat/stream", body, (type, data) => sseChatToken(acc, opts.threadId || null, type, data));
+  } catch (e) {
+    try {
+      d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) });
+    } finally {
+      hideStreamBubble();
+    }
+  }
+  hideStreamBubble();
   // Decision 81: the server says this message is about the
   // user's documents — no reply was generated; the caller
   // runs the library search instead. Nothing is rendered or
@@ -9168,22 +10198,43 @@ async function routeDocuments(text, opts) {
   const nbId = opts.forceLibrary ? null : (opts.notebookId || (currentScope.type === "notebook" ? currentScope.notebookId : null));
   const noFallback = !!opts.noFallback || !!nbId;
   let docs = null;
-  // §98 (N-07): paginated list (limit=100); the server may
-  // return more pages — the first page is enough to answer.
-  try { docs = await api("/qa/documents?limit=100"); } catch (e) { docs = null; }
+  // Perf §3.4b: the documents list is already in memory
+  // (_lastDocs, refreshed by loadDocs() after every upload) —
+  // the pre-call re-fetched it before every RAG turn. Only
+  // when nothing was ever loaded (a failed load at startup)
+  // fetch once, and keep it for the next turn.
+  docs = _lastDocs;
+  if (!docs) {
+    try { docs = await api("/qa/documents?limit=100"); _lastDocs = docs; } catch (e) { docs = null; }
+  }
   if (docs && docs.total_documents) {
     try {
       const body = { question: text };
       if (nbId) { body.notebook_id = nbId; body.scope = { type: "notebook", notebook_id: nbId }; }
       else body.scope = { type: "library" };
       if (freeFallback) body.free_fallback = true;
-      const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body) });
+      // Perf §3.4a: stream the answer like /agent/chat above
+      // — token deltas into the pending bubble, the `done`
+      // payload processed exactly like the non-stream response
+      // below; ANY stream failure falls back to /qa/ask.
+      let d = null;
+      const acc = { text: "" };
+      try {
+        d = await streamJsonEvents("/qa/ask/stream", body, (type, data) => sseChatToken(acc, tid, type, data));
+      } catch (e) {
+        try {
+          d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body) });
+        } finally {
+          hideStreamBubble();
+        }
+      }
+      hideStreamBubble();
       // §86: the server's free fallback already carries the
       // marker in the answer text — render it as-is, with no
       // abstention check (a free answer is never an abstention).
       if (d && d.free_fallback === true) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
+        addChatMsg("bot", d.answer, { source: "free", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
         maybeExtractMemories(text);
         return d.answer;
       }
@@ -9317,8 +10368,21 @@ async function sendChat() {
       }
       const t2 = addChatTyping(threadId);
       try {
-        const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text }) });
+        // Perf §3.4a: stream the RAG answer like routeDocuments
+        // above; ANY stream failure falls back to /qa/ask.
+        let d = null;
+        const acc = { text: "" };
+        try {
+          d = await streamJsonEvents("/qa/ask/stream", { question: text }, (type, data) => sseChatToken(acc, threadId, type, data));
+        } catch (e) {
+          try {
+            d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ question: text }) });
+          } finally {
+            hideStreamBubble();
+          }
+        }
+        hideStreamBubble();
         if (!isRagAbstention(d)) {
           // §100 (F-07): see routeDocuments — a derived
           // number in a grounded answer carries the

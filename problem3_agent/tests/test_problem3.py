@@ -807,8 +807,9 @@ def test_llm_explain_grounded_stubbed(monkeypatch):
     """A topic with a source note: the note text is in the prompt,
     the explanation reports grounded=True with the note's key, and
     the trace carries an llm_grounded step. The explanation is
-    then verified against the same note (verified=True,
-    dropped=0, llm_verify_explain trace)."""
+    then rule-checked (§perf: the LLM verify pass is gone —
+    verified=True, dropped=0, rule_verify_explain trace, and no
+    verification prompt is ever sent)."""
     fake = _explain_fake()
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
@@ -823,69 +824,94 @@ def test_llm_explain_grounded_stubbed(monkeypatch):
     assert any("Source notes" in p for p in fake.prompts)
     assert any("prophase" in p.lower() for p in fake.prompts)
     assert "llm_grounded" in [t["action"] for t in body["trace"]]
-    assert "llm_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "rule_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "llm_verify_explain" not in [t["action"] for t in body["trace"]]
 
 
-def test_llm_explain_verification_drops_unsupported(monkeypatch):
-    """The generated explanation plants an unsupported key point
-    ('Mitosis produces four daughter cells' — the note says two):
-    the verification marks that sentence unsupported, it is
-    dropped, the rest is kept, and the explanation reports
-    verified=True, dropped=1."""
+def test_llm_explain_rule_check_keeps_fluent_off_note_sentence(monkeypatch):
+    """§perf contract reversal: the LLM verification pass is gone,
+    so sentence-level dropping is gone with it. The generated
+    explanation plants an unsupported key point ('Mitosis
+    produces four daughter cells' — the note says two): the rule
+    check cannot see per-sentence grounding (the documented
+    honest limit), so it passes, the sentence STAYS, and the
+    explanation reports verified=True, dropped=0 with a
+    rule_verify_explain trace. If per-sentence grounding ever
+    comes back, this test must fail and be rewritten."""
     fake = _explain_fake(
-        extra_key_point="Mitosis produces four daughter cells.",
-        verify_verdicts=[True, True, True, False, True, True])
+        extra_key_point="Mitosis produces four daughter cells.")
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
     body = _chat("gv1", "Explain mitosis to me")
     assert body["mode"] == "llm", body
     exp = body["data"]["explanation"]
     assert exp["verified"] is True
-    assert exp["dropped"] == 1
-    assert all("four daughter" not in p for p in exp["key_points"])
-    assert len(exp["key_points"]) == 2
+    assert exp["dropped"] == 0
+    assert any("four daughter" in p for p in exp["key_points"])
+    assert len(exp["key_points"]) == 3
     assert exp["definition"] == "Mitosis makes two identical body cells."
-    assert "llm_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "rule_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "llm_verify_explain" not in [t["action"] for t in body["trace"]]
 
 
 def test_llm_explain_verification_definition_dropped_falls_back(monkeypatch):
-    """The verification marks the definition itself unsupported:
-    the generation is not trusted and the deterministic template
-    is used instead (mode rule-based-fallback, template
-    definition, llm_verify_dropped_core trace)."""
-    fake = _explain_fake(
-        extra_key_point="Mitosis produces four daughter cells.",
-        verify_verdicts=[False, True, True, True, True, True])
+    """§perf: the rule check stands in for the old LLM verdict —
+    a core part that fails the rules drops the generation the
+    same way. Here the generated definition is empty, so the
+    rule check raises _CoreDroppedError, the generation is not
+    trusted, and the deterministic template is used instead
+    (mode rule-based-fallback, template definition,
+    rule_verify_dropped_core trace)."""
+    def _empty_definition_fake(messages, temperature=0.0, max_tokens=1024,
+                               min_interval=None, **kwargs):
+        return json.dumps({
+            "definition": "",
+            "key_points": ["One cell divides into two identical cells.",
+                           "Used for growth and repair."],
+            "example": "A cut heals because cells divide by mitosis.",
+            "common_mistake": "Mitosis is not meiosis."})
+
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
-    monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+    monkeypatch.setattr("problem3_agent.agent.llm.chat",
+                        _empty_definition_fake)
     body = _chat("gv2", "Explain mitosis to me")
     assert body["mode"] == "rule-based-fallback", body
     exp = body["data"]["explanation"]
     assert "identical daughter cells" in exp["definition"]
-    assert "llm_verify_dropped_core" in [t["action"] for t in body["trace"]]
+    assert "rule_verify_dropped_core" in [t["action"] for t in body["trace"]]
 
 
-def test_llm_explain_verification_failure_keeps_explanation(monkeypatch):
-    """The verification call itself fails (garbage twice): the
-    generated explanation is kept unverified — a verification
-    outage must not take the explanation away."""
-    fake = _explain_fake(verify_garbage=True)
+def test_llm_explain_rule_check_failure_keeps_explanation(monkeypatch):
+    """§perf: the rule check itself fails unexpectedly (here the
+    checker is stubbed to raise): the generated explanation is
+    kept unverified — a checker outage must not take the
+    explanation away (rule_verify_failed trace, verified=False,
+    dropped=0)."""
+    fake = _explain_fake()
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
+
+    def _boom(exp):
+        raise RuntimeError("checker down")
+
+    monkeypatch.setattr("problem3_agent.agent._rule_check_explanation",
+                        _boom)
     body = _chat("gv3", "Explain mitosis to me")
     assert body["mode"] == "llm", body
     exp = body["data"]["explanation"]
     assert exp["verified"] is False
     assert exp["dropped"] == 0
     assert exp["definition"] == "Mitosis makes two identical body cells."
-    assert "llm_verify_failed" in [t["action"] for t in body["trace"]]
+    assert "rule_verify_failed" in [t["action"] for t in body["trace"]]
 
 
 def test_explain_cache_reuses_verified_explanation(monkeypatch):
     """The same explanation twice: the second turn reuses the
     cached verified explanation (llm_explain_cached trace) and
     makes no further LLM call — the generation prompt is seen
-    exactly once."""
+    exactly once, and no verification prompt is ever sent (§perf:
+    the LLM verify pass is gone; the rule check leaves no
+    prompt)."""
     fake = _explain_fake()
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
@@ -900,7 +926,7 @@ def test_explain_cache_reuses_verified_explanation(monkeypatch):
     assert len(gen_calls) == 1, fake.prompts
     verify_calls = [p for p in fake.prompts
                     if "supported by the source notes" in p]
-    assert len(verify_calls) == 1, fake.prompts
+    assert len(verify_calls) == 0, fake.prompts
 
 
 def test_llm_explain_ungrounded_no_note(monkeypatch):
@@ -977,8 +1003,9 @@ def test_llm_quiz_ungrounded_no_note(monkeypatch):
 def test_grounded_explain_live():
     """Live: explaining mitosis is grounded in the mitosis note —
     the definition comes from the note (identical daughter cells),
-    not from the model's memory — and the post-generation check
-    verifies it against the same note (verified=True, dropped=0)."""
+    not from the model's memory — and the post-generation rule
+    check passes on it (§perf: verified=True, dropped=0, no LLM
+    verify pass)."""
     body = _chat("g-live", "Explain mitosis to me")
     assert body["intent"] == "explain_topic", body
     assert body["mode"] == "llm", body
@@ -989,7 +1016,7 @@ def test_grounded_explain_live():
     assert exp["verified"] is True, exp
     assert exp["dropped"] == 0, exp
     assert "llm_grounded" in [t["action"] for t in body["trace"]]
-    assert "llm_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "rule_verify_explain" in [t["action"] for t in body["trace"]]
 
 
 @pytest.mark.skipif(not llm.available(),
@@ -1786,9 +1813,10 @@ def _arabic_explain_fake():
 def test_llm_explain_arabic_grounded_stubbed(monkeypatch):
     """Arabic topic with an Arabic note: the prompt carries the
     Arabic note and an 'in Arabic' instruction, the explanation
-    reports grounded=True with the Arabic note's key, verification
-    runs against the same note, and the reply uses Arabic labels
-    with the grounding summary saying ar."""
+    reports grounded=True with the Arabic note's key, the rule
+    check runs on the explanation (§perf: no LLM verify pass),
+    and the reply uses Arabic labels with the grounding summary
+    saying ar."""
     fake = _arabic_explain_fake()
     monkeypatch.setattr("problem3_agent.agent.llm.available", lambda: True)
     monkeypatch.setattr("problem3_agent.agent.llm.chat", fake)
@@ -1805,7 +1833,7 @@ def test_llm_explain_arabic_grounded_stubbed(monkeypatch):
     assert any("Write the explanation in Arabic" in p
                for p in fake.prompts)
     assert "llm_grounded" in [t["action"] for t in body["trace"]]
-    assert "llm_verify_explain" in [t["action"] for t in body["trace"]]
+    assert "rule_verify_explain" in [t["action"] for t in body["trace"]]
     assert "باختصار" in body["reply"], body
     assert "النقاط الأساسية" in body["reply"], body
     assert body["grounding"] == {

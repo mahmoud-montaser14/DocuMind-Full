@@ -7,11 +7,18 @@ in-memory only (see agent.py).
 """
 from __future__ import annotations
 
+import inspect
+import json
+import queue
+import threading
+from collections.abc import Iterator
+
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .agent import _DEEPTHINK_EFFORTS, handle_message
-from .logging_config import Timer, new_trace_id
+from .logging_config import Timer, logger, new_trace_id
 from .modes import get_mode, list_modes, validate_scope
 from .session_docs import (MAX_DOC_BYTES, assemble_doc_parts,
                            clear_session_doc, extract_pdf_text,
@@ -215,6 +222,176 @@ def chat(req: ChatRequest, request: Request):
                               simplify_level=simplify_level,
                               library_user_id=library_user_id,
                               library_token=library_token)
+
+
+def _sse_event(event: str, data: str) -> str:
+    """One SSE frame: `event: <name>` + a single-line JSON
+    `data:` + a blank line. json.dumps never emits a literal
+    newline, so one frame is always exactly three lines."""
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+@router.post("/chat/stream")
+def chat_stream(req: ChatRequest, request: Request):
+    """Streaming twin of POST /chat (§perf, streaming round):
+    the same request body, the same turn — but the reply
+    arrives as Server-Sent Events on `text/event-stream`:
+
+    - `token` — data {"text": "..."}: one incremental reply
+      delta, in order, as the model generates it. Progressive
+      display ONLY: a failover mid-stream appends the next
+      provider's full reply after the deltas already emitted,
+      so the concatenated tokens are not always the final
+      text.
+    - `done` — data = the FULL final JSON payload exactly as
+      /chat returns it (reply, badges, sources, citations,
+      thinking, check question, chat_mode, ...). The client
+      renders badges/sources/citations/thinking from THIS,
+      never from the token stream — so DeepThink thinking
+      surfacing (§102 sanitizer) and the §103 learn-path
+      flows are byte-identical to /chat.
+    - `error` — data {"message": "..."}: the turn failed
+      (no `done` follows).
+
+    /chat stays the untouched fallback. The validation below
+    is mirrored from it (same 400s, same auth, same 403) so
+    a malformed request is a real HTTP error before the
+    stream starts, not an error event; failures inside the
+    turn itself are error events. handle_message runs in a
+    worker thread and pushes (kind, payload) into a queue
+    the generator drains — the endpoint itself never blocks
+    on generation.
+
+    Streaming needs handle_message(..., on_token=...) — the
+    tutor worker adds that parameter to agent.py. Until it
+    lands, this endpoint still works: it returns the `done`
+    payload with no `token` events (feature-detected here,
+    so the endpoint never 500s on the missing parameter —
+    remove the fallback once on_token is in the tree)."""
+    if not req.message or not req.message.strip():
+        raise HTTPException(status_code=400,
+                            detail="message must not be empty.")
+    if not req.session_id or not req.session_id.strip():
+        raise HTTPException(status_code=400,
+                            detail="session_id must not be empty.")
+    # §97 (3a): same signed-in library user as /chat.
+    library_user_id: str | None = None
+    library_token: str | None = None
+    auth_header = (request.headers.get("authorization") or "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            try:
+                from problem1_rag.auth import (
+                    auth_enabled, verify_token)
+                if auth_enabled():
+                    principal = verify_token(token)
+                    if not principal.anonymous:
+                        library_user_id = principal.user_id
+                        library_token = token
+            except Exception:  # noqa: BLE001 - fail-open, anonymous
+                library_user_id = None
+                library_token = None
+    # §98 (N-14): same session-ownership check as /chat.
+    if library_user_id and tutor_store.enabled():
+        try:
+            if tutor_store.is_session_owned_by_other(
+                    req.session_id.strip(), library_user_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This tutor session belongs to "
+                           "another account.")
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - fail-open, anonymous
+            pass
+    mode = ((req.chat_mode or req.mode) or "").strip().lower() \
+        or None
+    if mode is not None and get_mode(mode) is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown mode {mode!r}; see GET /agent/modes.")
+    simplify_level = (req.simplify_level or "").strip().lower() \
+        or None
+    if simplify_level is not None and simplify_level not in (
+            "very_simple", "simple", "medium"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown simplify_level {simplify_level!r}; "
+                   "use very_simple, simple or medium.")
+    deepthink_effort = (req.deepthink_effort or "").strip().lower() \
+        or None
+    if deepthink_effort is not None and deepthink_effort not in \
+            _DEEPTHINK_EFFORTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown deepthink_effort {deepthink_effort!r}; "
+                   "use low, medium, high or ultra.")
+    try:
+        scope = validate_scope(req.scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    trace_id = new_trace_id()
+    events: queue.Queue = queue.Queue()
+    kwargs: dict = {
+        "free": req.free, "context": req.context,
+        "context_source": req.context_source,
+        "memories": req.memories,
+        "force_search": req.force_search,
+        "deepthink": req.deepthink,
+        "deepthink_effort": deepthink_effort,
+        "use_documents": req.use_documents,
+        "check_documents": req.check_documents,
+        "mode": mode, "scope": scope,
+        "simplify_level": simplify_level,
+        "library_user_id": library_user_id,
+        "library_token": library_token,
+    }
+    if "on_token" in inspect.signature(handle_message).parameters:
+        kwargs["on_token"] = (
+            lambda text: events.put(("token", text)))
+    else:
+        logger.info("trace=%s /agent/chat/stream without "
+                    "on_token: handle_message has no on_token "
+                    "parameter yet (tutor worker pending); "
+                    "returning done only", trace_id)
+
+    def _run() -> None:
+        try:
+            result = handle_message(req.session_id.strip(),
+                                    req.message, **kwargs)
+            events.put(("done", result))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    def _generate() -> Iterator[str]:
+        with Timer("chat-stream", trace_id):
+            while True:
+                kind, payload = events.get()
+                if kind == "token":
+                    yield _sse_event(
+                        "token",
+                        json.dumps({"text": payload},
+                                   ensure_ascii=False))
+                elif kind == "done":
+                    yield _sse_event(
+                        "done",
+                        json.dumps(payload, ensure_ascii=False))
+                    return
+                else:  # error
+                    yield _sse_event(
+                        "error",
+                        json.dumps(payload, ensure_ascii=False))
+                    return
+
+    return StreamingResponse(
+        _generate(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache",
+                 "X-Accel-Buffering": "no"})
 
 
 @router.post("/upload")
