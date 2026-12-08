@@ -1,0 +1,183 @@
+"""Live Multi-Library Arabic RAG — citations + evidence context
+(phase 5, spec §6–§7).
+
+Rules, enforced here:
+
+* A citation shows ONLY verified fields. Missing values stay out
+  — never inferred, never invented. A missing edition renders as
+  «بيانات الطبعة غير متاحة» (spec §10); a missing page is simply
+  absent (never inferred from the text); a missing URL is absent
+  (never constructed beyond the provider's own link).
+* Incomplete citations are visibly distinguished: every citation
+  carries its ``citation_status`` (``verified`` / ``partial`` /
+  ``unavailable``), and the answer layer renders partial ones as
+  such. Editions are never merged: two results from different
+  editions cite separately, each under its own evidence ID.
+* Evidence IDs (``[L1]``, ``[L2]``, …) are stable per request and
+  are the ONLY citation tokens the LLM may emit. Anything else
+  (``[L99]``, ``[doc#...]``, a bare book name) is not a citation
+  to retrieved evidence — the verification helpers below catch it.
+* Displayed text is ALWAYS the provider's verbatim passage. The
+  normalised ranking copy never appears here.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .ranking import RankedResult
+from .schema import LibraryResult
+
+EDITION_UNAVAILABLE = "بيانات الطبعة غير متاحة"
+
+_CITE_RE = re.compile(r"\[L(\d+)\]")
+
+
+def evidence_id(index: int) -> str:
+    """Stable per-request evidence ID: index 0 -> "L1"."""
+    return f"L{index + 1}"
+
+
+@dataclass
+class Citation:
+    """One rendered citation: the display string plus the
+    verified fields behind it (so the client can render a
+    source card without re-parsing the string)."""
+
+    evidence_id: str
+    text: str
+    book_title: str | None
+    author: str | None
+    volume: int | None
+    volume_label: str | None
+    page: int | None
+    printed_page: int | None
+    edition: str | None
+    publisher: str | None
+    source_url: str | None
+    source_library: str
+    citation_status: str
+
+    def to_dict(self) -> dict:
+        return {
+            "evidence_id": self.evidence_id,
+            "citation": self.text,
+            "book_title": self.book_title,
+            "author": self.author,
+            "volume": self.volume,
+            "volume_label": self.volume_label,
+            "page": self.page,
+            "printed_page": self.printed_page,
+            "edition": self.edition,
+            "publisher": self.publisher,
+            "source_url": self.source_url,
+            "source_library": self.source_library,
+            "citation_status": self.citation_status,
+        }
+
+
+def format_citation(result: LibraryResult, index: int) -> Citation:
+    """Render spec §6's citation format — «اسم الكتاب — المؤلف،
+    الجزء، الصفحة، الطبعة، رابط المصدر» — with only the fields
+    actually present. Missing edition -> the «بيانات الطبعة غير
+    متاحة» sentence; missing page/volume/URL/author are omitted,
+    never padded."""
+    parts: list[str] = []
+    title = (result.book_title or "").strip()
+    parts.append(f"«{title}»" if title else "كتاب غير معروف العنوان")
+    if (result.author or "").strip():
+        parts.append(f"المؤلف: {result.author.strip()}")
+    volume = result.volume_label or (
+        f"الجزء {result.volume}" if result.volume is not None
+        else None)
+    if volume:
+        parts.append(volume)
+    page = result.printed_page if result.printed_page is not None \
+        else result.page
+    if page is not None:
+        parts.append(f"الصفحة {page}")
+    if (result.edition or "").strip():
+        parts.append(f"الطبعة: {result.edition.strip()}")
+    else:
+        parts.append(EDITION_UNAVAILABLE)
+    if (result.publisher or "").strip():
+        parts.append(f"الناشر: {result.publisher.strip()}")
+    if (result.source_url or "").strip():
+        parts.append(result.source_url.strip())
+    return Citation(
+        evidence_id=evidence_id(index),
+        text=" — ".join(parts),
+        book_title=result.book_title,
+        author=result.author,
+        volume=result.volume,
+        volume_label=result.volume_label,
+        page=result.page,
+        printed_page=result.printed_page,
+        edition=result.edition,
+        publisher=result.publisher,
+        source_url=result.source_url,
+        source_library=result.source_library,
+        citation_status=result.citation_status,
+    )
+
+
+def build_evidence_context(ranked: list[RankedResult], *,
+                           max_chars: int = 12_000,
+                           per_passage_chars: int = 2_500) -> tuple[str, list[Citation]]:
+    """Structured evidence context for the LLM: one block per
+    ranked passage with its evidence ID, citation line, verbatim
+    text (truncated, marked as an excerpt), and citation status.
+    Returns ``(context_text, citations)``. The caller caps the
+    total; a passage longer than `per_passage_chars` is cut with
+    an explicit «مقتطف» marker — a snippet is never presented
+    as a full verified passage."""
+    blocks: list[str] = []
+    citations: list[Citation] = []
+    used = 0
+    for i, item in enumerate(ranked):
+        citation = format_citation(item.result, i)
+        citations.append(citation)
+        text = (item.result.text or "").strip()
+        if len(text) > per_passage_chars:
+            text = (text[:per_passage_chars].rstrip()
+                    + "\n… (مقتطف من النص، وليس الصفحة كاملة)")
+        status_note = {
+            "verified": "استشهاد مكتمل",
+            "partial": "استشهاد جزئي — بعض بيانات المصدر غير متاحة",
+            "unavailable": "لا يمكن توثيق المصدر بدقة",
+        }.get(item.result.citation_status, "استشهاد جزئي")
+        block = (f"[{citation.evidence_id}] {citation.text}\n"
+                 f"({status_note}; مكتبة: {item.result.source_library})\n"
+                 f"{text}")
+        if used + len(block) > max_chars and blocks:
+            break
+        blocks.append(block)
+        used += len(block)
+    return "\n\n---\n\n".join(blocks), citations
+
+
+def extract_cited_ids(answer: str) -> set[str]:
+    """Evidence IDs the answer actually cites (``[L<n>]``)."""
+    return {f"L{int(n)}" for n in _CITE_RE.findall(answer or "")}
+
+
+def verify_citations(answer: str, valid_ids: set[str],
+                     ) -> tuple[set[str], set[str], bool]:
+    """Check an answer's citations against the evidence that
+    was actually retrieved. Returns ``(cited, unknown,
+    missing)``: `cited` = IDs used, `unknown` = IDs used but
+    never retrieved (fabricated or stale), `missing` = True
+    when the answer cites nothing at all."""
+    cited = extract_cited_ids(answer)
+    return cited, cited - set(valid_ids), not cited
+
+
+def strip_unknown_citations(answer: str, valid_ids: set[str]) -> str:
+    """Remove ``[L<n>]`` markers that do not map to retrieved
+    evidence. The sentence stays; the false citation goes —
+    the answer never keeps a pointer to evidence that was
+    never retrieved."""
+    def _keep(match: re.Match) -> str:
+        return match.group(0) if f"L{int(match.group(1))}" in valid_ids \
+            else ""
+    return _CITE_RE.sub(_keep, answer or "")

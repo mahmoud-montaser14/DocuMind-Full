@@ -1,14 +1,28 @@
 """Live Multi-Library Arabic RAG (Shamela + Turath) — phases 2–3.
 
-Provider layer (phase 2) + unified live search (phase 3). Live-only:
-no book corpus is downloaded, mirrored, or persisted; search
-responses live in a short-lived in-memory cache at most (TTL
-``LIBRARY_CACHE_TTL``). See docs/libraries-phase2-3.md.
+Provider layer (phase 2) + unified live search (phase 3) +
+Arabic hybrid retrieval (phase 4) + citation-grounded RAG
+(phase 5). Live-only: no book corpus is downloaded, mirrored,
+or persisted; search responses live in a short-lived in-memory
+cache at most (TTL ``LIBRARY_CACHE_TTL``). See
+docs/libraries-phase4-5.md.
 """
 from __future__ import annotations
 
+from .citations import (
+    Citation, build_evidence_context, extract_cited_ids, format_citation,
+    strip_unknown_citations, verify_citations,
+)
 from .config import LibrarySettings, get_settings
+from .normalize import (
+    extract_quoted_phrases, normalize_arabic, normalize_tokens, phrase_in,
+)
 from .providers import LibraryProvider
+from .rag import answer_from_libraries
+from .ranking import (
+    LibraryReranker, NoOpReranker, RankedResult, apply_reranker,
+    is_answerable, rank_candidates, resolve_reranker,
+)
 from .schema import BookInfo, LibraryResult
 from .service import UnifiedLibrarySearch, build_service
 from .shamela import ShamelaProvider
@@ -16,12 +30,30 @@ from .turath import TurathProvider
 
 __all__ = [
     "BookInfo",
+    "Citation",
     "LibraryProvider",
+    "LibraryReranker",
     "LibraryResult",
     "LibrarySettings",
+    "NoOpReranker",
+    "RankedResult",
     "ShamelaProvider",
     "TurathProvider",
     "UnifiedLibrarySearch",
+    "answer_from_libraries",
+    "apply_reranker",
+    "build_evidence_context",
     "build_service",
+    "extract_cited_ids",
+    "extract_quoted_phrases",
+    "format_citation",
     "get_settings",
+    "is_answerable",
+    "normalize_arabic",
+    "normalize_tokens",
+    "phrase_in",
+    "rank_candidates",
+    "resolve_reranker",
+    "strip_unknown_citations",
+    "verify_citations",
 ]

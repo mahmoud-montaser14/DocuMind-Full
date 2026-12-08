@@ -28,6 +28,13 @@ def _as_int(value: str | None, default: int) -> int:
         return default
 
 
+def _as_float(value: str | None, default: float) -> float:
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError, AttributeError):
+        return default
+
+
 @dataclass(frozen=True)
 class LibrarySettings:
     shamela_enabled: bool = True
@@ -46,6 +53,34 @@ class LibrarySettings:
     # are DISABLED unless this is set to 1 — ordinary CI must never
     # depend on the libraries being online.
     live_smoke: bool = False
+    # -- Phase 4: hybrid ranking (see libraries/ranking.py) --------
+    # "weighted" (default) = w_lex * lexical + w_sem * semantic
+    # (magnitude-preserving — the honest score for thresholds and
+    # display); "rrf" = Reciprocal Rank Fusion (purely ordinal).
+    rank_mode: str = "weighted"
+    rank_lexical_weight: float = 0.5
+    rank_semantic_weight: float = 0.5
+    # RRF constant k (1/(k + rank) per ranker); 60 is the usual.
+    rank_rrf_k: int = 60
+    # Candidates kept after fusion (also the cap on evidence).
+    rank_top_k: int = 10
+    # -- Phase 5: grounded RAG (see libraries/rag.py) --------------
+    # Evidence passages fed to the LLM (top of the fused ranking).
+    max_evidence: int = 5
+    # Total evidence-context characters for the LLM prompt.
+    max_evidence_chars: int = 12_000
+    # Opt-in: fetch the fuller page (get_page) for the top
+    # evidence instead of answering from search snippets only.
+    # Default off — snippets + the grounding prompt's
+    # "snippet is not a full passage" rule are the default;
+    # enrichment costs extra provider calls inside the 45 s
+    # /qa/ask deadline. Measured later.
+    enrich_pages: bool = False
+    # Reranker (phase 4 hook only — NO vendor is implemented in
+    # this phase; a non-empty value logs a warning and keeps the
+    # no-op reranker. See libraries/ranking.py resolve_reranker).
+    reranker_provider: str = ""
+    reranker_model: str = ""
 
 
 def get_settings() -> LibrarySettings:
@@ -65,4 +100,19 @@ def get_settings() -> LibrarySettings:
         max_retries=max(
             0, _as_int(os.environ.get("LIBRARY_MAX_RETRIES"), 2)),
         live_smoke=_as_bool(os.environ.get("LIBRARY_LIVE_SMOKE"), False),
+        rank_mode=(os.environ.get("LIBRARY_RANK_MODE") or "weighted"),
+        rank_lexical_weight=_as_float(
+            os.environ.get("LIBRARY_RANK_LEXICAL_WEIGHT"), 0.5),
+        rank_semantic_weight=_as_float(
+            os.environ.get("LIBRARY_RANK_SEMANTIC_WEIGHT"), 0.5),
+        rank_rrf_k=_as_int(os.environ.get("LIBRARY_RANK_RRF_K"), 60),
+        rank_top_k=_as_int(os.environ.get("LIBRARY_RANK_TOP_K"), 10),
+        max_evidence=_as_int(os.environ.get("LIBRARY_MAX_EVIDENCE"), 5),
+        max_evidence_chars=_as_int(
+            os.environ.get("LIBRARY_MAX_EVIDENCE_CHARS"), 12_000),
+        enrich_pages=_as_bool(
+            os.environ.get("LIBRARY_ENRICH_PAGES"), False),
+        reranker_provider=(os.environ.get("LIBRARY_RERANKER_PROVIDER")
+                           or ""),
+        reranker_model=(os.environ.get("LIBRARY_RERANKER_MODEL") or ""),
     )

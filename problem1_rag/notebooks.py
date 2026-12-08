@@ -1212,7 +1212,11 @@ def _number_sourced(canonical: str, context_text: str) -> bool:
 # _render_studio_text uses, so it survives markdown rendering
 # and a page text search alike.
 _UNSOURCED_MARK = " (غير موثّق)"
-_SKIP_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\])")
+# Spans never number-marked: code (fences + inline), [doc#...]
+# chunk citations — and, since phases 4–5, [L<n>] library
+# evidence citations (the digit inside "[L1]" is an evidence
+# ID, never a value to source-check).
+_SKIP_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\]|\[L\d+\])")
 _NUMBER_TOKEN_RE = re.compile(
     r"(?<!\d)(?<!\.)\d[\d,]*(?:\.\d+)?%?(?!\d)")
 

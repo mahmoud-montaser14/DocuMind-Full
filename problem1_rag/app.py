@@ -1092,9 +1092,15 @@ class AskScope(BaseModel):
     "notebook" = one notebook's documents only. The legacy
     top-level notebook_id still works when no scope is given;
     an explicit scope wins over it (scope library + a legacy
-    notebook_id still asks the whole library)."""
+    notebook_id still asks the whole library).
+    Phases 4–5: "libraries" = live Shamela + Turath RAG
+    (``source_scope`` all|shamela|turath, optional ``book_id``)
+    — grounded only, never a free fallback; see
+    docs/libraries-phase4-5.md for the contract."""
     type: str = "library"
     notebook_id: str | None = None
+    source_scope: str = "all"
+    book_id: str | None = None
 
 
 class AskRequest(BaseModel):
@@ -1441,10 +1447,11 @@ async def _ask_impl(req: AskRequest, user: Principal,
     # scope, exactly as before.
     if req.scope is not None:
         scope_type = (req.scope.type or "").strip().lower()
-        if scope_type not in {"library", "notebook"}:
+        if scope_type not in {"library", "notebook", "libraries"}:
             raise HTTPException(
                 status_code=400,
-                detail="scope.type must be 'library' or 'notebook'.")
+                detail="scope.type must be 'library', 'notebook' "
+                       "or 'libraries'.")
         if scope_type == "notebook":
             notebook_id = ((req.scope.notebook_id or req.notebook_id
                             or "").strip() or None)
@@ -1452,12 +1459,31 @@ async def _ask_impl(req: AskRequest, user: Principal,
                 raise HTTPException(
                     status_code=400,
                     detail="scope 'notebook' needs a notebook_id.")
+            source_scope = "all"
+            libraries_book_id = None
+        elif scope_type == "libraries":
+            # Phases 4–5: live Shamela/Turath scope. Validated
+            # here, answered by the libraries branch below (the
+            # document-library paths never run for it).
+            source_scope = (req.scope.source_scope or "all").strip().lower()
+            if source_scope not in {"all", "shamela", "turath"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail="scope.source_scope must be 'all', "
+                           "'shamela' or 'turath'.")
+            libraries_book_id = ((req.scope.book_id or "").strip()
+                                 or None)
+            notebook_id = None
         else:
             notebook_id = None
+            source_scope = "all"
+            libraries_book_id = None
     else:
         scope_type = ("notebook" if (req.notebook_id or "").strip()
                       else "library")
         notebook_id = (req.notebook_id or "").strip() or None
+        source_scope = "all"
+        libraries_book_id = None
     # Decision 69: pull any documents other instances uploaded or
     # deleted before answering — the sync is fail-open, so a
     # Supabase outage never turns an answer into a 500.
@@ -1531,6 +1557,49 @@ async def _ask_impl(req: AskRequest, user: Principal,
                     "stale_context": stale_context}
     except Exception:  # noqa: BLE001 - guard failure proceeds
         pass
+    # Phases 4–5 (libraries scope): live Shamela/Turath RAG.
+    # Runs here — after scope validation + the prompt guard,
+    # before the document-library paths (meta questions,
+    # empty-library 400, follow-up rewrite, document
+    # retrieval) — so none of those can pre-empt it, and the
+    # 45 s deadline still bounds the whole turn. The libraries
+    # scope is grounded-only: it never free-falls to general
+    # knowledge, and its turns are NOT appended to the
+    # document-library follow-up history (a libraries turn
+    # must never rewrite a later documents question).
+    # /ask/stream runs the same _ask_impl, so a libraries turn
+    # streams no tokens — the answer rides in the `done`
+    # payload, exactly like the free-fallback path.
+    if scope_type == "libraries":
+        from .libraries.rag import answer_from_libraries
+        lib = await answer_from_libraries(
+            question=question, source_scope=source_scope,
+            book_id=libraries_book_id, deadline=deadline,
+            chat=llm.chat, chat_available=llm.available())
+        return {"trace_id": trace_id,
+                "answer": lib["answer"],
+                "abstained": lib["abstained"],
+                "free_fallback": False,
+                "best_score": lib["best_score"],
+                "citations": lib["citations"],
+                "mode": "libraries",
+                "notebook_id": None,
+                "scope": {"type": "libraries",
+                          "source_scope": source_scope,
+                          "book_id": libraries_book_id},
+                "question": question,
+                "retrieved": lib["retrieved"],
+                "rewritten_question": None,
+                "translated_question": None,
+                "stale_context": stale_context,
+                "libraries": {
+                    "providers": lib["providers"],
+                    "partial_failure": lib["partial_failure"],
+                    "source_scope": source_scope,
+                    "book_id": libraries_book_id},
+                "insufficient_evidence": lib["insufficient_evidence"],
+                "generation_failed": lib["generation_failed"],
+                "citations_verified": lib["citations_verified"]}
     # §97 (3a): a question about the library ITSELF is answered
     # from the real inventory BEFORE retrieval — retrieval must
     # never pre-empt it. Live, "ممكن تلخصلي مستنداتي؟" retrieved
