@@ -379,7 +379,16 @@
   .msg.typing span.dot:nth-child(3) { animation-delay: .4s; }
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-  .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding-block: 8px; padding-inline-start: 12px; padding-inline-end: 8px; }
+  /* Fix round (scroll button, outside): the sticky wrapper
+     holds the composer card + the scroll-to-bottom button
+     (outside the card, above it). The wrapper is the sticky
+     element (bottom: 16px) so the button — absolutely
+     positioned above the composer's top edge — rides up and
+     down as the composer grows, exactly tracking it. The
+     composer itself is position: relative, which keeps its
+     ::after skirt and the effort picker anchored to it. */
+  .composer-wrap { position: sticky; bottom: 16px; margin-top: 20px; }
+  .composer { display: flex; gap: 6px; align-items: center; position: relative; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding-block: 8px; padding-inline-start: 12px; padding-inline-end: 8px; }
   /* Item C (responsive): the composer sticks 16px above the
      viewport bottom and the PAGE scrolls (the log itself does
      not scroll internally), so log content slides through the
@@ -487,7 +496,7 @@
   .tutor-actions-row[hidden] { display: none; }
   /* §86: DeepThink effort picker — a small popover above the
      composer, anchored to the (positioned) composer box
-     (.composer is position: sticky) so it stays inside the
+     (.composer is position: relative) so it stays inside the
      composer on 360px mobile RTL. §100 bug 1: it must NOT
      live inside .composer-pills — that row scrolls
      horizontally (overflow-x: auto), which clips anything
@@ -495,32 +504,30 @@
      opens it without toggling the pill. */
   .composer-pills { position: relative; }
   .pill-caret { font-size: .7rem; line-height: 1; margin-inline-start: -2px; }
-  /* §97 (item 6): floating scroll-to-bottom button (↓) above
-     the composer, ChatGPT-style. It lives INSIDE the composer
-     as its first child and is absolutely positioned 8px above
-     the composer's top edge, horizontally centered — so it is
-     ALWAYS directly above the writing area, never floating
-     over message text mid-screen, and it rides up and down
-     as the composer grows (textarea to ~5 lines, libraries
-     bar expands/collapses). The composer is position: sticky,
-     so it is the positioned ancestor. 40px tap target, theme
-     variables, subtle shadow. [hidden] hides it. */
-  /* Item B (scroll button, revised): the ↓ button is an
-     IN-FLOW child of the composer — directly above the
-     writing row, horizontally centered, 8px gap — so it
-     NEVER overlaps message text. The first version anchored
-     it absolute above the composer's top edge, but with the
-     libraries bar expanded the composer card is ~500px
-     tall, so the button still floated mid-screen over the
-     log (measured in Chromium at 320/360px, EN + AR). In
-     flow it rides inside the composer card and the log can
-     never slide under it; when hidden it collapses to zero
-     height and the composer is unchanged. */
-  .scroll-bottom-btn { position: static; align-self: center; flex-shrink: 0; margin: 0 0 8px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
+  /* §97 (item 6) / fix round (scroll button, outside): the ↓
+     button floats OUTSIDE the composer card, in the gap
+     directly above it — horizontally centered, 8px above the
+     card's top edge — so it is ALWAYS directly above the
+     writing area. It is a child of .composer-wrap (NOT of
+     .composer) and absolutely positioned against the wrapper,
+     which is the sticky element: as the composer grows
+     (textarea to ~5 lines, libraries bar expands/collapses)
+     the wrapper's top edge rises and the button rides with
+     it, never mid-screen over the log, never inside the card
+     (the in-flow version bloated the composer by ~48px and
+     Mahmoud asked for it back outside). 40px tap target,
+     theme variables, subtle shadow. [hidden] hides it and,
+     being absolute, it takes no layout space. Residual: log
+     text can pass UNDER the button while scrolling, as with
+     any floating button — the solid button face itself never
+     shows text through it. */
+  .scroll-bottom-btn { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
   .scroll-bottom-btn[hidden] { display: none; }
-  /* The notebook composer is a column like .composer-main
-     (button above the input row); its input row keeps the
-     old centered alignment and the input flexes to fill it. */
+  /* The notebook composer is a column like .composer-main;
+     its input row keeps the old centered alignment and the
+     input flexes to fill it. (Its scroll button lives in the
+     same .composer-wrap as the main one — outside the card,
+     above it — not inside the composer.) */
   .composer-nb { flex-direction: column; align-items: stretch; }
   .composer-nb .composer-row { align-items: center; }
   .composer-row #notebook-input { flex: 1; min-width: 0; }
@@ -642,7 +649,12 @@
   .thinking summary { cursor: pointer; padding: 6px 10px; font-size: .85rem; color: var(--muted); font-weight: 600; list-style: none; }
   .thinking summary::-webkit-details-marker { display: none; }
   .thinking-body { padding: 0 10px 8px; font-size: .9rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .composer #chat-input { flex: 1; min-width: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; font: inherit; resize: none; overflow-y: auto; line-height: 1.45; max-height: 150px; }
+  /* Fix round (composer compact): the global textarea rule
+     sets min-height: 110px — that made the chat composer
+     ~170px tall with an empty input. The composer textarea
+     is one line by default (autogrow sets its height);
+     min-height: 0 restores it. Other textareas keep 110px. */
+  .composer #chat-input { flex: 1; min-width: 0; min-height: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; font: inherit; resize: none; overflow-y: auto; line-height: 1.45; max-height: 150px; }
   .composer #chat-input:focus { outline: none; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
   .icon-btn:hover { background: rgba(0,0,0,.06); color: var(--text); }
@@ -894,7 +906,14 @@
       <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
       <span id="tutor-session" class="muted" hidden></span>
     </div>
-    <div class="composer composer-main">
+    <div class="composer-wrap">
+      <!-- Fix round (scroll button, outside): the ↓ button is
+           a child of the wrapper, NOT of the composer card —
+           it floats 8px above the card, centered (see
+           .scroll-bottom-btn). Shows only when scrolled up
+           (refreshScrollBottomBtns). -->
+      <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
+      <div class="composer composer-main">
       <!-- §92 (part C): tutor actions — tutor mode only
            (refreshTutorActions). They send in tutor mode;
            the topic comes from the conversation title. -->
@@ -902,10 +921,6 @@
         <button type="button" class="composer-pill" id="tutor-quiz-btn" data-i18n="tutor_quiz_me">Quiz me</button>
         <button type="button" class="composer-pill" id="tutor-plan-btn" data-i18n="tutor_study_plan">Study plan</button>
       </div>
-      <!-- Item B (scroll button, revised): in-flow, immediately
-           above the writing row — shows only when scrolled up
-           (refreshScrollBottomBtns); never overlaps messages. -->
-      <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
       <div class="composer-row">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
       <textarea id="chat-input" rows="1" data-i18n-ph="chat_ph" placeholder="Type a message…"></textarea>
@@ -994,7 +1009,7 @@
          in every mode (reported in deep_research: the pill
          only toggled on/off, the menu never opened). It now
          lives here, a direct child of .composer-main (which
-         is positioned — .composer is position: sticky), so it
+         is positioned — .composer is position: relative), so it
          opens above the whole composer, follows it on mobile,
          and is never clipped by the scrolling row. Choosing a
          level turns DeepThink on at that level; Off turns it
@@ -1008,6 +1023,7 @@
       <button type="button" data-effort="high" role="menuitem"><span data-i18n="effort_high">High</span><small data-i18n="effort_high_desc">Reasoning model, full thinking + rewrite</small></button>
       <button type="button" data-effort="ultra" role="menuitem"><span data-i18n="effort_ultra">Ultra</span><small data-i18n="effort_ultra_desc">Full thinking + rewrite + verification</small></button>
       <button type="button" data-effort="off" role="menuitem"><span data-i18n="effort_off">Off</span><small data-i18n="effort_off_desc">DeepThink off</small></button>
+    </div>
     </div>
     </div>
     <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
@@ -1135,14 +1151,16 @@
         <p class="muted" id="nb-chips-hint" data-i18n="nb_chips_hint" hidden>أضف مصدرًا أولاً لتفعيل الاقتراحات.</p>
       </div>
       <div class="chat" id="notebook-log"></div>
-      <div class="composer composer-nb">
-        <!-- Item B (scroll button, revised): in-flow, immediately
-             above the writing row — shows only when scrolled up
-             (refreshScrollBottomBtns); never overlaps messages. -->
+      <div class="composer-wrap">
+        <!-- Fix round (scroll button, outside): child of the
+             wrapper, NOT of the composer card — floats 8px
+             above the card, centered. -->
         <button type="button" class="scroll-bottom-btn" id="nb-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
+        <div class="composer composer-nb">
         <div class="composer-row">
         <input type="text" id="notebook-input" data-i18n-ph="nb_ph" placeholder="Ask about this notebook…">
         <button type="button" class="icon-btn send" id="notebook-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
+        </div>
         </div>
       </div>
     </div>

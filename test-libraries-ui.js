@@ -587,30 +587,33 @@ function check(name, ok, extra) {
     document.querySelectorAll("#chat-log .msg.typing").length === 0 &&
     logText().includes("البيع صحيح بشروطه"));
 
-  // Fix round (scroll button, revised): the ↓ button is an
-  // IN-FLOW child of the composer — immediately before the
-  // writing row, horizontally centered (align-self), 8px
-  // margin below it (14px total to the row with the
-  // composer's 6px gap) — so it NEVER overlaps message
-  // text. The first version anchored it absolute above the
-  // composer's top edge, but with the libraries bar expanded
-  // the composer card is ~500px tall, so the button still
-  // floated mid-screen over the log (measured in Chromium at
-  // 320/360px, EN + AR). Same rule for the chat and notebook
-  // buttons; the show/hide behavior is unchanged. jsdom has
-  // no layout, so this asserts the placement (parent +
-  // position + alignment + gap + sibling order); the real
-  // 360px layout — button inside the composer card, zero
-  // overlap with any message — was measured in headless
-  // Chromium (AR/EN, 320/360/480/768/1024, 1x/1.25x).
-  check("59 scroll-to-bottom buttons are in-flow in their composer (immediately above the writing row, centered, 8px gap)",
+  // Fix round (scroll button, outside): the ↓ button is a
+  // child of .composer-wrap — NOT of the composer card — and
+  // absolutely positioned 8px above the card's top edge
+  // (bottom: calc(100% + 8px)), horizontally centered
+  // (left: 50% + translateX(-50%)). The wrapper is the
+  // sticky element (bottom: 16px), so the button rides up
+  // and down as the composer grows (textarea, libraries
+  // bar). The in-flow version bloated the composer by ~48px
+  // and Mahmoud asked for it back outside. jsdom has no
+  // layout, so this asserts the placement (parent +
+  // position + anchoring); the real 360px layout — button
+  // 8px above the card, centered, riding with the composer
+  // — was measured in headless Chromium (AR/EN, 320/360px)
+  // in /tmp/composer-probe/report-both.json.
+  check("59 scroll-to-bottom buttons float OUTSIDE their composer card (child of .composer-wrap, absolute, 8px above the card, centered)",
     (() => {
       const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
-      const anchored = (el) => el && el.parentElement && el.parentElement.classList.contains("composer") &&
-        cs(el, "position") === "static" && cs(el, "align-self") === "center" &&
-        cs(el, "margin-bottom") === "8px" &&
-        el.nextElementSibling && el.nextElementSibling.classList.contains("composer-row");
-      return anchored($("chat-scroll-bottom-btn")) && anchored($("nb-scroll-bottom-btn"));
+      const wrapRule = (html.match(/\.composer-wrap\s*\{[^}]*\}/) || [""])[0];
+      const anchored = (el) => el && el.parentElement && el.parentElement.classList.contains("composer-wrap") &&
+        !el.closest(".composer") &&
+        cs(el, "position") === "absolute" && cs(el, "bottom") === "calc(100% + 8px)" &&
+        cs(el, "left") === "50%" && cs(el, "transform") === "translateX(-50%)" &&
+        cs(el.parentElement, "position") === "sticky" && cs(el.parentElement, "bottom") === "16px";
+      const wrapOk = (btn) => { const w = btn && btn.parentElement; return !!w && w.classList.contains("composer-wrap") && !!w.querySelector(".composer"); };
+      return anchored($("chat-scroll-bottom-btn")) && anchored($("nb-scroll-bottom-btn")) &&
+        wrapOk($("chat-scroll-bottom-btn")) && wrapOk($("nb-scroll-bottom-btn")) &&
+        /position:\s*sticky/.test(wrapRule) && /bottom:\s*16px/.test(wrapRule);
     })());
 
   // §108 (expanded bar, phone): at <=400px each lib selector takes
@@ -887,6 +890,60 @@ function check(name, ok, extra) {
     })());
   check("81 composer has a background skirt over the 16px strip below it (no message content peeks out under the sticky composer)",
     /\.composer::after \{ content: ""; position: absolute; top: 100%; left: 0; right: 0; height: 16px; background: var\(--bg\); \}/.test(html));
+
+  // Fix round (composer compact): the global textarea rule
+  // sets min-height: 110px — that made the chat composer
+  // ~170px tall with an empty input. The composer textarea
+  // overrides it to 0 (one line by default; autogrow sets
+  // the height). Other textareas keep the 110px.
+  check("83 composer textarea has min-height 0 (the global 110px textarea rule no longer bloats the composer)",
+    (() => {
+      const cs = (p) => window.getComputedStyle($("chat-input")).getPropertyValue(p);
+      const rule = (html.match(/\.composer #chat-input\s*\{[^}]*\}/) || [""])[0];
+      return cs("min-height") === "0px" && /min-height:\s*0/.test(rule) &&
+        /textarea\s*\{\s*min-height:\s*110px/.test(html);
+    })());
+
+  // Fix round (scroll button rides with the composer): grow
+  // the textarea to 5 lines and expand the libraries bar —
+  // the button's anchoring must not change (still a child
+  // of the wrap, still absolute 8px above the card).
+  check("84 scroll button stays anchored above the composer as it grows (textarea grown, libraries bar expanded)",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const btn = $("chat-scroll-bottom-btn");
+      const ta = $("chat-input");
+      Object.defineProperty(ta, "scrollHeight", { configurable: true, get: () => 132 });
+      ta.value = "سطر أول\nسطر ثانٍ\nسطر ثالث\nسطر رابع\nسطر خامس";
+      ta.dispatchEvent(new window.Event("input", { bubbles: true }));
+      const grownOk = ta.style.height === "132px" && btn.parentElement.classList.contains("composer-wrap") && cs(btn, "position") === "absolute";
+      if ($("libraries-bar").hidden) $("pill-libraries").click();
+      if ($("lib-details").hidden) $("lib-details-toggle").click();
+      const expandedOk = !$("libraries-bar").hidden && btn.parentElement.classList.contains("composer-wrap") &&
+        cs(btn, "bottom") === "calc(100% + 8px)" && cs(btn, "left") === "50%";
+      delete ta.scrollHeight;
+      ta.value = ""; ta.dispatchEvent(new window.Event("input", { bubbles: true }));
+      if (!$("libraries-bar").hidden) $("pill-libraries").click();
+      return grownOk && expandedOk;
+    })());
+
+  // Fix round (composer row fits at 360px): every row control
+  // is fixed-size and never shrinks (attach/mic/caret/send),
+  // only the textarea flexes (flex: 1, min-width: 0) — so the
+  // row can never push the send button off-screen. The
+  // measured proof (send fully inside the viewport, no page
+  // overflow at 320/360, EN + AR, Documents + free) is the
+  // headless Chromium probe in /tmp/composer-probe/report-both.json.
+  check("85 composer row cannot push the send button off-screen at 360px (fixed controls never shrink, only the textarea flexes)",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const fixed = ["chat-attach-btn", "chat-mic-btn", "chat-mic-caret", "chat-send-btn"];
+      const fixedOk = fixed.every((id) => { const el = $(id); return !!el && cs(el, "flex-shrink") === "0"; }) &&
+        cs($("mic-split"), "flex-shrink") === "0";
+      const taOk = cs($("chat-input"), "flex-grow") === "1" && cs($("chat-input"), "flex-shrink") === "1" &&
+        cs($("chat-input"), "min-width") === "0px";
+      return fixedOk && taOk;
+    })());
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
