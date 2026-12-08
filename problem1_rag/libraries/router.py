@@ -266,6 +266,10 @@ class CompareResponse(BaseModel):
     request_id: str
     question: str
     source_scope: str
+    # What was actually searched (the extracted topic, not the
+    # raw question) — observability for the deferred topicality
+    # gate.
+    search_topic: str = ""
     comparison: str | None = None
     sections: dict[str, str] = {}
     disagreement_found: bool | None = None
@@ -310,6 +314,10 @@ class ResearchResponse(BaseModel):
     request_id: str
     topic: str
     source_scope: str
+    # What was actually searched (the extracted topic, not the
+    # raw question) — observability for the deferred topicality
+    # gate.
+    search_topic: str = ""
     queries_used: list[str] = []
     searches_run: int = 0
     summary: str | None = None
@@ -387,6 +395,7 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
     return CompareResponse(
         request_id=request_id, question=body.question.strip(),
         source_scope=body.source_scope,
+        search_topic=out.get("search_topic", ""),
         comparison=out["comparison"], sections=out["sections"],
         disagreement_found=out["disagreement_found"],
         single_source=out.get("single_source", False),
@@ -430,6 +439,7 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
     return ResearchResponse(
         request_id=request_id, topic=body.topic.strip(),
         source_scope=body.source_scope,
+        search_topic=out.get("search_topic", ""),
         queries_used=out["queries_used"],
         searches_run=out["searches_run"],
         summary=out["summary"], themes=out["themes"],

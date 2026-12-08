@@ -279,3 +279,32 @@ def test_deepthink_no_thinking_appends_honest_note():
     assert out["deepthink_status"] == "no_thinking"
     assert out["thinking"] is None
     assert "رد دون أي تفكير" in out["summary"]
+
+
+# -- retrieval fix (2026-12-08) -------------------------------------------
+# Research's expansion seed was the full question, so the
+# expansion searched the instruction words too. The seed is
+# now the extracted topic: queries_used observably starts
+# with it.
+
+REPORTED_TOPIC = "قارن بين أقوال العلماء في شروط صحة البيع"
+
+
+def test_research_expansion_seeds_from_extracted_topic():
+    out = _run(research_from_libraries(
+        topic=REPORTED_TOPIC, service=_service_two(),
+        chat=_FakeChat(proposals=[]), chat_available=True,
+        embed_fn=_zero_embed))
+    assert out["search_topic"] == "شروط صحه البيع"
+    assert out["queries_used"][0] == "شروط صحه البيع"
+    assert out["queries_used"] == ["شروط صحه البيع"]
+    assert out["searches_run"] == 1
+
+
+def test_research_bare_topic_expansion_unchanged():
+    out = _run(research_from_libraries(
+        topic=TOPIC, service=_service_two(),
+        chat=_FakeChat(proposals=[]), chat_available=True,
+        embed_fn=_zero_embed))
+    assert out["search_topic"] == "شروط صحه البيع"
+    assert out["queries_used"][0] == "شروط صحه البيع"

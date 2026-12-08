@@ -170,6 +170,38 @@ MODES = [
         ],
         "pills": dict(_PILLS_FULL),
     },
+    {
+        # Coding mode (2026-12-08, his request: "عايزين نضيف
+        # وضع لأكواد البرمجة عايزة يكون في قوة antigravity و
+        # Claude Code ويتعامل مع السياقات الطويلة بدون مشاكل",
+        # picked option 1 — in-app chat mode; the local agent
+        # that edits files on his PC is a later round, not
+        # this one): a seventh slider mode. It is a prompt
+        # mode — the turn runs through _node_free with the
+        # coding system prompt, code files from the library
+        # retrieved as context, and Groq's verified code
+        # models first (see _code_context_for /
+        # _coding_prefers_gemini in agent.py). Chat-based
+        # ONLY: it never edits files, never runs a shell, and
+        # never claims to run the code. DeepThink shows like
+        # in tutor and free chat.
+        "id": "coding",
+        "label_ar": "البرمجة",
+        "label_en": "Coding",
+        "group": "create",
+        "icon": "code",
+        "placeholder_ar": "اسأل عن الكود…",
+        "placeholder_en": "Ask about code…",
+        "suggestions": [
+            _s("اشرح لي هذه الدالة",
+               "Explain this function"),
+            _s("ساعدني أصلح هذا الخطأ",
+               "Help me fix this error"),
+            _s("راجع لي هذا الكود",
+               "Review this code"),
+        ],
+        "pills": dict(_PILLS_FULL),
+    },
 ]
 
 # §92: the 9 modes removed from the slider. They stay

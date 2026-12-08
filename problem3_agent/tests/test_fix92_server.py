@@ -1,4 +1,4 @@
-"""§92 (part A — server): the slider lists exactly 6 modes,
+"""§92 (part A — server): the slider lists exactly 7 modes,
 the 9 removed modes stay accepted as legacy ids with their
 existing behaviour, and the §91 mode contracts still hold.
 
@@ -75,7 +75,7 @@ def _force_rule_based(monkeypatch):
         lambda: False)
 
 
-KEPT_IDS = {"free", "documents", "tutor", "deep_research", "writing", "libraries"}
+KEPT_IDS = {"free", "documents", "tutor", "deep_research", "writing", "libraries", "coding"}
 
 LEGACY_IDS = {
     "quiz", "flashcards", "audio_overview", "socratic", "voice",
@@ -87,28 +87,28 @@ LEGACY_IDS = {
 
 
 def test_modes_endpoint_lists_exactly_six():
-    """GET /agent/modes returns exactly the 6 kept modes and
+    """GET /agent/modes returns exactly the 7 kept modes and
     none of the 9 removed ones."""
     r = client.get("/agent/modes")
     assert r.status_code == 200, r.text
     modes = r.json()["modes"]
     ids = {m["id"] for m in modes}
     assert ids == KEPT_IDS, modes
-    assert len(modes) == 6
+    assert len(modes) == 7
     assert not (ids & LEGACY_IDS), modes
     assert set(r.json()["groups"]) == {"learn", "search", "create",
                                        "chat"}
 
 
 def test_legacy_registry_never_listed_but_resolvable():
-    """list_modes() returns only the 6; every legacy id still
+    """list_modes() returns only the 7; every legacy id still
     resolves through get_mode with its full entry intact
     (labels, placeholders, suggestions, pills) — the entries
     are unlisted, not deleted."""
     assert MODE_IDS == KEPT_IDS
     assert LEGACY_MODE_IDS == LEGACY_IDS
     assert len(LEGACY_MODES) == 9
-    assert len(list_modes()) == 6
+    assert len(list_modes()) == 7
     assert {m["id"] for m in list_modes()} == KEPT_IDS
     for entry in LEGACY_MODES:
         assert get_mode(entry["id"]) is entry

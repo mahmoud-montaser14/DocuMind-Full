@@ -428,3 +428,43 @@ def test_no_deepthink_defaults_to_null_fields():
     assert out["thinking"] is None
     assert out["deepthink_status"] is None
     assert out["deepthink_effort"] is None
+
+
+# -- retrieval fix (2026-12-08) -------------------------------------------
+# General failed identically to Compare on the reported phrasing:
+# the raw sentence was searched verbatim. The fix searches the
+# extracted topic; General keeps its provider limit of 10.
+
+REPORTED_QUESTION = "قارن بين أقوال العلماء في شروط صحة البيع"
+
+
+def test_general_searches_extracted_topic_at_limit_10():
+    shamela = FakeProvider("shamela", _settings(), results=[RELEVANT])
+    turath = FakeProvider("turath", _settings(), results=[OFF_TOPIC])
+    service = _service(shamela=shamela, turath=turath)
+    out = _run(answer_from_libraries(
+        question=REPORTED_QUESTION, chat=_chat_ok,
+        chat_available=True, service=service,
+        embed_fn=_zero_embed))
+    assert out["search_topic"] == "شروط صحه البيع"
+    assert shamela.calls[0]["query"] == "شروط صحه البيع"
+    assert turath.calls[0]["query"] == "شروط صحه البيع"
+    # General does NOT widen: the limit stays 10 (only Compare
+    # goes to 20).
+    assert shamela.calls[0]["limit"] == 10
+    assert turath.calls[0]["limit"] == 10
+    assert out["abstained"] is False
+    assert out["insufficient_evidence"] is False
+    assert "[L1]" in out["answer"]
+    assert out["retrieved"][0]["text"] == RELEVANT.text
+
+
+def test_general_bare_topic_searches_unchanged():
+    shamela = FakeProvider("shamela", _settings(), results=[RELEVANT])
+    service = _service(shamela=shamela)
+    out = _run(answer_from_libraries(
+        question="شروط صحة البيع", chat=_chat_ok,
+        chat_available=True, service=service,
+        embed_fn=_zero_embed))
+    assert out["search_topic"] == "شروط صحه البيع"
+    assert shamela.calls[0]["query"] == "شروط صحه البيع"

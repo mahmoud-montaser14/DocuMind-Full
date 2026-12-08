@@ -171,6 +171,7 @@ const fakeFetch = async (path, opts = {}) => {
     { id: "deep_research", label_ar: "بحث معمّق", label_en: "Deep research", group: "search", icon: "search", placeholder_ar: "ما الموضوع الذي أبحث فيه بعمق؟", placeholder_en: "What should I research in depth?", suggestions: [{ ar: "ابحث في الثقوب السوداء", en: "Research black holes" }], pills: { search: true, deepthink: true, documents: true } },
     { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", icon: "pen", placeholder_ar: "ماذا نكتب؟", placeholder_en: "What should we write?", suggestions: [{ ar: "ساعدني أكتب خطاب تقديم", en: "Help me draft a cover letter" }], pills: { search: true, deepthink: true, documents: true } },
     { id: "libraries", label_ar: "المكتبات", label_en: "Libraries", group: "search", icon: "book", placeholder_ar: "اسأل في المكتبات…", placeholder_en: "Ask the libraries…", suggestions: [{ ar: "ما هي أركان الصلاة حسب كل مذهب؟", en: "What are the pillars of prayer in each school?" }], pills: { search: true, deepthink: true, documents: true } },
+    { id: "coding", label_ar: "البرمجة", label_en: "Coding", group: "create", icon: "code", placeholder_ar: "اسأل عن الكود…", placeholder_en: "Ask about code…", suggestions: [{ ar: "اشرح لي هذه الدالة", en: "Explain this function" }], pills: { search: true, deepthink: true, documents: true } },
   ] });
   if (path === "/libraries/providers") {
     if (providersMode === "error") return mkResponse({ detail: "boom" }, false, 502);
@@ -199,6 +200,12 @@ const fakeFetch = async (path, opts = {}) => {
     return mkResponse(researchAnswer(body));
   }
   if (path === "/agent/chat" && method === "POST") {
+    // Coding mode: the mock answers with a fenced code block,
+    // so the highlighting + copy-button checks exercise the
+    // real render path.
+    if (body && body.mode === "coding") {
+      return mkResponse({ reply: "Here is the fix:\n```python\ndef add(a, b):\n    return a + b\n```\nDone.", mode: "coding", session_id: body && body.session_id });
+    }
     return mkResponse({ reply: "Free reply text.", mode: "free", session_id: body && body.session_id });
   }
   // Fake chat-sync endpoints (see serverSessions above).
@@ -298,6 +305,14 @@ function check(name, ok, extra) {
 (async () => {
   const dom = makeDom();
   const { window } = dom;
+  // Coding mode: jsdom does not load external <script src>
+  // tags, so the vendored highlight.js is evaluated into the
+  // window here — the same file the page loads live. Without
+  // it every code block falls back to plain text and the
+  // highlighting checks below would prove nothing.
+  const hljsPath = require("path").join(
+    require("path").dirname(htmlPath), "highlight.min.js");
+  window.eval(fs.readFileSync(hljsPath, "utf8"));
   const { document } = window;
   const $ = (id) => document.getElementById(id);
   const hasCall = (method, path) => calls.some((c) => c.method === method && c.path === path);
@@ -320,10 +335,10 @@ function check(name, ok, extra) {
   async function enterFree() { freeChip().click(); await flush(60); }
   await flush(60);
 
-  check("1 libraries mode chip renders in the mode slider (6 modes, libraries last)",
+  check("1 libraries mode chip renders in the mode slider (7 modes, coding last)",
     !!libChip() &&
-    document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]").length === 6 &&
-    [...document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]")].map((b) => b.dataset.mode).join(",") === "free,documents,tutor,deep_research,writing,libraries");
+    document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]").length === 7 &&
+    [...document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]")].map((b) => b.dataset.mode).join(",") === "free,documents,tutor,deep_research,writing,libraries,coding");
   check("2 libraries bar hidden by default", !!$("libraries-bar") && $("libraries-bar").hidden);
   check("3 source selector visible by default", !!$("source-selector") && !$("source-selector").hidden);
 
@@ -1140,7 +1155,7 @@ function check(name, ok, extra) {
     window.pillEnabled("libraries", "deepthink") === true &&
     window.pillEnabled("libraries", "search") === true &&
     window.getModes().includes("libraries") &&
-    window.getModes().length === 6);
+    window.getModes().length === 7);
 
   // Libraries mode: a libraries send stamps the thread mode
   // "libraries" (first message), so the history badge and the
@@ -1287,6 +1302,66 @@ function check(name, ok, extra) {
     noStatusHtml.includes(window.t("deepthink_no_thinking")) &&
     !noStatusHtml.includes('<details class="thinking"'));
   deepthinkMode = "off";
+
+  // Coding mode (2026-12-08, seventh mode, in-app chat only):
+  // the slider carries a coding chip last; switching to it
+  // sets the coding placeholder and suggestions; a coding
+  // send goes to /agent/chat with mode=coding and stamps the
+  // thread coding (badge + history filter); bot replies with
+  // fenced code render syntax-highlighted with a copy button
+  // that copies the RAW code; a user message that pastes code
+  // renders the fence as a code block too; an unknown-language
+  // fence stays plain text.
+  const codingChip = () => document.querySelector('#mode-slider-track .mode-chip[data-mode="coding"]');
+  check("105 coding chip renders last in the 7-mode slider",
+    !!codingChip() &&
+    [...document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]")].map((b) => b.dataset.mode).join(",") === "free,documents,tutor,deep_research,writing,libraries,coding" &&
+    window.getModes().join(",") === "free,documents,tutor,deep_research,writing,libraries,coding");
+  codingChip().click(); await flush(60);
+  check("106 switching to coding mode sets the coding placeholder + DeepThink stays visible",
+    $("chat-input").placeholder === "Ask about code…" &&
+    codingChip().classList.contains("active") &&
+    !$("pill-deepthink").hidden);
+  $("chat-new-btn").click(); await flush(60);
+  codingChip().click(); await flush(60);
+  await send("Explain this function:\n```python\ndef f():\n    return 1\n```");
+  const codingCall = lastCall("POST", "/agent/chat");
+  check("107 a coding send goes to /agent/chat with mode=coding",
+    !!codingCall && codingCall.body.mode === "coding" &&
+    codingCall.body.message.indexOf("def f()") !== -1);
+  const codingThread = (() => {
+    const d = window.loadStoredChats();
+    return (d.chats || []).find((c) => c.id === d.activeId) || null;
+  })();
+  check("108 a coding send stamps the thread mode coding (badge + history filter)",
+    !!codingThread && window.chatModeOf(codingThread) === "coding" &&
+    codingThread.msgs.some((m) => m.who === "user" && m.mode === "coding") &&
+    (() => {
+      window.renderRecentFilter();
+      return [...document.querySelectorAll("#recent-mode-filter option")].some((o) => o.value === "coding");
+    })());
+  const codingHtml = logHtml();
+  check("109 bot reply with a fenced python block renders highlighted (hljs + keyword) with a copy button",
+    codingHtml.includes('class="hljs"') &&
+    codingHtml.includes("hljs-keyword") &&
+    codingHtml.includes("def") &&
+    !!document.querySelector("#chat-log .code-block .code-copy"));
+  // The log holds two code blocks (the user's pasted fence +
+  // the bot reply's fence) — the LAST copy button is the bot
+  // reply's.
+  const copyBtns = [...document.querySelectorAll("#chat-log .code-block .code-copy")];
+  const copyBtn = copyBtns[copyBtns.length - 1];
+  copyBtn.click(); await flush(30);
+  check("110 the copy button copies the RAW code (not highlighted markup)",
+    window.__lastCopiedCode === "def add(a, b):\n    return a + b");
+  check("111 a user message that pastes code renders its fence as a code block",
+    [...document.querySelectorAll("#chat-log .msg")].some((n) => n.textContent.includes("def f()")) &&
+    document.querySelectorAll("#chat-log .code-block").length >= 2);
+  check("112 an unknown-language fence renders plain (no hljs class)",
+    (() => {
+      const html = window.md("```brainfuck\n++[>++]\n```");
+      return html.includes("code-block") && !html.includes('class="hljs"') && html.includes("++[&gt;++");
+    })());
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

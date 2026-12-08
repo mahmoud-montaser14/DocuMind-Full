@@ -56,7 +56,7 @@ from .library_meta import (
 from .links import (_clean_link_url, _fetch_link_content, _link_doc_id,
                     _transcript_header)
 from .logging_config import Timer, logger, new_trace_id
-from .pdf_loader import DocumentLoadError, extract_text
+from .pdf_loader import CODE_EXTENSIONS, DocumentLoadError, extract_text
 from .prompts import (FREE_FALLBACK_SYSTEM_PROMPT, SYSTEM_PROMPT,
                       build_user_prompt)
 from .retrieval import RELEVANCE_THRESHOLD, is_answerable, retrieve
@@ -212,7 +212,7 @@ def _loaded_files_for(p: Principal) -> set[str]:
 # save -> index. A rejected file is never saved and never indexed, and
 # if one file in a multi-file request is rejected, the whole request
 # is rejected and nothing is saved or indexed.
-ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt"}
+ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt"} | CODE_EXTENSIONS
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
 MAX_FILENAME_ATTEMPTS = 10
 # §98 (N-25): the library's soft per-user cap. Chats are
@@ -262,7 +262,8 @@ def _validate_extension(filename: str) -> None:
     if ext not in ALLOWED_UPLOAD_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type '{ext}'; only .pdf and .txt are accepted.",
+            detail=f"Unsupported file type '{ext}'; only .pdf, .txt "
+                   f"and source-code files are accepted.",
         )
 
 
@@ -553,7 +554,7 @@ def load_saved_uploads() -> dict:
             files_skipped.append({
                 "filename": path.name,
                 "reason": f"Unsupported file type '{path.suffix}'; "
-                          "only .pdf and .txt are auto-loaded."})
+                          "only .pdf, .txt and source-code files are auto-loaded."})
             logger.info("auto-load: skipped %s (unsupported type)", path.name)
             continue
         try:
@@ -1617,6 +1618,7 @@ async def _ask_impl(req: AskRequest, user: Principal,
                     "providers": lib["providers"],
                     "partial_failure": lib["partial_failure"],
                     "source_scope": source_scope,
+                    "search_topic": lib.get("search_topic", ""),
                     "book_id": libraries_book_id},
                 "insufficient_evidence": lib["insufficient_evidence"],
                 "generation_failed": lib["generation_failed"],

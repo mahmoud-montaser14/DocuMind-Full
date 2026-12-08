@@ -52,6 +52,7 @@ from .citations import (
 )
 from .config import LibrarySettings, get_settings
 from .ranking import apply_reranker, is_answerable, rank_candidates
+from .topic import extract_search_topic
 
 logger = logging.getLogger("problem1_rag.libraries.rag")
 
@@ -299,6 +300,16 @@ async def answer_from_libraries(
     if chat_available is None:
         chat_available = True
 
+    # Retrieval fix (2026-12-08): the SEARCH TOPIC, not the raw
+    # question, goes to the providers — the instruction words
+    # ("قارن بين أقوال العلماء في…") used to become search
+    # terms and push on-topic passages below the provider top
+    # 10. The original question is kept for everything else
+    # (prompts, coverage notes, payloads); only search +
+    # ranking + facet queries use the topic. General keeps its
+    # provider limit of 10 — only Compare widens to 20.
+    search_topic = extract_search_topic(question)
+
     def _base(answer: str, *, abstained: bool, citations: list,
               retrieved: list, ranked, providers: dict,
               partial_failure: bool, best_score: float,
@@ -324,6 +335,9 @@ async def answer_from_libraries(
             "thinking": thinking,
             "deepthink_status": deepthink_status,
             "deepthink_effort": deepthink_effort,
+            # What was actually searched (observability for the
+            # deferred topicality gate).
+            "search_topic": search_topic,
         }
 
     # A spent deadline answers immediately — no search, no LLM.
@@ -334,7 +348,7 @@ async def answer_from_libraries(
                      best_score=0.0, generation_failed=True)
 
     outcome = await service.search(
-        question, source_scope=source_scope, book_id=book_id,
+        search_topic, source_scope=source_scope, book_id=book_id,
         limit=limit)
     providers = {
         name: {"status": rep.status, "timing_ms": rep.timing_ms,
@@ -343,9 +357,9 @@ async def answer_from_libraries(
         for name, rep in outcome.providers.items()
     }
     note, partial_failure = _provider_note(outcome)
-    ranked = rank_candidates(outcome.results, question,
+    ranked = rank_candidates(outcome.results, search_topic,
                              settings=settings, embed_fn=embed_fn)
-    ranked = apply_reranker(ranked, question, settings=settings)
+    ranked = apply_reranker(ranked, search_topic, settings=settings)
     best_score = ranked[0].fusion_score if ranked else 0.0
 
     # Facet expansion (universality cue only): a «كل مذهب»
@@ -370,7 +384,7 @@ async def answer_from_libraries(
         if missing and (remaining is None or remaining > 25.0):
             try:
                 extra = await service.search(
-                    facet_search_query(question, missing),
+                    facet_search_query(search_topic, missing),
                     source_scope=source_scope, book_id=book_id,
                     limit=limit)
                 for name, rep in extra.providers.items():
@@ -390,9 +404,9 @@ async def answer_from_libraries(
                         slot["error"] = rep.error
                 merged = list(outcome.results) + list(extra.results)
                 ranked = rank_candidates(
-                    merged, question, settings=settings,
+                    merged, search_topic, settings=settings,
                     embed_fn=embed_fn)
-                ranked = apply_reranker(ranked, question,
+                ranked = apply_reranker(ranked, search_topic,
                                         settings=settings)
                 best_score = (ranked[0].fusion_score if ranked
                               else 0.0)

@@ -488,9 +488,11 @@ def test_research_facet_expansion_runs_and_coverage_note_names_missing():
         topic="ما هي أركان الصيام حسب كل مذهب",
         chat=_research_chat(summary), chat_available=True,
         service=service, embed_fn=_zero_embed))
-    # Base expansion (topic + normalised form) plus the facet
-    # search for the missing schools: more than 2 searches.
-    assert out["searches_run"] >= 3
+    # Base expansion is ONE search now (retrieval fix: the seed
+    # is the normalised topic, so the old "topic + normalised
+    # form" pair dedupes to one identical query) plus the facet
+    # search for the missing schools: 2 searches total.
+    assert out["searches_run"] >= 2
     assert any("المالكية" in q for q in out["queries_used"])
     assert any(r["book_id"] == "400" for r in out["retrieved"])
     # Coverage note names the still-missing school.

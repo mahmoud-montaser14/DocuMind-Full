@@ -405,7 +405,14 @@ def rank_candidates(results: list[LibraryResult], query: str, *,
     """Rank live candidates by hybrid fusion. Returns at most
     ``settings.rank_top_k`` items, best first, each carrying its
     derived ``fusion_score`` (written onto the result as
-    ``relevance_score``). Empty input -> []."""
+    ``relevance_score``). Empty input -> [].
+
+    `query` MUST be the SEARCH TOPIC (post-extraction, see
+    ``libraries.topic.extract_search_topic``), never the raw
+    user question: every component scores against it — phrase
+    included — and a raw imperative sentence scores 0.0 phrase
+    on every candidate, which is exactly the retrieval failure
+    this fix removes."""
     settings = settings or get_settings()
     deduped = _dedupe(list(results))
     if not deduped:

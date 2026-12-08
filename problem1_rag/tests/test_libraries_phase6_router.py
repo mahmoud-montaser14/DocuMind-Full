@@ -142,7 +142,12 @@ def test_research_returns_spec_shape(monkeypatch):
     body = resp.json()
     assert body["request_id"]
     assert body["topic"] == "شروط صحة البيع"
-    assert body["queries_used"][0] == "شروط صحة البيع"
+    # Retrieval fix: the expansion seed is the extracted
+    # search topic in NORMALISED spelling — queries_used
+    # carries what the providers actually saw, while "topic"
+    # above keeps the user's own wording.
+    assert body["queries_used"][0] == "شروط صحه البيع"
+    assert body["search_topic"] == "شروط صحه البيع"
     assert body["searches_run"] == len(body["queries_used"])
     assert body["searches_run"] >= 1
     assert len(body["themes"]) == 2

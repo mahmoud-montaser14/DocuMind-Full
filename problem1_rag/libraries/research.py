@@ -74,6 +74,7 @@ from .normalize import normalize_arabic, normalize_tokens
 from .ranking import (
     RankedResult, apply_reranker, is_answerable, rank_candidates,
 )
+from .topic import extract_search_topic
 from .schema import LibraryResult
 
 logger = logging.getLogger("problem1_rag.libraries.research")
@@ -693,6 +694,22 @@ async def compare_from_libraries(
         service = get_service()
     chat, chat_available = _resolve_chat(chat, chat_available)
 
+    # Retrieval fix (2026-12-08): the SEARCH TOPIC, not the raw
+    # question, goes to the providers — the instruction words
+    # ("قارن بين أقوال العلماء في…") used to become search
+    # terms and push on-topic passages below the provider top
+    # 10. The original question is kept for everything else
+    # (prompts, coverage notes, payloads); only search +
+    # ranking + facet queries use the topic.
+    search_topic = extract_search_topic(question)
+    # Compare needs a wider pool than General: a comparison
+    # needs at least two positions, and the reported failure
+    # was on-topic passages sitting below the top 10. Research
+    # already searches 20 per provider; an explicit caller
+    # limit is respected.
+    if limit is None:
+        limit = 20
+
     def _base(*, comparison, sections, disagreement_found, groups,
               citations, retrieved, providers, partial_failure,
               insufficient=False, generation_failed=False,
@@ -718,6 +735,10 @@ async def compare_from_libraries(
             "thinking": thinking,
             "deepthink_status": deepthink_status,
             "deepthink_effort": deepthink_effort,
+            # What was actually searched (observability for the
+            # deferred topicality gate: the topic, not the raw
+            # question, is what the providers saw).
+            "search_topic": search_topic,
         }
 
     if deadline is not None and time.monotonic() >= deadline:
@@ -727,7 +748,7 @@ async def compare_from_libraries(
                      generation_failed=True)
 
     outcome = await service.search(
-        question, source_scope=source_scope, book_id=book_id,
+        search_topic, source_scope=source_scope, book_id=book_id,
         limit=limit)
     providers = {
         name: {"status": rep.status, "timing_ms": rep.timing_ms,
@@ -737,8 +758,8 @@ async def compare_from_libraries(
     }
     note, partial_failure = _provider_note(providers)
     ranked = _rank_search_results(
-        outcome.results, question, settings=settings, embed_fn=embed_fn,
-        top_k=settings.rank_top_k)
+        outcome.results, search_topic, settings=settings,
+        embed_fn=embed_fn, top_k=settings.rank_top_k)
     best_score = ranked[0].fusion_score if ranked else 0.0
 
     # Facet expansion (same rule as the General path): a
@@ -761,7 +782,7 @@ async def compare_from_libraries(
             if missing and (remaining is None or remaining > 25.0):
                 try:
                     extra = await service.search(
-                        facet_search_query(question, missing),
+                        facet_search_query(search_topic, missing),
                         source_scope=source_scope, book_id=book_id,
                         limit=limit)
                     for name, rep in extra.providers.items():
@@ -777,7 +798,7 @@ async def compare_from_libraries(
                             slot["error"] = None
                     merged = list(outcome.results) + list(extra.results)
                     ranked = _rank_search_results(
-                        merged, question, settings=settings,
+                        merged, search_topic, settings=settings,
                         embed_fn=embed_fn,
                         top_k=settings.rank_top_k)
                     best_score = (ranked[0].fusion_score if ranked
@@ -1004,6 +1025,13 @@ async def research_from_libraries(
             else settings.research_max_tokens),
         _MAX_TOKENS_HARD)
 
+    # Retrieval fix (2026-12-08): the expansion seed is the
+    # search topic, not the raw question — the old seed was the
+    # full question, so the expansion searched the instruction
+    # words too. The original topic is kept for prompts,
+    # coverage notes and the payload's "topic" field.
+    search_topic = extract_search_topic(topic)
+
     def _base(*, summary, themes, bibliography, groups, citations,
               retrieved, providers, partial_failure, queries_used,
               searches_run, coverage_note, insufficient=False,
@@ -1029,6 +1057,8 @@ async def research_from_libraries(
             "thinking": thinking,
             "deepthink_status": deepthink_status,
             "deepthink_effort": deepthink_effort,
+            # What was actually searched (observability).
+            "search_topic": search_topic,
         }
 
     if deadline is not None and time.monotonic() >= deadline:
@@ -1039,7 +1069,7 @@ async def research_from_libraries(
                      coverage_note="", generation_failed=True)
 
     queries = expand_queries(
-        topic, max_queries=max_searches, chat=chat,
+        search_topic, max_queries=max_searches, chat=chat,
         chat_available=chat_available, deadline=deadline)
     searches_run = len(queries)
 
@@ -1074,7 +1104,7 @@ async def research_from_libraries(
     note, partial_failure = _provider_note(providers)
 
     ranked = _rank_search_results(
-        merged, topic, settings=settings, embed_fn=embed_fn,
+        merged, search_topic, settings=settings, embed_fn=embed_fn,
         top_k=max_candidates)
     # Facet expansion, second phase: the base expansion is
     # [topic, its normalised form] — two searches of the SAME
@@ -1097,7 +1127,7 @@ async def research_from_libraries(
             remaining = _remaining(deadline)
             if (missing and searches_run < max_searches
                     and (remaining is None or remaining > 25.0)):
-                facet_q = facet_search_query(topic, missing)
+                facet_q = facet_search_query(search_topic, missing)
                 try:
                     extra = await service.search(
                         facet_q, source_scope=source_scope,
@@ -1116,7 +1146,7 @@ async def research_from_libraries(
                             slot["error"] = None
                     merged.extend(extra.results)
                     ranked = _rank_search_results(
-                        merged, topic, settings=settings,
+                        merged, search_topic, settings=settings,
                         embed_fn=embed_fn, top_k=max_candidates)
                     searches_run += 1
                     queries.append(facet_q)

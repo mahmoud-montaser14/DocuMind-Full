@@ -19,6 +19,12 @@
      Loaded deferred; the page only touches window.TinyVoca lazily on
      audio actions, and treats its absence as "unsupported". -->
 <script src="tts/tiny-voca.js" defer></script>
+<!-- Coding mode: syntax highlighting (web/highlight.min.js,
+     highlight.js 11.11.1 common bundle, vendored same-origin
+     so it works offline and inside the CSP — script-src
+     'self'). Loaded deferred; codeBlockHtml treats its
+     absence as "plain text" (no highlight), never an error. -->
+<script src="highlight.min.js" defer></script>
 <title>DocuMind — Document Q&amp;A, Audio Notes, Study Tutor, Simplifier</title>
 <style>
   * { box-sizing: border-box; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
@@ -582,7 +588,7 @@
   .mic-menu [role="menuitem"] svg { flex-shrink: 0; color: var(--muted); }
   /* Change 1: the mode picker is a horizontal slider in the
      top nav (the .topbar is sticky, so it stays visible while
-     chatting). The track scrolls sideways — all 6 modes fit
+     chatting). The track scrolls sideways — all 7 modes fit
      at 360px by scrolling, never wrapping or overflowing the
      viewport. The slider is a full-width row of the (also
      sticky, wrapping) topbar. Pills use the theme variables,
@@ -610,6 +616,27 @@
      Code is always LTR, even on an RTL page. */
   .msg code, .answer code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .code-block { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--sidebar-bg); }
+  /* Coding mode: highlight.js token colours, theme-aware —
+     one palette that reads on both the light and the dark
+     background (no vendored theme file, so dark mode needs no
+     second stylesheet). Unknown-language blocks stay plain. */
+  .code-block code.hljs { background: transparent; padding: 0; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: #7c5cd6; }
+  .hljs-string, .hljs-regexp, .hljs-attr { color: #1a7f37; }
+  .hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
+  .hljs-number, .hljs-literal { color: #b3541e; }
+  .hljs-title, .hljs-title.function_, .hljs-title.class_ { color: #1f6feb; }
+  .hljs-type, .hljs-built_in { color: #0a7d8c; }
+  .hljs-variable, .hljs-template-variable { color: #953800; }
+  .hljs-operator, .hljs-punctuation { color: var(--text); }
+  .hljs-meta, .hljs-selector-class, .hljs-selector-id { color: #7c5cd6; }
+  html[data-theme="dark"] .hljs-keyword, html[data-theme="dark"] .hljs-selector-tag { color: #c792ea; }
+  html[data-theme="dark"] .hljs-string, html[data-theme="dark"] .hljs-regexp, html[data-theme="dark"] .hljs-attr { color: #7ee787; }
+  html[data-theme="dark"] .hljs-number, html[data-theme="dark"] .hljs-literal { color: #f0883e; }
+  html[data-theme="dark"] .hljs-title, html[data-theme="dark"] .hljs-title.function_, html[data-theme="dark"] .hljs-title.class_ { color: #79c0ff; }
+  html[data-theme="dark"] .hljs-type, html[data-theme="dark"] .hljs-built_in { color: #39c5cf; }
+  html[data-theme="dark"] .hljs-variable, html[data-theme="dark"] .hljs-template-variable { color: #ffa657; }
+  html[data-theme="dark"] .hljs-meta, html[data-theme="dark"] .hljs-selector-class, html[data-theme="dark"] .hljs-selector-id { color: #c792ea; }
   .code-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .code-lang { font-size: .78rem; font-weight: 700; color: var(--muted); }
   .code-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 8px 12px; min-height: 36px; font-size: .78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
@@ -1051,7 +1078,7 @@
     </div>
     </div>
     </div>
-    <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
+    <input type="file" id="chat-file" accept=".pdf,.txt,.py,.js,.jsx,.ts,.tsx,.java,.c,.h,.cpp,.cc,.cxx,.hpp,.go,.rs,.cs,.php,.rb,.swift,.kt,.kts,.scala,.sh,.sql,.html,.css,.scss,.json,.yaml,.yml,.toml,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
   </section>
 
   <!-- §93: live two-way voice conversation — fixed full-screen
@@ -1656,11 +1683,34 @@ function renderMath(tex, display) {
   return '<span class="' + cls + ' math-fallback" dir="ltr" data-tex="' + encodeURIComponent(raw) + '">' + esc(latexToText(raw)) + "</span>";
 }
 
+// Coding mode: a fenced block, syntax-highlighted when the
+// vendored highlight.js loaded AND it knows the fence's
+// language — otherwise the plain escaped code (the old
+// behaviour, byte-identical). highlight() returns escaped
+// HTML, so the highlighted form is safe to inject; an
+// unknown language never auto-detects (a wrong guess is
+// worse than plain text). The copy button still carries the
+// RAW code in data-code, never the highlighted markup.
+function highlightCode(lang, escapedCode, rawCode) {
+  try {
+    const hljs = (typeof window !== "undefined") ? window.hljs : null;
+    const name = String(lang || "").toLowerCase();
+    if (hljs && typeof hljs.highlight === "function" &&
+        name && typeof hljs.getLanguage === "function" &&
+        hljs.getLanguage(name)) {
+      return { html: hljs.highlight(rawCode, { language: name }).value,
+               highlighted: true };
+    }
+  } catch (e) { /* fall through to plain text */ }
+  return { html: escapedCode, highlighted: false };
+}
+
 function codeBlockHtml(lang, escapedCode, rawCode) {
   const label = String(lang || "").replace(/[^a-zA-Z0-9_+#.-]/g, "") || "code";
+  const hl = highlightCode(lang, escapedCode, rawCode);
   return '<div class="code-block" dir="ltr"><div class="code-block-head"><span class="code-lang">' + esc(label) + '</span>' +
     '<button type="button" class="code-copy" data-code="' + encodeURIComponent(rawCode) + '">' + esc(t("code_copy")) + "</button></div>" +
-    "<pre><code>" + escapedCode + "</code></pre></div>";
+    "<pre><code" + (hl.highlighted ? ' class="hljs"' : "") + ">" + hl.html + "</code></pre></div>";
 }
 
 // Change 3: the copy action. window.__lastCopiedCode is the
@@ -1700,6 +1750,27 @@ document.addEventListener("click", (e) => {
   try { code = decodeURIComponent(raw); } catch (err) { code = raw; }
   copyCodeText(btn, code);
 });
+
+// Coding mode: a user message that pastes code — the fence
+// renders as the same highlighted code block bot replies
+// get, everything else as plain escaped text. Without a
+// fence the output is byte-identical to esc(text), so
+// non-code user messages render exactly as before.
+function renderUserText(text) {
+  const src = String(text == null ? "" : text);
+  if (src.indexOf("```") === -1) return esc(src);
+  const parts = src.split(/^```(\S*)\s*\n([\s\S]*?)^```[ \t]*$/gm);
+  if (parts.length < 4) return esc(src);
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 3 === 0) { out += esc(parts[i]); continue; }
+    const lang = parts[i] || "";
+    const code = parts[i + 1] || "";
+    out += codeBlockHtml(lang, esc(code), code);
+    i += 1;
+  }
+  return out;
+}
 
 function md(text) {
   // Fenced code is extracted FIRST, from the raw text, so a
@@ -5610,10 +5681,10 @@ async function maybeExtractMemories(text) {
   } catch (e) {}
 }
 
-// --- Unified modes (6) ------------------------------------------
-// One chat screen, 6 modes. The switcher renders from
+// --- Unified modes (7) ------------------------------------------
+// One chat screen, 7 modes. The switcher renders from
 // GET /agent/modes when the server answers, with this hardcoded
-// list as the fallback (same 6 modes, same groups). Mode is a
+// list as the fallback (same 7 modes, same groups). Mode is a
 // property of the MESSAGE, not of the conversation (change 2):
 // the slider picks the mode for the NEXT message only; the
 // chat record keeps the LATEST mode used in the conversation
@@ -5680,6 +5751,17 @@ const MODE_FALLBACK = [
     greeting_en: null, greeting_ar: null,
     chips_en: ["What are the pillars of prayer per school?", "Compare views on a valid sale", "Research the nullifiers of Islam"],
     chips_ar: ["ما أركان الصلاة حسب كل مذهب؟", "قارن بين أقوال العلماء في شروط البيع", "ابحث في نواقض الإسلام"] },
+  // Coding mode (2026-12-08, his pick: in-app chat mode for
+  // now; the local agent that edits files on his PC is later).
+  // Chat-based only: explain / write / debug / review /
+  // refactor / convert — never edits files, never runs a
+  // shell. Code files uploaded to the library are retrieved
+  // as context; code blocks render syntax-highlighted.
+  { id: "coding", label_ar: "البرمجة", label_en: "Coding", group: "create", pills: ["deepthink", "documents", "search"],
+    placeholder_en: "Ask about code…", placeholder_ar: "اسأل عن الكود…",
+    greeting_en: null, greeting_ar: null,
+    chips_en: ["Explain this function", "Help me fix this error", "Review this code"],
+    chips_ar: ["اشرح لي هذه الدالة", "ساعدني أصلح هذا الخطأ", "راجع لي هذا الكود"] },
 ];
 
 // A Studio kind label for the modes that render one (nb_kind_*).
@@ -5902,8 +5984,8 @@ function modePills(id) {
 // like tutor and free chat).
 // pillsAllowed is the DeepThink gate; searchAllowed is the
 // Search gate.
-function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries"].includes(id); }
-function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries"].includes(id); }
+function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries", "coding"].includes(id); }
+function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries", "coding"].includes(id); }
 // §86: the Documents pill is allowed in EVERY mode —
 // documents-first with a free fallback is a property of the
 // message, not of the mode. (Search and DeepThink used to be
@@ -9746,7 +9828,7 @@ function buildMessageNode(m, opts) {
   const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
   if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
   const showDeck = hasCards || !!parsedCards;
-  let html = showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
+  let html = showDeck ? "" : (m.who === "bot" ? md(text) : renderUserText(text));
   // §91 (2b + deepthink): the message's OWN mode first
   // (chat_mode, then mode), falling back to the thread's
   // latest mode — never to "free" for a mode-scoped answer.

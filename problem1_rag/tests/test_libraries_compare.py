@@ -346,3 +346,58 @@ def test_deepthink_fallback_appends_honest_note():
     assert out["thinking"] is None
     assert "التفكير العميق لم يعمل هذه المرة" in out["comparison"]
     assert out["disagreement_found"] is True
+
+
+# -- retrieval fix (2026-12-08) -------------------------------------------
+# The reported failure: "قارن بين أقوال العلماء في شروط صحة
+# البيع" searched verbatim, the instruction words became
+# search terms, and on-topic passages fell below the provider
+# top 10. The fix searches the extracted topic at a wider
+# limit (20).
+
+REPORTED_QUESTION = "قارن بين أقوال العلماء في شروط صحة البيع"
+
+
+def _compare_reported(service, chat, **kwargs):
+    kwargs.setdefault("chat_available", False)
+    return _run(compare_from_libraries(
+        question=REPORTED_QUESTION, service=service, chat=chat,
+        embed_fn=_zero_embed, **kwargs))
+
+
+def test_compare_searches_extracted_topic_at_limit_20():
+    shamela = FakeProvider("shamela", _settings(), results=[POS_A])
+    turath = FakeProvider("turath", _settings(), results=[POS_B])
+    service = _service(shamela=shamela, turath=turath)
+    out = _compare_reported(service, _chat_disagreement)
+    assert out["search_topic"] == "شروط صحه البيع"
+    assert shamela.calls[0]["query"] == "شروط صحه البيع"
+    assert turath.calls[0]["query"] == "شروط صحه البيع"
+    assert shamela.calls[0]["limit"] == 20
+    assert turath.calls[0]["limit"] == 20
+    # No LLM in this test: the honest no-LLM note stands in
+    # for the comparison, and the evidence is still returned.
+    assert "لا يمكن توليد المقارنة الآن" in (out["comparison"] or "")
+    assert out["insufficient_evidence"] is False
+    assert len(out["retrieved"]) == 2
+    assert "شروط صحة البيع" in out["retrieved"][0]["text"]
+
+
+def test_compare_explicit_limit_is_respected_not_forced_to_20():
+    shamela = FakeProvider("shamela", _settings(), results=[POS_A])
+    service = _service(shamela=shamela)
+    out = _compare_reported(service, _chat_disagreement, limit=5)
+    assert shamela.calls[0]["limit"] == 5
+    assert out["search_topic"] == "شروط صحه البيع"
+
+
+def test_compare_bare_topic_searches_unchanged():
+    shamela = FakeProvider("shamela", _settings(), results=[POS_A])
+    service = _service(shamela=shamela)
+    out = _run(compare_from_libraries(
+        question="شروط صحة البيع", service=service,
+        chat=_chat_disagreement, chat_available=False,
+        embed_fn=_zero_embed))
+    assert out["search_topic"] == "شروط صحه البيع"
+    assert shamela.calls[0]["query"] == "شروط صحه البيع"
+    assert shamela.calls[0]["limit"] == 20

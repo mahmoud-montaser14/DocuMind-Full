@@ -271,3 +271,30 @@ def test_rank_top_k_caps_results():
                              embed_fn=_zero_embed)
     assert len(ranked) == 2
     assert [it.rank for it in ranked] == [1, 2]
+
+
+# -- retrieval fix (2026-12-08) -------------------------------------------
+# Pins the reported failure mode at unit level: the same
+# candidates ranked against the full imperative question score
+# 0.0 phrase on every candidate, while the extracted topic
+# phrase puts the on-topic passage first.
+
+def test_ranking_topic_phrase_beats_full_question_phrase():
+    on_topic = _result(
+        "shamela", "1", "شروط صحة البيع سبعة عند الفقهاء.",
+        book_title="كتاب البيع")
+    off_topic = _result(
+        "turath", "2", "صحة الإجماع في الشفعة عند العلماء.",
+        book_title="موسوعة الإجماع")
+    full_question = "قارن بين أقوال العلماء في شروط صحة البيع"
+    topic = "شروط صحه البيع"
+    ranked_topic = rank_candidates(
+        [off_topic, on_topic], topic, settings=_settings(),
+        embed_fn=_zero_embed)
+    assert ranked_topic[0].result.book_id == "1"
+    assert ranked_topic[0].phrase_score == pytest.approx(0.5)
+    ranked_full = rank_candidates(
+        [off_topic, on_topic], full_question, settings=_settings(),
+        embed_fn=_zero_embed)
+    assert all(r.phrase_score == pytest.approx(0.0)
+               for r in ranked_full)
