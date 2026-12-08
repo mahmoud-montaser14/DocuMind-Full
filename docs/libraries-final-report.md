@@ -601,9 +601,13 @@ start.
    every mode (including tutor). Whether a libraries answer inside a tutor
    thread should carry tutor constraints is a product decision, not taken
    here.
-7. **Merge timing**: merge to main now (with a §106 rebase) or after the
+7. **Merge timing**: merge to main now or after the
    deferred follow-ups (§6 partial items)? The branch is preview-verified
-   but the merge decision is owed.
+   but the merge-to-main decision is owed. (Branch integration is DONE:
+   2026-12-08, merge commit `68d61df` merged Vercel's §106 auto-merge
+   `cf948fb` into the Turath-scope branch by MERGE, not rebase, per the
+   parent's decision — preserving `3d0d183` as-is; full suite 2212 passed /
+   14 skipped, branch harness 41/41 on the merged tree.)
 
 ---
 
@@ -632,3 +636,4 @@ start.
 | 6 — Comparison + research | `c3df720` | `/libraries/compare`, `/libraries/research` |
 | 7 — Frontend | `465e451` | Libraries pill/bar, provider indicators, citation/compare/research rendering |
 | 8 — Testing + deployment (this report) | _(Phase 8 commit — see §8)_ | Full suite, harnesses, secret scan, this report, branch push, preview verification |
+| Post-§106 merge | `68d61df` | Merged origin/libraries-shamela-turath (cf948fb, Vercel auto-merge of §106 main 7ce8edb) by merge, not rebase; Turath scope (3d0d183) preserved; full suite 2212 passed / 14 skipped, branch harness 41/41 |
