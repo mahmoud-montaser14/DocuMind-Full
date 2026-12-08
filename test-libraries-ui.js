@@ -945,6 +945,114 @@ function check(name, ok, extra) {
       return fixedOk && taOk;
     })());
 
+  // Drawer round (item 2): the recent-chats header has no
+  // Restore/Select buttons anymore, and selection is entered
+  // ONLY by long-pressing a row (~500ms pointerdown). The
+  // restore dialog itself stays in the DOM (reachable only
+  // through window.openRestoreDialog now — flagged in the
+  // round report, not deleted).
+  const seedDrawerChats = () => {
+    window.localStorage.setItem("documind-chats:user-1", JSON.stringify({
+      activeId: "dr-a",
+      chats: ["dr-a", "dr-b", "dr-c"].map((id, i) => ({
+        id, title: "Drawer " + "ABC"[i], mode: "free",
+        msgs: [{ who: "user", text: "hi", mode: "free" }],
+        session: "s-" + id, notebook_id: null, scope: null, updated_at: Date.now(),
+      })),
+    }));
+    window.renderRecentChats();
+  };
+  const longPressRow = async (i) => {
+    const row = [...document.querySelectorAll("#recent-list .recent-item")][i];
+    row.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    await flush(600);
+    row.dispatchEvent(new window.Event("pointerup", { bubbles: true }));
+    // The release click lands on the re-rendered row (as in a
+    // real browser) and is swallowed by the long-press guard.
+    [...document.querySelectorAll("#recent-list .recent-item")][i].click();
+    await flush(100);
+  };
+  seedDrawerChats();
+  await flush(100);
+  check("86 recent-chats header has neither a Restore nor a Select button, and the restore dialog code stays in place",
+    $("recent-restore-btn") === null && $("recent-select-btn") === null &&
+    !!$("restore-dialog") && typeof window.openRestoreDialog === "function");
+  await longPressRow(1);
+  check("87 long-press enters selection mode with that chat selected (bar visible, count 1, delete enabled)",
+    !$("recent-select-bar").hidden &&
+    document.querySelectorAll("#recent-list .recent-item .recent-check:checked").length === 1 &&
+    $("recent-select-count").textContent.includes("1") &&
+    $("recent-select-delete").disabled === false);
+  $("recent-select-cancel").click();
+  await flush(100);
+  // Normal tap opens the chat (no selection); a long-press
+  // on another row then selects it WITHOUT opening it.
+  [...document.querySelectorAll("#recent-list .recent-item")][1].click();
+  await flush(100);
+  const openedB = window.loadStoredChats().activeId === "dr-b" && $("recent-select-bar").hidden === true;
+  await longPressRow(0);
+  const longPressNoOpen = window.loadStoredChats().activeId === "dr-b" &&
+    !$("recent-select-bar").hidden &&
+    document.querySelectorAll("#recent-list .recent-item .recent-check:checked").length === 1;
+  $("recent-select-cancel").click();
+  await flush(100);
+  check("88 normal tap opens the chat (no selection); long-press selects without opening it",
+    openedB && longPressNoOpen);
+
+  // Drawer round (item 1): the notebook list caps at exactly
+  // two rows (90px = 2 x 44px rows + the 2px gap) with inner
+  // scroll, and "+ New notebook" sits below the list, outside
+  // it, so it never scrolls away. jsdom has no layout, so
+  // this pins the rules + structure; the measured proof
+  // (3 notebooks -> exactly 2 rows visible, 3rd after
+  // scrolling the list, button still visible, 360/320 EN+AR)
+  // is the headless Chromium probe in /tmp/drawer-measure/.
+  check("89 notebook list shows exactly two rows: max-height 90px, inner scroll, '+ New notebook' stays outside the list",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const list = $("notebook-list");
+      return cs(list, "max-height") === "90px" && cs(list, "overflow-y") === "auto" &&
+        !$("notebook-list").contains($("notebook-new-btn")) &&
+        list.nextElementSibling === $("notebook-new-btn");
+    })());
+
+  // Drawer round (item 3): the recent-chats section keeps
+  // its content floor (no min-height: 0) so a short viewport
+  // makes the SIDEBAR scroll instead of spilling the section
+  // over the footer — the health/quota/count lines can never
+  // paint on top of each other again. The count itself never
+  // shrinks. jsdom pins the rules; the measured proof (no
+  // overlapping text boxes at 360/320, AR+EN, H 680-800) is
+  // the headless Chromium probe in /tmp/drawer-measure/.
+  check("90 recent-chats keeps its content floor so it cannot spill over the footer (no min-height: 0; count never shrinks; sidebar scrolls instead)",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      return cs($("recent-chats"), "min-height") !== "0px" &&
+        !html.includes(".recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; min-height: 0;") &&
+        cs($("recent-count"), "flex-shrink") === "0" &&
+        cs(document.querySelector(".sidebar"), "overflow-y") === "auto";
+    })());
+
+  // Drawer round (item 3, second half): the verification
+  // probe caught that removing min-height: 0 from
+  // .recent-chats alone moved the squeeze instead of ending
+  // it — the list's `flex: 1` 0% basis fell back to its full
+  // content, so .recent-chats' floor ballooned to 420px (8
+  // chats) and .notebooks (min-height: 0) collapsed to 11px
+  // with a 0px list, hiding every notebook row and covering
+  // "+ دفتر جديد". Both halves are pinned here: the list
+  // basis is the definite 140px (its floor), and the
+  // notebooks section keeps its own content floor.
+  check("91 recent-list basis is the definite 140px (no 0% ballooning) and the notebooks section keeps its content floor (no min-height: 0)",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      return cs($("recent-list"), "flex-basis") === "140px" &&
+        cs($("recent-list"), "flex-grow") === "1" &&
+        cs($("recent-list"), "min-height") === "140px" &&
+        cs($("notebooks"), "min-height") !== "0px" &&
+        !html.includes("gap: 2px; min-height: 0; }") ;
+    })());
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR", e); process.exit(2); });

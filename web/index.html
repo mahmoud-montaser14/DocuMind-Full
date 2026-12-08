@@ -67,23 +67,50 @@
   .sidebar-avatar-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 4px; border-radius: 10px; cursor: pointer; align-self: flex-start; }
   .sidebar-avatar-btn[hidden] { display: none; }
   .sidebar-avatar-btn:hover { background: rgba(13,13,13,.05); }
-  .recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  /* Drawer round: .recent-chats must NOT carry min-height: 0.
+     With it, the sidebar's flex squeeze compressed the section
+     below its content floor (~265px) and the excess spilled
+     out (overflow: visible) over .sidebar-foot — health,
+     quota and count lines painted on top of each other. With
+     the automatic minimum (content height) the section keeps
+     its floor and the sidebar scrolls instead. Do NOT add
+     overflow: hidden here either — it would zero the
+     automatic minimum again and clip .recent-count. */
+  .recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; display: flex; flex-direction: column; }
   .recent-chats[hidden] { display: none; }
   .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   /* §89 item 5: the list keeps a real minimum height (it
      collapsed to a sliver on a 360px phone) and scrolls on
-     its own; the head/filter/bar above it never shrink, and
-     the notebooks section yields first (min-height: 0). */
-  .recent-list { flex: 1; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+     its own; the head/filter/bar above it never shrink.
+     Drawer round: the basis MUST be the definite 140px, not
+     the `flex: 1` 0% — a percentage basis against the
+     parent's indefinite content height falls back to the
+     list's full content, so .recent-chats' floor ballooned
+     to every chat at once (420px for 8 chats) instead of
+     the ~265px floor, and the squeeze collapsed .notebooks
+     instead. With a 140px basis the floor is the intended
+     one; grow still lets the list take free space. */
+  .recent-list { flex: 1 1 140px; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   .recent-item { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; }
   .recent-item:hover { background: rgba(13,13,13,.05); }
   html.dark .recent-item:hover { background: rgba(255,255,255,.05); }
   .recent-item.active { background: var(--nav-active); font-weight: 600; }
   .recent-item .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+  /* Drawer round: NO min-height: 0 here — the §89 "notebooks
+     yields first" design let the section collapse to 11px
+     (list to 0px) when .recent-chats stopped yielding, which
+     hid every notebook row, covered "+ دفتر جديد", and
+     printed the two section headers on top of each other.
+     With the automatic minimum the section keeps its floor
+     (header + 90px list + button) and the sidebar scrolls
+     for any deficit instead. */
+  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; }
   .notebooks[hidden] { display: none; }
   .notebooks h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
-  .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
+  /* Drawer round: max-height 90px shows exactly TWO notebook
+     rows (44px each + 2px gap) — the rest scrolls inside the
+     list; "+ دفتر جديد" sits below the list, outside it. */
+  .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 90px; overflow-y: auto; }
   .notebook-row { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; width: 100%; border: none; background: transparent; color: var(--sidebar-text); font: inherit; text-align: start; }
   .notebook-row:hover { background: rgba(13,13,13,.05); }
   .notebook-row.active { background: var(--nav-active); font-weight: 600; }
@@ -256,7 +283,7 @@
   }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .quota-indicator { font-size: .8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 10px 0; }
-  .recent-count { font-size: .85rem; color: var(--muted); padding: 6px 10px 0; }
+  .recent-count { font-size: .85rem; color: var(--muted); padding: 6px 10px 0; flex-shrink: 0; }
   .recent-load-more { margin: 6px 10px 0; }
   .restore-server-title { font-weight: 700; margin: 10px 0 4px; }
   .restore-server-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
@@ -634,8 +661,6 @@
   .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
   .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px 4px; flex-shrink: 0; }
   .recent-head h3 { margin: 0; padding: 0; }
-  .recent-select-btn { flex-shrink: 0; font-size: .8rem; padding: 4px 10px; }
-  .recent-select-btn[hidden] { display: none; }
   .recent-select-bar { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; flex-wrap: wrap; flex-shrink: 0; }
   .recent-select-bar[hidden] { display: none; }
   .recent-select-bar span { flex: 1; min-width: 0; font-size: .85rem; color: var(--sidebar-muted); overflow-wrap: anywhere; }
@@ -805,7 +830,6 @@
        brand tagline, tighten gaps, cap the notebooks list. */
     .sidebar { gap: 10px; padding: 12px 10px; }
     .brand p { display: none; }
-    .notebook-list { max-height: 132px; }
   }
 </style>
 </head>
@@ -839,8 +863,6 @@
   <div class="recent-chats" id="recent-chats" hidden>
     <div class="recent-head">
       <h3 data-i18n="recent_chats">Recent chats</h3>
-      <button type="button" class="secondary recent-select-btn" id="recent-restore-btn" data-i18n="recent_restore">Restore chats</button>
-      <button type="button" class="secondary recent-select-btn" id="recent-select-btn" data-i18n="recent_select">Select</button>
     </div>
     <div class="recent-select-bar" id="recent-select-bar" hidden>
       <span id="recent-select-count"></span>
@@ -2019,7 +2041,6 @@ const I18N = {
     recent_delete_mismatch_gone: "is gone",
     recent_delete_mismatch_title: "title changed",
     recent_delete_mismatch_dup: "duplicate selection",
-    recent_restore: "Restore chats",
     restore_title: "Restore chats",
     restore_action: "Restore selected",
     restore_empty: "No chats to restore — every synced chat is already on the server.",
@@ -2562,7 +2583,6 @@ const I18N = {
     recent_delete_mismatch_gone: "غير موجود",
     recent_delete_mismatch_title: "تغيّر العنوان",
     recent_delete_mismatch_dup: "تحديد مكرر",
-    recent_restore: "استعادة المحادثات",
     restore_title: "استعادة المحادثات",
     restore_action: "استعادة المحدد",
     restore_empty: "لا توجد محادثات للاستعادة — كل المحادثات المتزامنة موجودة على الخادم بالفعل.",
@@ -4550,6 +4570,7 @@ function saveCurrentChat() {
   syncChatToServer();
 }
 let recentMenuAt = 0;
+let recentLongPressSuppressClick = false; // the release click after a long-press must not toggle/open — consumed by the next click; cleared by the next pointerdown (a new press means the old release click will never come)
 async function askDeleteChat(c) {
   const now = Date.now();
   if (now - recentMenuAt < 1500) return;
@@ -4685,18 +4706,50 @@ function renderRecentChats() {
     const rowChatId = c.id;
     const rowChatTitle = c.title || t("nav_new_chat");
     let pressTimer = null;
-    item.addEventListener("contextmenu", (ev) => { if (recentSelecting) return; ev.preventDefault(); askDeleteChat({ id: rowChatId, title: rowChatTitle }); });
-    item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => {
-      // A long-press whose row was re-rendered away mid-press
-      // is stale — the timer still fires on the detached
-      // element, so never open a delete dialog for a row that
-      // is no longer in the list.
-      if (!document.contains(item)) return;
-      askDeleteChat({ id: rowChatId, title: rowChatTitle });
-    }, 600); }, { passive: true });
-    item.addEventListener("touchend", () => clearTimeout(pressTimer));
-    item.addEventListener("touchmove", () => clearTimeout(pressTimer));
+    let pressX = 0, pressY = 0;
+    item.addEventListener("contextmenu", (ev) => { if (recentSelecting || recentLongPressSuppressClick) return; ev.preventDefault(); askDeleteChat({ id: rowChatId, title: rowChatTitle }); });
+    // Drawer round: a long-press (~500ms, touch or mouse)
+    // is the ONLY way into selection mode — it selects this
+    // chat and shows the selection bar. A long-press whose
+    // row was re-rendered away mid-press is stale — the
+    // timer still fires on the detached element, so check
+    // containment first. The entry re-renders the list
+    // (replacing the row under the finger), so the release
+    // click that follows lands on the NEW row: it must not
+    // toggle the just-selected chat off (or open it), so the
+    // timer sets recentLongPressSuppressClick and the click
+    // handler below consumes it. A timestamp guard would be
+    // wrong here — a hold longer than the window would let
+    // the release click through. Touch long-press no longer
+    // opens the delete dialog — delete is via selection (or
+    // right-click). A scroll gesture cancels the timer
+    // (pointermove > 10px / pointercancel).
+    item.addEventListener("pointerdown", (ev) => {
+      // A new press means any unconsumed release click from
+      // a previous long-press will never come — clear it so
+      // the next tap is never swallowed by a stale flag.
+      recentLongPressSuppressClick = false;
+      if (recentSelecting) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      pressX = ev.clientX || 0; pressY = ev.clientY || 0;
+      pressTimer = setTimeout(() => {
+        if (!document.contains(item)) return;
+        recentLongPressSuppressClick = true;
+        recentSelected.add(rowChatId);
+        setRecentSelecting(true);
+      }, 500);
+    });
+    const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    item.addEventListener("pointerup", clearPress);
+    item.addEventListener("pointercancel", clearPress);
+    item.addEventListener("pointerleave", clearPress);
+    item.addEventListener("pointermove", (ev) => {
+      if (!pressTimer) return;
+      const dx = (ev.clientX || 0) - pressX, dy = (ev.clientY || 0) - pressY;
+      if (dx * dx + dy * dy > 100) clearPress();
+    });
     item.addEventListener("click", () => {
+      if (recentLongPressSuppressClick) { recentLongPressSuppressClick = false; return; }
       if (recentSelecting) {
         if (recentSelected.has(rowChatId)) recentSelected.delete(rowChatId); else recentSelected.add(rowChatId);
         renderRecentChats();
@@ -4796,7 +4849,6 @@ async function deleteChat(id) {
   if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
-$("recent-select-btn").addEventListener("click", () => setRecentSelecting(!recentSelecting));
 $("recent-select-cancel").addEventListener("click", () => setRecentSelecting(false));
 $("recent-select-all").addEventListener("click", () => toggleSelectAll());
 $("recent-select-delete").addEventListener("click", () => deleteSelectedChats());
@@ -4931,7 +4983,6 @@ async function restoreSelectedChats() {
 }
 function closeRestoreDialog() { $("restore-dialog").hidden = true; _dialogClosed("restore-dialog"); }
 $("restore-dialog-signin").addEventListener("click", () => { closeRestoreDialog(); openAuthModal("signin"); });
-$("recent-restore-btn").addEventListener("click", () => openRestoreDialog());
 // §98 (F-27/F-30): Load more — first reveals more already-loaded
 // local rows; only when those run out does it fetch the next
 // server page (limit/offset). The fetched page merges with
@@ -5683,14 +5734,12 @@ async function toggleSelectAll() {
   renderRecentChats();
 }
 function setRecentSelecting(on) {
+  // Drawer round: selection is entered ONLY by long-pressing
+  // a chat row (the header Select button was removed) — there
+  // is no header button to hide or relabel here anymore. The
+  // bar's Cancel is the single visible exit.
   recentSelecting = !!on;
   if (!recentSelecting) recentSelected.clear();
-  const btn = $("recent-select-btn");
-  // §89 item 4: the header button only ENTERS selection
-  // mode — while selecting it hides, so the bar's Cancel is
-  // the single visible exit (it used to relabel to Cancel,
-  // showing two "إلغاء" buttons at once with the bar's).
-  if (btn) { btn.hidden = recentSelecting; if (!recentSelecting) btn.textContent = t("recent_select"); }
   updateRecentSelectBar();
   renderRecentChats();
 }
