@@ -169,7 +169,7 @@ secrets reach the frontend; provider failure degrades honestly.
 | Full-book dump | — | — | ❌ 404 (blocked) |
 | Per-page deep link | unverified (book-level URL used) | unverified (book-level URL used) | — |
 | API key required | No (keyless) | No (keyless) | — |
-| Sub-library scoping | n/a | All three sub-libraries searched; OCR results cannot be flagged (open question) | — |
+| Sub-library scoping | n/a | Verified full-text library only (`scope="turath"`, 8,609 books); OCR sub-libraries unreachable via the API (404 / count 0) — see §12 | — |
 
 ---
 
@@ -551,10 +551,16 @@ start.
    live providers plus an LLM call; no time-to-first-token / total-latency
    measurement exists for libraries turns, and there is no token streaming
    for them (see §6 partial items).
-5. **Turath OCR results cannot be flagged.** All three Turath sub-libraries
-   are searched; OCR-derived passages are indistinguishable from clean text
-   in the response, so a citation can rest on OCR text without the user
-   knowing.
+5. **Turath OCR scope — RESOLVED 2026-12-08 (user decision).**
+   Turath is limited to the verified full-text library (8,609
+   books): the API's whole book universe is that library, proven
+   live (149/149 sampled /search books inside the official 8,609-URL
+   sitemap; OCR controls Waqfeya 1006126 + Mosque 1012568 return
+   404 / count 0 / empty page). Every Turath result carries
+   `sub_library="turath"` and `/libraries/providers` declares the
+   scope. Residual risk: the undocumented API could extend /search
+   to the OCR libraries without notice — the gated live smoke test
+   pins the current coverage and fails honestly if it changes.
 6. **Turath per-page deep links are unverified.** Citations use book-level
    URLs; a reader cannot jump to the exact page from the link.
 7. **Live-provider dependence.** If Shamela MCP or Turath REST changes its
@@ -574,10 +580,13 @@ start.
 
 ## 12. Open questions (owed — not decided here)
 
-1. **Turath sub-library scope** (from Phases 2–3, still open): should
-   Turath search be limited to the verified Turath library, or keep all
-   three sub-libraries? And how should OCR results be flagged once the
-   provider exposes that?
+1. **Turath sub-library scope — RESOLVED 2026-12-08** (user:
+   "ماشي على المتحققة بس"): Turath is limited to the verified
+   full-text library only. Verification proved the restriction holds
+   at the transport (no scope parameter exists; the API's book
+   universe is the 8,609-book Turath library; OCR controls return
+   nothing). Evidence in `turath.py` docstring and the phase 2–3
+   doc; pinned by mocked tests + the gated live smoke test.
 2. **Turath per-page deep link**: is a per-page URL pattern available from
    the provider, or does book-level remain the only link?
 3. **Shamela rate limits**: what are the real limits, and should the

@@ -21,6 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from problem1_rag.libraries import config as lib_config
+from problem1_rag.libraries.providers import LibraryProviderError
 from problem1_rag.libraries.service import UnifiedLibrarySearch
 from problem1_rag.libraries.shamela import ShamelaProvider
 from problem1_rag.libraries.turath import TurathProvider
@@ -101,3 +102,31 @@ async def test_live_unified_search_both_providers():
         assert report.status in ("success", "error")
     health = await svc.health()
     assert set(health) == {"shamela", "turath"}
+
+
+@pytest.mark.skipif(not LIVE, reason="live smoke disabled "
+                    "(set LIBRARY_LIVE_SMOKE=1 to run)")
+@_run
+async def test_live_turath_scope_ocr_books_excluded():
+    """Turath scope pin (user decision 2026-12-08): the API serves
+    ONLY the verified full-text library. OCR controls — Waqfeya book
+    1006126 (حجة الوداع — ابن حزم, "النص (مستخرج آليًا)" on
+    turath.io) and Mosque book 1012568 — must return nothing through
+    every Turath call, while a Turath-library book resolves. If the
+    provider ever extends /search to the OCR libraries, this fails
+    honestly — that is its job."""
+    provider = TurathProvider(_settings())
+    for ocr_id in ("1006126", "1012568"):
+        out = await provider.search("الصلاة", book_id=ocr_id)
+        assert out.results == [], f"OCR book {ocr_id} returned rows"
+        assert out.total == 0
+        with pytest.raises(LibraryProviderError):
+            await provider.get_book_info(ocr_id)
+        assert await provider.get_page(ocr_id, page_id=1) is None
+    # Positive control: a Turath-library book resolves, and live
+    # search rows are labelled with the verified scope.
+    info = await provider.get_book_info("842")
+    assert info is not None and info.title
+    result = await provider.search("شروط صحة البيع", limit=5)
+    assert result.results
+    assert all(r.sub_library == "turath" for r in result.results)

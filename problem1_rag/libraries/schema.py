@@ -56,9 +56,14 @@ class LibraryResult(BaseModel):
     # the id to pass back to the provider's read call. Never cited
     # as a printed page.
     digital_page_id: int | None = None
-    # Turath only: sub-library is NOT exposed by the API (no field
-    # observed in /search or /book, 2026-12-08) — stays None until
-    # the provider exposes it. Never guessed from ``type``.
+    # Turath only: the API exposes NO per-row sub-library field
+    # (no field in /search or /book, verified 2026-12-08) and /book
+    # ``type`` varies within the Turath library, so it is never
+    # guessed from ``type``. Instead Turath results carry the
+    # VERIFIED endpoint scope "turath" (the 8,609-book full-text
+    # library — the API's whole book universe; OCR books return
+    # 404 / count 0 / empty page, see turath.py). Shamela leaves
+    # this None (whole-library scope, no sub-libraries).
     sub_library: str | None = None
 
     def model_post_init(self, __context) -> None:  # noqa: D102

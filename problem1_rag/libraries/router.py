@@ -115,6 +115,9 @@ def list_providers() -> dict:
         out.append({
             "name": info.name,
             "enabled": info.enabled,
+            # Declared coverage scope (Turath: "turath" = the
+            # verified full-text library only; None = undeclared).
+            "scope": info.scope,
             "capabilities": {
                 "search_books": info.capabilities.search_books,
                 "search_in_book": info.capabilities.search_in_book,

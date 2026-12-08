@@ -63,18 +63,27 @@ parses the `info` block with per-label regexes; missing lines stay
 
 ### `files.turath.io` — ❌ 404 (blocked, see §2)
 
-### Sub-library field — ❌ NOT FOUND (unresolved, not fabricated)
+### Sub-library field — ❌ NOT FOUND, but scope RESOLVED 2026-12-08
 
 Neither `/search` rows nor `/book` meta expose a sub-library field.
 `meta.type` varies (observed 1, 2, 5, 6 across six books) with
 undocumented semantics — it is **not** mapped to a sub-library.
-Consequences: OCR-library results (Waqfeya / Mosque, ~58,800 of
-67,430 books) cannot be flagged yet, so their citations are not
-downgraded for OCR noise. `LibraryResult.sub_library` exists and
-stays `None` until the provider exposes the field.
-**Open question for the user** (from the assessment §9): should
-Turath search be limited to the verified Turath library, or keep
-all three sub-libraries? No API filter for this was found.
+**User decision 2026-12-08 ("ماشي على المتحققة بس"): Turath is
+limited to the verified full-text library only.** The follow-up
+verification (see `turath.py` docstring) proved the restriction
+holds at the transport, not by filtering: no scope parameter exists
+(`source=` is IGNORED by /search — identical results for
+turath/waqfeya/prophet-mosque/bogus/no-source), and the API's whole
+book universe IS the 8,609-book Turath library (149/149 sampled
+/search books inside the official 8,609-URL books sitemap; OCR
+controls Waqfeya 1006126 + Mosque 1012568 → /book 404, /search
+count 0, /page empty). Every Turath result now carries
+`sub_library="turath"` (the verified endpoint scope, not a per-row
+field) and the provider declares `scope = "turath"` for
+`/libraries/providers`. Caveat: the API is undocumented, so the
+provider could extend /search to the OCR libraries without notice;
+the gated live smoke test pins the current coverage and fails
+honestly if it changes.
 
 ### Per-page deep link — ⚠️ UNVERIFIED (book-level link used)
 
@@ -223,9 +232,10 @@ results, both providers `success`; first result Shamela book 6336
 1. **`files.turath.io` full-book dump: 404** — blocked, not
    implemented, no workaround needed (live-only `get_page` is the
    path). See §2.
-2. **Turath sub-library identification: unresolved** — no field in
-   the API; OCR-library results cannot be flagged. User question
-   owed: limit Turath to the verified library or keep all three?
+2. **Turath sub-library scope: RESOLVED 2026-12-08** — user chose
+   the verified full-text library only; verification proved the
+   API's book universe IS that library (OCR controls return
+   nothing). See the "Sub-library field" section above.
 3. **Turath per-page deep link: unverified** — book-level URL used.
 4. **Shamela rate limits: unpublished** — client-side timeout +
    bounded retry only; watch for 429s in production use.

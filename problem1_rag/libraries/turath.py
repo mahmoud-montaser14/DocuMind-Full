@@ -31,11 +31,39 @@ tested 2026-12-08 — so no full-book dump is implemented. Live-only
 ``get_page`` is the retrieval path anyway; a bulk dump would violate
 the spec's no-mirror rule even if it worked.
 
-UNRESOLVED: no sub-library field exists in /search or /book
-responses (the ``type`` int varies 1/2/5/6 with undocumented
-semantics — never mapped to a sub-library). OCR-library results
-(Waqfeya / Mosque) therefore cannot be flagged yet; see the
-phase 2–3 doc for the open question to the user.
+SCOPE — VERIFIED FULL-TEXT LIBRARY ONLY (resolved 2026-12-08,
+user decision "ماشي على المتحققة بس"). The provider serves ONLY
+مكتبة تراث (8,609 verified full-text books, official collection
+``/collection/turath``) — never the OCR sub-libraries (المكتبة
+الوقفية, مكتبة المسجد النبوي). Evidence, all probed live 2026-12-08:
+* No scope parameter exists: the SDK's ``SearchOptions``
+  (author/book/category/page/precision/sortField), the MCP
+  ``search`` tool args, and the official SPA's filter keys
+  (``['book','author','cat']``) agree — there is nothing to send.
+  A ``source=`` query param was TESTED and is IGNORED by /search
+  (identical count + results for turath/waqfeya/prophet-mosque/
+  bogus/no-source), so sending one would be a placebo — never send it.
+* No sub-library field exists in /search rows or /book meta, and
+  /book ``type`` (1/2/5/6) varies WITHIN the Turath library, so it
+  is never mapped to a sub-library (see schema.py).
+* /search returns Turath-library books only: 149 distinct books
+  sampled across 3 queries + deep pages (5/10/20) — 0 outside the
+  official 8,609-URL books sitemap (== the published Turath-library
+  size); the MCP README's "8,500+ books" matches the same 8,609.
+* Positive OCR controls (ground truth from turath.io book pages,
+  "المصادر" section): Waqfeya book 1006126 (حجة الوداع — ابن حزم,
+  "النص (مستخرج آليًا)") and Mosque book 1012568 — /book → 404,
+  /search?book=<id> → count 0, /page → empty. The API's book
+  universe IS the Turath library; OCR books are unreachable through
+  it, so the restriction holds at the transport, not by filtering.
+  Every result is therefore labelled ``sub_library="turath"`` (the
+  verified endpoint scope, not a per-row field) and the provider
+  declares ``scope = "turath"`` for /libraries/providers.
+Caveat (honest): the API is undocumented, so the provider could
+extend /search to the OCR libraries without notice. No per-result
+API check can guard against that (no field exists); the live smoke
+tests in test_libraries_live_smoke.py pin the current coverage
+(OCR controls return nothing) and fail honestly if it changes.
 """
 from __future__ import annotations
 
@@ -145,9 +173,17 @@ def _as_int(value) -> int | None:
 
 
 class TurathProvider(LibraryProvider):
-    """Turath (تراث) via its direct public API — no key, no MCP."""
+    """Turath (تراث) via its direct public API — no key, no MCP.
+
+    Scope: the verified full-text library ONLY (``/collection/turath``,
+    8,609 books). See the module docstring for the verification
+    evidence. Every result this adapter returns carries
+    ``sub_library="turath"``.
+    """
 
     name = "turath"
+    # Official collection slug of the verified full-text library.
+    scope = "turath"
     capabilities = ProviderCapabilities(
         search_books=True,
         search_in_book=True,  # server-side: ?book=<id> (verified)
@@ -206,6 +242,8 @@ class TurathProvider(LibraryProvider):
         page_id = _as_int(meta.get("page_id"))
         return LibraryResult(
             source_library="turath",
+            sub_library="turath",  # verified endpoint scope (see
+            # module docstring) — the API exposes no per-row field.
             book_id=str(book_id),
             book_title=title,
             author=author,
@@ -299,6 +337,8 @@ class TurathProvider(LibraryProvider):
         pid = _as_int(meta.get("page_id"))
         return LibraryResult(
             source_library="turath",
+            sub_library="turath",  # verified endpoint scope (see
+            # module docstring) — the API exposes no per-row field.
             book_id=str(bid),
             book_title=title,
             author=author,

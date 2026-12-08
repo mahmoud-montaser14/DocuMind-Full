@@ -109,6 +109,11 @@ class ProviderInfo:
     enabled: bool
     capabilities: ProviderCapabilities
     base_url: str
+    # Declared coverage scope (spec §3 — never claim more than the
+    # provider serves). None = undeclared. Turath declares "turath":
+    # the verified full-text library only (see turath.py); Shamela
+    # leaves this undeclared (whole-library scope, no sub-libraries).
+    scope: str | None = None
 
 
 class LibraryProvider:
@@ -116,6 +121,11 @@ class LibraryProvider:
 
     name: str = "base"
     capabilities: ProviderCapabilities = ProviderCapabilities()
+    # Declared coverage scope; None = undeclared. A provider that
+    # serves only part of its brand's catalog MUST declare it here
+    # (and in its adapter docstring, with the verification evidence)
+    # so the API never implies wider coverage than the provider has.
+    scope: str | None = None
 
     def __init__(self, settings: LibrarySettings | None = None,
                  transport: httpx.AsyncTransport | None = None) -> None:
@@ -228,7 +238,7 @@ class LibraryProvider:
         return ProviderInfo(
             name=self.name, enabled=enabled,
             capabilities=self.capabilities,
-            base_url=self._base_url())
+            base_url=self._base_url(), scope=self.scope)
 
     def _base_url(self) -> str:
         return ""
