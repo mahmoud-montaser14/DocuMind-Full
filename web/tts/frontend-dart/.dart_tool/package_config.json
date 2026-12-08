@@ -5,7 +5,7 @@
       "name": "tiny_voca_frontend_web",
       "rootUri": "../",
       "packageUri": "lib/",
-      "languageVersion": "3.4"
+      "languageVersion": "3.14"
     }
   ],
   "generator": "pub",

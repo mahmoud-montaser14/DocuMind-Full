@@ -11,6 +11,18 @@ built and passed its golden checks. What remains is a real BROWSER run
 (phonemize + ONNX inference) and the client worker's `web/index.html`
 wiring; nothing in this round is left unbuilt.
 
+**Status 2026-12-08 ~06:00 EET (asset move, attempt 3 — hybrid):** the
+in-repo verdict in §1 below is SUPERSEDED — the first push carrying
+`web/tts/` FAILED to deploy on Vercel with `[LAMBDA_SIZE_EXCEEDED]
+573.48 MB vs 500 MB` (requirements.txt unchanged; the bundle grew by
+the new repo content). `web/tts/assets/` + `web/tts/ort/` were DELETED
+from the repo and the loader now fetches the hybrid hosts: ONNX model
+from Hugging Face Hub, the other 45 files from jsDelivr serving the
+orphan branch `tts-assets`, `arz_dict` from raw.githubusercontent.com,
+jsep pair deleted (unused). See `docs/decisions.md` "TTS asset-move §3".
+The §1 table below is kept as the record of the (wrong) reasoning that
+led to the in-repo staging — do not re-stage assets in-repo.
+
 **Pipeline (Mahmoud's spec, `WEBSITE_TTS_PLAN.md`):** raw text → LLM
 diacritization (`/agent/diacritize`, server side — not this round) →
 `TinyVocaFrontend.textToTokenIds(diacritized, voice)` → ONNX Runtime Web

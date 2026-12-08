@@ -21,8 +21,10 @@ import 'assets.dart';
 import 'text_frontend.dart';
 import 'wasm_bridge.dart';
 
-/// Base URL of the staged frontend tables on the DocuMind site.
-const String _frontendBase = '/tts/assets/frontend';
+/// Base URL of the frontend tables — jsDelivr serving the orphan branch
+/// `tts-assets` (2026-12-08 asset move; the in-repo tables made the Vercel
+/// function bundle exceed 500 MB).
+const String _frontendBase = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/frontend';
 
 /// Voice name -> ONNX voice index (PHASE_B_REPORT.md §5):
 /// 0 = `arzcs_male`, 1 = `arzcs_female`. Token ids / stress do NOT depend

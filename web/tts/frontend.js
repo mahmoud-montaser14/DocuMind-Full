@@ -6653,7 +6653,7 @@
       return t2;
     },
     _conv(x, weight, bias) {
-      var t3, i, out, _i, k, t, row, o, wRow, t4, sum, c,
+      var t3, i, out, __wc0_formal, k, t, row, o, wRow, t4, sum, c,
         t1 = J.getInterceptor$asx(weight),
         kernel = J.get$length$asx(J.$index$asx(t1.$index(weight, 0), 0)),
         pad = B.JSInt_methods._tdivFast$1(kernel, 2),
@@ -6672,8 +6672,8 @@
         t2.push(A.List_List$filled(x[0].length, 0, false, t3));
       }
       out = J.JSArray_JSArray$allocateGrowable($frames, type$.List_double);
-      for (_i = 0; _i < $frames; ++_i)
-        out[_i] = A.List_List$from(bias, true, t3);
+      for (__wc0_formal = 0; __wc0_formal < $frames; ++__wc0_formal)
+        out[__wc0_formal] = A.List_List$from(bias, true, t3);
       for (k = 0; k < kernel; ++k)
         for (t = 0; t < $frames; ++t) {
           t3 = t + k;
@@ -6695,7 +6695,7 @@
       return out;
     },
     _gru(x, wIh, wHh, bIh, bHh, reverse) {
-      var _i, _list, i, order, t4, t5, t6, t, recurrent, t7, o, sum, wRow, t8, c, next, t9, t10, t11, t12, update, e,
+      var __wc0_formal, _list, i, order, t4, t5, t6, _i, t, recurrent, t7, o, sum, wRow, t8, c, next, t9, t10, t11, t12, update, e,
         t1 = J.getInterceptor$asx(wHh),
         size = J.get$length$asx(t1.$index(wHh, 0)),
         $frames = x.length,
@@ -6704,8 +6704,8 @@
         t3 = type$.double,
         state = A.List_List$filled(size, 0, false, t3),
         out = J.JSArray_JSArray$allocateGrowable($frames, t2);
-      for (_i = 0; _i < $frames; ++_i)
-        out[_i] = A.List_List$filled(size, 0, false, t3);
+      for (__wc0_formal = 0; __wc0_formal < $frames; ++__wc0_formal)
+        out[__wc0_formal] = A.List_List$filled(size, 0, false, t3);
       t2 = type$.int;
       if (reverse) {
         _list = J.JSArray_JSArray$allocateGrowable($frames, t2);
@@ -20554,7 +20554,7 @@
   A._AudioParamMap_JavaScriptObject_MapMixin.prototype = {};
   A.Aligner.prototype = {
     align$2(_, word, phones) {
-      var t1, t2, t3, letters, count, _length, best, t4, _i, step, j, phone, t5, previous, row, trace, i, maxK, k, t6, t7, known, value, runs, i0;
+      var t1, t2, t3, letters, count, _length, best, t4, __wc0_formal, step, __wc1_formal, j, phone, t5, previous, row, trace, i, maxK, k, t6, t7, known, value, runs, i0;
       type$.List_String._as(phones);
       t1 = type$.JSArray_String;
       t2 = A._setArrayType([], t1);
@@ -20566,11 +20566,11 @@
         return null;
       _length = count + 1;
       best = J.JSArray_JSArray$allocateGrowable(_length, type$.List_double);
-      for (t3 = letters + 1, t4 = type$.double, _i = 0; _i < _length; ++_i)
-        best[_i] = A.List_List$filled(t3, -1e18, false, t4);
+      for (t3 = letters + 1, t4 = type$.double, __wc0_formal = 0; __wc0_formal < _length; ++__wc0_formal)
+        best[__wc0_formal] = A.List_List$filled(t3, -1e18, false, t4);
       step = J.JSArray_JSArray$allocateGrowable(_length, type$.List_int);
-      for (t4 = type$.int, _i = 0; _i < _length; ++_i)
-        step[_i] = A.List_List$filled(t3, 0, false, t4);
+      for (t4 = type$.int, __wc1_formal = 0; __wc1_formal < _length; ++__wc1_formal)
+        step[__wc1_formal] = A.List_List$filled(t3, 0, false, t4);
       if (0 >= best.length)
         return A.ioore(best, 0);
       B.JSArray_methods.$indexSet(best[0], 0, 0);
@@ -23341,13 +23341,13 @@
     $signature: 0
   };
   A._unicode_closure0.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return "\u0649";
     },
     $signature: 0
   };
   A._unicode_closure1.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return "\u0627";
     },
     $signature: 0
@@ -23362,7 +23362,7 @@
     $signature: 65
   };
   A._numbers_closure.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return this._box_0.rep;
     },
     $signature: 0
@@ -23886,7 +23886,7 @@
     $signature: 0
   };
   A._numbers_closure23.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return " \u0641\u064a \u0627\u0644\u0645\u064a\u0629 ";
     },
     $signature: 0
@@ -23941,7 +23941,7 @@
     $signature: 0
   };
   A._numbers_closure26.prototype = {
-    call$1(_) {
+    call$1(__wc2_formal) {
       return " \u0646\u0627\u0642\u0635 ";
     },
     $signature: 0
@@ -24099,7 +24099,7 @@
     $signature: 0
   };
   A._fixedAbbreviations_closure.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return this._box_0.rep;
     },
     $signature: 0
@@ -24129,31 +24129,31 @@
     $signature: 67
   };
   A._prepare_closure.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return " ";
     },
     $signature: 0
   };
   A._prepare_closure0.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return " ";
     },
     $signature: 0
   };
   A._prepare_closure1.prototype = {
-    call$1(_) {
+    call$1(__wc2_formal) {
       return " ";
     },
     $signature: 0
   };
   A._prepare_closure2.prototype = {
-    call$1(_) {
+    call$1(__wc3_formal) {
       return " ";
     },
     $signature: 0
   };
   A._prepare_closure3.prototype = {
-    call$1(_) {
+    call$1(__wc4_formal) {
       return " ";
     },
     $signature: 0
@@ -24171,19 +24171,19 @@
     $signature: 0
   };
   A._prepare_closure5.prototype = {
-    call$1(_) {
+    call$1(__wc5_formal) {
       return " ";
     },
     $signature: 0
   };
   A._prepare_closure6.prototype = {
-    call$1(_) {
+    call$1(__wc6_formal) {
       return "\xb0";
     },
     $signature: 0
   };
   A._prepare_closure7.prototype = {
-    call$1(_) {
+    call$1(__wc7_formal) {
       return " \u0643\u0645/\u0633";
     },
     $signature: 0
@@ -24203,13 +24203,13 @@
     $signature: 0
   };
   A._prepare_closure9.prototype = {
-    call$1(_) {
+    call$1(__wc8_formal) {
       return " \u0641\u064a ";
     },
     $signature: 0
   };
   A._prepare_closure10.prototype = {
-    call$1(_) {
+    call$1(__wc9_formal) {
       return " \u0636\u062f ";
     },
     $signature: 0
@@ -24276,7 +24276,7 @@
     $signature: 0
   };
   A._prepare_closure15.prototype = {
-    call$1(_) {
+    call$1(__wc10_formal) {
       return "\u062a\u0644\u064a\u0641\u0648\u0646 ";
     },
     $signature: 0
@@ -24365,19 +24365,19 @@
     $signature: 0
   };
   A._prepare_closure23.prototype = {
-    call$1(_) {
+    call$1(__wc11_formal) {
       return " \u0648 ";
     },
     $signature: 0
   };
   A._prepare_closure24.prototype = {
-    call$1(_) {
+    call$1(__wc12_formal) {
       return " , ";
     },
     $signature: 0
   };
   A._prepare_closure25.prototype = {
-    call$1(_) {
+    call$1(__wc13_formal) {
       return " ";
     },
     $signature: 0
@@ -24393,7 +24393,7 @@
     $signature: 0
   };
   A._prepare_closure27.prototype = {
-    call$1(_) {
+    call$1(__wc14_formal) {
       return " ";
     },
     $signature: 0
@@ -24429,19 +24429,19 @@
     $signature: 0
   };
   A._prepare_closure32.prototype = {
-    call$1(_) {
+    call$1(__wc15_formal) {
       return "\u0627";
     },
     $signature: 0
   };
   A._prepare_closure33.prototype = {
-    call$1(_) {
+    call$1(__wc16_formal) {
       return "\u0627\u0644";
     },
     $signature: 0
   };
   A._prepare_closure34.prototype = {
-    call$1(_) {
+    call$1(__wc17_formal) {
       return " ";
     },
     $signature: 0
@@ -26880,13 +26880,13 @@
     $signature: 0
   };
   A.DizioneNormalizer_rewrite_closure1.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return "-";
     },
     $signature: 0
   };
   A.DizioneNormalizer_rewrite_closure2.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return " minus ";
     },
     $signature: 0
@@ -27168,19 +27168,19 @@
     $signature: 0
   };
   A.DizioneNormalizer__figures_closure21.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return " minus ";
     },
     $signature: 0
   };
   A.DizioneNormalizer__figures_closure22.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return " by ";
     },
     $signature: 0
   };
   A.DizioneNormalizer__figures_closure23.prototype = {
-    call$1(_) {
+    call$1(__wc2_formal) {
       return " times ";
     },
     $signature: 0
@@ -27295,7 +27295,7 @@
     $signature: 0
   };
   A.DizioneNormalizer__figures_closure33.prototype = {
-    call$1(_) {
+    call$1(__wc3_formal) {
       return " to the power of ";
     },
     $signature: 0
@@ -27432,25 +27432,25 @@
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure0.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return " number ";
     },
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure1.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return " number ";
     },
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure2.prototype = {
-    call$1(_) {
+    call$1(__wc2_formal) {
       return " hashtag ";
     },
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure3.prototype = {
-    call$1(_) {
+    call$1(__wc3_formal) {
       return " about ";
     },
     $signature: 0
@@ -27466,7 +27466,7 @@
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure5.prototype = {
-    call$1(_) {
+    call$1(__wc4_formal) {
       return " \ue000TI\ue001";
     },
     $signature: 0
@@ -27480,7 +27480,7 @@
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure7.prototype = {
-    call$1(_) {
+    call$1(__wc5_formal) {
       return " circa ";
     },
     $signature: 0
@@ -27561,7 +27561,7 @@
     $signature: 0
   };
   A.DizioneNormalizer__signs_closure13.prototype = {
-    call$1(_) {
+    call$1(__wc6_formal) {
       return " ";
     },
     $signature: 0
@@ -29416,13 +29416,13 @@
     $signature: 0
   };
   A.prepareWord_closure4.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return "j";
     },
     $signature: 0
   };
   A.prepareWord_closure5.prototype = {
-    call$1(_) {
+    call$1(__wc1_formal) {
       return "\u0251\u02d0";
     },
     $signature: 0
@@ -29434,7 +29434,7 @@
     $signature: 0
   };
   A.initialGlottal_closure.prototype = {
-    call$1(_) {
+    call$1(__wc0_formal) {
       return "\u0294";
     },
     $signature: 0
@@ -30193,7 +30193,7 @@
                 throw A.wrapException(A.ArgumentError$value(voice, "voice", "expected arzcs_female or arzcs_male"));
               t1 = $._loading;
               $async$goto = 4;
-              return A._asyncAwait(t1 == null ? $._loading = A.TextFrontend_load(new A.FetchAssetLoader("/tts/assets/frontend"), new A.WasmEspeakBridge()) : t1, $async$call$2);
+              return A._asyncAwait(t1 == null ? $._loading = A.TextFrontend_load(new A.FetchAssetLoader("https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/frontend"), new A.WasmEspeakBridge()) : t1, $async$call$2);
             case 4:
               // returning from await.
               $async$goto = 3;

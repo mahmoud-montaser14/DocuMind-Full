@@ -3,9 +3,11 @@
 //
 // What it does, in order:
 //   1. Loads the Emscripten module (web/tts/espeak_wasm.js + espeak_wasm.wasm).
-//   2. Fetches the staged fork voice data from /tts/assets/espeak/ and writes
-//      it into the module's MEMFS at /espeak-ng-data/ (single copy of the
-//      data — the staged files are the ONLY copy; nothing is preloaded into
+//   2. Fetches the fork voice data — the 5 small files from jsDelivr
+//      (@tts-assets branch), arz_dict (41 MB, over jsDelivr's 20 MB/file
+//      cap) from raw.githubusercontent.com — and writes it into the
+//      module's MEMFS at /espeak-ng-data/ (single copy of the data —
+//      the fetched files are the ONLY copy; nothing is preloaded into
 //      the build).
 //   3. Calls tv_espeak_init('/espeak-ng-data'), which selects the fork's
 //      `arz` voice (SetVoiceByName("arz")). Init FAILS on a stock espeak-ng
@@ -38,7 +40,13 @@
 (function () {
   'use strict';
 
-  var DATA_BASE = '/tts/assets/espeak';
+  // Hybrid hosts (2026-12-08 asset move): the 5 small files come from
+  // jsDelivr (@tts-assets branch); arz_dict (41 MB) exceeds jsDelivr's
+  // 20 MB/file cap and comes from raw.githubusercontent.com instead.
+  var DATA_BASE = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/espeak';
+  var DATA_URLS = {
+    'arz_dict': 'https://raw.githubusercontent.com/mahmoud-montaser14/DocuMind-Full/tts-assets/assets/espeak/arz_dict',
+  };
   var DATA_DIR = '/espeak-ng-data';
   var DATA_FILES = [
     'arz_dict',
@@ -70,7 +78,8 @@
     Module.FS.mkdir(DATA_DIR + '/lang/sem');
     for (var i = 0; i < DATA_FILES.length; i++) {
       var name = DATA_FILES[i];
-      var res = await fetch(DATA_BASE + '/' + name);
+      var url = DATA_URLS[name] || (DATA_BASE + '/' + name);
+      var res = await fetch(url);
       if (!res.ok) {
         throw new Error('failed to fetch espeak data ' + name + ': HTTP ' + res.status);
       }

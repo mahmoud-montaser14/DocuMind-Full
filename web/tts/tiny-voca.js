@@ -35,10 +35,11 @@
 //   - If the frontend also exposes synthesize(text, voice), it is
 //     preferred over the token-id path (the assets worker owns
 //     that choice); its return is normalised to a WAV Blob.
-//   - Model file: /tts/assets/tiny-voca-neural-egyptian.onnx.
-//     ort: /tts/ort/ort.min.js (+ wasm files alongside);
+//   - Model file: Hugging Face Hub (see MODEL_URL below).
+//     ort: jsDelivr @tts-assets branch (see ORT_SCRIPT_URL);
 //     gunzip.js loads before frontend.js (required).
-//     espeak data: /tts/assets/espeak/ (loaded by the frontend).
+//     espeak data: jsDelivr @tts-assets, except arz_dict from
+//     raw.githubusercontent.com (see web/tts/espeak.js).
 //
 // Chunking mirrors the server rule (problem1_rag/diacritize.py
 // split_diacritize_chunks — the file did not exist in the tree
@@ -50,9 +51,18 @@
 (function (global) {
   "use strict";
 
-  var MODEL_URL = "/tts/assets/tiny-voca-neural-egyptian.onnx";
-  var ORT_SCRIPT_URL = "/tts/ort/ort.min.js";
-  var ORT_WASM_PATH = "/tts/ort/";
+  // Hybrid asset hosts (2026-12-08 asset move — the in-repo tree made
+  // the Vercel function bundle exceed 500 MB; see web/tts/README.md):
+  //   - ONNX model: Hugging Face Hub (byte-identical, CORS *).
+  //   - ORT + frontend tables + espeak data (except arz_dict):
+  //     jsDelivr serving the orphan branch `tts-assets`.
+  //   - arz_dict (41 MB, over jsDelivr's 20 MB/file cap):
+  //     raw.githubusercontent.com on the same branch (CORS *).
+  // The small loader scripts (gunzip/espeak/frontend) stay in-repo.
+  var JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets";
+  var MODEL_URL = "https://huggingface.co/oddadmix/tiny-voca-neural-egyptian-code-switching/resolve/main/tiny-voca-neural-egyptian-fp32.onnx";
+  var ORT_SCRIPT_URL = JSDELIVR_BASE + "/ort/ort.min.js";
+  var ORT_WASM_PATH = JSDELIVR_BASE + "/ort/";
   var GUNZIP_SCRIPT_URL = "/tts/gunzip.js";
   var ESPEAK_SCRIPT_URL = "/tts/espeak.js";
   var FRONTEND_SCRIPT_URL = "/tts/frontend.js";
@@ -446,6 +456,7 @@
     _diacritizeChunk: _diacritizeChunk,
     _resetCache: _resetCache,
     MODEL_URL: MODEL_URL,
+    JSDELIVR_BASE: JSDELIVR_BASE,
     ORT_SCRIPT_URL: ORT_SCRIPT_URL,
     GUNZIP_SCRIPT_URL: GUNZIP_SCRIPT_URL,
     ESPEAK_SCRIPT_URL: ESPEAK_SCRIPT_URL,
