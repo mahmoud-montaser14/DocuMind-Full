@@ -383,6 +383,47 @@
   .source-seg[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
   .source-seg:disabled { opacity: .45; cursor: not-allowed; }
   .composer-pill:disabled { opacity: .55; cursor: default; }
+  /* Phase 7 (libraries): the libraries bar reuses the
+     .source-selector segmented control for the library scope
+     and the search mode, so it stays in the same visual
+     language as the three-way source selector. The bar is a
+     direct child of .composer-main (like the effort picker),
+     so it is never clipped by the scrolling pills row. */
+  .libraries-bar { margin: 8px 2px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
+  .libraries-bar[hidden] { display: none; }
+  .lib-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .lib-label { font-size: .8rem; font-weight: 700; color: var(--muted); min-width: 74px; }
+  .lib-book-input { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; width: 150px; }
+  .lib-provider-status { display: inline-flex; gap: 12px; flex-wrap: wrap; font-size: .8rem; color: var(--muted); }
+  .lib-provider { display: inline-flex; align-items: center; gap: 5px; }
+  .lib-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  .lib-dot.ok { background: #2e7d32; }
+  .lib-dot.error { background: #b3261e; }
+  .lib-dot.unknown { background: #b26a00; }
+  /* Phase 7 (libraries): message blocks — a partial-failure
+     warning, citation / scholar cards, comparison sections,
+     research themes and bibliography. Verified citations get
+     a green edge, partial an amber one, unavailable a red one,
+     so complete and incomplete citations are visibly distinct. */
+  .lib-warning { font-size: .85rem; color: var(--amber-text); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  .lib-note { font-size: .85rem; color: var(--muted); margin-top: 6px; }
+  .lib-cite { border: 1px solid var(--border); border-inline-start: 3px solid var(--muted); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: .85rem; }
+  .lib-cite-verified { border-inline-start-color: #2e7d32; }
+  .lib-cite-partial { border-inline-start-color: #b26a00; }
+  .lib-cite-unavailable { border-inline-start-color: #b3261e; }
+  .lib-cite-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .lib-cite-id { font-weight: 700; }
+  .lib-cite-title { font-weight: 700; }
+  .lib-cite-status { font-size: .75rem; font-weight: 700; padding: 1px 8px; border-radius: 20px; }
+  .lib-cite-verified .lib-cite-status { background: var(--green-bg); color: var(--green-text); }
+  .lib-cite-partial .lib-cite-status { background: var(--amber-bg); color: var(--amber-text); }
+  .lib-cite-unavailable .lib-cite-status { background: rgba(179,38,30,.12); color: #b3261e; }
+  .lib-cite-meta { color: var(--muted); margin-top: 2px; }
+  .lib-cite-text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .lib-cite a { color: var(--accent); }
+  .lib-section { margin-top: 10px; }
+  .lib-section h4 { margin: 0 0 4px; font-size: .9rem; }
+  .lib-subhead { font-size: .85rem; font-weight: 700; margin-top: 10px; }
   /* §92 (part C): tutor action row above the composer — the
      same pill look as the composer pills, visible in tutor
      mode only (refreshTutorActions, never applyModeUI). */
@@ -802,6 +843,14 @@
       </div>
     <div class="composer-pills" id="chat-pills">
       <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false" aria-label="DeepThink"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span id="pill-deepthink-label" data-i18n="pill_deepthink">DeepThink</span><span class="pill-caret" id="pill-deepthink-caret" aria-hidden="true">▾</span></button>
+      <!-- Phase 7 (libraries): the Libraries toggle — when ON,
+           the next message is answered from the live Shamela /
+           Turath libraries instead of the normal mode routing,
+           and the libraries bar below opens. The three-way
+           source selector is hidden while it is on (same
+           precedent as Documents / deep_research modes) and
+           comes back unchanged when it is off. -->
+      <button type="button" class="composer-pill" id="pill-libraries" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="lib_pill">Libraries</span></button>
       <!-- §92: the source selector — ONE three-way control
            (الموديل | بحث | المستندات) replacing the two
            independent Search + Documents pills. Exactly one
@@ -810,6 +859,37 @@
         <button type="button" class="composer-pill source-seg" id="src-model" role="radio" aria-checked="true" data-source="model"><span data-i18n="source_model">الموديل</span></button>
         <button type="button" class="composer-pill source-seg" id="src-search" role="radio" aria-checked="false" data-source="search"><span data-i18n="source_search">بحث</span></button>
         <button type="button" class="composer-pill source-seg" id="src-documents" role="radio" aria-checked="false" data-source="documents"><span data-i18n="source_documents">المستندات</span></button>
+      </div>
+    </div>
+    <!-- Phase 7 (libraries): scope + search-mode + optional
+         book filter + provider availability. The two segmented
+         controls reuse the .source-selector component; the
+         book filter is a plain book_id the providers accept
+         (Shamela filters client-side, Turath server-side —
+         phases 2–3). Provider dots come from
+         GET /libraries/providers + GET /libraries/health and
+         are refreshed from each answer's providers map. -->
+    <div class="libraries-bar" id="libraries-bar" hidden>
+      <div class="lib-row">
+        <span class="lib-label" data-i18n="lib_scope_label">Library</span>
+        <div class="source-selector" id="lib-scope-selector" role="radiogroup" aria-label="Library">
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="true" data-lib-scope="all"><span data-i18n="lib_scope_all">All libraries</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-scope="shamela"><span data-i18n="lib_scope_shamela">Al-Maktaba Al-Shamela</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-scope="turath"><span data-i18n="lib_scope_turath">Turath</span></button>
+        </div>
+      </div>
+      <div class="lib-row">
+        <span class="lib-label" data-i18n="lib_mode_label">Search mode</span>
+        <div class="source-selector" id="lib-mode-selector" role="radiogroup" aria-label="Search mode">
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="true" data-lib-mode="question"><span data-i18n="lib_mode_question">General question</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-mode="compare"><span data-i18n="lib_mode_compare">Comparison</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-mode="research"><span data-i18n="lib_mode_research">Research</span></button>
+        </div>
+        <input type="text" id="lib-book-id" class="lib-book-input" data-i18n-ph="lib_book_ph" placeholder="Book ID (optional)" inputmode="numeric" autocomplete="off" aria-label="Book ID">
+      </div>
+      <div class="lib-row">
+        <span class="lib-label" data-i18n="lib_providers">Providers</span>
+        <span id="lib-provider-status" class="lib-provider-status" aria-live="polite"></span>
       </div>
     </div>
     <!-- §100 bug 1: the DeepThink effort picker used to live
@@ -2186,6 +2266,40 @@ const I18N = {
     effort_ultra_desc: "Full thinking + rewrite + verification",
     effort_off: "Off",
     effort_off_desc: "DeepThink off",
+    lib_pill: "Libraries",
+    lib_scope_label: "Library",
+    lib_scope_all: "All libraries",
+    lib_scope_shamela: "Al-Maktaba Al-Shamela",
+    lib_scope_turath: "Turath",
+    lib_mode_label: "Search mode",
+    lib_mode_question: "General question",
+    lib_mode_compare: "Comparison",
+    lib_mode_research: "Research",
+    lib_book_ph: "Book ID (optional)",
+    lib_providers: "Providers",
+    lib_provider_ok: "available",
+    lib_provider_error: "unavailable",
+    lib_provider_disabled: "disabled",
+    lib_provider_unknown: "status unknown",
+    lib_providers_error: "Could not check provider status.",
+    lib_partial: "Partial results — {name} is unavailable, so only the other library's results are shown.",
+    lib_partial_all: "Both libraries are unavailable — no live results could be retrieved.",
+    lib_empty: "No passages were found in the selected libraries for this question.",
+    lib_error: "The library search failed — {err}",
+    lib_cite_verified: "Verified",
+    lib_cite_partial: "Incomplete citation",
+    lib_cite_unavailable: "Citation unavailable",
+    lib_edition_missing: "Edition data unavailable",
+    lib_sources: "Sources",
+    lib_bibliography: "Bibliography",
+    lib_open_source: "Open source",
+    lib_disagreement_yes: "A real disagreement is documented in the sources.",
+    lib_disagreement_no: "No real disagreement is documented in the retrieved sources.",
+    lib_disagreement_unknown: "Whether the scholars disagree is not established by the retrieved sources.",
+    lib_volume: "Vol. {v}",
+    lib_page: "p. {p}",
+    lib_library_shamela: "Al-Maktaba Al-Shamela",
+    lib_library_turath: "Turath",
     mode_scope_label: "Scope",
     mode_scope_library: "Entire library",
     mode_simplify_level: "Level",
@@ -2669,6 +2783,40 @@ const I18N = {
     effort_ultra_desc: "تفكير كامل + إعادة صياغة + تحقق",
     effort_off: "إيقاف",
     effort_off_desc: "DeepThink متوقف",
+    lib_pill: "المكتبات",
+    lib_scope_label: "المكتبة",
+    lib_scope_all: "كل المكتبات",
+    lib_scope_shamela: "المكتبة الشاملة",
+    lib_scope_turath: "تراث",
+    lib_mode_label: "نوع البحث",
+    lib_mode_question: "سؤال عام",
+    lib_mode_compare: "مقارنة",
+    lib_mode_research: "بحث علمي",
+    lib_book_ph: "معرّف الكتاب (اختياري)",
+    lib_providers: "المزوّدون",
+    lib_provider_ok: "متاح",
+    lib_provider_error: "غير متاح",
+    lib_provider_disabled: "معطّل",
+    lib_provider_unknown: "الحالة غير معروفة",
+    lib_providers_error: "تعذّر التحقق من حالة المزوّدين.",
+    lib_partial: "نتائج جزئية — {name} غير متاح، وتُعرض نتائج المكتبة الأخرى فقط.",
+    lib_partial_all: "المكتبتان غير متاحتين — تعذّر استرجاع أي نتائج حية.",
+    lib_empty: "لم يُعثر على نصوص في المكتبات المحددة لهذا السؤال.",
+    lib_error: "فشل البحث في المكتبات — {err}",
+    lib_cite_verified: "استشهاد موثّق",
+    lib_cite_partial: "استشهاد ناقص",
+    lib_cite_unavailable: "الاستشهاد غير متاح",
+    lib_edition_missing: "بيانات الطبعة غير متاحة",
+    lib_sources: "المصادر",
+    lib_bibliography: "قائمة المصادر",
+    lib_open_source: "فتح المصدر",
+    lib_disagreement_yes: "يوجد خلاف حقيقي موثّق في المصادر.",
+    lib_disagreement_no: "لا يوجد خلاف حقيقي موثّق في المصادر المسترجعة.",
+    lib_disagreement_unknown: "لم تثبت المصادر المسترجعة وجود خلاف من عدمه.",
+    lib_volume: "الجزء {v}",
+    lib_page: "الصفحة {p}",
+    lib_library_shamela: "المكتبة الشاملة",
+    lib_library_turath: "تراث",
     mode_scope_label: "النطاق",
     mode_scope_library: "كل المكتبة",
     mode_simplify_level: "المستوى",
@@ -2732,6 +2880,8 @@ function applyLangText() {
   setAria("recent-mode-filter", "recent_filter_label");
   setAria("nav-toggle", "nav_menu");
   setAria("source-selector", "source_label");
+  setAria("lib-scope-selector", "lib_scope_label");
+  setAria("lib-mode-selector", "lib_mode_label");
   setAria("auth-close-btn", "dialog_close");
   setAria("voice-close-btn", "dialog_close");
   setAria("account-sheet-close-btn", "dialog_close");
@@ -5639,7 +5789,12 @@ function applyModeUI() {
   const input = $("chat-input");
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const dt = $("pill-deepthink");
-  if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
+  // Phase 7 (libraries): DeepThink does not apply to a
+  // libraries turn (the libraries endpoints take no
+  // deepthink flag), so the pill hides while Libraries is
+  // on — a visible pill that changes nothing would be an
+  // inert control.
+  if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink") || libActive;
   // §92: the pill row is never hidden now — the source selector
   // is in every mode except deep_research (where DeepThink still
   // shows), and DeepThink is in every mode (§101 item 2: tutor
@@ -5647,6 +5802,10 @@ function applyModeUI() {
   // the source's effective state (stored choice, else the
   // per-mode default).
   refreshSource();
+  // Phase 7 (libraries): the bar follows the toggle, and the
+  // source selector's visibility is decided in applyPills
+  // (hidden while Libraries is on).
+  refreshLibrariesBar();
   applyPills();
   const scopeRow = $("doc-scope-row");
   if (scopeRow) scopeRow.hidden = currentMode !== "documents";
@@ -5824,6 +5983,27 @@ function setSource(v) {
   applyPills();
 }
 refreshSource();
+// Phase 7 (libraries): live Shamela / Turath search, routed
+// from routeText while the Libraries toggle is on. The toggle
+// and the scope/mode picks persist per user in localStorage
+// (same pattern as the source selector); the book filter is a
+// one-off per question and is NOT persisted. Declared here,
+// next to the source-selector state, so applyModeUI /
+// applyPills (which read libActive) can never run before it.
+const LIB_SCOPES = ["all", "shamela", "turath"];
+const LIB_MODES = ["question", "compare", "research"];
+let libActive = false;
+let libScope = "all";
+let libMode = "question";
+let libProvidersLoaded = false;
+let libProviderStatus = null; // {name: "ok"|"error"|"disabled"|"unknown"} — bar indicators
+try {
+  libActive = localStorage.getItem("documind-libraries") === "on";
+  const _libScope = localStorage.getItem("documind-lib-scope");
+  if (LIB_SCOPES.includes(_libScope)) libScope = _libScope;
+  const _libMode = localStorage.getItem("documind-lib-mode");
+  if (LIB_MODES.includes(_libMode)) libMode = _libMode;
+} catch (e) {}
 // §86: DeepThink effort (low / medium / high / ultra), persisted
 // per user like the other pills. Default when DeepThink is
 // turned on: high — the DeepThink ON behaviour before this
@@ -5841,12 +6021,16 @@ function applyPills() {
   // current mode — never a disabled segment as selected. Hidden
   // in deep_research and in Documents mode (§100 Fix 2: the
   // user asked for no source buttons there — Documents mode is
-  // always documents-first). No segment is disabled any more:
-  // search is allowed in every mode now (§100 Items 4/5), so
-  // the stored preference is never lost, only hidden.
+  // always documents-first). Phase 7 (libraries): also hidden
+  // while Libraries is on — the libraries bar carries the
+  // scope instead, and the stored source pick is kept, not
+  // lost, so it still applies when Libraries is switched off.
+  // No segment is disabled any more: search is allowed in
+  // every mode now (§100 Items 4/5), so the stored preference
+  // is never lost, only hidden.
   const eff = effectiveSourceFor(currentMode);
   const sel = $("source-selector");
-  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents";
+  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents" || libActive;
   document.querySelectorAll("#source-selector .source-seg").forEach((b) => {
     const v = b.dataset.source;
     b.disabled = false;
@@ -8868,7 +9052,7 @@ const isSimplifyAsk = (text) =>
 
 function chatSourceLabel(source) {
   return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), free: t("chat_src_free"), simplify: t("chat_src_simplify"),
-    transcript: t("chat_src_transcript"), web: t("chat_src_web") }[source] || "";
+    transcript: t("chat_src_transcript"), web: t("chat_src_web"), libraries: t("lib_pill") }[source] || "";
 }
 function domainOf(link) {
   try { return new URL(link).hostname.replace(/^www\./, ""); }
@@ -9066,6 +9250,13 @@ function buildMessageNode(m, opts) {
     }
     html += '</details>';
   }
+  // Phase 7 (libraries): a libraries answer carries its
+  // structured payload in m.lib (citations, groups, themes,
+  // bibliography, provider state) — rendered as source cards
+  // below the answer, never flattened into the plain citation
+  // line above (library citations have no doc_id, so
+  // formatCitation would render them as empty names).
+  if (m.who === "bot" && m.lib) html += libMessageHtml(m.lib);
   if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
   // §96 (P1-7): m.meta is stored but never rendered — the
   // source badge already says RAG/free; raw tokens like
@@ -10008,6 +10199,12 @@ async function routeText(text, opts) {
   // (id or null) = the resumed send's recorded scope.
   const nbId = opts.notebookId;
   const mode = opts.mode || currentMode;
+  // Phase 7 (libraries): the Libraries toggle is a routing
+  // override for the next message — the text goes to the live
+  // Shamela / Turath endpoints instead of the mode's normal
+  // path (same detour pattern as the Documents pill). The
+  // thread's mode is stamped on the reply, never rewritten.
+  if (libActive) { await sendLibraries(text, { threadId: tid, mode }); return; }
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
       const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -10589,6 +10786,354 @@ $("source-selector").addEventListener("keydown", (e) => {
   setSource(next.dataset.source);
   next.focus();
 });
+// Phase 7 (libraries): live Shamela / Turath search UI.
+// The toggle + scope/mode state live next to the source
+// selector state (above); everything below is the bar,
+// the provider indicators, the send path and the message
+// rendering. Nothing here touches the main working tree's
+// five modes or the three-way source selector — Libraries
+// is a routing override for the next message only.
+function libBookId() {
+  const el = $("lib-book-id");
+  const v = el ? el.value.trim() : "";
+  return v || null;
+}
+function libSetActive(on) {
+  libActive = !!on;
+  try { localStorage.setItem("documind-libraries", libActive ? "on" : "off"); } catch (e) {}
+  refreshLibrariesBar();
+  applyPills();
+  applyModeUI();
+}
+function libSetScope(v) {
+  if (!LIB_SCOPES.includes(v)) return;
+  libScope = v;
+  try { localStorage.setItem("documind-lib-scope", libScope); } catch (e) {}
+  refreshLibrariesBar();
+}
+function libSetMode(v) {
+  if (!LIB_MODES.includes(v)) return;
+  libMode = v;
+  try { localStorage.setItem("documind-lib-mode", libMode); } catch (e) {}
+  refreshLibrariesBar();
+}
+function refreshLibrariesBar() {
+  const pill = $("pill-libraries");
+  if (pill) pill.setAttribute("aria-pressed", libActive ? "true" : "false");
+  const bar = $("libraries-bar");
+  if (bar) bar.hidden = !libActive;
+  document.querySelectorAll("#lib-scope-selector [data-lib-scope]").forEach((b) => {
+    b.setAttribute("aria-checked", b.dataset.libScope === libScope ? "true" : "false");
+  });
+  document.querySelectorAll("#lib-mode-selector [data-lib-mode]").forEach((b) => {
+    b.setAttribute("aria-checked", b.dataset.libMode === libMode ? "true" : "false");
+  });
+  if (libActive && !libProvidersLoaded) refreshLibraryProviders();
+  else renderLibraryProviders();
+}
+function libLibraryName(name) {
+  if (name === "shamela") return t("lib_library_shamela");
+  if (name === "turath") return t("lib_library_turath");
+  return name || "";
+}
+function renderLibraryProviders() {
+  const slot = $("lib-provider-status");
+  if (!slot) return;
+  if (!libProviderStatus) { slot.textContent = ""; return; }
+  slot.innerHTML = "";
+  ["shamela", "turath"].forEach((name) => {
+    const st = libProviderStatus[name] || "unknown";
+    const span = document.createElement("span");
+    span.className = "lib-provider";
+    const dot = document.createElement("span");
+    dot.className = "lib-dot " + st;
+    span.appendChild(dot);
+    const label = document.createElement("span");
+    label.textContent = libLibraryName(name) + " · " + t(
+      st === "ok" ? "lib_provider_ok"
+      : st === "error" ? "lib_provider_error"
+      : st === "disabled" ? "lib_provider_disabled" : "lib_provider_unknown");
+    span.appendChild(label);
+    slot.appendChild(span);
+  });
+}
+async function refreshLibraryProviders() {
+  // One attempt per open: a failed check shows the honest
+  // error text, it does not silently retry or fake a status.
+  libProvidersLoaded = true;
+  let prov = null, health = null;
+  try { prov = await api("/libraries/providers"); } catch (e) { prov = null; }
+  try { health = await api("/libraries/health"); } catch (e) { health = null; }
+  if (!prov && !health) {
+    const slot = $("lib-provider-status");
+    if (slot) slot.textContent = t("lib_providers_error");
+    return;
+  }
+  const status = {};
+  const enabled = {};
+  if (prov && Array.isArray(prov.providers)) prov.providers.forEach((p) => { if (p && p.name) enabled[p.name] = !!p.enabled; });
+  if (health && health.providers) Object.keys(health.providers).forEach((name) => {
+    const s = health.providers[name] && health.providers[name].status;
+    status[name] = s === "ok" ? "ok" : s === "disabled" ? "disabled" : s === "error" ? "error" : "unknown";
+  });
+  ["shamela", "turath"].forEach((name) => {
+    if (!status[name]) status[name] = enabled[name] === false ? "disabled" : "unknown";
+  });
+  libProviderStatus = status;
+  renderLibraryProviders();
+}
+function updateLibProvidersFromResponse(providers) {
+  // An answer's providers map refreshes the bar's dots
+  // without another round trip: "success" -> ok, any other
+  // reported status -> error. Unknown names are never added.
+  if (!providers || typeof providers !== "object") return;
+  const status = Object.assign({}, libProviderStatus || {});
+  Object.keys(providers).forEach((name) => {
+    const s = providers[name] && providers[name].status;
+    if (s === "success") status[name] = "ok";
+    else if (typeof s === "string" && s) status[name] = "error";
+  });
+  libProviderStatus = status;
+  renderLibraryProviders();
+}
+// A source link is rendered ONLY when the server returned a
+// well-formed http(s) URL for that exact result — never
+// constructed from a book id, page or title (spec §6, §12).
+function libSafeUrl(u) {
+  if (typeof u !== "string") return null;
+  const s = u.trim();
+  if (!/^https?:\/\/\S+$/i.test(s)) return null;
+  try {
+    const p = new URL(s);
+    return (p.protocol === "http:" || p.protocol === "https:") ? s : null;
+  } catch (e) { return null; }
+}
+function libStatusText(st) {
+  return st === "verified" ? t("lib_cite_verified")
+    : st === "unavailable" ? t("lib_cite_unavailable") : t("lib_cite_partial");
+}
+function libStatusOf(c) {
+  return c && c.citation_status === "verified" ? "verified"
+    : c && c.citation_status === "unavailable" ? "unavailable" : "partial";
+}
+// The backend assigns evidence IDs positionally — L<n> is the
+// n-th evidence item (citations.py evidence_id: index 0 ->
+// "L1"), and /qa/ask + /libraries/compare + /libraries/research
+// all return the same evidence order in `retrieved`. The
+// excerpt is the provider's verbatim passage, truncated for
+// display only (never presented as the full page).
+function libExcerptFor(lib, evidenceId) {
+  const m = /^L(\d+)$/.exec(evidenceId || "");
+  if (!m || !Array.isArray(lib.retrieved)) return "";
+  const item = lib.retrieved[parseInt(m[1], 10) - 1];
+  const text = item && typeof item.text === "string" ? item.text.trim() : "";
+  if (!text) return "";
+  return text.length > 600 ? text.slice(0, 600).replace(/\s+$/, "") + " …" : text;
+}
+function libCitationHtml(c, i, excerpt) {
+  c = c || {};
+  const st = libStatusOf(c);
+  const evId = c.evidence_id || ("L" + (i + 1));
+  const parts = [];
+  if ((c.author || "").trim()) parts.push(esc(c.author));
+  const vol = c.volume_label || (c.volume != null ? t("lib_volume", { v: c.volume }) : "");
+  if (vol) parts.push(esc(vol));
+  const pg = c.printed_page != null ? c.printed_page : c.page;
+  if (pg != null) parts.push(esc(t("lib_page", { p: pg })));
+  parts.push(esc(c.edition ? c.edition : t("lib_edition_missing")));
+  if ((c.publisher || "").trim()) parts.push(esc(c.publisher));
+  if (c.source_library) parts.push(esc(libLibraryName(c.source_library)));
+  const url = libSafeUrl(c.source_url);
+  let html = '<div class="lib-cite lib-cite-' + st + '"><div class="lib-cite-head"><span class="lib-cite-id">' + esc(evId) + '</span>';
+  if ((c.book_title || "").trim()) html += '<span class="lib-cite-title">' + esc(c.book_title) + '</span>';
+  html += '<span class="lib-cite-status">' + esc(libStatusText(st)) + '</span></div>';
+  if (parts.length) html += '<div class="lib-cite-meta">' + parts.join(" · ") + '</div>';
+  if (excerpt) html += '<div class="lib-cite-text">' + esc(excerpt) + '</div>';
+  if (url) html += '<div><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(t("lib_open_source")) + '</a></div>';
+  return html + '</div>';
+}
+function libPartialHtml(lib) {
+  if (!lib.partial_failure) return "";
+  const down = [];
+  const providers = lib.providers || {};
+  Object.keys(providers).forEach((name) => {
+    const s = providers[name] && providers[name].status;
+    if (s && s !== "success") down.push(libLibraryName(name));
+  });
+  // No names -> no warning: a provider is never named down
+  // without the response actually saying so.
+  if (!down.length) return "";
+  if (down.length >= 2) return '<div class="lib-warning">' + esc(t("lib_partial_all")) + '</div>';
+  return '<div class="lib-warning">' + esc(t("lib_partial", { name: down.join("، ") })) + '</div>';
+}
+// Comparison sections render in the spec §8 canonical order;
+// a heading the server sent that is not in the list still
+// renders (never dropped silently), after the known ones.
+const LIB_COMPARE_HEADINGS = ["موضوع المسألة", "القول الأول ومصدره", "القول الثاني ومصدره", "القول الثالث ومصدره", "القول الرابع ومصدره", "القول الخامس ومصدره", "أوجه الاتفاق", "أوجه الاختلاف", "ملاحظات على اختلاف الطبعات أو النقل", "خلاصة مقارنة", "المصادر الأصلية"];
+function libSectionsHtml(sections) {
+  if (!sections || typeof sections !== "object") return "";
+  let html = "";
+  const render = (h) => {
+    const text = sections[h];
+    if (typeof text !== "string" || !text.trim()) return;
+    html += '<div class="lib-section"><h4>' + esc(h) + '</h4><div>' + md(text) + '</div></div>';
+  };
+  LIB_COMPARE_HEADINGS.forEach(render);
+  Object.keys(sections).forEach((h) => { if (LIB_COMPARE_HEADINGS.indexOf(h) === -1) render(h); });
+  return html;
+}
+// One card per scholar (group): the group's book / author /
+// edition, then each passage with its own [L<n>], volume,
+// page and verified link. Editions are never merged — the
+// grouping key already carries the edition (phase 6).
+function libGroupsHtml(groups) {
+  if (!Array.isArray(groups) || !groups.length) return "";
+  let html = "";
+  groups.forEach((g) => {
+    const passages = Array.isArray(g.passages) ? g.passages : [];
+    const statuses = passages.map((p) => p.citation_status);
+    const st = statuses.length && statuses.every((s) => s === "verified") ? "verified"
+      : statuses.length && statuses.every((s) => s === "unavailable") ? "unavailable" : "partial";
+    const meta = [];
+    if ((g.author || "").trim()) meta.push(esc(g.author));
+    meta.push(esc(g.edition ? g.edition : (g.edition_note || t("lib_edition_missing"))));
+    if ((g.publisher || "").trim()) meta.push(esc(g.publisher));
+    if ((g.editor || "").trim()) meta.push(esc(g.editor));
+    if (g.source_library) meta.push(esc(libLibraryName(g.source_library)));
+    let card = '<div class="lib-cite lib-cite-' + st + '"><div class="lib-cite-head">';
+    if ((g.book_title || "").trim()) card += '<span class="lib-cite-title">' + esc(g.book_title) + '</span>';
+    card += '<span class="lib-cite-status">' + esc(libStatusText(st)) + '</span></div>';
+    if (meta.length) card += '<div class="lib-cite-meta">' + meta.join(" · ") + '</div>';
+    passages.forEach((p) => {
+      const text = (p.text || "").trim();
+      if (text) card += '<div class="lib-cite-text">' + esc(text.length > 600 ? text.slice(0, 600).replace(/\s+$/, "") + " …" : text) + '</div>';
+      const bits = [];
+      if (p.evidence_id) bits.push(esc(p.evidence_id));
+      const vol = p.volume_label || (p.volume != null ? t("lib_volume", { v: p.volume }) : "");
+      if (vol) bits.push(esc(vol));
+      const pg = p.printed_page != null ? p.printed_page : p.page;
+      if (pg != null) bits.push(esc(t("lib_page", { p: pg })));
+      const url = libSafeUrl(p.source_url);
+      if (bits.length || url) card += '<div class="lib-cite-meta">' + bits.join(" · ") + (url ? (bits.length ? " · " : "") + '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(t("lib_open_source")) + '</a>' : "") + '</div>';
+    });
+    html += card + '</div>';
+  });
+  return html;
+}
+function libMessageHtml(lib) {
+  lib = lib || {};
+  let html = "";
+  html += libPartialHtml(lib);
+  if (lib.kind === "compare") {
+    html += libSectionsHtml(lib.sections);
+    html += libGroupsHtml(lib.groups);
+    // The disagreement badge only renders when the compare
+    // actually produced sections or groups — never on an
+    // error / empty reply.
+    const hasCompare = (lib.sections && Object.keys(lib.sections).length) || (lib.groups && lib.groups.length);
+    if (hasCompare) {
+      html += '<div class="lib-note">' + esc(lib.disagreement_found === true ? t("lib_disagreement_yes")
+        : lib.disagreement_found === false ? t("lib_disagreement_no") : t("lib_disagreement_unknown")) + '</div>';
+    }
+  } else if (lib.kind === "research") {
+    const themes = Array.isArray(lib.themes) ? lib.themes : [];
+    themes.forEach((th) => {
+      html += '<div class="lib-section">';
+      if (th.title) html += '<h4>' + esc(th.title) + '</h4>';
+      if ((th.text || "").trim()) html += '<div>' + md(th.text) + '</div>';
+      if (Array.isArray(th.evidence_ids) && th.evidence_ids.length) html += '<div class="lib-cite-meta">' + th.evidence_ids.map(esc).join(", ") + '</div>';
+      html += '</div>';
+    });
+    html += libGroupsHtml(lib.groups);
+    const bib = Array.isArray(lib.bibliography) ? lib.bibliography : [];
+    if (bib.length) {
+      html += '<div class="lib-subhead">' + esc(t("lib_bibliography")) + ' (' + bib.length + ')</div>';
+      bib.forEach((c, i) => { html += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+    } else if (!lib.error) {
+      html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
+    }
+    if ((lib.coverage_note || "").trim()) html += '<div class="lib-note">' + esc(lib.coverage_note) + '</div>';
+  } else {
+    const citations = Array.isArray(lib.citations) ? lib.citations : [];
+    if (citations.length) {
+      html += '<div class="lib-subhead">' + esc(t("lib_sources")) + ' (' + citations.length + ')</div>';
+      citations.forEach((c, i) => { html += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+    } else if (!lib.error) {
+      html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
+    }
+  }
+  return html;
+}
+async function sendLibraries(text, opts) {
+  opts = opts || {};
+  const tid = opts.threadId || null;
+  const threadMode = (typeof opts.mode === "string" && opts.mode.trim()) ? opts.mode.trim() : currentMode;
+  const scope = libScope;
+  const bookId = libBookId();
+  const typing = addChatTyping(tid);
+  try {
+    if (libMode === "compare") {
+      const body = { question: text, source_scope: scope, limit: 10 };
+      if (bookId) body.book_id = bookId;
+      const d = await api("/libraries/compare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      typing.remove();
+      updateLibProvidersFromResponse(d.providers);
+      addChatMsg("bot", (d.comparison && d.comparison.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+        lib: { kind: "compare", sections: d.sections || {}, groups: d.groups || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, disagreement_found: (d.disagreement_found === undefined ? null : d.disagreement_found), empty: !(d.comparison && d.comparison.trim()) } });
+      maybeExtractMemories(text);
+      return;
+    }
+    if (libMode === "research") {
+      const body = { topic: text, source_scope: scope, max_searches: 5, max_candidates: 20 };
+      if (bookId) body.book_id = bookId;
+      const d = await api("/libraries/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      typing.remove();
+      updateLibProvidersFromResponse(d.providers);
+      addChatMsg("bot", (d.summary && d.summary.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+        lib: { kind: "research", themes: d.themes || [], groups: d.groups || [], bibliography: d.bibliography || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, coverage_note: d.coverage_note || "", empty: !(d.summary && d.summary.trim()) } });
+      maybeExtractMemories(text);
+      return;
+    }
+    const body = { question: text, scope: { type: "libraries", source_scope: scope, book_id: bookId } };
+    const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    typing.remove();
+    const libProviders = (d.libraries && d.libraries.providers) || {};
+    updateLibProvidersFromResponse(libProviders);
+    addChatMsg("bot", (d.answer && d.answer.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+      lib: { kind: "question", citations: d.citations || [], retrieved: d.retrieved || [], providers: libProviders, partial_failure: !!(d.libraries && d.libraries.partial_failure), insufficient_evidence: !!d.insufficient_evidence, abstained: !!d.abstained, empty: !(d.citations && d.citations.length) } });
+    maybeExtractMemories(text);
+  } catch (e) {
+    typing.remove();
+    addChatMsg("bot", t("lib_error", { err: (e && e.message) || String(e) }), { source: "libraries", mode: threadMode, threadId: tid,
+      lib: { kind: libMode, error: true, citations: [], retrieved: [], providers: {}, partial_failure: false } });
+  }
+}
+$("pill-libraries").addEventListener("click", () => libSetActive(!libActive));
+document.querySelectorAll("#lib-scope-selector [data-lib-scope]").forEach((b) =>
+  b.addEventListener("click", () => libSetScope(b.dataset.libScope)));
+document.querySelectorAll("#lib-mode-selector [data-lib-mode]").forEach((b) =>
+  b.addEventListener("click", () => libSetMode(b.dataset.libMode)));
+// §96 (P2-7) pattern for the two new radiogroups: arrow keys
+// move across the segments, RTL-aware.
+function libRadiogroupKeys(id, attr, setter) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const segs = [...el.querySelectorAll("[" + attr + "]")];
+    if (segs.length < 2) return;
+    const rtl = document.documentElement.dir === "rtl";
+    const step = (e.key === "ArrowRight" ? 1 : -1) * (rtl ? -1 : 1);
+    const cur = segs.findIndex((b) => b.getAttribute("aria-checked") === "true");
+    const next = segs[(cur < 0 ? 0 : cur + step + segs.length) % segs.length];
+    e.preventDefault();
+    setter(next.getAttribute(attr));
+    next.focus();
+  });
+}
+libRadiogroupKeys("lib-scope-selector", "data-lib-scope", libSetScope);
+libRadiogroupKeys("lib-mode-selector", "data-lib-mode", libSetMode);
+refreshLibrariesBar();
 applyPills();
 
 
