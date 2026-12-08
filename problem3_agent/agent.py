@@ -874,9 +874,13 @@ def _llm_learn_path_roadmap(topic: str, message: str) -> dict:
         "topic below: 4 to 7 stages, from the very basics to a "
         "working command of the topic. Each stage has a short "
         "name (the concrete concept it teaches) and a one-line "
-        "goal (what the student can do after it). Return JSON "
-        "only: {\"stages\": [{\"name\": ..., \"goal\": ...}, ...]}. "
+        "goal (what the student can do after it). Every stage "
+        "must be a concept OF this topic — a stage that belongs "
+        "to a neighbouring or broader subject is wrong. Return "
+        "JSON only: {\"stages\": [{\"name\": ..., \"goal\": ...}, "
+        "...]}. "
         f"{_lang_instruction(lang, 'stages')}{glossary_block}\n"
+        f"The student asked: {message}\n"
         f"Topic: {topic}")
     stages = data.get("stages")
     if (not isinstance(stages, list) or not 2 <= len(stages) <= 8
@@ -955,6 +959,30 @@ def _learn_path_footer(stages: list, current: int, ar: bool) -> str:
         lines.append("That was the last stage — reply \"continue\" "
                      "for the wrap-up.")
     return "\n".join(lines)
+
+
+def _restore_topic_spelling(topic: str, original: str) -> str:
+    """§106: the learn-path branch extracts the topic from the
+    _norm_ar-normalized message (so journey markers match in
+    either spelling), but the topic itself must keep the
+    spelling the user typed — _norm_ar's own contract is that
+    the extracted topic is never rewritten ("الكيمياء العضويه"
+    in a roadmap header is a misspelling, not a match).
+    Align the topic's words to a contiguous run of the
+    original message's words (compared after _norm_ar) and
+    return the original run; fall back to the topic unchanged
+    when no run matches (e.g. the topic came from the session,
+    not this message)."""
+    words = (topic or "").split()
+    if not words:
+        return topic or ""
+    orig = (original or "").split()
+    norm_topic = [_norm_ar(w) for w in words]
+    n = len(norm_topic)
+    for i in range(len(orig) - n + 1):
+        if [_norm_ar(w) for w in orig[i:i + n]] == norm_topic:
+            return " ".join(orig[i:i + n])
+    return topic
 
 
 def classify_message(message: str, session: dict | None = None) -> tuple:
@@ -1069,6 +1097,11 @@ def classify_message(message: str, session: dict | None = None) -> tuple:
         use_topic = _resolve_topic(
             extract_topic(stripped) or topic, stripped,
             session_topic)
+        # §106: the topic above was extracted from the
+        # _norm_ar-normalized copy — restore the spelling the
+        # user typed before it reaches the roadmap header, the
+        # prompt and the persisted path state.
+        use_topic = _restore_topic_spelling(use_topic, cleaned)
         if use_topic:
             return ("learn_path", use_topic,
                     "message asks to be taken from zero to hero "
@@ -1269,6 +1302,30 @@ def _llm_classify(message: str, session: dict) -> tuple:
 # guard / classify / quiz / repair calls.
 _ON_TOKEN: contextvars.ContextVar[Callable[[str], None] | None] = \
     contextvars.ContextVar("documind_on_token", default=None)
+# §106 (F-106-1): the progress callback rides the same way as
+# _ON_TOKEN — a contextvar set for the _GRAPH.invoke call only,
+# never the graph state (a callable in state breaks the msgpack
+# checkpointer). Nodes call _emit_progress("<stage>") at the start
+# of a long silent phase (search / explain / quiz / plan / reason /
+# grade); the SSE endpoint forwards each call as a `progress`
+# event so the client can replace the dead "يكتب…" wait with an
+# honest stage label. A stage is a fixed key, never user text.
+_ON_PROGRESS: contextvars.ContextVar[Callable[[str], None] | None] = \
+    contextvars.ContextVar("documind_on_progress", default=None)
+
+
+def _emit_progress(stage: str) -> None:
+    """Fire the turn's progress callback for `stage`, if one was
+    set by handle_message. Never raises (a progress failure must
+    not fail the turn) and never fires after the final answer's
+    first token — the caller sites are all phase starts."""
+    cb = _ON_PROGRESS.get()
+    if cb is None:
+        return
+    try:
+        cb(stage)
+    except Exception:  # noqa: BLE001 - progress is display-only
+        pass
 
 
 def _accepts_kwarg(fn, name: str) -> bool:
@@ -1548,22 +1605,49 @@ def _llm_json_reasoning(prompt: str, min_interval: float | None = None,
         {"role": "user", "content": prompt},
     ]
 
-    def _timeout_for() -> float:
+    def _timeout_for(attempt: int) -> float:
+        # §106: attempt 1 (reasoning + its internal fallback walk)
+        # may not consume the retry reserve — the plain-chain retry
+        # must still have its slice when attempt 1 fails. Attempt 2
+        # draws on what is left, capped like a plain JSON call.
         cap = _DEEPTHINK_REASONING_TIMEOUT_S
         deadline = _TURN_DEADLINE.get()
         if deadline is None:
-            return cap
+            budget_end = time.monotonic() + _DEEPTHINK_BUDGET_S
+            if attempt == 1:
+                return min(cap, max(
+                    _FREE_TURN_MIN_TIMEOUT_S,
+                    budget_end - time.monotonic()
+                    - _LLM_JSON_REASONING_RETRY_RESERVE_S))
+            return min(25.0, max(
+                _FREE_TURN_MIN_TIMEOUT_S,
+                budget_end - time.monotonic()))
         remaining = deadline - time.monotonic()
+        if attempt == 1:
+            # No time for reasoning once the reserve + the floor
+            # are gone — the caller must go straight to the plain
+            # retry instead of starting a reasoning call that
+            # cannot finish (signalled by returning 0.0; see the
+            # skip below).
+            if remaining <= _LLM_JSON_REASONING_RETRY_RESERVE_S \
+                    + _FREE_TURN_MIN_TIMEOUT_S:
+                return 0.0
+            return min(cap, remaining
+                       - _LLM_JSON_REASONING_RETRY_RESERVE_S)
         if remaining <= _FREE_TURN_MIN_TIMEOUT_S:
             raise _TurnTimeoutError(
                 "turn deadline spent before the LLM JSON call")
-        return min(cap, remaining)
+        return min(25.0, remaining)
 
     def _deadline_for() -> float:
+        # §106: attempt 1's deadline stops at the reserve — its
+        # internal fallback walk is bounded by the same deadline,
+        # so it cannot eat the retry's slice either.
         budget_end = time.monotonic() + _DEEPTHINK_BUDGET_S
         deadline = _TURN_DEADLINE.get()
-        return min(deadline, budget_end) if deadline is not None \
+        end = min(deadline, budget_end) if deadline is not None \
             else budget_end
+        return end - _LLM_JSON_REASONING_RETRY_RESERVE_S
 
     def _parse(raw: str) -> dict:
         cleaned = raw.strip()
@@ -1580,12 +1664,29 @@ def _llm_json_reasoning(prompt: str, min_interval: float | None = None,
     last_exc: Exception | None = None
     for attempt in (1, 2):
         try:
-            kwargs: dict = {"temperature": 0.0, "max_tokens": 1024,
-                            "min_interval": min_interval,
-                            "timeout_s": _timeout_for(),
-                            "max_attempts": 1}
+            # §106: the reasoning attempt gets the reasoning cap
+            # (reasoning + JSON share it); the plain retry keeps
+            # 1024 — it pays for no reasoning. Attempt 1's timeout
+            # is also capped by the reserve (see _timeout_for).
+            kwargs: dict = {
+                "temperature": 0.0,
+                "max_tokens": _DEEPTHINK_REASONING_MAX_TOKENS
+                if attempt == 1 else 1024,
+                "min_interval": min_interval,
+                "timeout_s": _timeout_for(attempt),
+                "max_attempts": 1}
             if merged_exclude:
                 kwargs["exclude"] = merged_exclude
+            if attempt == 1 and kwargs["timeout_s"] <= 0.0:
+                # §106: no time for a reasoning attempt once the
+                # reserve is all that is left — go straight to the
+                # plain retry. deepthink_used stays False, so the
+                # caller reports reasoning_failed honestly: the
+                # turn answers plainly instead of timing out.
+                last_exc = RuntimeError(
+                    "no time left for the reasoning attempt; "
+                    "using the plain chain")
+                continue
             if attempt == 1:
                 raw, reasoning, used = llm.chat_with_reasoning(
                     messages, fallback_instruction=_THINK_INSTRUCTION,
@@ -1659,7 +1760,8 @@ def _lang_instruction(lang: str, noun: str) -> str:
 
 def _llm_explain(topic: str, note: dict | None = None,
                  message: str = "", reasoning: bool = False,
-                 with_check: bool = False) -> dict:
+                 with_check: bool = False,
+                 context_topic: str | None = None) -> dict:
     """Explain a topic with the LLM. When a source note is given,
     the prompt includes it and forbids inventing facts beyond it —
     the explanation is grounded in the note, not in the model's
@@ -1743,6 +1845,18 @@ def _llm_explain(topic: str, note: dict | None = None,
             check_line += (" The check question must come only "
                            "from the source notes, like the "
                            "explanation.")
+    # §106: a learn-path stage is taught as a concept OF its
+    # parent topic — the model is told so in the prompt, so a
+    # stage name that also exists as a school topic (variables,
+    # equations) is still taught with this topic's vocabulary
+    # and ideas. Plain explanations pass nothing here.
+    context_line = ""
+    if context_topic:
+        context_line = (
+            f" This is one stage of a zero-to-hero learning path "
+            f"on '{context_topic}': teach it as a concept of "
+            f"{context_topic}, using that topic's vocabulary and "
+            f"ideas — not as a standalone school topic.")
     if note is not None:
         prompt = (
             "Explain the topic below for a student, using ONLY the "
@@ -1751,7 +1865,7 @@ def _llm_explain(topic: str, note: dict | None = None,
             "something, say so instead of inventing it. Return JSON "
             "with keys definition (string), key_points (list of "
             "strings), example (string), common_mistake (string)"
-            f"{check_keys}; keep it short.{check_line} "
+            f"{check_keys}; keep it short.{check_line} {context_line}"
             f"{_lang_instruction(lang, 'explanation')}{glossary_block}\n"
             f"Source notes ({note['key']}):\n{note['text']}\n"
             f"Topic: {prompt_topic}")
@@ -1762,7 +1876,7 @@ def _llm_explain(topic: str, note: dict | None = None,
             "example (string), common_mistake (string)"
             f"{check_keys}. Do not "
             "invent facts you are unsure of; keep it short."
-            f"{check_line} "
+            f"{check_line} {context_line}"
             f"{_lang_instruction(lang, 'explanation')}{glossary_block}\n"
             f"Topic: {topic}")
     thinking: str | None = None
@@ -2997,6 +3111,13 @@ _SUBJECT_SCAFFOLD_EXTRA = frozenset({
     # Request modifiers, not subjects ("باختصار", "in short").
     "باختصار", "بايجاز", "بالتفصيل", "ببساطه", "short", "brief",
     "detail", "simply",
+    # §106: the same modifiers AFTER _norm_tokens strips the
+    # attached بـ prefix ("باختصار" → "اختصار") — the attached
+    # forms above never match a normalized token, so without
+    # these the gate (_search_evidence_supports) and the
+    # subject tokens would treat a request modifier as content
+    # the evidence must contain.
+    "اختصار", "ايجاز", "تفصيل", "بساطه",
     # Contraction fragments ("don't" -> "don", "t"): never content.
     "don", "doesn", "isn", "aren", "wasn", "weren", "hasn",
     "haven", "hadn", "couldn", "shouldn", "wouldn", "won",
@@ -4735,6 +4856,19 @@ _MEDIUM_CONCISE_INSTRUCTION = (
 # slowness was the OTPM waits fixed in the LLM client.
 _DEEPTHINK_REASONING_TIMEOUT_S = 45.0
 _DEEPTHINK_BUDGET_S = 50.0
+# §106: the reasoning attempt's output cap. Reasoning tokens share
+# max_tokens with the answer (NVIDIA docs: set it to 4096 or higher
+# for a reasoning model, or the reply is cut off inside the
+# reasoning with finish_reason "length"). The tutor JSON needs
+# ~350-600 content tokens on top of the reasoning; 1024 was spent
+# on reasoning alone, so the JSON came back truncated and the turn
+# reported reasoning_failed. The plain-chain retry keeps 1024 —
+# it pays for no reasoning.
+_DEEPTHINK_REASONING_MAX_TOKENS = 4096
+# §106: budget reserved for the plain-chain retry (attempt 2) —
+# one JSON walk: Groq Qwen ~5 s + one failover. Attempt 1 (reasoning
+# + its internal fallback walk) may never consume this slice.
+_LLM_JSON_REASONING_RETRY_RESERVE_S = 15.0
 _DEEPTHINK_PASS_TIMEOUT_S = 15.0
 _DEEPTHINK_PASS_MAX_ATTEMPTS = 1
 
@@ -7096,6 +7230,7 @@ def _node_free(state: dict) -> dict:
     gemini_result = None
     fallback = None
     if gemini_eligible and fallback_eligible:
+        _emit_progress("search")
         gemini_result, fallback = _race_search(_gemini_leg,
                                                _fallback_leg)
         trace.add("search_raced",
@@ -7108,8 +7243,10 @@ def _node_free(state: dict) -> dict:
                      and fallback.get("provider") is not None else
                      "neither produced a usable answer"))
     elif gemini_eligible:
+        _emit_progress("search")
         gemini_result = _gemini_leg()
     elif fallback_eligible:
+        _emit_progress("search")
         fallback = _fallback_leg()
     if gemini_result is not None:
         grounded = gemini_result
@@ -7448,6 +7585,7 @@ def _node_free(state: dict) -> dict:
                 # made Ultra never answer live in 4 min.
                 # §96 (P1-2): the reasoning timeout shrinks to
                 # what the turn has left.
+                _emit_progress("reason")
                 content, reasoning, used = llm.chat_with_reasoning(
                     msgs, temperature=0.0,
                     fallback_instruction=_THINK_INSTRUCTION,
@@ -7980,6 +8118,7 @@ def _node_study_plan(state: dict) -> dict:
         trace.add("study_plan",
                   f"router selected study_plan for topic '{topic}' "
                   f"({days} days, {level} level)")
+        _emit_progress("plan")
         # A document uploaded in this session grounds the plan: the
         # LLM builds it from the document's own contents. Without a
         # document (or when the LLM call fails) the deterministic
@@ -8231,7 +8370,106 @@ def _is_leftover_check_quiz(quiz: object, topic: str) -> bool:
         != canonical_topic(topic or "")
 
 
-def _tutor_search_no_results_reply(topic: str, message: str) -> str:
+def _gate_tokens(text: str) -> set[str]:
+    """§106: content tokens for the evidence gate — _norm_tokens
+    (diacritics/tatweel stripped, alef/teh/yeh unified, attached
+    prefixes stripped, function words dropped) plus Arabic
+    morphology stemming, applied to BOTH sides so spelling
+    variants converge: a trailing "ات" plural ("متجهات" →
+    "متجه", "احتمالات" → "احتمال") and trailing "ه"/"ي"
+    endings ("ذاتيه" → "ذاتي" → "ذات", "تفاضليه" →
+    "تفاضلي" → "تفاضل"). The folds run to a fixed point —
+    a single pass does NOT converge ("الذاتية" → "ذاتي"
+    while "الذاتي" → "ذات"), so the gate would refuse real
+    evidence. With the fixed point, "زمكاني" also folds to
+    "زمكان" — which is why the longest-token requirement in
+    _search_evidence_supports is load-bearing, not decorative:
+    the invented term still fails on "فلورنتيك"."""
+    out = set()
+    for tok in _norm_tokens(text or ""):
+        # Stem to a fixed point: strip a plural "ات", then a
+        # trailing "ه"/"ي" ending, and repeat — each strip can
+        # expose the next ("متجهات" → "متجه" → "متج"). Both
+        # sides stem the same way, so singular/plural and ة/ي
+        # spellings converge instead of splitting apart.
+        while True:
+            if tok.endswith("ات") and len(tok) - 2 >= 3:
+                tok = tok[:-2]
+            elif len(tok) >= 4 and tok[-1] in ("ه", "ي"):
+                tok = tok[:-1]
+            else:
+                break
+        if len(tok) >= 2:
+            out.add(tok)
+    return out
+
+
+def _search_evidence_supports(topic: str, results: list,
+                              fetched: str | None = None) -> bool:
+    """§106: does the retrieved evidence actually evidence the
+    queried concept? Evidence-based, never a word list: the
+    topic's content tokens (see _gate_tokens) are checked
+    against the tokens of the results' titles, snippets and
+    page content (+ the fetched top-result text). Supported iff
+    at least half the topic tokens appear AND the longest topic
+    token appears (ties: lexicographically first of the longest
+    — deterministic). An exact-phrase hit is a fast path. An
+    empty topic has nothing to check and passes. Used ONLY by
+    the forced-search tutor branch in _node_explain, before
+    the results become a grounding note. Request modifiers and
+    intent scaffolding (_SUBJECT_SCAFFOLD — "باختصار" and friends)
+    are dropped from the topic tokens first: the routed topic can
+    carry a trailing modifier, and the evidence must never have to
+    contain it."""
+    tokens = sorted(
+        t for t in _gate_tokens(topic or "")
+        if t not in _SUBJECT_SCAFFOLD)
+    if not tokens:
+        return True
+    # §106 (coordinator): cross-language evidence cannot be
+    # judged by token overlap, so the gate fails OPEN on it.
+    # An Arabic topic whose results come back entirely in
+    # English (the normal search case — the §101 fixtures'
+    # DL_RESULTS are English, and live search returns English
+    # sources for Arabic questions all the time) shares no
+    # script with the evidence, so the gate cannot tell
+    # relevance from irrelevance and must pass, as before the
+    # gate existed. The gate fires only when topic and evidence
+    # share a script and the tokens don't support the topic
+    # (the invented-term cases). A cross-language invented
+    # term is therefore NOT caught by this gate — that needs
+    # translation-aware matching, not token overlap.
+    _ev_text = " ".join(
+        f"{r.get('title', '')} {r.get('snippet', '')} "
+        f"{r.get('content', '')}" for r in (results or []))
+    if fetched:
+        _ev_text += " " + fetched
+    _topic_ar = bool(re.search(r"[\u0621-\u064A]", topic or ""))
+    _topic_lat = bool(re.search(r"[A-Za-z]", topic or ""))
+    if _topic_ar and not re.search(r"[\u0621-\u064A]", _ev_text):
+        return True
+    if _topic_lat and not _topic_ar \
+            and not re.search(r"[A-Za-z]", _ev_text):
+        return True
+    if _norm_text(topic or "") and _norm_text(topic or "") in \
+            _norm_text(" ".join(
+                f"{r.get('title', '')} {r.get('snippet', '')} "
+                f"{r.get('content', '')}" for r in (results or []))):
+        return True
+    evidence = set()
+    for r in (results or []):
+        evidence |= _gate_tokens(
+            f"{r.get('title', '')} {r.get('snippet', '')} "
+            f"{r.get('content', '')}")
+    if fetched:
+        evidence |= _gate_tokens(fetched)
+    longest = max(tokens, key=lambda t: (len(t), t))
+    matched = sum(1 for t in tokens if t in evidence)
+    return 2 * matched >= len(tokens) and longest in evidence
+
+
+def _tutor_search_no_results_reply(topic: str, message: str,
+                                   irrelevant: bool = False) -> str:
     """§102 (Item 4): the honest answer when a forced tutor
     search found nothing and no note grounds the turn — an
     explicit admission in the message's language, never the
@@ -8245,10 +8483,22 @@ def _tutor_search_no_results_reply(topic: str, message: str) -> str:
                      (topic or "").strip()) \
         or ("هذا الموضوع" if ar else "this topic")
     if ar:
+        if irrelevant:
+            return (f"بحثت على الويب عن «{subject}» ووجدت نتائج، "
+                    f"لكنها لا تتحدث عن «{subject}» تحديدًا — يبدو "
+                    "أن هذا المفهوم غير موجود بهذا الاسم، أو أن "
+                    "الاسم مكتوب بشكل مختلف. جرّب إعادة كتابة "
+                    "الاسم، أو اسأل عن موضوع قريب منه.")
         return (f"بحثت على الويب عن «{subject}» ولم أجد أي نتائج — "
                 "يبدو أن هذا المفهوم غير موجود بهذا الاسم، أو أن "
                 "الاسم مكتوب بشكل مختلف. جرّب إعادة كتابة الاسم، "
                 "أو اسأل عن موضوع قريب منه.")
+    if irrelevant:
+        return (f"I searched the web for “{subject}” and found "
+                f"results, but none of them is about “{subject}” "
+                "specifically — this concept may not exist under "
+                "that name, or the spelling may differ. Try "
+                "another spelling, or ask about a related topic.")
     return (f"I searched the web for “{subject}” and found no "
             "results — this concept may not exist under that "
             "name, or the spelling may differ. Try another "
@@ -8269,11 +8519,18 @@ def _learn_path_teach_stage(state: dict, trace: "_Trace",
     stages = lp["stages"]
     current = lp["current"]
     stage = stages[current]["name"]
-    stage_message = (f"اشرح لي {stage} باختصار" if ar else
-                     f"Explain {stage} briefly")
+    # §106: the stage is taught as part of its parent topic, not
+    # standalone — the parent rides in the message (so the stage
+    # search is about the stage IN this topic), in the state
+    # (so the explain prompt names it), and the explain node
+    # keeps the stage as the topic it grades and quizzes on.
+    parent = lp["topic"]
+    stage_message = (f"اشرح لي {stage} في {parent} باختصار" if ar else
+                     f"Explain {stage} in {parent} briefly")
     stage_state = dict(state)
     stage_state["topic"] = stage
     stage_state["message"] = stage_message
+    stage_state["learn_path_topic"] = parent
     exp_updates = _node_explain(stage_state)
     # The explain trace rides on the reply; the path steps go
     # first, then the explain steps, renumbered.
@@ -8388,6 +8645,7 @@ def _node_learn_path(state: dict) -> dict:
     final "كمل" wraps up with what the student can now do —
     concrete capabilities, never a mastery claim."""
     trace = _new_trace(state)
+    _emit_progress("plan")
     topic = state.get("topic") or ""
     clean = state["message"]
     ar = is_arabic(clean or topic)
@@ -8428,6 +8686,7 @@ def _node_explain(state: dict) -> dict:
     try:
         trace.add("explain_topic",
                   f"router selected explain_topic for topic '{topic}'")
+        _emit_progress("explain")
         mode = "rule-based-fallback"
         # Grounding: the session's uploaded document first, then
         # the source note (see _retrieve_grounding). The LLM
@@ -8454,22 +8713,45 @@ def _node_explain(state: dict) -> dict:
         # different: the search failing there still leaves a
         # real note to explain from.
         search_failed = False
+        search_irrelevant = False
         if state.get("force_search") and state.get("chat_mode") == "tutor":
             try:
                 fb = _cached_fallback_search(clean)
                 if fb.get("provider") is not None and fb.get("results"):
-                    web_note = {"key": "web search",
-                                "text": format_results(fb["results"]),
-                                "doc_id": ""}
-                    web_search = {
-                        "used": True, "query": clean,
-                        "provider": fb["provider"],
-                        "sources": [{"title": r["title"],
-                                     "link": r["link"]}
-                                    for r in fb["results"]]}
-                    trace.add("tutor_search_used",
-                              f"{len(fb['results'])} web results from "
-                              f"{fb['provider']} ground this explanation")
+                    # §106: non-empty is not the same as relevant
+                    # — the providers return loosely-related
+                    # results for almost anything, and an invented
+                    # concept must not be grounded in passages
+                    # about a different thing. The gate checks the
+                    # queried concept against the passages; a
+                    # failure is treated exactly like an empty
+                    # search (the §102 admission below), never
+                    # like grounding.
+                    if _search_evidence_supports(
+                            topic, fb["results"]):
+                        web_note = {"key": "web search",
+                                    "text": format_results(
+                                        fb["results"]),
+                                    "doc_id": ""}
+                        web_search = {
+                            "used": True, "query": clean,
+                            "provider": fb["provider"],
+                            "sources": [{"title": r["title"],
+                                         "link": r["link"]}
+                                        for r in fb["results"]]}
+                        trace.add("tutor_search_used",
+                                  f"{len(fb['results'])} web results "
+                                  f"from {fb['provider']} ground this "
+                                  "explanation")
+                    else:
+                        search_failed = True
+                        search_irrelevant = True
+                        trace.add("tutor_search_irrelevant",
+                                  f"forced web search returned "
+                                  f"{len(fb['results'])} results, but "
+                                  "none of them evidences "
+                                  f"'{topic}'; treating the search "
+                                  "as failed")
                 else:
                     search_failed = True
                     trace.add("tutor_search_empty",
@@ -8491,12 +8773,14 @@ def _node_explain(state: dict) -> dict:
         no_results = search_failed and note is None
         if no_results:
             trace.add("tutor_search_no_results",
-                      "forced web search found nothing and no source "
-                      "note grounds this topic, so the reply admits "
-                      "that instead of explaining from memory")
+                      "forced web search found nothing relevant and "
+                      "no source note grounds this topic, so the "
+                      "reply admits that instead of explaining from "
+                      "memory")
             exp = {"topic": topic,
                    "definition": _tutor_search_no_results_reply(
-                       topic, clean),
+                       topic, clean,
+                       irrelevant=search_irrelevant),
                    "key_points": [], "example": "",
                    "common_mistake": "", "grounded": False,
                    "source": None, "verified": False}
@@ -8581,7 +8865,9 @@ def _node_explain(state: dict) -> dict:
                     # fails and the template needs a quiz call).
                     exp = _llm_explain(topic, note, message=clean,
                                        reasoning=deepthink,
-                                       with_check=True)
+                                       with_check=True,
+                                       context_topic=state.get(
+                                           "learn_path_topic"))
                     mode = "llm"
                     thinking = exp.get("thinking")
                     deepthink_status = exp.get("deepthink_status")
@@ -8595,10 +8881,15 @@ def _node_explain(state: dict) -> dict:
                             if deepthink_status == "ok" else
                             "reasoning model did not yield a DeepThink "
                             f"answer ({deepthink_status})")
-                except Exception:  # noqa: BLE001 - retry inside, then fallback
+                except Exception as exc:  # noqa: BLE001 - retry inside, then fallback
+                    # §106: the cause used to be swallowed here, so a
+                    # live reasoning failure left no attributable
+                    # evidence — only the user-facing note. The
+                    # RuntimeError already names it (truncation is a
+                    # JSON error, starvation is _TurnTimeoutError).
                     trace.add("llm_fallback",
-                              "LLM call failed or returned invalid JSON "
-                              "after one retry; using the deterministic "
+                              f"LLM call failed ({exc}) after one "
+                              "retry; using the deterministic "
                               "explanation template instead")
                     exp = _call_tool_with_retry(
                         trace, "explain_topic",
@@ -8983,6 +9274,7 @@ def _node_quiz(state: dict) -> dict:
     try:
         trace.add("generate_quiz",
                   f"router selected generate_quiz for topic '{topic}'")
+        _emit_progress("quiz")
         mode = "rule-based-fallback"
         # Grounding: the session's uploaded document first, then
         # the source note — see _retrieve_grounding.
@@ -9124,6 +9416,7 @@ def _node_grade(state: dict) -> dict:
         trace.add("evaluate_answer",
                   "a quiz is active and the message looks like an "
                   "answer, so I grade it against the current question")
+        _emit_progress("grade")
         # §96 (P2-3): validate the quiz state FIRST — a missing
         # or empty question list, a non-dict question, or an
         # index outside the questions is not a quiz at all, and
@@ -9291,7 +9584,8 @@ def handle_message(session_id: str, message: str, free: bool = False,
                    simplify_level: str | None = None,
                    library_user_id: str | None = None,
                    library_token: str | None = None,
-                   on_token: Callable[[str], None] | None = None) -> dict:
+                   on_token: Callable[[str], None] | None = None,
+                   on_progress: Callable[[str], None] | None = None) -> dict:
     """One agent turn: run the graph for this session (thread id =
     session id). The checkpointer loads the session's saved state,
     the route node decides the intent, the action node runs the
@@ -9309,6 +9603,14 @@ def handle_message(session_id: str, message: str, free: bool = False,
     forwards it to that one chat() call, never to guard /
     classify / quiz / repair calls. None (the default) is a
     normal non-streaming turn: nothing extra is passed anywhere.
+
+    `on_progress` (§106 F-106-1): same ride, same lifetime — a
+    callback the nodes invoke at the start of a long silent
+    phase (search / explain / quiz / plan / reason / grade),
+    so the SSE endpoint can forward a `progress` event and the
+    client can show an honest stage label instead of a dead
+    "يكتب…" wait. Display only; a `progress` event never
+    carries answer text and is superseded by the first token.
 
     Unified modes: `mode` is the chat mode for THIS message (see
     modes.py); without it the legacy `free` flag decides (free
@@ -9501,11 +9803,13 @@ def handle_message(session_id: str, message: str, free: bool = False,
         # deadline: a leaked callback could fire on a later
         # turn.
         _on_token_token = _ON_TOKEN.set(on_token)
+        _on_progress_token = _ON_PROGRESS.set(on_progress)
         try:
             final = _GRAPH.invoke(invoke_input, config)
         finally:
             _TURN_DEADLINE.reset(_deadline_token)
             _ON_TOKEN.reset(_on_token_token)
+            _ON_PROGRESS.reset(_on_progress_token)
     # §88: persist the turn's state to Supabase, so the next
     # turn — on whatever instance it lands on — resumes the
     # quiz instead of losing it. Fail-open, inside the helper.

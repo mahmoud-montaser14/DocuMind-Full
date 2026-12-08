@@ -453,9 +453,25 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                 provider_kwargs["max_attempts"] = max_attempts
             if per_model_throttle:
                 provider_kwargs["per_model_throttle"] = True
-            content, reasoning = _call_provider_full(
-                target, _guard_prompt_size(messages), temperature,
-                max_tokens, min_interval, **provider_kwargs)
+            if on_token is not None:
+                # §106 (F-106-2): stream the reasoning-model call
+                # too — a DeepThink turn whose reasoning model
+                # succeeds used to arrive as one burst + done.
+                # Single attempt (the DeepThink contract already
+                # passes max_attempts=1); the throttle wait is the
+                # per-model one, like run_chain's stream path.
+                if per_model_throttle:
+                    shared_llm.throttle_per_model(
+                        target["name"], target["model"], min_interval)
+                content, reasoning = shared_llm.stream_provider(
+                    target, _guard_prompt_size(messages),
+                    temperature, max_tokens,
+                    timeout_s=timeout_s, on_token=on_token,
+                    capture_reasoning=True)
+            else:
+                content, reasoning = _call_provider_full(
+                    target, _guard_prompt_size(messages), temperature,
+                    max_tokens, min_interval, **provider_kwargs)
             _last_provider = target["name"]
             logger.info("LLM answered via reasoning model %s",
                         target["model"])
@@ -493,9 +509,8 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
         # instead of multiplying timeout_s per provider.
         fallback_kwargs["deadline"] = time.monotonic() + timeout_s
     if on_token is not None:
-        # §perf: the reasoning-model attempt above is not
-        # streamed (single provider call) — only the fallback
-        # chain streams, token by token.
+        # §106 (F-106-2): the reasoning-model attempt above now
+        # streams too; the fallback chain streams as before.
         fallback_kwargs["on_token"] = on_token
     if per_model_throttle:
         fallback_kwargs["per_model_throttle"] = True

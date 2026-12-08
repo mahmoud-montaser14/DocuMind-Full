@@ -200,8 +200,74 @@ _SCRIPT_SYSTEM = (
     "Cover the main ideas in the order a listener would follow "
     "them, about 300-450 words (2-4 minutes spoken). Use ONLY "
     "the documents below; do not add facts from outside them, "
-    "and if the documents disagree, say so."
+    "and if the documents disagree, say so. State a model, "
+    "product or software version number only when it appears "
+    "verbatim in the documents below; otherwise name the model "
+    "or product without any version number — never guess, "
+    "complete or update a version."
 )
+
+
+# §106 (worker E): versions are the one claim the generic
+# "only the documents" rule never held — live, the script
+# asserted GPT-5.4 / Gemini 3.1 Pro / Claude Sonnet 5, none of
+# which exists. A spoken script cannot carry the
+# "(غير موثّق)" mark (the TTS would read it aloud), so an
+# unsourced version is DROPPED, not marked: the bare name
+# stays, the number goes. The check is the name+number PAIR
+# against the context the model actually saw — never a list of
+# real versions (that list rots), never the bare number alone
+# (_number_sourced in notebooks.py would call "5" sourced
+# when the context says "5.4", and it exempts multi-dot
+# versions outright).
+_VERSION_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?P<name>(?:[A-Z][A-Za-z0-9]*(?:[ -][A-Z][A-Za-z0-9]*)?)"
+    r"|version|الإصدار)"
+    r"[ -]*v?"
+    r"(?P<num>\d+(?:\.\d+)+|[0-9]{1,3})"
+    r"(?!\d)(?!\.\d)")
+
+
+def _norm_version_text(text: str) -> str:
+    """Lowercase, hyphens to spaces, single spaces — so docs
+    "Atlas-7.3" and script "Atlas 7.3" are the same pair."""
+    return re.sub(r"\s+", " ",
+                  (text or "").replace("-", " ").lower()).strip()
+
+
+def _drop_unsourced_versions(script: str,
+                             context_text: str | None) -> str:
+    """Return `script` with every version number the context
+    never states (as a name+number pair) removed; the bare
+    name stays. A dotted number (7.3, 7.3.1) after a name is
+    always a version claim; a bare integer (Sonnet 5) only
+    mid-sentence — at a sentence start the capital is
+    positional ("In 99 cases" is not a version), except the
+    word "version" itself, which is a version claim anywhere.
+    4+-digit bare integers (years, counts) are never versions.
+    No context means no check: the script returns unchanged
+    (the _mark_unsourced_numbers convention — the endpoints
+    never call this with empty context). Idempotent."""
+    if not script or not context_text:
+        return script
+    flat = _norm_version_text(context_text)
+
+    def _replace(m: re.Match) -> str:
+        name, num = m.group("name"), m.group("num")
+        if "." not in num and name.lower() not in (
+                "version", "الإصدار"):
+            before = script[:m.start()]
+            if before.strip() == "" or re.search(
+                    r"[.!?؟]\s*$", before):
+                return m.group(0)
+        pair = _norm_version_text(name + " " + num)
+        if re.search(r"(?<!\w)" + re.escape(pair)
+                     + r"(?!\w)(?!\.\d)", flat):
+            return m.group(0)
+        return name
+
+    return _VERSION_RE.sub(_replace, script)
 
 
 # §perf (plan §3.6c): the script is an INTERNAL generation,
@@ -236,7 +302,12 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
               terms=_AR_TERMS_RULE if lang == "ar" else "")},
          {"role": "user", "content": user_content}],
         budget_s=15.0, temperature=0.3, max_tokens=SCRIPT_MAX_TOKENS)
-    return (reply or "").strip()
+    script = (reply or "").strip()
+    # §106 (worker E): ground it or drop it — a version the
+    # documents never state (as a name+number pair) loses its
+    # number; the bare name stays. The prompt rule alone did
+    # not hold live.
+    return _drop_unsourced_versions(script, text)
 
 
 # --- Per-stage server timers (perf plan §3.6, LOG-ONLY) --------

@@ -106,19 +106,28 @@ _configure_json_logging()
 # object-src 'none', base-uri/form-action/frame-ancestors
 # confinement and a closed script/style source list, while the
 # esc() allowlist stays the XSS defence for rendered content.
+# §106 (tiny-voca): connect-src also allows the three asset hosts the
+# in-browser Egyptian voice fetches from (jsDelivr tables/espeak/ORT
+# wasm, Hugging Face Hub model + its *.hf.co CDN redirect target,
+# raw.githubusercontent arz_dict), and script-src carries
+# 'wasm-unsafe-eval' so the ORT + espeak wasm modules may compile
+# without re-enabling JS eval. Deliberately NO COOP/COEP: ORT 1.18.0
+# runs single-threaded (no SharedArrayBuffer, no proxy worker), and
+# COEP: require-corp would block the HF model fetch (its CDN response
+# carries no cross-origin-resource-policy header).
 # CORS: there is deliberately NO CORS middleware — the UI is
 # served same-origin and the API takes no cross-origin calls,
 # so the browser default (deny) applies. That is the explicit
 # config: default deny, no allowed origin.
 CSP_VALUE = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
     "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net "
     "https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' data: blob:; "
     "media-src 'self' blob: data:; "
-    "connect-src 'self' https://*.supabase.co; "
+    "connect-src 'self' https://*.supabase.co https://cdn.jsdelivr.net https://huggingface.co https://*.hf.co https://raw.githubusercontent.com; "
     "object-src 'none'; base-uri 'self'; "
     "frame-ancestors 'self'; form-action 'self'"
 )

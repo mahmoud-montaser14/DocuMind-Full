@@ -157,4 +157,15 @@ def retrieve_note(topic: str) -> dict | None:
             best_key, best_score = key, score
     if best_key is None:
         return None
+    # §106: a note grounds a topic only if it evidences a strict
+    # majority of the topic's content tokens in its body. A
+    # single shared word is not evidence — live, the algebra
+    # note (which mentions factoring "التحليل" in passing)
+    # grounded "التحليل العددي" (numerical analysis), a
+    # different subject sharing one word of two. The head
+    # (title + definition) stays a tie-breaker only, as
+    # designed: the photosynthesis note covers the Calvin cycle
+    # in its body, not its definition, and must still ground it.
+    if 2 * best_score[0] <= len(query_tokens):
+        return None
     return {"key": best_key, "text": notes[best_key]}

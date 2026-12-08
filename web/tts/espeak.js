@@ -72,6 +72,11 @@
     });
   }
 
+  // Per-file fetch timeout: the 41 MB arz_dict on a mobile network
+  // must fail loudly instead of hanging first synthesis forever
+  // (script loads have a 20 s timeout; data fetches had none).
+  var DATA_TIMEOUT_MS = 120000;
+
   async function stageData(Module) {
     Module.FS.mkdir(DATA_DIR);
     Module.FS.mkdir(DATA_DIR + '/lang');
@@ -79,7 +84,18 @@
     for (var i = 0; i < DATA_FILES.length; i++) {
       var name = DATA_FILES[i];
       var url = DATA_URLS[name] || (DATA_BASE + '/' + name);
-      var res = await fetch(url);
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = null;
+      if (ctrl) timer = setTimeout(function () { ctrl.abort(); }, DATA_TIMEOUT_MS);
+      var res;
+      try {
+        res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      } catch (e) {
+        throw new Error('failed to fetch espeak data ' + name + ': ' +
+          ((e && e.name === 'AbortError') ? ('timed out after ' + DATA_TIMEOUT_MS + ' ms') : ((e && e.message) || e)));
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       if (!res.ok) {
         throw new Error('failed to fetch espeak data ' + name + ': HTTP ' + res.status);
       }

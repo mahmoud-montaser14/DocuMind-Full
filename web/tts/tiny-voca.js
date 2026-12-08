@@ -61,7 +61,7 @@
   // The small loader scripts (gunzip/espeak/frontend) stay in-repo.
   var JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets";
   var MODEL_URL = "https://huggingface.co/oddadmix/tiny-voca-neural-egyptian-code-switching/resolve/main/tiny-voca-neural-egyptian-fp32.onnx";
-  var ORT_SCRIPT_URL = JSDELIVR_BASE + "/ort/ort.min.js";
+  var ORT_SCRIPT_URL = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/ort/ort.min.js";
   var ORT_WASM_PATH = JSDELIVR_BASE + "/ort/";
   var GUNZIP_SCRIPT_URL = "/tts/gunzip.js";
   var ESPEAK_SCRIPT_URL = "/tts/espeak.js";
@@ -79,6 +79,29 @@
   var TOKEN_PUNCT_MAX = 11;
   var LOAD_TIMEOUT_MS = 20000;
   var SESSION_TIMEOUT_MS = 60000;
+
+  // §106 step tags: every pipeline failure carries a `step` so the
+  // caller (and the console) can say WHICH stage failed instead of a
+  // bare {ok:false}. The last failure is also kept on
+  // TinyVoca.lastError = {step, message} for bug reports. _tag never
+  // overwrites a step an inner stage already set (innermost wins).
+  var _lastError = null;
+  function _tag(step, err) {
+    var e = err instanceof Error ? err : new Error(String(err));
+    if (!e.step) e.step = step;
+    _lastError = { step: e.step, message: e.message };
+    return e;
+  }
+
+  // espeak failures surface through the Dart frontend as rejections
+  // whose messages come from espeak.js ('espeak init failed: …',
+  // 'espeak phonemize failed: …', 'espeak WASM aborted: …',
+  // 'failed to fetch espeak data …', 'failed to load /tts/espeak_wasm.js').
+  // Classify on those exact owned strings, not on user text.
+  function _classifyFrontendError(e) {
+    var m = (e && e.message) ? String(e.message) : "";
+    return /espeak/i.test(m) ? "espeak" : "frontend-tokens";
+  }
 
   var _scriptCache = {};
   var _supportedCache = null; // null = unchecked, else boolean
@@ -177,7 +200,16 @@
       throw new Error("tiny-voca: ONNX Runtime Web did not load");
     }
     try {
-      if (global.ort.env && global.ort.env.wasm) global.ort.env.wasm.wasmPaths = ORT_WASM_PATH;
+      if (global.ort.env && global.ort.env.wasm) {
+        global.ort.env.wasm.wasmPaths = ORT_WASM_PATH;
+        // §106: pin 1 thread. onnxruntime-web 1.18.0 ships a real
+        // single-threaded build (ort-wasm-simd.wasm); with
+        // numThreads=1 the loader picks it, so no SharedArrayBuffer,
+        // no proxy worker and no COOP/COEP are needed. The 1.31.1
+        // threaded-only build cannot even instantiate on a page
+        // that is not cross-origin isolated.
+        global.ort.env.wasm.numThreads = 1;
+      }
     } catch (e) { /* wasm path hint is best-effort */ }
     return global.ort;
   }
@@ -208,19 +240,31 @@
     if (_supportedCache !== null) return _supportedCache;
     var ok = false;
     try {
-      if (typeof WebAssembly === "undefined") throw new Error("no WebAssembly");
-      await _ensureOrt();
-      var fe = await _ensureFrontend();
+      if (typeof WebAssembly === "undefined") throw _tag("ort-script", new Error("no WebAssembly"));
+      try {
+        await _ensureOrt();
+      } catch (e) { throw _tag("ort-script", e); }
+      var fe;
+      try {
+        fe = await _ensureFrontend();
+      } catch (e) { throw _tag("frontend-script", e); }
       if (!_isFn(fe.textToTokenIds) && !_isFn(fe.synthesize)) {
-        throw new Error("frontend exposes neither textToTokenIds nor synthesize");
+        throw _tag("frontend-api", new Error("frontend exposes neither textToTokenIds nor synthesize"));
       }
       if (_isFn(fe.supported)) {
-        var r = fe.supported();
-        if (r && _isFn(r.then)) r = await r;
-        if (r === false) throw new Error("frontend reports unsupported");
+        var r;
+        try {
+          r = fe.supported();
+          if (r && _isFn(r.then)) r = await r;
+        } catch (e) { throw _tag("frontend-supported", e); }
+        if (r === false) throw _tag("frontend-supported", new Error("frontend reports unsupported"));
       }
       ok = true;
     } catch (e) {
+      // _tag never overwrites a step an inner stage already set
+      // (innermost wins); an untagged error here is the
+      // no-WebAssembly case, which is an ort-script failure.
+      _tag(e.step || "ort-script", e);
       ok = false;
     }
     _supportedCache = ok;
@@ -231,6 +275,7 @@
     _supportedCache = null;
     _sessionPromise = null;
     _diacritizeCache = new Map();
+    _lastError = null;
   }
 
   // Warm the pieces (scripts + model session) without speaking.
@@ -245,15 +290,43 @@
     }
   }
 
+  // Diagnose the full chain without speaking: scripts + espeak voice
+  // (module load + 41 MB arz_dict fetch + init) + ORT session.
+  // Returns {ok:true} or {ok:false, step, message}. Use from the
+  // console (TinyVoca.diagnose()) when the voice fails, instead of
+  // guessing which stage broke. The espeak probe is here, NOT in
+  // supported(), so the support gate stays fast.
+  async function diagnose() {
+    try {
+      if (!(await supported())) {
+        return { ok: false, step: (_lastError && _lastError.step) || "unknown", message: (_lastError && _lastError.message) || "" };
+      }
+      var es = global.__tinyVocaEspeak;
+      if (es && _isFn(es.verifyArzVoice)) {
+        try {
+          await _withTimeout(es.verifyArzVoice(), 180000, "tiny-voca: timed out verifying the espeak voice");
+        } catch (e) { throw _tag("espeak", e); }
+      }
+      await _ensureSession();
+      return { ok: true };
+    } catch (e) {
+      if (!e.step) _tag("unknown", e);
+      return { ok: false, step: e.step || "unknown", message: e.message || "" };
+    }
+  }
+
   function _ensureSession() {
     if (_sessionPromise) return _sessionPromise;
     _sessionPromise = (async function () {
       var ort = await _ensureOrt();
-      var session = await _withTimeout(
-        ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"] }),
-        SESSION_TIMEOUT_MS,
-        "tiny-voca: timed out loading the model"
-      );
+      var session;
+      try {
+        session = await _withTimeout(
+          ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"] }),
+          SESSION_TIMEOUT_MS,
+          "tiny-voca: timed out loading the model"
+        );
+      } catch (e) { throw _tag("ort-session", e); }
       return session;
     })();
     _sessionPromise.catch(function () { _sessionPromise = null; });
@@ -272,25 +345,27 @@
     if (_diacritizeCache.has(key)) return _diacritizeCache.get(key);
     var body = { text: key };
     var d;
-    if (global.api && _isFn(global.api)) {
-      d = await global.api("/agent/diacritize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } else {
-      var res = await fetch("/agent/diacritize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) throw new Error("tiny-voca: diacritize failed (" + res.status + ")");
-      d = await res.json();
-    }
-    var out = d && (d.diacritized_text || d.diacritized || d.text || d.result);
-    if (typeof out !== "string" || !out.trim()) {
-      throw new Error("tiny-voca: diacritize returned no text");
-    }
+    try {
+      if (global.api && _isFn(global.api)) {
+        d = await global.api("/agent/diacritize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      } else {
+        var res = await fetch("/agent/diacritize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error("tiny-voca: diacritize failed (" + res.status + ")");
+        d = await res.json();
+      }
+      var out = d && (d.diacritized_text || d.diacritized || d.text || d.result);
+      if (typeof out !== "string" || !out.trim()) {
+        throw new Error("tiny-voca: diacritize returned no text");
+      }
+    } catch (e) { throw _tag("diacritize", e); }
     _diacritizeCache.set(key, out);
     return out;
   }
@@ -403,22 +478,30 @@
     var v = voice || DEFAULT_VOICE;
     var fe = await _ensureFrontend();
     if (_isFn(fe.synthesize)) {
-      var r = await fe.synthesize(text, v);
+      var r;
+      try {
+        r = await fe.synthesize(text, v);
+      } catch (e) { throw _tag(_classifyFrontendError(e), e); }
       if (r instanceof Blob) return r;
       if (r instanceof ArrayBuffer) return new Blob([r], { type: "audio/wav" });
       if (r && r.data instanceof Float32Array) return _floatToWav(r.data, SAMPLE_RATE);
       if (r instanceof Float32Array) return _floatToWav(r, SAMPLE_RATE);
-      throw new Error("tiny-voca: frontend synthesize returned an unknown type");
+      throw _tag("frontend-tokens", new Error("tiny-voca: frontend synthesize returned an unknown type"));
     }
-    if (!_isFn(fe.textToTokenIds)) throw new Error("tiny-voca: frontend has no textToTokenIds");
-    var res = await fe.textToTokenIds(text, v);
+    if (!_isFn(fe.textToTokenIds)) throw _tag("frontend-tokens", new Error("tiny-voca: frontend has no textToTokenIds"));
+    var res;
+    try {
+      res = await fe.textToTokenIds(text, v);
+    } catch (e) { throw _tag(_classifyFrontendError(e), e); }
     // As built, the frontend resolves {ids, stress, symbols,
     // voiceIndex, unknown}; a bare number[] is still accepted.
     var ids = Array.isArray(res) ? res : (res && res.ids);
     var stress = (res && !Array.isArray(res)) ? res.stress : null;
     var voiceIndex = (res && !Array.isArray(res)) ? res.voiceIndex : null;
-    if (!Array.isArray(ids) || !ids.length) throw new Error("tiny-voca: frontend returned no tokens");
-    return _synthesizeTokens(ids, v, stress, voiceIndex);
+    if (!Array.isArray(ids) || !ids.length) throw _tag("frontend-tokens", new Error("tiny-voca: frontend returned no tokens"));
+    try {
+      return await _synthesizeTokens(ids, v, stress, voiceIndex);
+    } catch (e) { throw _tag("ort-run", e); }
   }
 
   // Full pipeline for raw text: split -> diacritize each chunk
@@ -450,6 +533,8 @@
   global.TinyVoca = {
     supported: supported,
     init: init,
+    diagnose: diagnose,
+    get lastError() { return _lastError; },
     synthesize: synthesize,
     synthesizeChunks: synthesizeChunks,
     splitText: splitText,
