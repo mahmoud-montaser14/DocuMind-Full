@@ -623,6 +623,52 @@ start.
 | `files.turath.io` 404 | Provider CDN path does not serve book JSON (verified 2026-12-08) | Do not implement a workaround that downloads books — live-only `get_page` is the retrieval path |
 | Suite fails on a libraries test after a rebase | Base drift (e.g. §106 changes) | Read the failing test's assertion first — fix the real cause in branch code; never delete or weaken a test to make the suite pass |
 | Vercel deploy fails with `LAMBDA_SIZE_EXCEEDED` | Function bundle grew past 500 MB | This branch adds no heavy dependency; if it ever happens, the fix is the same as the §105 hybrid asset move (host large assets outside the bundle), never a push to main to "try it" |
+| Bar buttons do nothing on a phone, including fully-visible ones | Not reproduced in jsdom — see §14; check the served build first | Hard-refresh the preview; confirm the deployment commit matches the branch HEAD; tap again and check whether the mode actually changes on send (state may change while the highlight is missed) |
+
+---
+
+## 14. §107 — libraries bar: dead taps + collapsible details (2026-12-08)
+
+### The bug (reported by Mahmoud from his phone on the preview)
+
+- ~12:22 EET: after the bar worked at first, tapping scope/mode options stopped selecting anything; the screenshot showed Turath and Research cut off at the right edge of a narrow phone screen.
+- ~12:29 EET (second screenshot): **none** of the bar buttons work — including the fully-visible Al-Maktaba Al-Shamela and General question. Typing in the composer input still works. So the report is two symptoms, not one: (a) clipped options, (b) dead taps on visible options.
+
+### Root cause — what the evidence actually shows
+
+**Symptom (a), clipping: PROVEN, root cause in CSS.** The two lib selectors are `inline-flex` with `overflow: hidden` (`web/index.html` ~line 379) and `flex-shrink: 0` (shared rule ~line 369, written for the one-row pills row). As flex items of `.lib-row` (which wraps) they keep their max-content width instead of shrinking, so they overflow the row. Measured width budget at a 360px viewport (section padding 20px/side → 320px; composer inline padding 12/8 → 300px; bar margin + padding → 272px row; label 74px + gap 8px), with real font metrics (DejaVu Sans Bold 13px ≈ the 600-weight 12.8px mobile size; Noto Sans Arabic SemiBold for Arabic):
+
+| Selector | Content width | Row width | Overflow |
+|---|---|---|---|
+| Scope, English | 360px (All 102 + Shamela 189 + Turath 65) | 272px | **88px — Turath entirely off-screen** (first two segments alone are 294px) |
+| Mode, English | 338px (General question 144 + Comparison 105 + Research 86) | 272px | **66px — Research shows ~20px of 86px** |
+| Scope, Arabic | 236px | 272px | fits on its own wrapped line |
+| Mode, Arabic | 203px | 272px | fits on its own wrapped line |
+
+That matches the first screenshot exactly (English UI, Turath + Research cut off). No headless Chromium exists on the dev machine, so the numbers are CSS facts + font-metric arithmetic, not a real layout measurement.
+
+**Symptom (b), dead taps on visible buttons: NOT reproduced — no in-code mechanism found.** A jsdom reproduction (`/tmp/repro-lib-bar.js`, throwaway) tapped every scope/mode option before any libraries answer rendered, after an answer rendered, and after toggling Libraries off/on: **24/24 passed, zero `window.onerror` / unhandled-rejection events in the whole flow.** Static checks ruled out every interception path:
+
+- No document-level click handler calls `stopPropagation`/`preventDefault` (only `.code-copy` copy, effort-picker and mic-menu outside-click closes, `disarmLibDelete`); no `touchstart`/`pointerdown` handler anywhere except the sidebar recent-item long-press; no `touch-action`, `pointer-events`, or `user-select` rule on the bar or its buttons.
+- No overlay covers the bar: every fixed/absolute overlay (`voice-view`, `account-sheet`, `auth-modal`, `nb-recorder`, `nb-sheet`, sidebar + backdrop, effort picker, mic menu) has a working `[hidden] { display: none }` rule, the mic menu and effort picker are hidden, and typing in the composer works — a full-screen overlay would block that too.
+- Listeners cannot be detached by rendering: the only `innerHTML = ""` writes are on `#chat-log` and `#voice-transcript`; `#libraries-bar` is a direct child of `.composer-main`, not a descendant of the log, and no code rewrites the composer or the bar.
+- Listener attachment cannot half-fail: the scope/mode listeners attach in the same synchronous top-level block as the working Libraries-pill listener, and the bar HTML + listeners landed in the **same commit** (`465e451`, Phase 7) and never changed since — so no branch build ever had a bar without listeners, and the single inline script rules out HTML/JS version skew.
+- No `disabled` state is ever set on these buttons; no duplicate IDs; `refreshLibrariesBar()` sets `aria-checked` **before** the async provider refresh, and that refresh is `try/catch`-guarded, so a provider failure cannot block the visual update.
+- No service worker, no `cloneNode`, no `onclick` attributes.
+
+**Verdict:** the dead-taps symptom is real on his phone but unreproduced and unexplained by the branch code — the remaining candidates are a stale/cached preview copy on his phone or a real-mobile event-delivery quirk that only a live phone test can show. **Live verification on the phone is still required** (coordinator); the fix below makes the bar robust anyway rather than papering over the unknown cause.
+
+### The fix
+
+1. **Overflow (root cause of symptom a).** Scoped to the two lib selectors only — `#lib-scope-selector, #lib-mode-selector { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }`. The selector now shrinks to the row and wraps its segments onto further lines, so every option is visible and tappable at 360px in English and Arabic. The main three-way `#source-selector` is untouched (still `flex-shrink: 0`, `nowrap` — pinned by harness check 43).
+2. **Collapsible details (Mahmoud's design requirement, approved "تمام" ~12:27 EET).** A slim header row inside `#libraries-bar` — a real `<button type="button" id="lib-details-toggle" aria-expanded>` with a one-line summary (`#lib-details-summary`, composed from the existing scope/mode label i18n keys joined with " · ", ellipsis if too long) plus a chevron SVG that rotates 180° when expanded. Tapping it expands/collapses `#lib-details`, which holds the existing three rows (scope, search mode + book filter, providers). **Default: COLLAPSED** — the bar is one slim row tall. The collapsed/expanded pick persists in a new localStorage key `documind-lib-details` (`open`/`closed`), like the other lib picks. The summary updates in `refreshLibrariesBar()`, so it follows scope/mode changes and language switches (`applyLang` → `applyModeUI` → `refreshLibrariesBar`). One new i18n key, en + ar: `lib_details_toggle` ("Library details" / "تفاصيل المكتبة"); no existing key changed. The Libraries pill behavior is unchanged — it still toggles the whole libraries mode on/off.
+3. **Robustness for symptom (b).** The per-button click listeners are replaced by **one delegated click handler on `#libraries-bar`** (scope segment / mode segment / details toggle resolved via `closest()`), so taps keep working even if a segment node is ever re-created, and taps on a segment's inner `<span>` still resolve. Keyboard radiogroup navigation (`libRadiogroupKeys`) is unchanged.
+
+### Verification
+
+- Branch harness `test-libraries-ui.js`: **51/51 passed** (was 41/41; checks 13/15 now expand the details first, as a real user must). New checks: 41 details collapsed by default with the correct summary; 42 expand flips `aria-expanded` + shows details; 43 lib selectors wrap while the main source selector stays non-shrinking; 44 summary updates on scope/mode change; 45 collapse hides + persists `closed`; 46 every scope/mode option selectable (aria-checked flips + localStorage) **before** any answer renders; 47 the same **after** an answer renders; 48 expanded state persists across a simulated reload (fresh JSDOM seeded from localStorage); 49 collapsed by default on a fresh load; 50 the Libraries pill toggle is unchanged and preserves the stored details state.
+- Full pytest suite: **2212 passed, 14 skipped, 0 failed** (single run, alone on the 1.5-CPU cell, ~20m20s — identical to the merged-tree baseline 2212/14, so no regression).
+- **Not verified:** real-phone tap behaviour (needs the coordinator's live preview check — the one symptom jsdom could not reproduce), and real-layout measurement (no headless Chromium on the dev machine; width numbers are font-metric arithmetic).
 
 ---
 
@@ -637,3 +683,4 @@ start.
 | 7 — Frontend | `465e451` | Libraries pill/bar, provider indicators, citation/compare/research rendering |
 | 8 — Testing + deployment (this report) | _(Phase 8 commit — see §8)_ | Full suite, harnesses, secret scan, this report, branch push, preview verification |
 | Post-§106 merge | `68d61df` | Merged origin/libraries-shamela-turath (cf948fb, Vercel auto-merge of §106 main 7ce8edb) by merge, not rebase; Turath scope (3d0d183) preserved; full suite 2212 passed / 14 skipped, branch harness 41/41 |
+| §107 — bar fix | _(this commit)_ | Libraries bar: lib selectors wrap at 360px (EN scope overflowed 88px, Turath fully off-screen); collapsible details (default collapsed, summary + chevron, persisted `documind-lib-details`); delegated click handling on `#libraries-bar`; dead-taps-on-visible-buttons NOT reproduced in jsdom (24/24, zero window errors) — live phone verification still owed; branch harness 51/51 |

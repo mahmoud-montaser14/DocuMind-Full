@@ -391,6 +391,29 @@
      so it is never clipped by the scrolling pills row. */
   .libraries-bar { margin: 8px 2px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
   .libraries-bar[hidden] { display: none; }
+  /* §107 (libraries bar): the two lib selectors WRAP instead
+     of overflowing a 360px phone. The shared
+     .composer-pill, .source-selector { flex-shrink: 0 } rule
+     (line 369, for the one-row pills row) kept each selector
+     at its max-content width — EN scope 360px / mode 338px
+     against a 272px row, so Turath was entirely off-screen
+     and Research showed ~20px. Scoped here to the two lib
+     selectors only: the main three-way #source-selector is
+     untouched. flex: 0 1 auto lets the selector shrink to the
+     row and wrap its segments onto further lines; every
+     option stays visible and tappable. */
+  #lib-scope-selector, #lib-mode-selector { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+  /* §107: collapsible library details — the bar is one slim
+     header row by default (summary of the current picks +
+     chevron); tapping it expands the scope / mode / book /
+     providers rows. The summary truncates with an ellipsis
+     instead of wrapping. */
+  .lib-details-toggle { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .85rem; font-weight: 600; padding: 2px 0; cursor: pointer; text-align: start; }
+  .lib-details-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-details-chevron { flex-shrink: 0; display: inline-flex; color: var(--muted); transition: transform .15s ease; }
+  .lib-details-toggle[aria-expanded="true"] .lib-details-chevron { transform: rotate(180deg); }
+  .lib-details { display: flex; flex-direction: column; gap: 8px; }
+  .lib-details[hidden] { display: none; }
   .lib-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .lib-label { font-size: .8rem; font-weight: 700; color: var(--muted); min-width: 74px; }
   .lib-book-input { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; width: 150px; }
@@ -868,8 +891,18 @@
          (Shamela filters client-side, Turath server-side —
          phases 2–3). Provider dots come from
          GET /libraries/providers + GET /libraries/health and
-         are refreshed from each answer's providers map. -->
+         are refreshed from each answer's providers map.
+         §107: the details are COLLAPSED by default — the bar
+         is one slim header row (summary of the current picks
+         + chevron); tapping the header expands/collapses the
+         three rows below. The Libraries pill above still
+         toggles the whole libraries mode on/off, unchanged. -->
     <div class="libraries-bar" id="libraries-bar" hidden>
+      <button type="button" class="lib-details-toggle" id="lib-details-toggle" aria-expanded="false" aria-controls="lib-details" aria-label="Library details">
+        <span class="lib-details-summary" id="lib-details-summary">All libraries · General question</span>
+        <span class="lib-details-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
+      </button>
+      <div class="lib-details" id="lib-details" hidden>
       <div class="lib-row">
         <span class="lib-label" data-i18n="lib_scope_label">Library</span>
         <div class="source-selector" id="lib-scope-selector" role="radiogroup" aria-label="Library">
@@ -890,6 +923,7 @@
       <div class="lib-row">
         <span class="lib-label" data-i18n="lib_providers">Providers</span>
         <span id="lib-provider-status" class="lib-provider-status" aria-live="polite"></span>
+      </div>
       </div>
     </div>
     <!-- §100 bug 1: the DeepThink effort picker used to live
@@ -2285,6 +2319,7 @@ const I18N = {
     lib_mode_research: "Research",
     lib_book_ph: "Book ID (optional)",
     lib_providers: "Providers",
+    lib_details_toggle: "Library details",
     lib_provider_ok: "available",
     lib_provider_error: "unavailable",
     lib_provider_disabled: "disabled",
@@ -2810,6 +2845,7 @@ const I18N = {
     lib_mode_research: "بحث علمي",
     lib_book_ph: "معرّف الكتاب (اختياري)",
     lib_providers: "المزوّدون",
+    lib_details_toggle: "تفاصيل المكتبة",
     lib_provider_ok: "متاح",
     lib_provider_error: "غير متاح",
     lib_provider_disabled: "معطّل",
@@ -2898,6 +2934,7 @@ function applyLangText() {
   setAria("source-selector", "source_label");
   setAria("lib-scope-selector", "lib_scope_label");
   setAria("lib-mode-selector", "lib_mode_label");
+  setAria("lib-details-toggle", "lib_details_toggle");
   setAria("auth-close-btn", "dialog_close");
   setAria("voice-close-btn", "dialog_close");
   setAria("account-sheet-close-btn", "dialog_close");
@@ -6096,6 +6133,9 @@ const LIB_MODES = ["question", "compare", "research"];
 let libActive = false;
 let libScope = "all";
 let libMode = "question";
+// §107: the details rows are COLLAPSED by default; the
+// collapsed/expanded pick persists like scope/mode.
+let libDetailsOpen = false;
 let libProvidersLoaded = false;
 let libProviderStatus = null; // {name: "ok"|"error"|"disabled"|"unknown"} — bar indicators
 try {
@@ -6104,6 +6144,7 @@ try {
   if (LIB_SCOPES.includes(_libScope)) libScope = _libScope;
   const _libMode = localStorage.getItem("documind-lib-mode");
   if (LIB_MODES.includes(_libMode)) libMode = _libMode;
+  libDetailsOpen = localStorage.getItem("documind-lib-details") === "open";
 } catch (e) {}
 // §86: DeepThink effort (low / medium / high / ultra), persisted
 // per user like the other pills. Default when DeepThink is
@@ -10935,11 +10976,26 @@ function libSetMode(v) {
   try { localStorage.setItem("documind-lib-mode", libMode); } catch (e) {}
   refreshLibrariesBar();
 }
+function libSetDetailsOpen(open) {
+  libDetailsOpen = !!open;
+  try { localStorage.setItem("documind-lib-details", libDetailsOpen ? "open" : "closed"); } catch (e) {}
+  refreshLibrariesBar();
+}
 function refreshLibrariesBar() {
   const pill = $("pill-libraries");
   if (pill) pill.setAttribute("aria-pressed", libActive ? "true" : "false");
   const bar = $("libraries-bar");
   if (bar) bar.hidden = !libActive;
+  // §107: header toggle + one-line summary of the current
+  // picks, composed from the existing scope/mode label keys
+  // (so it follows the UI language via applyLang ->
+  // applyModeUI -> here). Ellipsis truncation is CSS.
+  const toggle = $("lib-details-toggle");
+  if (toggle) toggle.setAttribute("aria-expanded", libDetailsOpen ? "true" : "false");
+  const det = $("lib-details");
+  if (det) det.hidden = !libDetailsOpen;
+  const sum = $("lib-details-summary");
+  if (sum) sum.textContent = t("lib_scope_" + libScope) + " · " + t("lib_mode_" + libMode);
   document.querySelectorAll("#lib-scope-selector [data-lib-scope]").forEach((b) => {
     b.setAttribute("aria-checked", b.dataset.libScope === libScope ? "true" : "false");
   });
@@ -11227,10 +11283,22 @@ async function sendLibraries(text, opts) {
   }
 }
 $("pill-libraries").addEventListener("click", () => libSetActive(!libActive));
-document.querySelectorAll("#lib-scope-selector [data-lib-scope]").forEach((b) =>
-  b.addEventListener("click", () => libSetScope(b.dataset.libScope)));
-document.querySelectorAll("#lib-mode-selector [data-lib-mode]").forEach((b) =>
-  b.addEventListener("click", () => libSetMode(b.dataset.libMode)));
+// §107: ONE delegated click handler on the bar container for
+// the scope segments, the mode segments and the details
+// toggle (replacing the per-button listeners). Delegation
+// keeps taps working even if a segment node is ever
+// re-created, and a tap on a segment's inner <span> still
+// resolves via closest(). The Libraries pill above keeps its
+// own direct listener, unchanged.
+$("libraries-bar").addEventListener("click", (ev) => {
+  const scopeBtn = ev.target && ev.target.closest ? ev.target.closest("[data-lib-scope]") : null;
+  if (scopeBtn) { libSetScope(scopeBtn.dataset.libScope); return; }
+  const modeBtn = ev.target && ev.target.closest ? ev.target.closest("[data-lib-mode]") : null;
+  if (modeBtn) { libSetMode(modeBtn.dataset.libMode); return; }
+  if (ev.target && ev.target.closest && ev.target.closest("#lib-details-toggle")) {
+    libSetDetailsOpen(!libDetailsOpen);
+  }
+});
 // §96 (P2-7) pattern for the two new radiogroups: arrow keys
 // move across the segments, RTL-aware.
 function libRadiogroupKeys(id, attr, setter) {

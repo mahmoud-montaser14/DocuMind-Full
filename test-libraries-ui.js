@@ -15,6 +15,13 @@
    research renders themes + bibliography + coverage note,
    empty and error states render, and a normal send with
    Libraries off still goes to /agent/chat.
+   §107: the details rows are COLLAPSED by default behind a
+   slim header (summary of the current picks + chevron), the
+   two lib selectors wrap instead of overflowing a 360px
+   phone, and scope/mode taps go through one delegated
+   handler on #libraries-bar — every option is asserted
+   selectable before AND after a libraries answer renders,
+   and the collapsed/expanded pick persists across reload.
    Run: node test-libraries-ui.js [path-to-index.html]
    Default path is this clone's web/index.html. Do NOT point
    the shared ~/workspace/test-notebooks-ui.js harness at a
@@ -246,6 +253,31 @@ function check(name, ok, extra) {
   check("11 scope selector renders all / shamela / turath", scopeSegs.length === 3 &&
     scopeSegs.map((b) => b.dataset.libScope).join(",") === "all,shamela,turath");
   check("12 scope defaults to all", scopeSegs[0].getAttribute("aria-checked") === "true");
+  // §107: details COLLAPSED by default — one slim header row
+  // with a one-line summary of the current picks.
+  check("41 details collapsed by default, summary shows current picks",
+    !!$("lib-details") && $("lib-details").hidden &&
+    $("lib-details-toggle").getAttribute("aria-expanded") === "false" &&
+    $("lib-details-summary").textContent === "All libraries · General question");
+  $("lib-details-toggle").click();
+  check("42 expanding shows the details + flips aria-expanded",
+    !$("lib-details").hidden &&
+    $("lib-details-toggle").getAttribute("aria-expanded") === "true");
+  // §107: the lib selectors wrap (no clipping) at 360px while
+  // the main three-way source selector is untouched.
+  check("43 lib selectors wrap, main source selector still non-shrinking",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const scopeOk = cs($("lib-scope-selector"), "flex-wrap") === "wrap" &&
+        cs($("lib-scope-selector"), "flex-shrink") === "1" &&
+        cs($("lib-scope-selector"), "min-width") === "0px";
+      const modeOk = cs($("lib-mode-selector"), "flex-wrap") === "wrap" &&
+        cs($("lib-mode-selector"), "flex-shrink") === "1" &&
+        cs($("lib-mode-selector"), "min-width") === "0px";
+      const mainOk = cs($("source-selector"), "flex-shrink") === "0" &&
+        cs($("source-selector"), "flex-wrap") === "nowrap";
+      return scopeOk && modeOk && mainOk;
+    })());
   scopeSegs[2].click();
   check("13 clicking turath switches scope", scopeSegs[2].getAttribute("aria-checked") === "true" &&
     scopeSegs[0].getAttribute("aria-checked") === "false" &&
@@ -256,7 +288,38 @@ function check(name, ok, extra) {
   modeSegs[1].click();
   check("15 clicking compare switches mode", modeSegs[1].getAttribute("aria-checked") === "true" &&
     window.localStorage.getItem("documind-lib-mode") === "compare");
+  // §107: the header summary follows scope/mode changes.
+  check("44 summary updates when scope/mode change",
+    $("lib-details-summary").textContent === "Turath · Comparison");
+  $("lib-details-toggle").click();
+  check("45 collapsing hides the details again + persists the pick",
+    $("lib-details").hidden &&
+    $("lib-details-toggle").getAttribute("aria-expanded") === "false" &&
+    window.localStorage.getItem("documind-lib-details") === "closed");
+  $("lib-details-toggle").click();
   check("16 book filter input present", !!$("lib-book-id"));
+
+  // §107: EVERY scope/mode option is selectable before any
+  // libraries answer renders (the dead-taps report), then
+  // restore compare + turath for the compare send below.
+  check("46 every scope/mode option selectable before an answer renders",
+    (() => {
+      let ok = true;
+      for (const b of scopeSegs) {
+        b.click();
+        ok = ok && b.getAttribute("aria-checked") === "true" &&
+          window.localStorage.getItem("documind-lib-scope") === b.dataset.libScope;
+      }
+      for (const b of modeSegs) {
+        b.click();
+        ok = ok && b.getAttribute("aria-checked") === "true" &&
+          window.localStorage.getItem("documind-lib-mode") === b.dataset.libMode;
+      }
+      scopeSegs[2].click();
+      modeSegs[1].click();
+      return ok && scopeSegs[2].getAttribute("aria-checked") === "true" &&
+        modeSegs[1].getAttribute("aria-checked") === "true";
+    })());
 
   $("lib-book-id").value = "842";
   await send("قارن بين أقوال العلماء في شروط صحة البيع");
@@ -299,6 +362,29 @@ function check(name, ok, extra) {
   check("29 partial-failure warning names the unavailable library",
     !!document.querySelector("#chat-log .lib-warning") &&
     document.querySelector("#chat-log .lib-warning").textContent.includes("Turath"));
+
+  // §107: EVERY option still selectable AFTER a libraries
+  // answer rendered (the "worked at first, then stopped"
+  // report) — then restore research + all for the research
+  // send below.
+  check("47 every scope/mode option selectable after an answer renders",
+    (() => {
+      let ok = true;
+      for (const b of scopeSegs) {
+        b.click();
+        ok = ok && b.getAttribute("aria-checked") === "true" &&
+          window.localStorage.getItem("documind-lib-scope") === b.dataset.libScope;
+      }
+      for (const b of modeSegs) {
+        b.click();
+        ok = ok && b.getAttribute("aria-checked") === "true" &&
+          window.localStorage.getItem("documind-lib-mode") === b.dataset.libMode;
+      }
+      scopeSegs[0].click();
+      modeSegs[2].click();
+      return ok && scopeSegs[0].getAttribute("aria-checked") === "true" &&
+        modeSegs[2].getAttribute("aria-checked") === "true";
+    })());
 
   modeSegs[2].click();
   await send("اجمع أهم النصوص عن شروط صحة البيع");
@@ -351,6 +437,37 @@ function check(name, ok, extra) {
   check("40 provider check failure shows an honest error, not fake dots",
     d2.getElementById("lib-provider-status") &&
     d2.getElementById("lib-provider-status").textContent.includes("Could not check provider status"));
+
+  // §107: the collapsed/expanded pick persists across a
+  // simulated reload (fresh JSDOM seeded from localStorage).
+  const dom3 = makeDom({ "documind-libraries": "on", "documind-lib-details": "open" });
+  const w3 = dom3.window;
+  const d3 = w3.document;
+  await flush(60);
+  check("48 expanded details persist across reload (seeded open)",
+    !d3.getElementById("lib-details").hidden &&
+    d3.getElementById("lib-details-toggle").getAttribute("aria-expanded") === "true" &&
+    d3.getElementById("lib-details-summary").textContent === "All libraries · General question");
+  const dom4 = makeDom({ "documind-libraries": "on" });
+  const d4 = dom4.window.document;
+  await flush(60);
+  check("49 details default collapsed on a fresh load (no stored pick)",
+    d4.getElementById("lib-details").hidden &&
+    d4.getElementById("lib-details-toggle").getAttribute("aria-expanded") === "false");
+
+  // §107: the Libraries pill mode toggle still works
+  // unchanged after all of the above (off -> on -> off), and
+  // toggling it preserves the stored details state.
+  const storedOpen = window.localStorage.getItem("documind-lib-details") === "open";
+  $("pill-libraries").click();
+  await flush(30);
+  const pillOnOk = $("pill-libraries").getAttribute("aria-pressed") === "true" &&
+    !$("libraries-bar").hidden && $("lib-details").hidden === !storedOpen;
+  $("pill-libraries").click();
+  await flush(30);
+  check("50 Libraries pill toggle unchanged (bar + details state survive off/on)",
+    pillOnOk && $("pill-libraries").getAttribute("aria-pressed") === "false" &&
+    $("libraries-bar").hidden && !$("source-selector").hidden);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
