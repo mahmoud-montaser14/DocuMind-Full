@@ -44,11 +44,28 @@ const b64url = (o) =>
 const fakeJwt = `${b64url({ alg: "none" })}.${b64url({ sub: "user-1", email: "a@test" })}.sig`;
 
 const calls = []; // {method, path, body}
-let qaMode = "answer"; // "answer" | "empty" | "error"
+let qaMode = "answer"; // "answer" | "empty" | "error" | "echo" (echo: answer quotes the question, so an edited question's new answer is distinguishable)
+let qaDelayMs = 0; // delay the /qa/ask fake (ms) — lets the debounced session PUT fire mid-resend, like the real LLM round-trip
 let compareMode = "ok"; // "ok" | "error"
 let researchMode = "ok"; // "ok" | "error"
 let healthMode = "degraded"; // "degraded" | "error" (fetch fails)
 let providersMode = "ok"; // "ok" | "error" (fetch fails)
+const keptServerPuts = []; // {id, reason} — every fake kept_server rejection, so a test can prove a PUT was accepted
+// Fake server-side session store implementing the REAL
+// chat_sync.py guards (§96 _is_stale_upsert, §98
+// _is_stale_version): a PUT whose array is strictly shorter
+// than the stored copy AND carries no newer timestamp is
+// rejected with kept_server; a version not strictly newer
+// than the stored one is rejected the same way. Accepted
+// PUTs store the messages + version and stamp updated_at
+// with the server clock (Date.now()).
+const serverSessions = new Map(); // id -> {messages, version, updated_at}
+const _parseTs = (v) => {
+  if (v == null) return null;
+  if (typeof v === "number") return v;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : t;
+};
 
 const mkResponse = (data, ok = true, status = 200) => ({ ok, status, json: async () => data });
 
@@ -74,7 +91,7 @@ const PROVIDERS_PARTIAL = {
 };
 
 const qaAnswer = (body) => ({
-  trace_id: "t-qa", answer: "البيع صحيح بشروطه [L1] وعند بعض العلماء [L2].",
+  trace_id: "t-qa", answer: qaMode === "echo" ? `إجابة عن «${body.question}» [L1] [L2].` : "البيع صحيح بشروطه [L1] وعند بعض العلماء [L2].",
   abstained: false, free_fallback: false, best_score: 0.87,
   citations: CITATIONS, mode: "libraries", notebook_id: null,
   scope: { type: "libraries", source_scope: body.scope.source_scope, book_id: body.scope.book_id },
@@ -141,6 +158,7 @@ const fakeFetch = async (path, opts = {}) => {
     return mkResponse({ request_id: "r2", overall: "ok", providers: { shamela: { status: "ok", latency_ms: 120 }, turath: { status: "ok", latency_ms: 90 } } });
   }
   if (path === "/qa/ask" && method === "POST") {
+    if (qaDelayMs) await new Promise((r) => setTimeout(r, qaDelayMs));
     if (qaMode === "error") return mkResponse({ detail: "search failed" }, false, 500);
     if (qaMode === "empty") return mkResponse(qaEmpty(body));
     return mkResponse(qaAnswer(body));
@@ -155,6 +173,39 @@ const fakeFetch = async (path, opts = {}) => {
   }
   if (path === "/agent/chat" && method === "POST") {
     return mkResponse({ reply: "Free reply text.", mode: "free", session_id: body && body.session_id });
+  }
+  // Fake chat-sync endpoints (see serverSessions above).
+  if (path.startsWith("/chat/sessions/meta") && method === "GET") {
+    const sessions = [...serverSessions.entries()].map(([id, r]) => ({
+      session_id: id, title: "", updated_at: new Date(r.updated_at).toISOString(), mode: "free", notebook_id: null,
+    }));
+    return mkResponse({ sessions, total: sessions.length });
+  }
+  if ((path === "/chat/sessions" || path.startsWith("/chat/sessions?")) && method === "GET") {
+    const sessions = [...serverSessions.entries()].map(([id, r]) => ({
+      session_id: id, title: "", messages: r.messages, updated_at: new Date(r.updated_at).toISOString(), mode: "free", notebook_id: null,
+    }));
+    return mkResponse({ sessions, total: sessions.length });
+  }
+  if (path.startsWith("/chat/sessions/") && method === "PUT") {
+    const id = decodeURIComponent(path.slice("/chat/sessions/".length).split("?")[0]);
+    const incoming = Array.isArray(body && body.messages) ? body.messages : [];
+    const stored = serverSessions.get(id) || null;
+    const clientVersion = body && typeof body.version === "number" ? body.version : null;
+    if (stored && stored.version != null && clientVersion != null && clientVersion <= stored.version) {
+      keptServerPuts.push({ id, reason: "version" });
+      return mkResponse({ session_id: id, title: "", messages: stored.messages.length, mode: "free", kept_server: true, version: stored.version });
+    }
+    if (stored && incoming.length < stored.messages.length) {
+      const clientTs = _parseTs(body && body.updated_at);
+      if (clientTs == null || clientTs <= stored.updated_at) {
+        keptServerPuts.push({ id, reason: "shorter-no-newer-timestamp" });
+        return mkResponse({ session_id: id, title: "", messages: stored.messages.length, mode: "free", kept_server: true });
+      }
+    }
+    const version = clientVersion != null ? clientVersion : (stored ? stored.version + 1 : 1);
+    serverSessions.set(id, { messages: incoming, version, updated_at: Date.now() });
+    return mkResponse({ session_id: id, title: "", messages: incoming.length, mode: "free", version });
   }
   return mkResponse({});
 };
@@ -205,6 +256,11 @@ function makeDom(preset) {
 }
 
 const flush = async (ms = 40) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (fn, timeoutMs = 5000) => {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) { if (fn()) return true; await flush(50); }
+  return fn();
+};
 
 let passed = 0, failed = 0;
 function check(name, ok, extra) {
@@ -531,24 +587,30 @@ function check(name, ok, extra) {
     document.querySelectorAll("#chat-log .msg.typing").length === 0 &&
     logText().includes("البيع صحيح بشروطه"));
 
-  // §108 (scroll button): the ↓ button is horizontally
-  // centered above the composer (align-self: center on the
-  // sticky flex item — the equivalent of left: 50% +
-  // translateX(-50%) for a column flex child), not parked
-  // at the edge. Same rule for the chat and notebook
-  // buttons; vertical position (bottom: 120px) and the
-  // show/hide behavior are unchanged. jsdom has no layout,
-  // so this asserts the centering CSS (the flex algorithm
-  // centers the item); the live phone check confirms it
-  // visually at 360px.
-  check("59 scroll-to-bottom button is horizontally centered, same height as before",
+  // Fix round (scroll button, revised): the ↓ button is an
+  // IN-FLOW child of the composer — immediately before the
+  // writing row, horizontally centered (align-self), 8px
+  // margin below it (14px total to the row with the
+  // composer's 6px gap) — so it NEVER overlaps message
+  // text. The first version anchored it absolute above the
+  // composer's top edge, but with the libraries bar expanded
+  // the composer card is ~500px tall, so the button still
+  // floated mid-screen over the log (measured in Chromium at
+  // 320/360px, EN + AR). Same rule for the chat and notebook
+  // buttons; the show/hide behavior is unchanged. jsdom has
+  // no layout, so this asserts the placement (parent +
+  // position + alignment + gap + sibling order); the real
+  // 360px layout — button inside the composer card, zero
+  // overlap with any message — was measured in headless
+  // Chromium (AR/EN, 320/360/480/768/1024, 1x/1.25x).
+  check("59 scroll-to-bottom buttons are in-flow in their composer (immediately above the writing row, centered, 8px gap)",
     (() => {
       const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
-      const chatOk = cs($("chat-scroll-bottom-btn"), "align-self") === "center" &&
-        cs($("chat-scroll-bottom-btn"), "position") === "sticky" &&
-        cs($("chat-scroll-bottom-btn"), "bottom") === "120px";
-      const nbOk = cs($("nb-scroll-bottom-btn"), "align-self") === "center";
-      return chatOk && nbOk;
+      const anchored = (el) => el && el.parentElement && el.parentElement.classList.contains("composer") &&
+        cs(el, "position") === "static" && cs(el, "align-self") === "center" &&
+        cs(el, "margin-bottom") === "8px" &&
+        el.nextElementSibling && el.nextElementSibling.classList.contains("composer-row");
+      return anchored($("chat-scroll-bottom-btn")) && anchored($("nb-scroll-bottom-btn"));
     })());
 
   // §108 (expanded bar, phone): at <=400px each lib selector takes
@@ -595,9 +657,10 @@ function check(name, ok, extra) {
     window.markUnsourcedNumbers("النية ركن [L1] والقيام ركن [L2]", [{ text: "نص بلا أرقام تذكر" }]) === "النية ركن [L1] والقيام ركن [L2]");
 
   // §108 (message actions): retry/edit on user bubbles;
-  // copy/regenerate/like/dislike/read-aloud/share on bot
-  // replies. Turn Libraries off and open a plain free-mode
-  // exchange to exercise them on.
+  // copy/regenerate/like/dislike/read-aloud on bot replies
+  // (share removed in the follow-up round). Icons are inline
+  // SVG, not text/emoji glyphs. Turn Libraries off and open a
+  // plain free-mode exchange to exercise them on.
   $("pill-libraries").click();
   await flush(30);
   await send("2+2");
@@ -609,15 +672,15 @@ function check(name, ok, extra) {
   const botAction = (name) => botBubble() ? botBubble().querySelector(`.msg-action[data-action="${name}"]`) : null;
   const countMsgs = (who) => document.querySelectorAll(`#chat-log .msg.${who}:not(.typing)`).length;
 
-  check("65 message action bars render: retry+edit on the user bubble, six actions on the bot reply",
+  check("65 message action bars render: retry+edit on the user bubble, five actions on the bot reply",
     !!userBubble() && [...userBubble().querySelectorAll(".msg-action")].map((b) => b.dataset.action).join(",") === "retry,edit" &&
-    !!botBubble() && [...botBubble().querySelectorAll(".msg-action")].map((b) => b.dataset.action).join(",") === "copy,regenerate,like,dislike,read-aloud,share");
+    !!botBubble() && [...botBubble().querySelectorAll(".msg-action")].map((b) => b.dataset.action).join(",") === "copy,regenerate,like,dislike,read-aloud");
 
   botAction("copy").click();
   await flush(30);
-  check("66 copy copies the reply's readable plain text and shows the copied state",
+  check("66 copy copies the reply's readable plain text and shows the copied state (check SVG)",
     window.__lastCopiedText === "Free reply text." &&
-    botAction("copy").classList.contains("copied") && botAction("copy").textContent === "✓");
+    botAction("copy").classList.contains("copied") && !!botAction("copy").querySelector("svg polyline"));
 
   botAction("like").click();
   const liked = botAction("like").classList.contains("active") && !botAction("dislike").classList.contains("active");
@@ -643,20 +706,10 @@ function check(name, ok, extra) {
   check("68 read aloud calls the existing TTS path with the reply text",
     spoken === "Free reply text.");
 
-  // No navigator.share in jsdom: share falls back to copying
-  // the reply text.
-  botAction("share").click();
-  await flush(30);
-  const shareCopied = window.__lastCopiedText === "Free reply text.";
-  let shared = null;
-  try {
-    Object.defineProperty(window.navigator, "share", { value: async (d) => { shared = d; }, configurable: true });
-  } catch (e) {}
-  window.__lastCopiedText = null;
-  botAction("share").click();
-  await flush(30);
-  check("69 share uses navigator.share when available, otherwise copies the reply text",
-    shareCopied && shared && shared.text === "Free reply text." && window.__lastCopiedText === null);
+  // Share was removed in the follow-up round: no share button
+  // exists on bot replies at all.
+  check("69 share is gone: no share button on bot replies",
+    botAction("share") === null && document.querySelectorAll('#chat-log .msg-action[data-action="share"]').length === 0);
 
   const usersBefore = countMsgs("user");
   const botsBefore = countMsgs("bot");
@@ -709,6 +762,131 @@ function check(name, ok, extra) {
       return cs(bar, "display") === "flex" && cs(bar, "max-width") === "100%" &&
         cs(btn, "width") === "28px" && cs(btn, "height") === "28px";
     })());
+
+  check("75 every action icon is an inline SVG, not a text/emoji glyph, on both rows",
+    (() => {
+      const btns = [...document.querySelectorAll("#chat-log .msg-action")];
+      return btns.length > 0 && btns.every((b) =>
+        b.querySelectorAll("svg").length === 1 && b.textContent.trim() === "" &&
+        b.querySelector("svg").getAttribute("stroke-width") === "1.8");
+    })());
+
+  // Fix round (edit-resend): the edit's delete must stick
+  // across the sync round-trip. Root cause: the client never
+  // sent updated_at, so the server's §96 guard rejected the
+  // shorter PUT ([edited question] vs [question, reply]) with
+  // kept_server and kept the old reply; a later pull/reopen
+  // then resurrected it under the new answer. The fake server
+  // enforces the real guards — the edit's PUT must be
+  // accepted, and after a pull + reopen the thread holds
+  // exactly one bot reply: the new answer.
+  // The fake /config reports Supabase unconfigured, so the
+  // app's isSignedIn() gate is off and sync never runs in
+  // this harness — flip the gate on for the sync checks (the
+  // fake auth session + fake sessions endpoints stand in for
+  // the server). Harness-only; the app is unchanged.
+  window.isSignedIn = () => true;
+  qaMode = "echo";
+  qaDelayMs = 1500;
+  $("chat-new-btn").click();
+  await flush(60);
+  $("pill-libraries").click();
+  await flush(60);
+  const q1 = "ما هي نواقض الإسلام";
+  const q2 = "ما هي نواقض الايمان";
+  await send(q1);
+  const threadId = window.loadStoredChats().activeId;
+  // Wait for the first exchange's debounced PUT to land on
+  // the fake server (server holds [greeting, Q1, A1]).
+  await waitFor(() => serverSessions.has(threadId) && serverSessions.get(threadId).messages.length === 3, 5000);
+  userBubble().querySelector('[data-action="edit"]').click();
+  await flush(30);
+  const editor76 = userBubble().querySelector(".msg-edit-input");
+  if (editor76) { editor76.value = q2; editor76.dispatchEvent(new window.Event("input", { bubbles: true })); }
+  const qaBefore = calls.filter((c) => c.method === "POST" && c.path === "/qa/ask").length;
+  const keptBefore = keptServerPuts.length;
+  userBubble().querySelector('[data-edit="save"]').click();
+  // The debounced PUT ([greeting, Q2] only) fires at +1s,
+  // mid-resend (the fake answer is delayed 1.5s) — it must be
+  // ACCEPTED: the server copy becomes [greeting, Q2], with no
+  // kept_server.
+  const putFired = await waitFor(() => calls.some((c) => c.method === "PUT" && c.path === "/chat/sessions/" + encodeURIComponent(threadId) && Array.isArray(c.body.messages) && c.body.messages.length === 2 && c.body.messages[1].text === q2), 5000);
+  const serverAfterPut = serverSessions.get(threadId);
+  // The resend completes (new answer); wait for its debounced
+  // PUT to land too, then a pull + reopen must still leave
+  // exactly one (non-greeting) bot reply: the new answer.
+  await waitFor(() => logText().includes(`إجابة عن «${q2}»`), 5000);
+  await waitFor(() => calls.some((c) => c.method === "PUT" && c.path === "/chat/sessions/" + encodeURIComponent(threadId) && Array.isArray(c.body.messages) && c.body.messages.length === 3), 5000);
+  await window.pullChatsFromServer();
+  await flush(60);
+  await window.openChat(threadId);
+  await flush(120);
+  const botTexts = [...document.querySelectorAll("#chat-log .msg.bot:not(.typing)")].map((n) => n.textContent);
+  const storedBots = (() => {
+    const d = window.loadStoredChats();
+    const rec = (d.chats || []).find((c) => c.id === threadId);
+    return ((rec && rec.msgs) || []).filter((m) => m.who === "bot" && !m.greeting);
+  })();
+  check("76 edit to a different libraries question resends with the new text and the old reply stays deleted (server + pull + reopen)",
+    putFired &&
+    calls.filter((c) => c.method === "POST" && c.path === "/qa/ask").length === qaBefore + 1 &&
+    calls.filter((c) => c.method === "POST" && c.path === "/qa/ask" && c.body && c.body.question === q2).length === 1 &&
+    keptServerPuts.length === keptBefore &&
+    serverAfterPut && serverAfterPut.messages.length === 2 && serverAfterPut.messages[1].text === q2 &&
+    storedBots.length === 1 && storedBots[0].text.includes(`إجابة عن «${q2}»`) &&
+    botTexts.length === 2 && botTexts[1].includes(`إجابة عن «${q2}»`) && !logText().includes(`إجابة عن «${q1}»`));
+
+  // Fix round (edit-resend, never-silent): a resend attempted
+  // while the thread is busy must show an honest error and
+  // delete nothing — never a silently vanished reply.
+  const q3 = "ما هي نواقض الوضوء";
+  const qaBeforeBusy = calls.filter((c) => c.method === "POST" && c.path === "/qa/ask").length;
+  const oldReplyText = storedBots.length ? storedBots[0].text.slice(0, 30) : "";
+  $("chat-input").value = q3;
+  $("chat-send-btn").click();
+  await flush(30); // the Q3 send is in flight (fake answer delayed 1.5s) — the thread is busy
+  userBubble().querySelector('[data-action="retry"]').click();
+  await flush(30);
+  check("77 retry while the thread is busy shows an honest error, deletes nothing, and sends nothing",
+    logText().includes("Still sending the previous message") &&
+    oldReplyText !== "" && logText().includes(oldReplyText) &&
+    // Exactly one new /qa/ask call: the Q3 send itself — the
+    // busy retry must not fire another.
+    calls.filter((c) => c.method === "POST" && c.path === "/qa/ask").length === qaBeforeBusy + 1);
+  // Let the in-flight Q3 send finish so the thread settles.
+  await waitFor(() => logText().includes(`إجابة عن «${q3}»`), 5000);
+  qaDelayMs = 0;
+
+  // Item C (responsive): the wide rows scroll INSIDE
+  // themselves instead of pushing the page wider — the mode
+  // slider (5 pills, only ~3 fit at 360px) and the composer
+  // pill row (DeepThink + Libraries + source selector).
+  // jsdom has no layout, so these pin the rules that make
+  // the rows scrollable; the measured proof (no element
+  // exceeds the viewport at 320/360/480/768/1024, EN + AR,
+  // 1x/1.25x, bar expanded, composer grown) is the headless
+  // Chromium audit in /tmp/responsive-audit/report.json.
+  const cs2 = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+  check("78 mode slider scrolls sideways at phone widths (all 5 pills reachable, no page overflow)",
+    (() => {
+      const track = $("mode-slider-track");
+      const chip = track && track.querySelector(".mode-chip");
+      return !!track && cs2(track, "overflow-x") === "auto" && !!chip && cs2(chip, "flex-shrink") === "0" &&
+        /\.mode-slider-track \{[^}]*overflow-x: auto;/.test(html);
+    })());
+  check("79 composer pill row stays on one row and scrolls sideways at 360px",
+    (() => {
+      const pills = $("chat-pills");
+      return !!pills && cs2(pills, "flex-wrap") === "nowrap" && cs2(pills, "overflow-x") === "auto";
+    })());
+  check("80 phone drawer is off-canvas by transform (never widens the page) and opens with nav-open",
+    (() => {
+      const blocks = [...html.matchAll(/@media \(max-width: 820px\) \{([\s\S]*?)\n  \}/g)].map((m) => m[1]);
+      return blocks.some((b) => /\.sidebar \{[^}]*transform: translateX\(-105%\);/.test(b) &&
+        /body\.nav-open \.sidebar \{ transform: none; \}/.test(b));
+    })());
+  check("81 composer has a background skirt over the 16px strip below it (no message content peeks out under the sticky composer)",
+    /\.composer::after \{ content: ""; position: absolute; top: 100%; left: 0; right: 0; height: 16px; background: var\(--bg\); \}/.test(html));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

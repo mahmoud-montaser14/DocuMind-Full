@@ -338,19 +338,25 @@
   .msg.user { background: var(--user-bubble); border-radius: 18px; padding: 10px 16px; margin-inline-start: auto; width: fit-content; max-width: 82%; }
   .msg.bot::before { content: "D"; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: .8rem; font-weight: 700; margin-bottom: 8px; }
   /* §108 (message actions): per-message action bar — retry/edit
-     on user bubbles; copy/regenerate/like/dislike/read-aloud/
-     share on bot replies. Icon buttons; visible on hover/focus
-     on desktop, always visible on touch (no hover there) and
-     while a vote is set, so the vote state stays visible. The
-     bar sizes to its buttons (max-content) so it never forces
-     a user bubble wider than its text, and wraps if the bubble
-     is narrower than the row. */
+     on user bubbles; copy/regenerate/like/dislike/read-aloud
+     on bot replies (share removed in the follow-up round).
+     Polished inline SVG icons (thin outline stroke, uniform
+     width, muted color) — no text/emoji glyphs. Icon buttons;
+     visible on hover/focus on desktop, always visible on touch
+     (no hover there) and while a vote is set, so the vote state
+     stays visible. The bar sizes to its buttons (max-content)
+     so it never forces a user bubble wider than its text, and
+     wraps if the bubble is narrower than the row. */
   .msg-actions { display: flex; gap: 2px; margin-top: 8px; flex-wrap: wrap; width: max-content; max-width: 100%; opacity: 0; transition: opacity .15s ease; }
   .msg:hover .msg-actions, .msg:focus-within .msg-actions, .msg-actions.always { opacity: 1; }
   @media (hover: none) { .msg-actions { opacity: 1; } }
-  .msg-action { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 8px; cursor: pointer; font-size: 1rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .msg-action { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
   .msg-action:hover { background: var(--surface); color: var(--text); }
   .msg-action.active, .msg-action.copied { color: var(--accent); }
+  .msg-action svg { width: 19px; height: 19px; display: block; flex-shrink: 0; }
+  /* Selected vote: the thumbs fill with the accent (a subtle
+     solid fill, not an emoji) — stroke-only elsewhere. */
+  .msg-action[data-action="like"].active svg, .msg-action[data-action="dislike"].active svg { fill: currentColor; }
   .msg-action:disabled { opacity: .45; cursor: default; }
   .msg-edit-input { width: 100%; box-sizing: border-box; resize: none; font: inherit; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); padding: 8px 10px; margin-top: 6px; }
   .msg-edit-row { display: flex; gap: 6px; margin-top: 6px; }
@@ -374,6 +380,16 @@
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
   .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding-block: 8px; padding-inline-start: 12px; padding-inline-end: 8px; }
+  /* Item C (responsive): the composer sticks 16px above the
+     viewport bottom and the PAGE scrolls (the log itself does
+     not scroll internally), so log content slides through the
+     16px strip below the card as the user scrolls — measured
+     at 320px, a bot "D" avatar peeking out at y≈785. This
+     skirt paints the page background over exactly that strip,
+     so the gap below the composer always reads as empty page,
+     never as stray message content. Keep its height in sync
+     with the composer's `bottom` above. */
+  .composer::after { content: ""; position: absolute; top: 100%; left: 0; right: 0; height: 16px; background: var(--bg); }
   /* Pills inside the composer (Gemini-style): the main chat
      composer is a column — input row on top, pill row below,
      both inside the same rounded box. The notebook/tutor
@@ -480,15 +496,34 @@
   .composer-pills { position: relative; }
   .pill-caret { font-size: .7rem; line-height: 1; margin-inline-start: -2px; }
   /* §97 (item 6): floating scroll-to-bottom button (↓) above
-     the composer, ChatGPT-style. Sticky to the viewport
-     bottom while the log scrolls, so it floats over the log
-     when scrolled up and rests just above the composer at
-     the bottom; align-self: flex-end puts it on the
-     inline-end side in both directions (left in RTL, right
-     in LTR) without hardcoding a side. 40px tap target,
-     theme variables, subtle shadow. [hidden] hides it. */
-  .scroll-bottom-btn { position: sticky; bottom: 120px; z-index: 5; align-self: center; flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
+     the composer, ChatGPT-style. It lives INSIDE the composer
+     as its first child and is absolutely positioned 8px above
+     the composer's top edge, horizontally centered — so it is
+     ALWAYS directly above the writing area, never floating
+     over message text mid-screen, and it rides up and down
+     as the composer grows (textarea to ~5 lines, libraries
+     bar expands/collapses). The composer is position: sticky,
+     so it is the positioned ancestor. 40px tap target, theme
+     variables, subtle shadow. [hidden] hides it. */
+  /* Item B (scroll button, revised): the ↓ button is an
+     IN-FLOW child of the composer — directly above the
+     writing row, horizontally centered, 8px gap — so it
+     NEVER overlaps message text. The first version anchored
+     it absolute above the composer's top edge, but with the
+     libraries bar expanded the composer card is ~500px
+     tall, so the button still floated mid-screen over the
+     log (measured in Chromium at 320/360px, EN + AR). In
+     flow it rides inside the composer card and the log can
+     never slide under it; when hidden it collapses to zero
+     height and the composer is unchanged. */
+  .scroll-bottom-btn { position: static; align-self: center; flex-shrink: 0; margin: 0 0 8px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
   .scroll-bottom-btn[hidden] { display: none; }
+  /* The notebook composer is a column like .composer-main
+     (button above the input row); its input row keeps the
+     old centered alignment and the input flexes to fill it. */
+  .composer-nb { flex-direction: column; align-items: stretch; }
+  .composer-nb .composer-row { align-items: center; }
+  .composer-row #notebook-input { flex: 1; min-width: 0; }
   .effort-picker { position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; min-width: 240px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; z-index: 20; }
   .effort-picker[hidden] { display: none; }
   .effort-picker-title { font-size: .78rem; font-weight: 700; color: var(--muted); padding: 6px 10px 4px; }
@@ -848,9 +883,6 @@
       <button type="button" class="secondary" id="doc-listen-btn" data-i18n="listen_summary">Listen to the summary</button>
     </div>
     <div class="chat" id="chat-log"></div>
-    <!-- §97 (item 6): floating scroll-to-bottom button — shows
-         only when scrolled up (refreshScrollBottomBtns). -->
-    <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
       <span class="muted" id="chat-attach-hint" hidden></span>
@@ -870,6 +902,10 @@
         <button type="button" class="composer-pill" id="tutor-quiz-btn" data-i18n="tutor_quiz_me">Quiz me</button>
         <button type="button" class="composer-pill" id="tutor-plan-btn" data-i18n="tutor_study_plan">Study plan</button>
       </div>
+      <!-- Item B (scroll button, revised): in-flow, immediately
+           above the writing row — shows only when scrolled up
+           (refreshScrollBottomBtns); never overlaps messages. -->
+      <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
       <div class="composer-row">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
       <textarea id="chat-input" rows="1" data-i18n-ph="chat_ph" placeholder="Type a message…"></textarea>
@@ -1099,12 +1135,15 @@
         <p class="muted" id="nb-chips-hint" data-i18n="nb_chips_hint" hidden>أضف مصدرًا أولاً لتفعيل الاقتراحات.</p>
       </div>
       <div class="chat" id="notebook-log"></div>
-      <!-- §97 (item 6): floating scroll-to-bottom button — shows
-           only when scrolled up (refreshScrollBottomBtns). -->
-      <button type="button" class="scroll-bottom-btn" id="nb-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
-      <div class="composer">
+      <div class="composer composer-nb">
+        <!-- Item B (scroll button, revised): in-flow, immediately
+             above the writing row — shows only when scrolled up
+             (refreshScrollBottomBtns); never overlaps messages. -->
+        <button type="button" class="scroll-bottom-btn" id="nb-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
+        <div class="composer-row">
         <input type="text" id="notebook-input" data-i18n-ph="nb_ph" placeholder="Ask about this notebook…">
         <button type="button" class="icon-btn send" id="notebook-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
+        </div>
       </div>
     </div>
 
@@ -1888,19 +1927,19 @@ const I18N = {
     code_copy: "Copy",
     code_copied: "Copied!",
     // §108 (message actions): per-message buttons — retry/edit
-    // on user bubbles; copy/regenerate/like/dislike/read-aloud/
-    // share on bot replies.
+    // on user bubbles; copy/regenerate/like/dislike/read-aloud
+    // on bot replies.
     msg_copy: "Copy",
     msg_copied: "Copied!",
     msg_regenerate: "Regenerate",
     msg_retry: "Resend",
     msg_edit: "Edit",
+    msg_resend_busy: "Still sending the previous message — please wait a moment, then try again.",
     msg_save: "Save",
     msg_cancel: "Cancel",
     msg_like: "Like",
     msg_dislike: "Dislike",
     msg_read_aloud: "Read aloud",
-    msg_share: "Share",
     msg_edit_ph: "Edit your message…",
     fc_question: "Question",
     fc_answer: "Answer",
@@ -2432,19 +2471,19 @@ const I18N = {
     code_copy: "نسخ",
     code_copied: "تم النسخ!",
     // §108 (message actions): per-message buttons — retry/edit
-    // on user bubbles; copy/regenerate/like/dislike/read-aloud/
-    // share on bot replies.
+    // on user bubbles; copy/regenerate/like/dislike/read-aloud
+    // on bot replies.
     msg_copy: "نسخ",
     msg_copied: "تم النسخ!",
     msg_regenerate: "إعادة التوليد",
     msg_retry: "إعادة الإرسال",
     msg_edit: "تعديل",
+    msg_resend_busy: "ما زالت الرسالة السابقة قيد الإرسال — انتظر لحظة ثم أعد المحاولة.",
     msg_save: "حفظ",
     msg_cancel: "إلغاء",
     msg_like: "أعجبني",
     msg_dislike: "لم يعجبني",
     msg_read_aloud: "اقرأ بصوت عالٍ",
-    msg_share: "مشاركة",
     msg_edit_ph: "عدّل رسالتك…",
     fc_question: "السؤال",
     fc_answer: "الإجابة",
@@ -5021,6 +5060,18 @@ function syncChatToServer() {
   const fields = { title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null };
   const payload = JSON.stringify(fields);
   if (payload === _lastSyncPayloadById.get(chatId)) return;
+  // Fix round (edit-resend): the server's newer-wins guard
+  // (§96 _is_stale_upsert) treats a strictly shorter array
+  // with NO timestamp as stale and keeps its copy — an edit
+  // that deletes a reply then PUTs [edited question] was
+  // ALWAYS rejected, so the delete never reached the server
+  // and a later pull/reopen resurrected the old reply under
+  // the new answer. Send this save's timestamp with the PUT:
+  // a shorter array WITH a newer timestamp is a legitimate
+  // trim and is accepted. The stamp rides in the fired body
+  // only, never in the dedup payload (it changes on every
+  // save and would defeat the skip-when-unchanged check).
+  const updatedAt = new Date(rec.updated || Date.now()).toISOString();
   const syncId = chatId;
   const prev = _syncTimers.get(syncId);
   if (prev) clearTimeout(prev);
@@ -5029,7 +5080,7 @@ function syncChatToServer() {
     _lastSyncPayloadById.set(syncId, payload);
     api("/chat/sessions/" + encodeURIComponent(syncId), {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(Object.assign({}, fields, { version: nextChatVersion(syncId) }))
+      body: JSON.stringify(Object.assign({}, fields, { updated_at: updatedAt, version: nextChatVersion(syncId) }))
     }).then((res) => {
       if (res && typeof res.version === "number") noteChatVersion(syncId, res.version);
       // §98 (F-31): kept_server means the server kept its newer
@@ -5083,7 +5134,11 @@ async function pullChatsFromServer() {
       try {
         const res = await api("/chat/sessions/" + encodeURIComponent(c.id), {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null, version: nextChatVersion(c.id) })
+          // Fix round (edit-resend): carry this copy's
+          // timestamp, so a legitimate trim (a deleted reply)
+          // is not rejected by the server's shorter-array
+          // guard (§96 _is_stale_upsert).
+          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null, updated_at: new Date(freshUp.updated || Date.now()).toISOString(), version: nextChatVersion(c.id) })
         });
         if (res && typeof res.version === "number") noteChatVersion(c.id, res.version);
         return { ok: true, c, freshUp };
@@ -9387,18 +9442,19 @@ function plainTextFromMarkdown(text) {
 }
 // Copy a reply's readable text. Mirrors copyCodeText (same
 // clipboard + fallback path) and sets the same harness hook
-// with the copied string. The button shows a brief ✓ state.
+// with the copied string. The button shows a brief check-icon
+// state (SVG, same stroke language as the action icons).
 function copyMessageText(btn, text) {
   window.__lastCopiedText = text;
   const done = () => {
     if (!btn || !btn.isConnected) return;
-    btn.textContent = "✓";
+    btn.innerHTML = MSG_ICONS.check;
     btn.classList.add("copied");
     btn.setAttribute("aria-label", t("msg_copied"));
     btn.title = t("msg_copied");
     setTimeout(() => {
       if (!btn.isConnected) return;
-      btn.textContent = btn.dataset.icon || "⧉";
+      btn.innerHTML = MSG_ICONS[btn.dataset.icon] || "";
       btn.classList.remove("copied");
       btn.setAttribute("aria-label", btn.dataset.label || "");
       btn.title = btn.dataset.label || "";
@@ -9412,36 +9468,61 @@ function copyMessageText(btn, text) {
   } catch (e) {}
   fallbackCopy(text, done);
 }
+// Message action icons — polished inline SVG in the app's own
+// design language (thin outline stroke, uniform width, muted
+// color via currentColor), same stroke treatment as the chevron
+// SVG in the libraries bar. No text/emoji glyphs anywhere in
+// the action rows: the buttons carry an <svg> only, so they
+// render identically in both languages and at any font size.
+const MSG_ICON_ATTRS = 'width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+const MSG_ICONS = {
+  copy: '<svg ' + MSG_ICON_ATTRS + '><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  regenerate: '<svg ' + MSG_ICON_ATTRS + '><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  retry: '<svg ' + MSG_ICON_ATTRS + '><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  edit: '<svg ' + MSG_ICON_ATTRS + '><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>',
+  like: '<svg ' + MSG_ICON_ATTRS + '><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>',
+  dislike: '<svg ' + MSG_ICON_ATTRS + '><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H6.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>',
+  "read-aloud": '<svg ' + MSG_ICON_ATTRS + '><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>',
+  check: '<svg ' + MSG_ICON_ATTRS + '><polyline points="20 6 9 17 4 12"/></svg>'
+};
 function buildMessageActions(m, div, displayText) {
   const bar = document.createElement("div");
   bar.className = "msg-actions";
-  const mk = (action, icon, label) => {
+  const mk = (action, iconName, label) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "msg-action";
     b.dataset.action = action;
-    b.dataset.icon = icon;
+    b.dataset.icon = iconName;
     b.dataset.label = label;
-    b.textContent = icon;
+    b.innerHTML = MSG_ICONS[iconName] || "";
     b.setAttribute("aria-label", label);
     b.title = label;
     return b;
   };
   if (m.who === "user") {
-    const retry = mk("retry", "↻", t("msg_retry"));
+    const retry = mk("retry", "retry", t("msg_retry"));
     retry.addEventListener("click", async () => {
-      if (busyThreads.has(chatId)) return;
+      if (busyThreads.has(chatId)) { addChatMsg("bot", t("msg_resend_busy"), {}); return; }
       const i = chatMsgs.indexOf(m);
       if (i < 0) return;
       // Delete the following bot reply, if one exists, then
       // re-run the same text through the normal send path —
       // no second user bubble (routeText never adds one).
-      if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") chatMsgs.splice(i + 1, 1);
+      // A failed resend must never fail silently: the deleted
+      // reply is kept so it can be restored, and the user gets
+      // an honest error instead of a vanished answer.
+      let deleted = null;
+      if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") deleted = chatMsgs.splice(i + 1, 1)[0];
       saveCurrentChat();
       renderChatLog();
-      await resendChatMessage(m.text || "", { mode: m.chat_mode || m.mode || currentMode });
+      const ok = await resendChatMessage(m.text || "", { mode: m.chat_mode || m.mode || currentMode });
+      if (!ok) {
+        if (deleted) { chatMsgs.splice(i + 1, 0, deleted); saveCurrentChat(); renderChatLog(); }
+        addChatMsg("bot", t("msg_resend_busy"), {});
+      }
     });
-    const edit = mk("edit", "✎", t("msg_edit"));
+    const edit = mk("edit", "edit", t("msg_edit"));
     edit.addEventListener("click", () => {
       if (busyThreads.has(chatId)) return;
       const ta = document.createElement("textarea");
@@ -9469,42 +9550,67 @@ function buildMessageActions(m, div, displayText) {
       save.addEventListener("click", async () => {
         const next = ta.value.trim();
         if (!next || next === (m.text || "")) { renderChatLog(); return; }
+        // A send may have started while the editor was open
+        // (the composer stays live) — never delete the old
+        // reply into a busy thread; say so honestly instead.
+        if (busyThreads.has(chatId)) { renderChatLog(); addChatMsg("bot", t("msg_resend_busy"), {}); return; }
         const i = chatMsgs.indexOf(m);
         if (i < 0) { renderChatLog(); return; }
+        const oldText = m.text;
         m.text = next;
-        if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") chatMsgs.splice(i + 1, 1);
+        let deleted = null;
+        if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") deleted = chatMsgs.splice(i + 1, 1)[0];
         saveCurrentChat();
         renderChatLog();
-        await resendChatMessage(next, { mode: m.chat_mode || m.mode || currentMode });
+        const ok = await resendChatMessage(next, { mode: m.chat_mode || m.mode || currentMode });
+        if (!ok) {
+          // Defense in depth: a failed resend restores the
+          // deleted reply AND the original question, and says
+          // so — never a duplicated or vanished answer.
+          m.text = oldText;
+          if (deleted) chatMsgs.splice(i + 1, 0, deleted);
+          saveCurrentChat();
+          renderChatLog();
+          addChatMsg("bot", t("msg_resend_busy"), {});
+        }
       });
     });
     bar.appendChild(retry);
     bar.appendChild(edit);
     return bar;
   }
-  // Bot reply: copy / regenerate / like / dislike / read aloud /
-  // share. Regenerate only exists when a user message precedes
-  // this reply (a greeting has none to re-run).
-  const copy = mk("copy", "⧉", t("msg_copy"));
+  // Bot reply: copy / regenerate / like / dislike / read aloud.
+  // Regenerate only exists when a user message precedes this
+  // reply (a greeting has none to re-run). Share was removed
+  // in the follow-up round (user request) — no share button.
+  const copy = mk("copy", "copy", t("msg_copy"));
   copy.addEventListener("click", () => copyMessageText(copy, plainTextFromMarkdown(displayText || "")));
   const idx = chatMsgs.indexOf(m);
   let prevUser = null;
   for (let i = idx - 1; i >= 0; i--) { if (chatMsgs[i].who === "user") { prevUser = chatMsgs[i]; break; } }
   let regen = null;
   if (prevUser) {
-    regen = mk("regenerate", "↻", t("msg_regenerate"));
+    regen = mk("regenerate", "regenerate", t("msg_regenerate"));
     regen.addEventListener("click", async () => {
-      if (busyThreads.has(chatId)) return;
+      if (busyThreads.has(chatId)) { addChatMsg("bot", t("msg_resend_busy"), {}); return; }
       const j = chatMsgs.indexOf(m);
       if (j < 0) return;
-      chatMsgs.splice(j, 1);
+      const deleted = chatMsgs.splice(j, 1)[0];
       saveCurrentChat();
       renderChatLog();
-      await resendChatMessage(prevUser.text || "", { mode: prevUser.chat_mode || prevUser.mode || currentMode });
+      const ok = await resendChatMessage(prevUser.text || "", { mode: prevUser.chat_mode || prevUser.mode || currentMode });
+      if (!ok) {
+        // Defense in depth: a failed resend restores the
+        // deleted reply and says so — never a vanished answer.
+        chatMsgs.splice(j, 0, deleted);
+        saveCurrentChat();
+        renderChatLog();
+        addChatMsg("bot", t("msg_resend_busy"), {});
+      }
     });
   }
-  const like = mk("like", "👍", t("msg_like"));
-  const dislike = mk("dislike", "👎", t("msg_dislike"));
+  const like = mk("like", "like", t("msg_like"));
+  const dislike = mk("dislike", "dislike", t("msg_dislike"));
   // Votes live on the stored record (local persistence only —
   // no server endpoint): toggling updates the record + saves
   // it, and paints the state in place — never a re-render, so
@@ -9517,23 +9623,13 @@ function buildMessageActions(m, div, displayText) {
   like.addEventListener("click", () => { m.vote = m.vote === "like" ? null : "like"; saveCurrentChat(); paintVote(); });
   dislike.addEventListener("click", () => { m.vote = m.vote === "dislike" ? null : "dislike"; saveCurrentChat(); paintVote(); });
   paintVote();
-  const read = mk("read-aloud", "🔊", t("msg_read_aloud"));
+  const read = mk("read-aloud", "read-aloud", t("msg_read_aloud"));
   read.addEventListener("click", () => speakReply(displayText || "", m.lang));
-  const share = mk("share", "↗", t("msg_share"));
-  share.addEventListener("click", async () => {
-    const shareText = plainTextFromMarkdown(displayText || "");
-    if (navigator.share) {
-      try { await navigator.share({ text: shareText }); } catch (e) { /* user cancelled — silent */ }
-      return;
-    }
-    copyMessageText(share, shareText);
-  });
   bar.appendChild(copy);
   if (regen) bar.appendChild(regen);
   bar.appendChild(like);
   bar.appendChild(dislike);
   bar.appendChild(read);
-  bar.appendChild(share);
   return bar;
 }
 function buildMessageNode(m, opts) {
@@ -9931,7 +10027,10 @@ function syncThreadToServer(threadId) {
   if (!rec) return;
   api("/chat/sessions/" + encodeURIComponent(threadId), {
     method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null, version: nextChatVersion(threadId) })
+    // Fix round (edit-resend): carry this copy's timestamp,
+    // so a legitimate trim is not rejected by the server's
+    // shorter-array guard (§96 _is_stale_upsert).
+    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null, updated_at: new Date(rec.updated || Date.now()).toISOString(), version: nextChatVersion(threadId) })
   }).then((res) => { if (res && typeof res.version === "number") noteChatVersion(threadId, res.version); }).catch(() => {});
 }
 function appendStoredBotMsg(threadId, text, opts) {
