@@ -1,8 +1,10 @@
 /* Phase 7 (libraries) regression harness (jsdom): DocuMind
    Live Multi-Library Arabic RAG frontend.
-   Pins that the Libraries pill opens the libraries bar (and
-   hides the three-way source selector while it is on), the
-   scope selector switches library scope, the mode selector
+   Libraries is a sixth MODE (2026-12-08), not a composer
+   toggle: the mode slider carries a libraries chip, and
+   switching to it opens the libraries bar (hiding the
+   three-way source selector while it is on) while the scope
+   selector switches library scope, the mode selector
    switches the endpoint (question -> POST /qa/ask with the
    libraries scope, compare -> POST /libraries/compare,
    research -> POST /libraries/research), the book filter rides
@@ -14,7 +16,9 @@
    card per scholar with agreement/disagreement sections,
    research renders themes + bibliography + coverage note,
    empty and error states render, and a normal send with
-   Libraries off still goes to /agent/chat.
+   Libraries off still goes to /agent/chat. The libraries bar
+   is visible ONLY in libraries mode, and DeepThink shows
+   there like in tutor/free chat.
    §107: the details rows are COLLAPSED by default behind a
    slim header (summary of the current picks + chevron), the
    two lib selectors wrap instead of overflowing a 360px
@@ -144,7 +148,14 @@ const fakeFetch = async (path, opts = {}) => {
   try { body = opts.body ? JSON.parse(opts.body) : null; } catch (e) { body = null; }
   calls.push({ method, path, body });
   if (path === "/config") return mkResponse({ supabase_configured: false });
-  if (path === "/agent/modes") return mkResponse({ modes: [{ id: "free" }, { id: "documents" }, { id: "tutor" }, { id: "deep_research" }, { id: "writing" }] });
+  if (path === "/agent/modes") return mkResponse({ modes: [
+    { id: "free", label_ar: "محادثة حرة", label_en: "Free chat", group: "chat", icon: "chat", placeholder_ar: "اكتب رسالة…", placeholder_en: "Type a message…", suggestions: [{ ar: "اشرح لي التعلم العميق", en: "Explain deep learning to me" }], pills: { search: true, deepthink: true, documents: true } },
+    { id: "documents", label_ar: "المستندات", label_en: "Documents", group: "search", icon: "folder", placeholder_ar: "اسأل عن مستنداتك…", placeholder_en: "Ask about your documents…", suggestions: [{ ar: "لخّص لي مستنداتي", en: "Summarize my documents" }], pills: { search: true, deepthink: true, documents: true } },
+    { id: "tutor", label_ar: "المدرس", label_en: "Tutor", group: "learn", icon: "teacher", placeholder_ar: "اسأل المدرّس…", placeholder_en: "Ask your tutor…", suggestions: [{ ar: "اشرح لي الانقسام", en: "Explain mitosis" }], pills: { search: true, deepthink: true, documents: true } },
+    { id: "deep_research", label_ar: "بحث معمّق", label_en: "Deep research", group: "search", icon: "search", placeholder_ar: "ما الموضوع الذي أبحث فيه بعمق؟", placeholder_en: "What should I research in depth?", suggestions: [{ ar: "ابحث في الثقوب السوداء", en: "Research black holes" }], pills: { search: true, deepthink: true, documents: true } },
+    { id: "writing", label_ar: "الكتابة", label_en: "Writing", group: "create", icon: "pen", placeholder_ar: "ماذا نكتب؟", placeholder_en: "What should we write?", suggestions: [{ ar: "ساعدني أكتب خطاب تقديم", en: "Help me draft a cover letter" }], pills: { search: true, deepthink: true, documents: true } },
+    { id: "libraries", label_ar: "المكتبات", label_en: "Libraries", group: "search", icon: "book", placeholder_ar: "اسأل في المكتبات…", placeholder_en: "Ask the libraries…", suggestions: [{ ar: "ما هي أركان الصلاة حسب كل مذهب؟", en: "What are the pillars of prayer in each school?" }], pills: { search: true, deepthink: true, documents: true } },
+  ] });
   if (path === "/libraries/providers") {
     if (providersMode === "error") return mkResponse({ detail: "boom" }, false, 502);
     return mkResponse({ request_id: "r1", providers: [
@@ -283,18 +294,29 @@ function check(name, ok, extra) {
     await flush(60);
     await flush(60);
   }
+  // Libraries mode (2026-12-08): the mode slider is the only
+  // entry now — the old composer pill is gone. These helpers
+  // switch modes by clicking the slider chips (the real UI
+  // path: setMode -> applyModeUI -> refreshLibrariesBar).
+  const libChip = () => document.querySelector('#mode-slider-track .mode-chip[data-mode="libraries"]');
+  const freeChip = () => document.querySelector('#mode-slider-track .mode-chip[data-mode="free"]');
+  async function enterLibraries() { libChip().click(); await flush(60); }
+  async function enterFree() { freeChip().click(); await flush(60); }
   await flush(60);
 
-  check("1 libraries pill renders in the pills row", !!$("pill-libraries"));
+  check("1 libraries mode chip renders in the mode slider (6 modes, libraries last)",
+    !!libChip() &&
+    document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]").length === 6 &&
+    [...document.querySelectorAll("#mode-slider-track .mode-chip[data-mode]")].map((b) => b.dataset.mode).join(",") === "free,documents,tutor,deep_research,writing,libraries");
   check("2 libraries bar hidden by default", !!$("libraries-bar") && $("libraries-bar").hidden);
   check("3 source selector visible by default", !!$("source-selector") && !$("source-selector").hidden);
 
-  $("pill-libraries").click();
-  await flush(60);
-  await flush(60);
-  check("4 clicking the pill opens the bar", !!$("libraries-bar") && !$("libraries-bar").hidden);
-  check("5 pill aria-pressed tracks the toggle", $("pill-libraries").getAttribute("aria-pressed") === "true");
-  check("6 source selector hidden while libraries is on", !!$("source-selector") && $("source-selector").hidden);
+  await enterLibraries();
+  check("4 switching to libraries mode opens the bar", !!$("libraries-bar") && !$("libraries-bar").hidden);
+  check("5 libraries chip is active (aria-current) and the free chip is not",
+    libChip().classList.contains("active") && libChip().getAttribute("aria-current") === "true" &&
+    !freeChip().classList.contains("active"));
+  check("6 source selector hidden while libraries mode is on", !!$("source-selector") && $("source-selector").hidden);
   check("7 providers + health fetched on open", hasCall("GET", "/libraries/providers") && hasCall("GET", "/libraries/health"));
   const provDots = [...document.querySelectorAll("#lib-provider-status .lib-provider")];
   check("8 provider indicators show both libraries", provDots.length === 2 &&
@@ -303,7 +325,8 @@ function check(name, ok, extra) {
     provDots[0].querySelector(".lib-dot").className.includes("ok") &&
     provDots[1].querySelector(".lib-dot").className.includes("error") &&
     provDots[1].textContent.includes("unavailable"));
-  check("10 deepthink pill hidden while libraries is on", !!$("pill-deepthink") && $("pill-deepthink").hidden);
+  check("10 deepthink pill is VISIBLE in libraries mode (available like tutor/free chat)",
+    !!$("pill-deepthink") && !$("pill-deepthink").hidden);
 
   const scopeSegs = [...document.querySelectorAll("#lib-scope-selector [data-lib-scope]")];
   check("11 scope selector renders all / shamela / turath", scopeSegs.length === 3 &&
@@ -463,10 +486,9 @@ function check(name, ok, extra) {
     logText().includes("The library search failed"));
 
   qaMode = "answer";
-  $("pill-libraries").click();
-  await flush(30);
-  check("36 toggling libraries off restores the source selector",
-    $("pill-libraries").getAttribute("aria-pressed") === "false" &&
+  await enterFree();
+  check("36 switching to free mode restores the source selector and hides the bar",
+    freeChip().classList.contains("active") &&
     !$("source-selector").hidden && $("libraries-bar").hidden);
   check("37 three-way source selector still switches (model/search/documents)",
     (() => {
@@ -486,7 +508,7 @@ function check(name, ok, extra) {
   // honestly instead of showing fake availability.
   providersMode = "error";
   healthMode = "error";
-  const dom2 = makeDom({ "documind-libraries": "on" });
+  const dom2 = makeDom({ "documind-last-mode": "libraries" });
   const w2 = dom2.window;
   const d2 = w2.document;
   await flush(60);
@@ -496,7 +518,7 @@ function check(name, ok, extra) {
 
   // §107: the collapsed/expanded pick persists across a
   // simulated reload (fresh JSDOM seeded from localStorage).
-  const dom3 = makeDom({ "documind-libraries": "on", "documind-lib-details": "open" });
+  const dom3 = makeDom({ "documind-last-mode": "libraries", "documind-lib-details": "open" });
   const w3 = dom3.window;
   const d3 = w3.document;
   await flush(60);
@@ -504,25 +526,23 @@ function check(name, ok, extra) {
     !d3.getElementById("lib-details").hidden &&
     d3.getElementById("lib-details-toggle").getAttribute("aria-expanded") === "true" &&
     d3.getElementById("lib-details-summary").textContent === "All libraries · General question");
-  const dom4 = makeDom({ "documind-libraries": "on" });
+  const dom4 = makeDom({ "documind-last-mode": "libraries" });
   const d4 = dom4.window.document;
   await flush(60);
   check("49 details default collapsed on a fresh load (no stored pick)",
     d4.getElementById("lib-details").hidden &&
     d4.getElementById("lib-details-toggle").getAttribute("aria-expanded") === "false");
 
-  // §107: the Libraries pill mode toggle still works
-  // unchanged after all of the above (off -> on -> off), and
-  // toggling it preserves the stored details state.
+  // Libraries mode: switching modes off -> on -> off still
+  // works unchanged, and toggling it preserves the stored
+  // details state.
   const storedOpen = window.localStorage.getItem("documind-lib-details") === "open";
-  $("pill-libraries").click();
-  await flush(30);
-  const pillOnOk = $("pill-libraries").getAttribute("aria-pressed") === "true" &&
+  await enterLibraries();
+  const libOnOk = libChip().classList.contains("active") &&
     !$("libraries-bar").hidden && $("lib-details").hidden === !storedOpen;
-  $("pill-libraries").click();
-  await flush(30);
-  check("50 Libraries pill toggle unchanged (bar + details state survive off/on)",
-    pillOnOk && $("pill-libraries").getAttribute("aria-pressed") === "false" &&
+  await enterFree();
+  check("50 mode switch off/on unchanged (bar + details state survive leaving and re-entering libraries mode)",
+    libOnOk && freeChip().classList.contains("active") &&
     $("libraries-bar").hidden && !$("source-selector").hidden);
 
   // §108 (composer): the input is an auto-growing textarea
@@ -572,8 +592,7 @@ function check(name, ok, extra) {
   // §108 (double typing): a libraries send shows exactly ONE
   // "Typing..." indicator mid-flight — sendChat's outer one
   // and sendLibraries' inner one share a single bubble.
-  $("pill-libraries").click();
-  await flush(30);
+  await enterLibraries();
   modeSegs[0].click();
   scopeSegs[0].click();
   composerInput.value = "ما هي أقوال العلماء في شروط صحة البيع؟";
@@ -662,10 +681,9 @@ function check(name, ok, extra) {
   // §108 (message actions): retry/edit on user bubbles;
   // copy/regenerate/like/dislike/read-aloud on bot replies
   // (share removed in the follow-up round). Icons are inline
-  // SVG, not text/emoji glyphs. Turn Libraries off and open a
-  // plain free-mode exchange to exercise them on.
-  $("pill-libraries").click();
-  await flush(30);
+  // SVG, not text/emoji glyphs. Leave libraries mode and open
+  // a plain free-mode exchange to exercise them on.
+  await enterFree();
   await send("2+2");
   await flush(60);
   await flush(60);
@@ -793,8 +811,7 @@ function check(name, ok, extra) {
   qaDelayMs = 1500;
   $("chat-new-btn").click();
   await flush(60);
-  $("pill-libraries").click();
-  await flush(60);
+  await enterLibraries();
   const q1 = "ما هي نواقض الإسلام";
   const q2 = "ما هي نواقض الايمان";
   await send(q1);
@@ -862,15 +879,15 @@ function check(name, ok, extra) {
 
   // Item C (responsive): the wide rows scroll INSIDE
   // themselves instead of pushing the page wider — the mode
-  // slider (5 pills, only ~3 fit at 360px) and the composer
-  // pill row (DeepThink + Libraries + source selector).
+  // slider (6 pills, only ~3 fit at 360px) and the composer
+  // pill row (DeepThink + source selector).
   // jsdom has no layout, so these pin the rules that make
   // the rows scrollable; the measured proof (no element
   // exceeds the viewport at 320/360/480/768/1024, EN + AR,
   // 1x/1.25x, bar expanded, composer grown) is the headless
   // Chromium audit in /tmp/responsive-audit/report.json.
   const cs2 = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
-  check("78 mode slider scrolls sideways at phone widths (all 5 pills reachable, no page overflow)",
+  check("78 mode slider scrolls sideways at phone widths (all 6 pills reachable, no page overflow)",
     (() => {
       const track = $("mode-slider-track");
       const chip = track && track.querySelector(".mode-chip");
@@ -917,13 +934,13 @@ function check(name, ok, extra) {
       ta.value = "سطر أول\nسطر ثانٍ\nسطر ثالث\nسطر رابع\nسطر خامس";
       ta.dispatchEvent(new window.Event("input", { bubbles: true }));
       const grownOk = ta.style.height === "132px" && btn.parentElement.classList.contains("composer-wrap") && cs(btn, "position") === "absolute";
-      if ($("libraries-bar").hidden) $("pill-libraries").click();
+      if ($("libraries-bar").hidden) libChip().click();
       if ($("lib-details").hidden) $("lib-details-toggle").click();
       const expandedOk = !$("libraries-bar").hidden && btn.parentElement.classList.contains("composer-wrap") &&
         cs(btn, "bottom") === "calc(100% + 8px)" && cs(btn, "left") === "50%";
       delete ta.scrollHeight;
       ta.value = ""; ta.dispatchEvent(new window.Event("input", { bubbles: true }));
-      if (!$("libraries-bar").hidden) $("pill-libraries").click();
+      if (!$("libraries-bar").hidden) freeChip().click();
       return grownOk && expandedOk;
     })());
 
@@ -1078,6 +1095,83 @@ function check(name, ok, extra) {
         cs(card, "overflow-y") === "auto" &&
         cs(card, "height") === "100%";
     })());
+
+  // Libraries mode (2026-12-08): the bar is this mode's
+  // composer control — visible ONLY in libraries mode, hidden
+  // in every other mode, and the picks survive leaving and
+  // re-entering the mode.
+  await enterLibraries();
+  const barInLib = !$("libraries-bar").hidden;
+  const scopeBefore = window.localStorage.getItem("documind-lib-scope");
+  const modeBefore = window.localStorage.getItem("documind-lib-mode");
+  let barHiddenElsewhere = true;
+  for (const id of ["tutor", "writing", "documents", "free"]) {
+    document.querySelector(`#mode-slider-track .mode-chip[data-mode="${id}"]`).click();
+    await flush(30);
+    barHiddenElsewhere = barHiddenElsewhere && $("libraries-bar").hidden;
+  }
+  await enterLibraries();
+  check("93 libraries bar is visible ONLY in libraries mode (hidden in tutor/writing/documents/free)",
+    barInLib && barHiddenElsewhere && !$("libraries-bar").hidden);
+  check("94 leaving and re-entering libraries mode keeps the scope/mode picks",
+    window.localStorage.getItem("documind-lib-scope") === scopeBefore &&
+    window.localStorage.getItem("documind-lib-mode") === modeBefore);
+
+  // Libraries mode: the mode gates admit it — DeepThink and
+  // Search apply there, and the server registry lists it.
+  check("95 libraries mode passes the pill gates (deepthink + search) and is a listed mode",
+    typeof window.pillEnabled === "function" &&
+    window.pillEnabled("libraries", "deepthink") === true &&
+    window.pillEnabled("libraries", "search") === true &&
+    window.getModes().includes("libraries") &&
+    window.getModes().length === 6);
+
+  // Libraries mode: a libraries send stamps the thread mode
+  // "libraries" (first message), so the history badge and the
+  // mode filter treat it like any other mode's thread. Start
+  // a FRESH thread first: the drawer checks above seeded
+  // free-mode threads, and the badge is the mode the thread
+  // was created in (§96) — a libraries message inside a free
+  // thread correctly keeps the free badge.
+  $("chat-new-btn").click();
+  await flush(60);
+  await enterLibraries();
+  modeSegs[0].click();
+  scopeSegs[0].click();
+  await send("ما هي نواقض الإسلام؟");
+  const libThread = (() => {
+    const d = window.loadStoredChats();
+    return (d.chats || []).find((c) => c.id === d.activeId) || null;
+  })();
+  check("96 a libraries send stamps the thread mode libraries (badge + history filter)",
+    !!libThread && window.chatModeOf(libThread) === "libraries" &&
+    libThread.msgs.some((m) => m.who === "user" && m.mode === "libraries") &&
+    (() => {
+      window.renderRecentFilter();
+      return [...document.querySelectorAll("#recent-mode-filter option")].some((o) => o.value === "libraries");
+    })());
+
+  // Libraries mode: migration from the old toggle — a user
+  // who had documind-libraries=on when this landed restores
+  // into libraries mode, and the old key is removed.
+  const dom5 = makeDom({ "documind-libraries": "on" });
+  const w5 = dom5.window;
+  const d5 = w5.document;
+  await flush(60);
+  check("97 old toggle ON migrates into libraries mode (bar visible, chip active, old key removed)",
+    !d5.getElementById("libraries-bar").hidden &&
+    d5.querySelector('#mode-slider-track .mode-chip[data-mode="libraries"]').classList.contains("active") &&
+    w5.localStorage.getItem("documind-libraries") === null &&
+    w5.localStorage.getItem("documind-last-mode") === "libraries");
+
+  // Libraries mode: the source selector is hidden here but
+  // the DeepThink pill is NOT (it is available, like tutor
+  // and free chat) — and both come back in free mode.
+  await enterLibraries();
+  const libDtVisible = !$("pill-deepthink").hidden && $("source-selector").hidden;
+  await enterFree();
+  check("98 in libraries mode the source selector hides but DeepThink stays visible; both return in free mode",
+    libDtVisible && !$("pill-deepthink").hidden && !$("source-selector").hidden);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

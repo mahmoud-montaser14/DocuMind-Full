@@ -93,11 +93,12 @@ def _no_llm(monkeypatch):
 # --- Registry ---------------------------------------------------------
 
 
-# §92: the slider lists exactly these 5 modes. The other 9
+# §92: the slider lists exactly these 6 modes. The other 9
 # live in LEGACY_MODES — still accepted by POST /agent/chat,
 # never listed.
 KEPT_IDS = {
     "free", "documents", "tutor", "deep_research", "writing",
+    "libraries",
 }
 
 LEGACY_IDS = {
@@ -106,13 +107,13 @@ LEGACY_IDS = {
 }
 
 
-def test_modes_endpoint_returns_five_listed():
+def test_modes_endpoint_returns_six_listed():
     r = client.get("/agent/modes")
     assert r.status_code == 200, r.text
     payload = r.json()
     modes = payload["modes"]
     assert {m["id"] for m in modes} == KEPT_IDS, modes
-    assert len(modes) == 5
+    assert len(modes) == 6
     # §92: no legacy id is ever listed.
     assert not ({m["id"] for m in modes} & LEGACY_IDS), modes
     # Change 7 verdict, pinned: no document_questions mode —
@@ -133,19 +134,20 @@ def test_modes_endpoint_returns_five_listed():
             assert chip["ar"] and chip["en"], chip
         assert set(m["pills"]) == {"search", "deepthink", "documents"}, m
     # §101 (reverses §100 Items 4/5): Search AND DeepThink are
-    # allowed in free, documents, deep_research, tutor AND
-    # writing — DeepThink works in tutor and writing normally
-    # now, by his explicit request.
+    # allowed in free, documents, deep_research, tutor,
+    # writing AND libraries — DeepThink works in tutor and
+    # writing normally now, by his explicit request, and in
+    # libraries mode too (2026-12-08).
     pill_modes = {m["id"] for m in modes
                   if m["pills"]["search"] or m["pills"]["deepthink"]}
     assert pill_modes == {"free", "documents", "deep_research",
-                          "tutor", "writing"}
+                          "tutor", "writing", "libraries"}
     assert {m["id"] for m in modes
             if m["pills"]["search"]} == pill_modes
     assert {m["id"] for m in modes
             if m["pills"]["deepthink"]} == {"free", "documents",
                                             "deep_research", "tutor",
-                                            "writing"}
+                                            "writing", "libraries"}
     # §86: the Documents pill is in every LISTED mode — and
     # in every legacy mode too (it rides on the message, never
     # on the mode).
@@ -160,7 +162,7 @@ def test_modes_registry_helpers():
     assert LEGACY_MODE_IDS == LEGACY_IDS
     assert MODE_IDS & LEGACY_MODE_IDS == set()
     assert PILL_MODES == {"free", "documents", "deep_research",
-                          "tutor", "writing"}
+                          "tutor", "writing", "libraries"}
     assert pills_allowed("free") and pills_allowed("documents")
     assert pills_allowed("deep_research")
     assert pills_allowed("tutor") and pills_allowed("writing")
@@ -192,7 +194,7 @@ def test_modes_registry_helpers():
     assert not deepthink_allowed("quiz") and not deepthink_allowed(None)
     assert MODE_MARKERS == {"deep_research": "/notebooks/research",
                             "audio_overview": "studio"}
-    assert len(list_modes()) == 5
+    assert len(list_modes()) == 6
     assert {m["id"] for m in list_modes()} == KEPT_IDS
     assert not ({m["id"] for m in list_modes()} & LEGACY_IDS)
     # list_modes returns copies: mutating one must not corrupt
@@ -996,7 +998,7 @@ def _llm_on(monkeypatch):
 
 
 def test_per_message_mode_all_modes_one_session(monkeypatch):
-    """Change 2: ONE session, all modes (5 listed + 9 legacy) —
+    """Change 2: ONE session, all modes (6 listed + 9 legacy) —
     every reply is
     badged with the mode of ITS OWN message, and the tutor
     quiz started first resumes after every switch. One chat

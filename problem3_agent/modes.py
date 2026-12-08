@@ -1,10 +1,13 @@
 """Unified-modes registry (server P3 build).
 
-The 5 listed modes of the unified chat (§92), shared contract
-with the client: GET /agent/modes returns this registry, and
-POST /agent/chat accepts `mode` (plus an optional `scope`) and
-answers in that mode. The client renders the mode picker from
-the registry — the server never hardcodes the UI.
+The 6 listed modes of the unified chat (§92 + libraries mode,
+2026-12-08: Libraries is a sixth mode in the slider, not a
+composer toggle — the client routes a libraries turn to the
+live Shamela / Turath endpoints instead of /agent/chat), shared
+contract with the client: GET /agent/modes returns this
+registry, and POST /agent/chat accepts `mode` (plus an optional
+`scope`) and answers in that mode. The client renders the mode
+picker from the registry — the server never hardcodes the UI.
 
 §92: 9 more modes live in LEGACY_MODES — removed from the
 slider and never listed, but still ACCEPTED by POST /agent/chat
@@ -12,16 +15,18 @@ with their existing behaviour (composer tools send
 mode=translate / mode=summarize, the Studio calls the
 flashcards / audio paths, old clients may send any of them).
 get_mode() / normalize_mode() resolve both lists; list_modes()
-returns the 5 listed modes only.
+returns the 6 listed modes only.
 
 Groups: learn (تعلّم), search (بحث), create (إنشاء), chat
 (محادثة). Pills (Search + DeepThink) are allowed in free,
-documents, deep_research, tutor and writing (§101, user
-request 2026-12-07: DeepThink works in tutor and writing
+documents, deep_research, tutor, writing and libraries (§101,
+user request 2026-12-07: DeepThink works in tutor and writing
 normally — this reverses the §100 "search only, DeepThink
-stays off there" reading). The Documents pill (§86,
-documents-first with a free fallback) is allowed in EVERY
-mode: it rides on the message, never on the mode.
+stays off there" reading; libraries mode, 2026-12-08: the
+DeepThink pill shows there too, like tutor and free chat).
+The Documents pill (§86, documents-first with a free
+fallback) is allowed in EVERY mode: it rides on the message,
+never on the mode.
 """
 from __future__ import annotations
 
@@ -33,9 +38,11 @@ MODE_GROUPS = {
 }
 
 # Pills allowed per mode: Search + DeepThink in free,
-# documents, deep_research, tutor and writing (§101: tutor
-# and writing allow both since 2026-12-07, user request —
-# DeepThink works there normally, reversing §100 Items 4/5).
+# documents, deep_research, tutor, writing and libraries
+# (§101: tutor and writing allow both since 2026-12-07, user
+# request — DeepThink works there normally, reversing §100
+# Items 4/5; libraries mode, 2026-12-08: the DeepThink pill
+# shows there too, like tutor and free chat).
 # Every other mode: no Search / DeepThink. The Documents pill
 # (§86) is in EVERY mode — on in documents mode by default,
 # off everywhere else (the client owns the per-mode default;
@@ -128,6 +135,38 @@ MODES = [
                "Write an introduction about AI"),
             _s("حسّن هذا النص", "Improve this text"),
             _s("اكتب إيميل رسمي", "Write a formal email"),
+        ],
+        "pills": dict(_PILLS_FULL),
+    },
+    {
+        # Libraries mode (2026-12-08, his request: "عايز
+        # المكتبات يكون وضع منفصل زي المدرس والمحادثة الحرة"):
+        # a sixth slider mode, not a composer toggle. The
+        # client routes a libraries turn to the live Shamela /
+        # Turath endpoints (/libraries/*, /qa/ask with a
+        # libraries scope) instead of /agent/chat — this
+        # registry entry exists so the slider renders the mode
+        # and get_mode() accepts the id; /agent/chat never
+        # answers a libraries turn itself. The three-way
+        # source selector stays hidden in this mode (the
+        # libraries bar carries the scope instead — same
+        # precedent as Documents mode), and DeepThink shows
+        # like in tutor and free chat.
+        "id": "libraries",
+        "label_ar": "المكتبات",
+        "label_en": "Libraries",
+        "group": "search",
+        "icon": "book",
+        "placeholder_ar": "اسأل في المكتبات…",
+        "placeholder_en": "Ask the libraries…",
+        "suggestions": [
+            _s("ما هي أركان الصلاة حسب كل مذهب؟",
+               "What are the pillars of prayer in each school?"),
+            _s("قارن بين أقوال العلماء في شروط صحة البيع",
+               "Compare scholars' views on the conditions of a "
+               "valid sale"),
+            _s("ابحث في نواقض الإسلام",
+               "Research the nullifiers of Islam"),
         ],
         "pills": dict(_PILLS_FULL),
     },
@@ -316,7 +355,7 @@ LEGACY_MODE_IDS = frozenset(m["id"] for m in LEGACY_MODES)
 # id is in it and resolves through get_mode(). No behaviour
 # changes: a legacy id is returned as-is by normalize_mode
 # and runs its existing behaviour, never collapsed to free.
-# "lives_under" names which of the 5 listed modes the
+# "lives_under" names which of the 6 listed modes the
 # feature now belongs to in the UI; "behaviour" names the
 # server path that answers it.
 LEGACY_MODE_CONTRACT = {
@@ -421,7 +460,7 @@ def get_mode(mode_id: str | None) -> dict | None:
 
 
 def list_modes() -> list[dict]:
-    """The LISTED registry — the 5 slider modes only (copies —
+    """The LISTED registry — the 6 slider modes only (copies —
     callers must not mutate it). Legacy modes are never listed."""
     return [dict(m, pills=dict(m["pills"]),
                  suggestions=[dict(s) for s in m["suggestions"]])

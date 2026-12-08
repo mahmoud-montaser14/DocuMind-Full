@@ -582,7 +582,7 @@
   .mic-menu [role="menuitem"] svg { flex-shrink: 0; color: var(--muted); }
   /* Change 1: the mode picker is a horizontal slider in the
      top nav (the .topbar is sticky, so it stays visible while
-     chatting). The track scrolls sideways — all 5 modes fit
+     chatting). The track scrolls sideways — all 6 modes fit
      at 360px by scrolling, never wrapping or overflowing the
      viewport. The slider is a full-width row of the (also
      sticky, wrapping) topbar. Pills use the theme variables,
@@ -974,14 +974,6 @@
       </div>
     <div class="composer-pills" id="chat-pills">
       <button type="button" class="composer-pill" id="pill-deepthink" aria-pressed="false" aria-label="DeepThink"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(120 12 12)"/></svg><span id="pill-deepthink-label" data-i18n="pill_deepthink">DeepThink</span><span class="pill-caret" id="pill-deepthink-caret" aria-hidden="true">▾</span></button>
-      <!-- Phase 7 (libraries): the Libraries toggle — when ON,
-           the next message is answered from the live Shamela /
-           Turath libraries instead of the normal mode routing,
-           and the libraries bar below opens. The three-way
-           source selector is hidden while it is on (same
-           precedent as Documents / deep_research modes) and
-           comes back unchanged when it is off. -->
-      <button type="button" class="composer-pill" id="pill-libraries" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="lib_pill">Libraries</span></button>
       <!-- §92: the source selector — ONE three-way control
            (الموديل | بحث | المستندات) replacing the two
            independent Search + Documents pills. Exactly one
@@ -1003,8 +995,8 @@
          §107: the details are COLLAPSED by default — the bar
          is one slim header row (summary of the current picks
          + chevron); tapping the header expands/collapses the
-         three rows below. The Libraries pill above still
-         toggles the whole libraries mode on/off, unchanged. -->
+         three rows below. The bar is Libraries mode's
+         composer control and is visible ONLY in that mode. -->
     <div class="libraries-bar" id="libraries-bar" hidden>
       <button type="button" class="lib-details-toggle" id="lib-details-toggle" aria-expanded="false" aria-controls="lib-details" aria-label="Library details">
         <span class="lib-details-summary" id="lib-details-summary">All libraries · General question</span>
@@ -5618,10 +5610,10 @@ async function maybeExtractMemories(text) {
   } catch (e) {}
 }
 
-// --- Unified modes (5) ------------------------------------------
-// One chat screen, 5 modes. The switcher renders from
+// --- Unified modes (6) ------------------------------------------
+// One chat screen, 6 modes. The switcher renders from
 // GET /agent/modes when the server answers, with this hardcoded
-// list as the fallback (same 5 modes, same groups). Mode is a
+// list as the fallback (same 6 modes, same groups). Mode is a
 // property of the MESSAGE, not of the conversation (change 2):
 // the slider picks the mode for the NEXT message only; the
 // chat record keeps the LATEST mode used in the conversation
@@ -5674,6 +5666,20 @@ const MODE_FALLBACK = [
     greeting_en: "What should we write together?", greeting_ar: "ماذا نكتب معاً؟",
     chips_en: ["Help me draft a cover letter", "Write an email about the meeting"],
     chips_ar: ["ساعدني أكتب خطاب تقديم", "اكتب بريداً عن الاجتماع"] },
+  // Libraries mode (2026-12-08, his request: "عايز المكتبات
+  // يكون وضع منفصل زي المدرس والمحادثة الحرة"): a sixth
+  // slider mode. The client routes a libraries turn to the
+  // live Shamela / Turath endpoints instead of /agent/chat.
+  // The three-way source selector stays hidden here (the
+  // libraries bar carries the scope instead — same precedent
+  // as Documents mode), and DeepThink shows like in tutor
+  // and free chat. The bar is this mode's composer control
+  // and is visible ONLY here.
+  { id: "libraries", label_ar: "المكتبات", label_en: "Libraries", group: "search", pills: ["deepthink", "search", "documents"],
+    placeholder_en: "Ask the libraries…", placeholder_ar: "اسأل في المكتبات…",
+    greeting_en: null, greeting_ar: null,
+    chips_en: ["What are the pillars of prayer per school?", "Compare views on a valid sale", "Research the nullifiers of Islam"],
+    chips_ar: ["ما أركان الصلاة حسب كل مذهب؟", "قارن بين أقوال العلماء في شروط البيع", "ابحث في نواقض الإسلام"] },
 ];
 
 // A Studio kind label for the modes that render one (nb_kind_*).
@@ -5836,7 +5842,7 @@ async function deleteChats(ids) {
   if (wasOpen) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
-// §92: the slider keeps only 5 modes — old threads (and the
+// §92: the slider keeps only 6 modes — old threads (and the
 // stored last-mode) may still carry one of the 9 removed ids.
 // They map to the kept mode that now owns the feature, so old
 // chats still open and render with a kept-mode badge instead of
@@ -5891,11 +5897,13 @@ function modePills(id) {
 // explicitly ("انا عايز التفكير العميق يشتغل مع المدرس
 // والكتابة عادي"), reversing the §100 "search only,
 // DeepThink stays OFF" reading. Search and DeepThink are
-// gated separately — both gates now cover all five modes.
+// gated separately — both gates now cover all six modes
+// (libraries mode, 2026-12-08: DeepThink shows there too,
+// like tutor and free chat).
 // pillsAllowed is the DeepThink gate; searchAllowed is the
 // Search gate.
-function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
-function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
+function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries"].includes(id); }
+function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries"].includes(id); }
 // §86: the Documents pill is allowed in EVERY mode —
 // documents-first with a free fallback is a property of the
 // message, not of the mode. (Search and DeepThink used to be
@@ -6114,12 +6122,16 @@ function applyModeUI() {
   const input = $("chat-input");
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const dt = $("pill-deepthink");
-  // Phase 7 (libraries): DeepThink does not apply to a
-  // libraries turn (the libraries endpoints take no
-  // deepthink flag), so the pill hides while Libraries is
-  // on — a visible pill that changes nothing would be an
-  // inert control.
-  if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink") || libActive;
+  // Libraries mode (2026-12-08): DeepThink is AVAILABLE here,
+  // like tutor and free chat — the pill shows (the old Phase 7
+  // rule hid it while the libraries override was on, because
+  // the libraries endpoints take no deepthink flag). The flag
+  // still rides only on /agent/chat turns; a libraries turn
+  // goes to the libraries endpoints, which do not consume it
+  // — the pill is the mode-level gate, not a per-turn effect
+  // on the libraries answer (server-side reasoning for
+  // libraries turns was not built in this round).
+  if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
   // §92: the pill row is never hidden now — the source selector
   // is in every mode except deep_research (where DeepThink still
   // shows), and DeepThink is in every mode (§101 item 2: tutor
@@ -6127,9 +6139,9 @@ function applyModeUI() {
   // the source's effective state (stored choice, else the
   // per-mode default).
   refreshSource();
-  // Phase 7 (libraries): the bar follows the toggle, and the
-  // source selector's visibility is decided in applyPills
-  // (hidden while Libraries is on).
+  // Libraries mode (2026-12-08): the bar follows the mode,
+  // and the source selector's visibility is decided in
+  // applyPills (hidden in Libraries mode).
   refreshLibrariesBar();
   applyPills();
   const scopeRow = $("doc-scope-row");
@@ -6270,6 +6282,10 @@ function effectiveSourceFor(mode) {
   // Deep research never takes a forced source: research always
   // uses web + library by design, and the selector is hidden.
   if (mode === "deep_research") return "model";
+  // Libraries mode never takes a forced source either: the
+  // libraries bar carries the scope instead, and the selector
+  // is hidden (same precedent as Documents / deep_research).
+  if (mode === "libraries") return "model";
   // §100 (Fix 2, live 2026-12-07): Documents mode is always
   // documents-first — the selector is hidden there, so a stored
   // explicit model pick can no longer silently force free
@@ -6308,16 +6324,23 @@ function setSource(v) {
   applyPills();
 }
 refreshSource();
-// Phase 7 (libraries): live Shamela / Turath search, routed
-// from routeText while the Libraries toggle is on. The toggle
-// and the scope/mode picks persist per user in localStorage
-// (same pattern as the source selector); the book filter is a
-// one-off per question and is NOT persisted. Declared here,
-// next to the source-selector state, so applyModeUI /
-// applyPills (which read libActive) can never run before it.
+// Libraries mode (2026-12-08): live Shamela / Turath search,
+ // routed from routeText when the current mode is "libraries".
+ // There is NO toggle state anymore — the mode IS the toggle:
+ // "libraries on" is exactly currentMode === "libraries", so
+ // no libActive variable exists (it used to drift out of sync
+ // with currentMode, which openChat / startNewChat / notebook
+ // opens assign directly). The scope/mode picks persist per
+ // user in localStorage (same pattern as the source selector);
+ // the book filter is a one-off per question and is NOT
+ // persisted. Declared here, next to the source-selector
+ // state, so applyModeUI / applyPills can never run before it.
+ // Migration: a user who had the old toggle ON when this
+ // landed restores into Libraries mode (the toggle was the
+ // live state; last-mode alone would lose it), then the old
+ // key is removed.
 const LIB_SCOPES = ["all", "shamela", "turath"];
 const LIB_MODES = ["question", "compare", "research"];
-let libActive = false;
 let libScope = "all";
 let libMode = "question";
 // §107: the details rows are COLLAPSED by default; the
@@ -6326,7 +6349,11 @@ let libDetailsOpen = false;
 let libProvidersLoaded = false;
 let libProviderStatus = null; // {name: "ok"|"error"|"disabled"|"unknown"} — bar indicators
 try {
-  libActive = localStorage.getItem("documind-libraries") === "on";
+  if (localStorage.getItem("documind-libraries") === "on") {
+    currentMode = "libraries";
+    localStorage.setItem("documind-last-mode", "libraries");
+  }
+  localStorage.removeItem("documind-libraries");
   const _libScope = localStorage.getItem("documind-lib-scope");
   if (LIB_SCOPES.includes(_libScope)) libScope = _libScope;
   const _libMode = localStorage.getItem("documind-lib-mode");
@@ -6350,16 +6377,15 @@ function applyPills() {
   // current mode — never a disabled segment as selected. Hidden
   // in deep_research and in Documents mode (§100 Fix 2: the
   // user asked for no source buttons there — Documents mode is
-  // always documents-first). Phase 7 (libraries): also hidden
-  // while Libraries is on — the libraries bar carries the
-  // scope instead, and the stored source pick is kept, not
-  // lost, so it still applies when Libraries is switched off.
-  // No segment is disabled any more: search is allowed in
-  // every mode now (§100 Items 4/5), so the stored preference
-  // is never lost, only hidden.
+  // always documents-first). Libraries mode (2026-12-08): also
+  // hidden — the libraries bar carries the scope instead, and
+  // the stored source pick is kept, not lost, so it still
+  // applies when Libraries mode is left. No segment is disabled
+  // any more: search is allowed in every mode now (§100 Items
+  // 4/5), so the stored preference is never lost, only hidden.
   const eff = effectiveSourceFor(currentMode);
   const sel = $("source-selector");
-  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents" || libActive;
+  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents" || currentMode === "libraries";
   document.querySelectorAll("#source-selector .source-seg").forEach((b) => {
     const v = b.dataset.source;
     b.disabled = false;
@@ -10556,7 +10582,8 @@ async function askAgentChat(text, opts) {
   // force_search (only where the mode allows search); documents
   // sets use_documents (where the pill is enabled). Exactly one
   // flag ever rides on a message, never both. DeepThink is its
-  // own composable pill in all five modes (§101 item 2).
+  // own composable pill in all six modes (§101 item 2 +
+  // libraries mode).
   const effSource = effectiveSourceFor(mode);
   // §96 (Group F item 3): a composer tool (translate /
   // summarize / simplify) answers from the pasted text only —
@@ -10811,12 +10838,15 @@ async function routeText(text, opts) {
   // (id or null) = the resumed send's recorded scope.
   const nbId = opts.notebookId;
   const mode = opts.mode || currentMode;
-  // Phase 7 (libraries): the Libraries toggle is a routing
-  // override for the next message — the text goes to the live
-  // Shamela / Turath endpoints instead of the mode's normal
-  // path (same detour pattern as the Documents pill). The
-  // thread's mode is stamped on the reply, never rewritten.
-  if (libActive) { await sendLibraries(text, { threadId: tid, mode }); return; }
+  // Libraries mode (2026-12-08): the mode IS the toggle — a
+  // message sent while the current mode is "libraries" goes
+  // to the live Shamela / Turath endpoints instead of the
+  // mode's normal path (same detour pattern as the Documents
+  // pill). The thread's mode is stamped on the reply, never
+  // rewritten. Branching on `mode` (not currentMode) keeps a
+  // resumed libraries send on the libraries path even if the
+  // user switched modes mid-flight.
+  if (mode === "libraries") { await sendLibraries(text, { threadId: tid, mode }); return; }
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
       const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -11452,24 +11482,17 @@ $("source-selector").addEventListener("keydown", (e) => {
   setSource(next.dataset.source);
   next.focus();
 });
-// Phase 7 (libraries): live Shamela / Turath search UI.
-// The toggle + scope/mode state live next to the source
-// selector state (above); everything below is the bar,
-// the provider indicators, the send path and the message
-// rendering. Nothing here touches the main working tree's
-// five modes or the three-way source selector — Libraries
-// is a routing override for the next message only.
+// Libraries mode (2026-12-08): live Shamela / Turath search
+// UI. The scope/mode state lives next to the source selector
+// state (above); everything below is the bar, the provider
+// indicators, the send path and the message rendering.
+// Libraries is a sixth mode now, not a routing override —
+// routeText diverts on currentMode === "libraries", and the
+// bar is that mode's composer control, visible only there.
 function libBookId() {
   const el = $("lib-book-id");
   const v = el ? el.value.trim() : "";
   return v || null;
-}
-function libSetActive(on) {
-  libActive = !!on;
-  try { localStorage.setItem("documind-libraries", libActive ? "on" : "off"); } catch (e) {}
-  refreshLibrariesBar();
-  applyPills();
-  applyModeUI();
 }
 function libSetScope(v) {
   if (!LIB_SCOPES.includes(v)) return;
@@ -11489,10 +11512,12 @@ function libSetDetailsOpen(open) {
   refreshLibrariesBar();
 }
 function refreshLibrariesBar() {
-  const pill = $("pill-libraries");
-  if (pill) pill.setAttribute("aria-pressed", libActive ? "true" : "false");
+  // Libraries mode (2026-12-08): the bar is this mode's
+  // composer control — visible ONLY while the current mode is
+  // "libraries", hidden in every other mode. There is no
+  // toggle pill anymore; the mode slider is the only entry.
   const bar = $("libraries-bar");
-  if (bar) bar.hidden = !libActive;
+  if (bar) bar.hidden = currentMode !== "libraries";
   // §107: header toggle + one-line summary of the current
   // picks, composed from the existing scope/mode label keys
   // (so it follows the UI language via applyLang ->
@@ -11509,7 +11534,7 @@ function refreshLibrariesBar() {
   document.querySelectorAll("#lib-mode-selector [data-lib-mode]").forEach((b) => {
     b.setAttribute("aria-checked", b.dataset.libMode === libMode ? "true" : "false");
   });
-  if (libActive && !libProvidersLoaded) refreshLibraryProviders();
+  if (currentMode === "libraries" && !libProvidersLoaded) refreshLibraryProviders();
   else renderLibraryProviders();
 }
 function libLibraryName(name) {
@@ -11789,14 +11814,14 @@ async function sendLibraries(text, opts) {
       lib: { kind: libMode, error: true, citations: [], retrieved: [], providers: {}, partial_failure: false } });
   }
 }
-$("pill-libraries").addEventListener("click", () => libSetActive(!libActive));
 // §107: ONE delegated click handler on the bar container for
 // the scope segments, the mode segments and the details
 // toggle (replacing the per-button listeners). Delegation
 // keeps taps working even if a segment node is ever
 // re-created, and a tap on a segment's inner <span> still
-// resolves via closest(). The Libraries pill above keeps its
-// own direct listener, unchanged.
+// resolves via closest(). (The old Libraries pill kept its
+// own direct listener here; the pill is gone — the mode
+// slider is the only entry now.)
 $("libraries-bar").addEventListener("click", (ev) => {
   const scopeBtn = ev.target && ev.target.closest ? ev.target.closest("[data-lib-scope]") : null;
   if (scopeBtn) { libSetScope(scopeBtn.dataset.libScope); return; }
