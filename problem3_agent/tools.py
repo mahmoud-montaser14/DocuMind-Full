@@ -96,6 +96,74 @@ def _bank_lookup(bank: dict, topic: str):
             return value
     return None
 
+# §106: function words that can never be part of a topic phrase —
+# prepositions, pronouns, intent verbs, journey markers,
+# politeness, articles. The extension in _extend_known_topic stops
+# at the first of these, so "الجبر الخطي من الصفر" extends to
+# "الجبر الخطي" and "اشرح لي الجبر" stays "الجبر".
+_TOPIC_PHRASE_STOPS = frozenset({
+    # Arabic prepositions / pronouns.
+    "في", "من", "على", "عن", "إلى", "الي", "ل", "ب", "ك", "لي",
+    "هو", "هي", "هذا", "هذه", "ذلك", "تلك",
+    # Arabic intent verbs.
+    "اشرح", "اشرحي", "علمني", "فهمني", "عرف", "عرّف", "شرح",
+    "اختبرني", "امتحنني", "اسألني", "اسئلني", "ادرس", "أذاكر",
+    "اذاكر", "أتعلم", "اتعلم", "أراجع", "اراجع", "ساعدني",
+    "اعطني", "أعطني", "اعمل", "ممكن", "عايز", "عايزك",
+    # Journey markers ("from zero to hero", "from scratch").
+    "صفر", "الصفر", "زيرو", "هيرو", "البداية", "البدايه",
+    "بداية", "بدايه",
+    # Request modifiers ("briefly" and friends are not the topic).
+    "باختصار", "بإختصار", "بإيجاز", "briefly", "short", "concise",
+    # §106 (coordinator): intent nouns / duration words — "خطة
+    # دراسة للجاذبية" is a study PLAN for gravity, not a topic
+    # called "خطة دراسة الجاذبية", and "photosynthesis over
+    # days" is a plan spanning days. Without these the
+    # known-topic extension swallows the intent into the topic
+    # and every downstream step (quiz "on it", the session's
+    # last_topic, the plan itself) inherits the junk.
+    "خطة", "دراسة", "جدول", "امتحان", "اختبار", "اسئلة",
+    "أسئلة", "سؤال", "كويز", "مراجعة",
+    "ايام", "أيام", "يوم", "يوما", "يومين", "اسابيع",
+    "أسابيع", "اسبوع", "أسبوع", "ساعات", "ساعة", "دقائق",
+    "دقيقة", "days", "day", "weeks", "week", "hours", "hour",
+    "over", "plan", "quiz", "test", "exam", "questions",
+    # Politeness.
+    "فضلك", "سمحت",
+    # English prepositions / articles / intent verbs / markers.
+    "in", "on", "about", "of", "for", "to", "from", "the", "a",
+    "an", "explain", "teach", "learn", "study", "what", "is",
+    "how", "why", "take", "me", "zero", "hero", "scratch",
+    "please",
+})
+
+
+def _extend_known_topic(lower: str, known: str) -> str:
+    """§106: the known topic plus its adjacent content words.
+
+    Finds the known topic's word-span in the message and takes up
+    to 2 content words before it and up to 2 after it, stopping
+    at the first _TOPIC_PHRASE_STOPS word or the message edge.
+    "الجبر الخطي" → "الجبر الخطي"; "organic chemistry" →
+    "organic chemistry"; "الجبر" on its own stays "الجبر".
+    """
+    words = lower.split()
+    known_words = known.split()
+    n = len(known_words)
+    for i in range(len(words) - n + 1):
+        if words[i:i + n] != known_words:
+            continue
+        start, end = i, i + n
+        while start > 0 and start > i - 2 \
+                and words[start - 1] not in _TOPIC_PHRASE_STOPS:
+            start -= 1
+        while end < len(words) and end < i + n + 2 \
+                and words[end] not in _TOPIC_PHRASE_STOPS:
+            end += 1
+        return " ".join(words[start:end])
+    return known
+
+
 # Canonical topic for a raw topic string: the first known topic that
 # appears in it, otherwise the raw string itself (title-cased).
 # The لِـ + ال merge applies here too ("للجاذبية" is ل + الجاذبية):
@@ -105,8 +173,34 @@ def canonical_topic(raw: str) -> str:
     text = re.sub(r"\bلل", "ال", (raw or "").strip().lower())
     for topic in KNOWN_TOPICS:
         if topic in text:
-            return topic
+            # §106: as in extract_topic — collapse to the known
+            # topic only when nothing else in the string is a
+            # content word ("الجبر" → "الجبر"); a qualifier
+            # survives ("الجبر الخطي" stays "الجبر الخطي").
+            rest = text.replace(topic, " ", 1).split()
+            if not any(w not in _TOPIC_PHRASE_STOPS for w in rest):
+                return topic
+            return (raw or "").strip()
     return (raw or "").strip()
+
+
+def _strip_trailing_stops(candidate: str) -> str:
+    """§106: drop trailing _TOPIC_PHRASE_STOPS words from a
+    captured topic ("اشرح لي X باختصار" → "X", never "X
+    باختصار"). The known-topic branch already stops at these
+    words via _extend_known_topic; the regex branches below
+    capture the whole tail, so a request modifier would leak
+    into the routed topic — and from there into the evidence
+    gate, whose longest-token rule would then refuse real
+    evidence over a word the evidence never has to contain.
+    Never strips below one word."""
+    candidate = (candidate or "").strip()
+    while True:
+        parts = candidate.split()
+        if len(parts) > 1 and parts[-1] in _TOPIC_PHRASE_STOPS:
+            candidate = " ".join(parts[:-1])
+        else:
+            return candidate
 
 
 def extract_topic(message: str) -> str:
@@ -127,7 +221,13 @@ def extract_topic(message: str) -> str:
     lower = re.sub(r"\bلل", "ال", lower)
     for topic in KNOWN_TOPICS:
         if topic in lower:
-            return topic
+            # §106: a known topic is the HEAD of a longer phrase,
+            # not the whole topic ("الجبر الخطي" is not "الجبر").
+            # Extend the match with the adjacent content words
+            # (up to 2 each side), stopping at the first function
+            # word — see _TOPIC_PHRASE_STOPS. The regex branches
+            # below still run when no known topic matched.
+            return _extend_known_topic(lower, topic)
     m = re.search(
         r"(?:what is|what are|what's|define|meaning of|how does|how do)"
         r"\s+(?:the\s+)?([a-z][a-z ]{1,40}?)(?:\s*\?)?$",
@@ -156,6 +256,7 @@ def extract_topic(message: str) -> str:
         # branch never did, so "علمني عن التكامل" came back as
         # the topic "عن التكامل".
         candidate = re.sub(r"^(عن|حول|في|على|من)\s+", "", candidate)
+        candidate = _strip_trailing_stops(candidate)
         if candidate and candidate not in {"ال", "هذا", "هذه", "ذلك"}:
             return candidate
     m = re.search(
@@ -185,6 +286,13 @@ def extract_topic(message: str) -> str:
     if m:
         candidate = m.group(1).strip()
         candidate = re.sub(r"\s+(من فضلك|لو سمحت)$", "", candidate)
+        # §106: the group can itself start with a preposition
+        # when the message has two in a row ("من في X" — the
+        # regex takes "من" as its preposition and "في X" as the
+        # group). A topic never starts with a preposition, so
+        # strip one (same §94 pattern as the intent branch).
+        candidate = re.sub(r"^(عن|حول|في|على|من)\s+", "", candidate)
+        candidate = _strip_trailing_stops(candidate)
         if candidate and candidate not in {
                 "هذا", "هذه", "ذلك", "تلك", "هذا الموضوع"}:
             return candidate

@@ -243,6 +243,11 @@ def chat_stream(req: ChatRequest, request: Request):
       provider's full reply after the deltas already emitted,
       so the concatenated tokens are not always the final
       text.
+    - `progress` — data {"stage": "<key>"}: the turn entered a
+      long silent phase; stage keys are `search` | `explain` |
+      `quiz` | `plan` | `reason` | `grade`. Display only; a
+      `progress` event never carries answer text and is
+      superseded by the first `token` event.
     - `done` — data = the FULL final JSON payload exactly as
       /chat returns it (reply, badges, sources, citations,
       thinking, check question, chat_mode, ...). The client
@@ -350,6 +355,9 @@ def chat_stream(req: ChatRequest, request: Request):
     if "on_token" in inspect.signature(handle_message).parameters:
         kwargs["on_token"] = (
             lambda text: events.put(("token", text)))
+    if "on_progress" in inspect.signature(handle_message).parameters:
+        kwargs["on_progress"] = (
+            lambda stage: events.put(("progress", {"stage": stage})))
     else:
         logger.info("trace=%s /agent/chat/stream without "
                     "on_token: handle_message has no on_token "
@@ -377,6 +385,10 @@ def chat_stream(req: ChatRequest, request: Request):
                         "token",
                         json.dumps({"text": payload},
                                    ensure_ascii=False))
+                elif kind == "progress":
+                    yield _sse_event(
+                        "progress",
+                        json.dumps(payload, ensure_ascii=False))
                 elif kind == "done":
                     yield _sse_event(
                         "done",

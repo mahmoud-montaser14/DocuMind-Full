@@ -1873,7 +1873,9 @@ const I18N = {
     recent_chats: "Recent chats",
     recent_delete_q: "Delete “{title}”?",
     recent_delete_failed: "Delete failed — the chat was kept. Check your connection and try again.",
-    storage_quota: "History storage is full — the oldest chats were removed to make room.",
+    storage_quota: "History storage is full — {n} oldest synced chats were removed from this device to make room. They are still on the server.",
+    storage_quota_none: "History storage is full — nothing was deleted. Free up space on this device; your chats are safe on the server.",
+    storage_save_failed: "History storage is full — this chat was not saved on this device. Nothing was deleted; your chats on the server are unaffected.",
     recent_select: "Select",
     recent_delete_selected: "Delete selected",
     recent_cancel: "Cancel",
@@ -2149,6 +2151,12 @@ const I18N = {
     tut_greeting: "Hi! I can help you study. Ask me for a study plan, an explanation, or a quiz — for example, “Explain mitosis”.",
     tut_new_session_msg: "New session started. Ask me to explain a topic, quiz you, or make a study plan.",
     tut_typing: "Typing…",
+    stream_stage_search: "Searching…",
+    stream_stage_explain: "Preparing the explanation…",
+    stream_stage_quiz: "Preparing questions…",
+    stream_stage_plan: "Building the plan…",
+    stream_stage_reason: "Thinking deeply…",
+    stream_stage_grade: "Grading…",
     tut_badge_grounded: "✓ Grounded",
     tut_badge_ungrounded: "⚠ Not verified — from the model's knowledge",
     tut_meta_intent: "intent",
@@ -2392,7 +2400,9 @@ const I18N = {
     recent_chats: "المحادثات الأخيرة",
     recent_delete_q: "حذف «{title}»؟",
     recent_delete_failed: "فشل الحذف — تم الاحتفاظ بالمحادثة. تحقق من الاتصال وحاول مجدداً.",
-    storage_quota: "مساحة سجل المحادثات ممتلئة — تم حذف أقدم المحادثات لإفساح المجال.",
+    storage_quota: "مساحة سجل المحادثات ممتلئة — تم حذف {n} من أقدم المحادثات المتزامنة من هذا الجهاز لإفساح المجال. وما زالت موجودة على الخادم.",
+    storage_quota_none: "مساحة سجل المحادثات ممتلئة — لم يُحذف شيء. حرّر مساحة على هذا الجهاز؛ محادثاتك آمنة على الخادم.",
+    storage_save_failed: "مساحة تخزين السجل ممتلئة — لم تُحفظ هذه المحادثة على هذا الجهاز. لم يُحذف شيء، ومحادثاتك على الخادم لم تتأثر.",
     recent_select: "تحديد",
     recent_delete_selected: "حذف المحدد",
     recent_cancel: "إلغاء",
@@ -2669,6 +2679,12 @@ const I18N = {
     tut_greeting: "مرحباً! أستطيع مساعدتك في الدراسة. اطلب خطة دراسة أو شرحاً أو اختباراً — مثلاً: «اشرح الانقسام الخلوي».",
     tut_new_session_msg: "بدأت جلسة جديدة. اطلب شرح موضوع أو اختباراً أو خطة دراسة.",
     tut_typing: "يكتب…",
+    stream_stage_search: "أبحث…",
+    stream_stage_explain: "أجهّز الشرح…",
+    stream_stage_quiz: "أجهّز الأسئلة…",
+    stream_stage_plan: "أبني الخطة…",
+    stream_stage_reason: "أفكّر بعمق…",
+    stream_stage_grade: "أصحّح…",
     tut_badge_grounded: "✓ موثّق",
     tut_badge_ungrounded: "⚠ غير موثّق — من معرفة النموذج",
     tut_meta_intent: "الهدف",
@@ -3217,6 +3233,18 @@ function sseChatToken(acc, threadId, type, data) {
   if (!_streamBubble) showStreamBubble(threadId);
   updateStreamBubble(acc.text);
 }
+// Perf §106 (F-106-1): a `progress` event — the turn entered a
+// long silent phase (tutor search/explain/quiz, DeepThink
+// reasoning). Shows the localised stage label in the pending
+// bubble so the wait is honest instead of a dead "يكتب…". Ignored
+// once real tokens have arrived (tokens supersede the stage), and
+// never persisted: the bubble is DOM-only until `done`.
+function sseChatProgress(acc, threadId, type, data) {
+  if (type !== "progress" || !data || typeof data.stage !== "string") return;
+  if (acc.text) return;
+  if (!_streamBubble) showStreamBubble(threadId, t("stream_stage_" + data.stage));
+  else updateStreamBubbleText(t("stream_stage_" + data.stage));
+}
 // Perf §3.2a/§3.4a: the pending streaming bubble — DOM-only,
 // never in chatMsgs until the `done` payload is delivered
 // through the normal addChatMsg path (so a mid-stream reload,
@@ -3225,8 +3253,11 @@ function sseChatToken(acc, threadId, type, data) {
 // text with the existing md() renderer, throttled to
 // animation frames; md() is idempotent on full text, so
 // re-rendering is safe for markdown/tables.
-let _streamBubble = null; // {nodes: [...], text: "", raf: false}
-function showStreamBubble(threadId) {
+let _streamBubble = null; // {nodes: [...], text: "", raf: false, timer: null, lastPaint: 0}
+// Perf §106 (F-106-3): the bubble accepts an initial plain-text
+// label (a progress stage) as well as token text; either way the
+// nodes start with visible content — never an empty bubble.
+function showStreamBubble(threadId, initialText) {
   // The send's thread is not on screen — tokens only
   // accumulate; the final delivery routes to the stored
   // record through the normal path.
@@ -3238,6 +3269,7 @@ function showStreamBubble(threadId) {
     log.querySelectorAll(".typing").forEach((n) => n.remove());
     const div = document.createElement("div");
     div.className = "msg bot streaming";
+    if (initialText) div.textContent = initialText;
     log.appendChild(div);
     nodes.push(div);
     if (logNearBottom(log)) scrollLogToBottom(log);
@@ -3245,29 +3277,64 @@ function showStreamBubble(threadId) {
   mk($("chat-log"));
   if (currentNotebook) mk($("notebook-log"));
   pauseLogAudio();
-  _streamBubble = { nodes, text: "", raf: false };
+  _streamBubble = { nodes, text: "", raf: false, timer: null, lastPaint: 0 };
+}
+// Perf §106 (F-106-1): re-label the bubble with plain stage text
+// (no md() — a stage label is not markdown). Used by
+// sseChatProgress when the bubble already exists.
+function updateStreamBubbleText(text) {
+  if (!_streamBubble) return;
+  for (const n of _streamBubble.nodes) {
+    if (!n.isConnected) continue;
+    n.textContent = text;
+  }
 }
 function updateStreamBubble(text) {
   if (!_streamBubble) return;
   _streamBubble.text = text;
-  if (_streamBubble.raf) return;
+  // First token paints SYNCHRONOUSLY — the bubble must show
+  // something even if no frame or timer ever fires.
+  if (!_streamBubble.lastPaint) {
+    _paintStreamBubble();
+    return;
+  }
+  if (_streamBubble.raf || _streamBubble.timer) return;
   _streamBubble.raf = true;
   const render = () => {
     if (!_streamBubble) return;
     _streamBubble.raf = false;
-    const html = md(_streamBubble.text);
-    for (const n of _streamBubble.nodes) {
-      if (!n.isConnected) continue;
-      n.innerHTML = html;
-      const log = n.parentElement;
-      if (log && logNearBottom(log)) scrollLogToBottom(log);
-    }
+    _streamBubble.timer = null;
+    _paintStreamBubble();
   };
-  if (typeof requestAnimationFrame === "function") requestAnimationFrame(render);
-  else setTimeout(render, 0);
+  // Throttle full md() re-renders to ~80 ms apart: tokens arrive
+  // every few ms at Groq speed and a full re-parse per token is
+  // wasted work. rAF is the preferred scheduler, but a 250 ms
+  // setTimeout watchdog guarantees a paint even in a tab where
+  // rAF never fires (backgrounded/headless — the cloud-browser
+  // live-verify showed the bubble painting nothing until `done`).
+  const sincePaint = Date.now() - _streamBubble.lastPaint;
+  if (sincePaint >= 80) {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(render);
+    else setTimeout(render, 0);
+    _streamBubble.timer = setTimeout(render, 250);
+  } else {
+    _streamBubble.timer = setTimeout(render, 80 - sincePaint);
+  }
+}
+function _paintStreamBubble() {
+  if (!_streamBubble) return;
+  _streamBubble.lastPaint = Date.now();
+  const html = md(_streamBubble.text);
+  for (const n of _streamBubble.nodes) {
+    if (!n.isConnected) continue;
+    n.innerHTML = html;
+    const log = n.parentElement;
+    if (log && logNearBottom(log)) scrollLogToBottom(log);
+  }
 }
 function hideStreamBubble() {
   if (!_streamBubble) return;
+  if (_streamBubble.timer) { try { clearTimeout(_streamBubble.timer); } catch (e) {} }
   for (const n of _streamBubble.nodes) { try { n.remove(); } catch (e) {} }
   _streamBubble = null;
 }
@@ -4195,16 +4262,44 @@ function storeChats(data) {
     localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: chats.map((c) => c.id).filter(Boolean) }));
     try { localStorage.removeItem(chatsKey()); } catch (e) {}
   } catch (e) {
-    // §96 (P2-15): a quota error used to swallow history
-    // silently. Evict the oldest threads, then trim messages,
-    // and retry; if even that fails, warn once honestly.
+    // §106 (worker E): a quota error used to drop every local
+    // thread but the newest 20 from the index — including
+    // UNSYNCED threads, whose only copy is local — while the
+    // message claimed it even when nothing was deleted. New
+    // order: (1) trim message bodies only, keep every id;
+    // (2) only if that still fails, evict the OLDEST SYNCED
+    // threads one at a time until the write succeeds — a
+    // synced thread is recoverable from the server on the
+    // next pull, an unsynced one is not, so unsynced threads
+    // are NEVER evicted; (3) report the exact number evicted.
+    // Evicted threads' per-thread keys are left in place
+    // (orphaned but recoverable), as before.
     try {
-      const trimmed = chats.slice(0, 20).map((c) => Object.assign({}, c, { msgs: (c.msgs || []).slice(-50) }));
+      const trimmed = chats.map((c) => Object.assign({}, c, { msgs: (c.msgs || []).slice(-50) }));
       for (const c of trimmed) { if (c && c.id) localStorage.setItem(chatThreadKey(c.id), JSON.stringify(c)); }
       localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: trimmed.map((c) => c.id).filter(Boolean) }));
       try { localStorage.removeItem(chatsKey()); } catch (e2) {}
-      showQuotaWarningOnce();
-    } catch (e2) { showQuotaWarningOnce(); }
+      showQuotaWarningOnce(0);
+    } catch (e2) {
+      try {
+        const sorted = [...chats].sort((a, b) => (a.updated || 0) - (b.updated || 0));
+        let kept = [...chats];
+        let evicted = 0;
+        for (const victim of sorted) {
+          if (kept.length === 0) break;
+          if (!victim.synced) continue;
+          kept = kept.filter((c) => c.id !== victim.id);
+          evicted++;
+          try {
+            for (const c of kept) { if (c && c.id) localStorage.setItem(chatThreadKey(c.id), JSON.stringify(c)); }
+            localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: kept.map((c) => c.id).filter(Boolean) }));
+            try { localStorage.removeItem(chatsKey()); } catch (e3) {}
+            break;
+          } catch (e3) { /* still over quota: evict the next oldest synced thread */ }
+        }
+        showQuotaWarningOnce(evicted);
+      } catch (e3) { showQuotaWarningOnce(0); }
+    }
   }
 }
 // Perf §3.9c: write ONE thread from `data` (+ the index, built
@@ -4220,17 +4315,23 @@ function storeChatThread(data, id) {
   const chats = (data && Array.isArray(data.chats)) ? data.chats : [];
   const rec = chats.find((c) => c && c.id === id);
   if (!rec) return;
-  try { localStorage.setItem(chatThreadKey(id), JSON.stringify(rec)); } catch (e) { showQuotaWarningOnce(); return; }
+  try { localStorage.setItem(chatThreadKey(id), JSON.stringify(rec)); } catch (e) { showQuotaSaveFailedOnce(); return; }
   try {
     localStorage.setItem(chatIndexKey(), JSON.stringify({ activeId: (data && data.activeId) || null, ids: chats.map((c) => c.id).filter(Boolean) }));
     try { localStorage.removeItem(chatsKey()); } catch (e) {}
   } catch (e) {}
 }
 let _quotaWarned = false;
-function showQuotaWarningOnce() {
+function showQuotaWarningOnce(evicted) {
   if (_quotaWarned) return;
   _quotaWarned = true;
-  try { showRecentError(t("storage_quota")); } catch (e) {}
+  try { showRecentError(evicted > 0 ? t("storage_quota", { n: evicted }) : t("storage_quota_none")); } catch (e) {}
+}
+let _quotaSaveFailedWarned = false;
+function showQuotaSaveFailedOnce() {
+  if (_quotaSaveFailedWarned) return;
+  _quotaSaveFailedWarned = true;
+  try { showRecentError(t("storage_save_failed")); } catch (e) {}
 }
 function showRecentError(msg) {
   const box = $("recent-chats");
@@ -8396,7 +8497,7 @@ function tinyVocaSpeak(text, lang, opts) {
     return result;
   };
   if (!tv || typeof tv.synthesizeChunks !== "function" || !clean) {
-    return Promise.resolve(finish({ ok: false, partial: false }));
+    return Promise.resolve(finish({ ok: false, partial: false, step: "unavailable", message: "" }));
   }
   // §89 defect 1, same as speakReply: silence everything
   // already sounding first, so only this text is heard.
@@ -8449,18 +8550,22 @@ function tinyVocaSpeak(text, lang, opts) {
     // blobs[0] already went through onFirstAudio; queue the rest.
     for (let i = 1; i < blobs.length; i++) queue.push(blobs[i]);
     synthDone = true;
-    if (!started) return finish({ ok: false, partial: false });
+    if (!started) return finish({ ok: false, partial: false, step: "no-audio", message: "" });
     pump();
     return { ok: true, partial: false };
-  }).catch(() => {
+  }).catch((err) => {
     synthDone = true;
-    if (!started) return finish({ ok: false, partial: false });
+    const step = (err && err.step) || "unknown";
+    const message = (err && err.message) || "";
+    try { console.error("[tiny-voca] failed at step=" + step + ": " + message); } catch (e2) {}
+    try { window.__tinyVocaLastError = { step, message }; } catch (e2) {}
+    if (!started) return finish({ ok: false, partial: false, step, message });
     // Playback already started: let the queued chunks finish
     // (pump drains them and fires onDone), and report the
     // partial failure so the caller can show the honest note.
     failedAfterStart = true;
     pump();
-    return { ok: true, partial: true };
+    return { ok: true, partial: true, step, message };
   });
 }
 // Fire-and-forget wrapper for buttons (no end-of-playback wait).
@@ -8477,8 +8582,8 @@ function speakTinyVocaAwait(text, lang, onEngine) {
     tinyVocaSpeak(text, lang, {
       onEngine,
       onDone: (r) => resolve(r.ok
-        ? { ok: true, via: "tiny-voca", engine: "tiny-voca", voice: TINY_VOCA_VOICE, partial: !!r.partial }
-        : { ok: false, via: null, engine: null, voice: null, partial: false }),
+        ? { ok: true, via: "tiny-voca", engine: "tiny-voca", voice: TINY_VOCA_VOICE, partial: !!r.partial, step: r.step || null, message: r.message || "" }
+        : { ok: false, via: null, engine: null, voice: null, partial: false, step: r.step || "unknown", message: r.message || "" }),
     });
   });
 }
@@ -8745,6 +8850,7 @@ async function voiceLiveOnRecording(blob) {
   // transcript.
   let spoken;
   let tvFallback = false;
+  let tvFailStep = "";
   if (voiceLiveTinyVoca && isArabicText(ex.excerpt)) {
     spoken = await speakTinyVocaAwait(ex.excerpt, lang, () => {
       if (!voiceLive.active || session !== voiceLiveSession) return;
@@ -8754,6 +8860,7 @@ async function voiceLiveOnRecording(blob) {
     if (!voiceLive.active || session !== voiceLiveSession) return;
     if (!spoken.ok) {
       tvFallback = true;
+      tvFailStep = spoken.step || "unknown";
       spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
         if (!voiceLive.active || session !== voiceLiveSession) return;
         const lbl = $("voice-voice-label");
@@ -8774,7 +8881,7 @@ async function voiceLiveOnRecording(blob) {
       ? tinyVocaLabel(TINY_VOCA_VOICE)
       : audioVoiceLabel({ engine: spoken.engine || null, voice: spoken.voice || null });
     const cutShort = ex.truncated || !!spoken.partial;
-    voiceLiveNote((tvFallback ? t("audio_tinyvoca_fallback") : "") +
+    voiceLiveNote((tvFallback ? (t("audio_tinyvoca_fallback") + (tvFailStep ? " (" + tvFailStep + ")" : "")) : "") +
       ((tvFallback && cutShort) ? " " : "") +
       (cutShort ? t("voice_truncated") : ""));
   } else {
@@ -9330,11 +9437,11 @@ function buildMessageNode(m, opts) {
       const tvLabel = document.createElement("span");
       tvLabel.className = "audio-label tinyvoca-label";
       tvLabel.hidden = true;
-      const tvNote = () => {
+      const tvNote = (step) => {
         if (div.querySelector(".tinyvoca-note")) return;
         const note = document.createElement("div");
         note.className = "audio-note tinyvoca-note";
-        note.textContent = t("audio_tinyvoca_fallback");
+        note.textContent = t("audio_tinyvoca_fallback") + (step ? " (" + step + ")" : "");
         div.appendChild(note);
       };
       tvBtn.addEventListener("click", async () => {
@@ -9348,11 +9455,11 @@ function buildMessageNode(m, opts) {
         if (!r.ok) {
           // Fall back to the server player in this same
           // message, with the honest note — never silence.
-          tvNote();
+          tvNote(r.step);
           const player = div.querySelector("audio");
           if (player) { try { await player.play(); } catch (e) {} }
         } else if (r.partial) {
-          tvNote();
+          tvNote(r.step);
         }
       });
       div.appendChild(tvBtn);
@@ -9409,7 +9516,7 @@ function buildMessageNode(m, opts) {
             if (r.partial && !div.querySelector(".tinyvoca-note")) {
               const note = document.createElement("div");
               note.className = "audio-note tinyvoca-note";
-              note.textContent = t("audio_tinyvoca_fallback");
+              note.textContent = t("audio_tinyvoca_fallback") + (r.step ? " (" + r.step + ")" : "");
               div.appendChild(note);
             }
             return;
@@ -9417,7 +9524,7 @@ function buildMessageNode(m, opts) {
           if (!div.querySelector(".tinyvoca-note")) {
             const note = document.createElement("div");
             note.className = "audio-note tinyvoca-note";
-            note.textContent = t("audio_tinyvoca_fallback");
+            note.textContent = t("audio_tinyvoca_fallback") + (r.step ? " (" + r.step + ")" : "");
             div.appendChild(note);
           }
         }
@@ -10000,8 +10107,13 @@ async function askAgentChat(text, opts) {
   let d = null;
   const acc = { text: "" };
   try {
-    d = await streamJsonEvents("/agent/chat/stream", body, (type, data) => sseChatToken(acc, opts.threadId || null, type, data));
+    d = await streamJsonEvents("/agent/chat/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, opts.threadId || null, type, data); else sseChatToken(acc, opts.threadId || null, type, data); });
   } catch (e) {
+    // Perf §106 (F-106-4): the fallback must leave a trace — a
+    // silently failing stream looks exactly like "no streaming"
+    // in a live-verify. The warn carries the reason; the user
+    // still gets exactly one reply.
+    try { console.warn("[stream] /agent/chat/stream failed, falling back to /agent/chat:", e && e.message ? e.message : e); } catch (warnErr) {}
     try {
       d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body) });
@@ -10417,8 +10529,11 @@ async function routeDocuments(text, opts) {
       let d = null;
       const acc = { text: "" };
       try {
-        d = await streamJsonEvents("/qa/ask/stream", body, (type, data) => sseChatToken(acc, tid, type, data));
+        d = await streamJsonEvents("/qa/ask/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, tid, type, data); else sseChatToken(acc, tid, type, data); });
       } catch (e) {
+        // Perf §106 (F-106-4): see askAgentChat — the fallback
+        // must leave a trace, or a broken stream is invisible.
+        try { console.warn("[stream] /qa/ask/stream failed, falling back to /qa/ask:", e && e.message ? e.message : e); } catch (warnErr) {}
         try {
           d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body) });
@@ -10570,8 +10685,11 @@ async function sendChat() {
         let d = null;
         const acc = { text: "" };
         try {
-          d = await streamJsonEvents("/qa/ask/stream", { question: text }, (type, data) => sseChatToken(acc, threadId, type, data));
+          d = await streamJsonEvents("/qa/ask/stream", { question: text }, (type, data) => { if (type === "progress") sseChatProgress(acc, threadId, type, data); else sseChatToken(acc, threadId, type, data); });
         } catch (e) {
+          // Perf §106 (F-106-4): see askAgentChat — the fallback
+          // must leave a trace, or a broken stream is invisible.
+          try { console.warn("[stream] /qa/ask/stream failed, falling back to /qa/ask:", e && e.message ? e.message : e); } catch (warnErr) {}
           try {
             d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ question: text }) });
