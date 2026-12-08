@@ -181,3 +181,56 @@ def strip_unknown_citations(answer: str, valid_ids: set[str]) -> str:
         return match.group(0) if f"L{int(match.group(1))}" in valid_ids \
             else ""
     return _CITE_RE.sub(_keep, answer or "")
+
+
+# -- list renumbering (one list per section) ---------------------------
+
+_AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+_LIST_ITEM_RE = re.compile(
+    r"^(\s*)([0-9٠-٩]+)([.\-\)–—])(\s+.*)$")
+
+
+def _to_ar_digits(n: int) -> str:
+    return str(n).translate(_AR_DIGITS)
+
+
+def renumber_lists(text: str) -> str:
+    """Restart list numbering at 1 for every list in `text`.
+
+    Generated answers commonly number ONE list across several
+    sections (a second madhhab's list continuing 14–21 after
+    the first list's 1–13), so the numbers contradict the
+    list's own count ("ثمانية أركان" reading 14–21). A list
+    is a run of line-start ``N.`` / ``N-`` / ``N)`` items;
+    blank lines do not break it, but any other non-blank line
+    (a heading, a prose sentence, a new section) ends it, so
+    the next list restarts at 1. The numeral system of the
+    first item (Western / Arabic-Indic) is kept for the whole
+    list; the separator (``.`` / ``-`` / ``)``) is kept per
+    item. Lines that are not list items pass through
+    untouched — fatwa numbers and page references mid-line
+    are never renumbered."""
+    if not text:
+        return text
+    lines = text.split("\n")
+    out: list[str] = []
+    counter = 0
+    use_ar = False
+    for line in lines:
+        match = _LIST_ITEM_RE.match(line)
+        if match:
+            if counter == 0:
+                use_ar = bool(re.search(r"[٠-٩]", match.group(2)))
+            counter += 1
+            num = (_to_ar_digits(counter) if use_ar
+                   else str(counter))
+            out.append(f"{match.group(1)}{num}{match.group(3)}"
+                       f"{match.group(4)}")
+            continue
+        if line.strip() == "":
+            out.append(line)
+            continue
+        # Any other non-blank line ends the current list.
+        counter = 0
+        out.append(line)
+    return "\n".join(out)

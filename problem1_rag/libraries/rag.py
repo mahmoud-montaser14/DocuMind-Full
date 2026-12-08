@@ -47,7 +47,8 @@ import logging
 import time
 
 from .citations import (
-    build_evidence_context, strip_unknown_citations, verify_citations,
+    build_evidence_context, renumber_lists, strip_unknown_citations,
+    verify_citations,
 )
 from .config import LibrarySettings, get_settings
 from .ranking import apply_reranker, is_answerable, rank_candidates
@@ -70,7 +71,86 @@ LIBRARY_GROUNDING_SYSTEM_PROMPT = """أنت مساعد بحثي يجيب بال�
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
 - أجب بالعربية، بإيجاز، وبالألفاظ الواردة في الأدلة قدر الإمكان.
+- انقل قوائم المصدر كما هي: بنفس الترتيب والبنود؛ لا تحذف بندًا ولا تضف بندًا ولا تعيد ترتيبها، ولا تعرض قائمة مصدر واحد على أنها القائمة الكاملة المعتمدة — قل «كما ورد في [L<n>]» واذكر عدد البنود كما ورد في المصدر نفسه، ولا تجمع عددين من مصدرين في جملة واحدة.
+- ضع إشارة [L<n>] بعد كل بند من بنود أي قائمة، لا في مقدمتها فقط.
+- غياب بند من قائمة مصدر لا يعني أنه ليس ركنًا أو حكمًا عند صاحبها: لا تعرض الغياب على أنه فرق أو نفي إلا إذا نص الدليل صراحة على النفي.
+- إذا سأل السؤال عن كل المذاهب وغطت الأدلة بعضها فقط، فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه، ولا تقدم القائمة الجزئية على أنها كاملة.
 """
+
+# -- per-madhhab coverage (shared by the General, Comparison and
+# Research paths) ------------------------------------------------------
+# A question asking for EVERY madhhab ("حسب كل مذهب") is a
+# coverage question: the answer must say, per madhhab, what the
+# retrieved evidence covers and what it does not. The four
+# names below are the closed canonical set of Sunni madhhabs
+# — not a topic list: they exist only so a "كل مذهب" question
+# can be checked for completeness against the evidence, for
+# ANY topic (pillars, conditions, zakat, ...). No question
+# topic is hardcoded here.
+_MADHHAB_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("الشافعية", ("شافعي", "الشافعي", "الشافعية")),
+    ("الأحناف", ("حنفي", "الحنفي", "الأحناف", "الحنفية")),
+    ("المالكية", ("مالكي", "المالكي", "المالكية")),
+    ("الحنابلة", ("حنبلي", "الحنبلي", "الحنابلة")),
+)
+
+
+def asks_all_madhhabs(question: str) -> bool:
+    """True when the question asks for every madhhab — a
+    universality cue (كل / جميع + مذهب / المذاهب), not a
+    topic. Any question carrying the cue gets the coverage
+    check, whatever its subject."""
+    from .normalize import normalize_arabic
+    words = set(normalize_arabic(question or "").split())
+    universal = bool(words & {"كل", "جميع"})
+    schools = bool(words & {"مذهب", "مذاهب", "المذهب", "المذاهب"})
+    return (universal and schools) or (
+        "المذاهب الاربعه" in normalize_arabic(question or ""))
+
+
+def covered_madhhabs(evidence_text: str) -> list[str]:
+    """Which of the four madhhabs the evidence text actually
+    names (normalised matching, so الشافعية/الشافعي/شافعي all
+    count). Order is the canonical order above."""
+    from .normalize import normalize_arabic
+    norm = normalize_arabic(evidence_text or "")
+    covered = []
+    for name, variants in _MADHHAB_NAMES:
+        if any(normalize_arabic(v) in norm for v in variants):
+            covered.append(name)
+    return covered
+
+
+def madhhab_coverage_note(question: str, evidence_text: str) -> str | None:
+    """Per-madhhab coverage note for a «كل مذهب» question, or
+    None when the question carries no universality cue or the
+    evidence covers all four. The note names the covered and
+    the missing schools explicitly — a partial list is never
+    silently presented as complete."""
+    if not asks_all_madhhabs(question):
+        return None
+    covered = covered_madhhabs(evidence_text)
+    missing = [name for name, _ in _MADHHAB_NAMES
+               if name not in covered]
+    if not missing:
+        return None
+    covered_txt = " و".join(covered) if covered else "لا مذهب"
+    return (
+        "\n\nتنبيه عن التغطية: الأدلة المسترجعة تذكر "
+        f"{covered_txt}، ولا تذكر {' و'.join(missing)}؛ "
+        "ولم تُسترجع قائمة مفصلة لكل مذهب، فهذه الإجابة ليست "
+        "عرضًا كاملًا لكل المذاهب.")
+
+
+def facet_search_query(question: str, missing: list[str]) -> str:
+    """Supplementary search query for the missing madhhabs:
+    the original question plus the missing schools' names.
+    The providers' keyword search then returns passages that
+    actually discuss those schools (verified live: this form
+    surfaces a four-madhhab fiqh book the base query missed).
+    The query is built from the question itself + the missing
+    facets — no topic is hardcoded."""
+    return f"{(question or '').strip()} {' '.join(missing)}"
 
 LIBRARY_ABSTENTION_AR = (
     "الأدلة المتاحة من المكتبتين غير كافية للإجابة عن هذا السؤال "
@@ -114,6 +194,25 @@ def _llm_timeout(deadline: float | None) -> float:
     if left is None:
         return _GEN_TIMEOUT_CAP_S
     return max(2.0, min(_GEN_TIMEOUT_CAP_S, left))
+
+
+def _provider_note_from_dict(providers: dict) -> tuple[str, bool]:
+    """Same partial-failure note as ``_provider_note``, but
+    over the accumulated per-provider dict (used after a facet
+    expansion, when the dict no longer matches the base
+    outcome — a provider that failed the base search but
+    answered the facet search must not stay «unavailable»)."""
+    failed = [name for name, rep in providers.items()
+              if rep.get("status") == "error"]
+    ok = [name for name, rep in providers.items()
+          if rep.get("status") == "success"]
+    if not failed:
+        return "", False
+    names = {"shamela": "المكتبة الشاملة", "turath": "تراث"}
+    failed_ar = " و".join(names.get(n, n) for n in failed)
+    ok_ar = " و".join(names.get(n, n) for n in ok) or "لا مكتبة"
+    return LIBRARY_PARTIAL_NOTE.format(
+        libraries=failed_ar, available=ok_ar), True
 
 
 def _provider_note(outcome) -> tuple[str, bool]:
@@ -240,6 +339,64 @@ async def answer_from_libraries(
     ranked = apply_reranker(ranked, question, settings=settings)
     best_score = ranked[0].fusion_score if ranked else 0.0
 
+    # Facet expansion (universality cue only): a «كل مذهب»
+    # question whose retrieved evidence names only some
+    # schools gets ONE supplementary live search for the
+    # missing schools, merged and re-ranked — the base query
+    # alone returns mostly the schools it already names.
+    # Bounded: one extra search, only when enough deadline
+    # remains for generation afterwards; a failure keeps the
+    # base results, never an error.
+    if ranked and asks_all_madhhabs(question):
+        # Missing is judged on the TOP evidence (what the
+        # answer is actually grounded in), not on all
+        # candidates: a Maliki passage ranked #9 does not
+        # ground the answer, so it does not count as covered.
+        top_text = "\n".join(
+            (item.result.text or "")
+            for item in ranked[:max(1, settings.max_evidence)])
+        missing = [name for name, _ in _MADHHAB_NAMES
+                   if name not in covered_madhhabs(top_text)]
+        remaining = _remaining(deadline)
+        if missing and (remaining is None or remaining > 25.0):
+            try:
+                extra = await service.search(
+                    facet_search_query(question, missing),
+                    source_scope=source_scope, book_id=book_id,
+                    limit=limit)
+                for name, rep in extra.providers.items():
+                    slot = providers.setdefault(name, {
+                        "status": rep.status, "timing_ms": 0.0,
+                        "count": 0, "total": rep.total,
+                        "error": rep.error})
+                    slot["timing_ms"] = round(
+                        slot["timing_ms"] + rep.timing_ms, 1)
+                    slot["count"] += rep.count
+                    if rep.total is not None:
+                        slot["total"] = rep.total
+                    if rep.status == "success":
+                        slot["status"] = "success"
+                        slot["error"] = None
+                    elif slot["status"] != "success" and rep.error:
+                        slot["error"] = rep.error
+                merged = list(outcome.results) + list(extra.results)
+                ranked = rank_candidates(
+                    merged, question, settings=settings,
+                    embed_fn=embed_fn)
+                ranked = apply_reranker(ranked, question,
+                                        settings=settings)
+                best_score = (ranked[0].fusion_score if ranked
+                              else 0.0)
+                # The provider picture may have changed (a
+                # provider that failed the base search can
+                # answer the facet search): recompute the note.
+                note, partial_failure = _provider_note_from_dict(
+                    providers)
+            except Exception as exc:  # noqa: BLE001 - base
+                # results stand; the expansion is best-effort
+                logger.warning(
+                    "library facet expansion failed: %r", exc)
+
     if not ranked:
         answer = LIBRARY_NO_RESULTS_AR
         if note:
@@ -277,7 +434,11 @@ async def answer_from_libraries(
     valid_ids = {c.evidence_id for c in citations}
 
     if not chat_available:
-        return _base(LIBRARY_NO_LLM_AR + (note or ""),
+        no_llm = LIBRARY_NO_LLM_AR + (note or "")
+        coverage = madhhab_coverage_note(question, evidence_text)
+        if coverage:
+            no_llm += coverage
+        return _base(no_llm,
                      abstained=False, citations=citation_dicts,
                      retrieved=retrieved, ranked=ranked,
                      providers=providers,
@@ -330,7 +491,13 @@ async def answer_from_libraries(
         answer = strip_unknown_citations(answer, valid_ids)
         stripped = True
         cited, unknown, missing = verify_citations(answer, valid_ids)
-    answer = _mark_unsourced(answer, evidence_text)
+    # Each list restarts at 1 (a second list must not continue
+    # the first list's numbering), then F-07 marking — the
+    # marking context is the evidence passages PLUS the
+    # citation lines, so a volume/page the citation itself
+    # states («الجزء 11، الصفحة 7440») counts as sourced.
+    answer = renumber_lists(answer)
+    answer = _mark_unsourced(answer, evidence_text + "\n" + context)
     citations_verified = not missing and not unknown
     if stripped:
         answer += LIBRARY_STRIPPED_NOTE
@@ -339,6 +506,9 @@ async def answer_from_libraries(
         # still checkable against `retrieved`), but it is flagged
         # and the reader is told to check.
         answer += LIBRARY_UNCITED_NOTE
+    coverage = madhhab_coverage_note(question, evidence_text)
+    if coverage:
+        answer += coverage
     if note:
         answer += note
     return _base(answer, abstained=False, citations=citation_dicts,

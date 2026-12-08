@@ -469,6 +469,247 @@ function check(name, ok, extra) {
     pillOnOk && $("pill-libraries").getAttribute("aria-pressed") === "false" &&
     $("libraries-bar").hidden && !$("source-selector").hidden);
 
+  // §108 (composer): the input is an auto-growing textarea
+  // (one row by default, up to ~5 lines / 150px, then
+  // internal scroll). jsdom has no layout (scrollHeight is
+  // 0), so the growth checks stub scrollHeight, then restore
+  // the prototype getter.
+  const composerInput = $("chat-input");
+  check("51 composer input is a textarea with one row by default",
+    !!composerInput && composerInput.tagName === "TEXTAREA" &&
+    composerInput.getAttribute("rows") === "1");
+  check("52 textarea cannot be hand-resized and caps at ~5 lines",
+    (() => {
+      const cs = (p) => window.getComputedStyle(composerInput).getPropertyValue(p);
+      return cs("resize") === "none" && cs("max-height") === "150px";
+    })());
+  const stubScroll = (v) => Object.defineProperty(composerInput, "scrollHeight", { configurable: true, get: () => v });
+  composerInput.value = "سطر أول\nسطر ثانٍ\nسطر ثالث";
+  stubScroll(63);
+  composerInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+  check("53 textarea grows with content on input", composerInput.style.height === "63px");
+  stubScroll(500);
+  composerInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+  check("54 textarea caps at the max height", composerInput.style.height === "150px");
+  delete composerInput.scrollHeight;
+  // Enter sends (and resets value + height); Shift+Enter
+  // does not send and is not prevented (native newline).
+  const agentCalls = () => calls.filter((c) => c.method === "POST" && c.path === "/agent/chat").length;
+  composerInput.value = "3+3";
+  const beforeEnter = agentCalls();
+  const enterEv = new window.KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+  composerInput.dispatchEvent(enterEv);
+  await flush(60);
+  await flush(60);
+  check("55 Enter sends the message and resets value + height",
+    enterEv.defaultPrevented === true && agentCalls() === beforeEnter + 1 &&
+    composerInput.value === "" && composerInput.style.height === "auto");
+  const beforeShift = agentCalls();
+  composerInput.value = "سطر أول";
+  const shiftEv = new window.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, cancelable: true });
+  composerInput.dispatchEvent(shiftEv);
+  await flush(30);
+  check("56 Shift+Enter does not send and is not prevented",
+    shiftEv.defaultPrevented === false && agentCalls() === beforeShift &&
+    composerInput.value === "سطر أول");
+
+  // §108 (double typing): a libraries send shows exactly ONE
+  // "Typing..." indicator mid-flight — sendChat's outer one
+  // and sendLibraries' inner one share a single bubble.
+  $("pill-libraries").click();
+  await flush(30);
+  modeSegs[0].click();
+  scopeSegs[0].click();
+  composerInput.value = "ما هي أقوال العلماء في شروط صحة البيع؟";
+  const typingBefore = document.querySelectorAll("#chat-log .msg.typing").length;
+  $("chat-send-btn").click();
+  check("57 libraries send shows exactly one typing indicator mid-flight",
+    typingBefore === 0 && document.querySelectorAll("#chat-log .msg.typing").length === 1);
+  await flush(60);
+  await flush(60);
+  check("58 typing indicator is gone after the libraries answer renders",
+    document.querySelectorAll("#chat-log .msg.typing").length === 0 &&
+    logText().includes("البيع صحيح بشروطه"));
+
+  // §108 (scroll button): the ↓ button is horizontally
+  // centered above the composer (align-self: center on the
+  // sticky flex item — the equivalent of left: 50% +
+  // translateX(-50%) for a column flex child), not parked
+  // at the edge. Same rule for the chat and notebook
+  // buttons; vertical position (bottom: 120px) and the
+  // show/hide behavior are unchanged. jsdom has no layout,
+  // so this asserts the centering CSS (the flex algorithm
+  // centers the item); the live phone check confirms it
+  // visually at 360px.
+  check("59 scroll-to-bottom button is horizontally centered, same height as before",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const chatOk = cs($("chat-scroll-bottom-btn"), "align-self") === "center" &&
+        cs($("chat-scroll-bottom-btn"), "position") === "sticky" &&
+        cs($("chat-scroll-bottom-btn"), "bottom") === "120px";
+      const nbOk = cs($("nb-scroll-bottom-btn"), "align-self") === "center";
+      return chatOk && nbOk;
+    })());
+
+  // §108 (expanded bar, phone): at <=400px each lib selector takes
+  // the full row width on its own line, so its buttons always have
+  // the whole row to wrap within. jsdom does not evaluate media
+  // queries, so check 60 asserts the rule exists in the stylesheet
+  // text inside a (max-width: 400px) block; the real 360px layout
+  // was measured in headless Chromium (AR/EN, 320/360px, 1x/1.25x
+  // font — every option fully inside the viewport, selectors at
+  // the full row width). Check 61 pins the desktop base rule
+  // (shrink-to-fit) unchanged outside the breakpoint.
+  check("60 lib selectors are full-width on their own line at phone widths",
+    (() => {
+      const blocks = [...html.matchAll(/@media \(max-width: 400px\) \{([\s\S]*?)\n  \}/g)].map((m) => m[1]);
+      return blocks.some((b) => /#lib-scope-selector, #lib-mode-selector \{ flex: 1 1 100%; \}/.test(b));
+    })());
+  check("61 lib selectors keep the shrink-to-fit base rule outside the phone breakpoint",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      return cs($("lib-scope-selector"), "flex-grow") === "0" &&
+        cs($("lib-scope-selector"), "flex-basis") === "auto" &&
+        cs($("lib-mode-selector"), "flex-grow") === "0" &&
+        cs($("lib-mode-selector"), "flex-basis") === "auto";
+    })());
+
+  // §108 (libraries marking, JS mirror of the server fix in
+  // problem1_rag/notebooks.py): the client re-marks at render,
+  // so it needs the same three fixes — (a) a Western "13" the
+  // evidence states as ١٣ is sourced, (b) a line-start "1-"
+  // ordinal is structure, never marked, (c) the digit inside
+  // "[L1]" is an evidence ID, never a value. The mark text is
+  // locale-dependent ("Unsourced" / "غير موثّق") — assert
+  // against both. A truly unsourced number must still be marked.
+  const hasMark = (s) => s.includes("غير موثّق") || s.includes("Unsourced");
+  check("62 Western 13 sourced by evidence stating ١٣ is not marked; truly unsourced 99 is",
+    typeof window.markUnsourcedNumbers === "function" &&
+    !hasMark(window.markUnsourcedNumbers("عدد الأركان 13 عند الشافعية", [{ text: "الأركان ١٣ عند الشافعية" }])) &&
+    hasMark(window.markUnsourcedNumbers("عدد الأركان 99 عند الشافعية", [{ text: "الأركان ١٣ عند الشافعية" }])));
+  check("63 line-start 1- / 1) ordinals are never marked",
+    typeof window.markUnsourcedNumbers === "function" &&
+    !hasMark(window.markUnsourcedNumbers("1- النية المقترنة\n2- القيام مع القدرة\n1) تكبيرة الإحرام", [{ text: "نص بلا أرقام تذكر" }])));
+  check("64 citation IDs [L1] / [L2] are never marked as values",
+    typeof window.markUnsourcedNumbers === "function" &&
+    window.markUnsourcedNumbers("النية ركن [L1] والقيام ركن [L2]", [{ text: "نص بلا أرقام تذكر" }]) === "النية ركن [L1] والقيام ركن [L2]");
+
+  // §108 (message actions): retry/edit on user bubbles;
+  // copy/regenerate/like/dislike/read-aloud/share on bot
+  // replies. Turn Libraries off and open a plain free-mode
+  // exchange to exercise them on.
+  $("pill-libraries").click();
+  await flush(30);
+  await send("2+2");
+  await flush(60);
+  await flush(60);
+  const userBubble = () => [...document.querySelectorAll("#chat-log .msg.user")].pop();
+  const botBubble = () => [...document.querySelectorAll("#chat-log .msg.bot:not(.typing)")].pop();
+  const userAction = (name) => userBubble() ? userBubble().querySelector(`.msg-action[data-action="${name}"]`) : null;
+  const botAction = (name) => botBubble() ? botBubble().querySelector(`.msg-action[data-action="${name}"]`) : null;
+  const countMsgs = (who) => document.querySelectorAll(`#chat-log .msg.${who}:not(.typing)`).length;
+
+  check("65 message action bars render: retry+edit on the user bubble, six actions on the bot reply",
+    !!userBubble() && [...userBubble().querySelectorAll(".msg-action")].map((b) => b.dataset.action).join(",") === "retry,edit" &&
+    !!botBubble() && [...botBubble().querySelectorAll(".msg-action")].map((b) => b.dataset.action).join(",") === "copy,regenerate,like,dislike,read-aloud,share");
+
+  botAction("copy").click();
+  await flush(30);
+  check("66 copy copies the reply's readable plain text and shows the copied state",
+    window.__lastCopiedText === "Free reply text." &&
+    botAction("copy").classList.contains("copied") && botAction("copy").textContent === "✓");
+
+  botAction("like").click();
+  const liked = botAction("like").classList.contains("active") && !botAction("dislike").classList.contains("active");
+  botAction("like").click();
+  const cleared = !botAction("like").classList.contains("active");
+  botAction("dislike").click();
+  const disliked = botAction("dislike").classList.contains("active") && !botAction("like").classList.contains("active");
+  const storedVote = (() => {
+    const data = window.loadStoredChats();
+    const rec = (data.chats || []).find((c) => c.id === data.activeId);
+    const bot = (rec && rec.msgs || []).filter((m) => m.who === "bot").pop();
+    return bot && bot.vote;
+  })();
+  check("67 like/dislike toggle, are mutually exclusive, and persist in the stored record",
+    liked && cleared && disliked && storedVote === "dislike");
+
+  const origSpeak = window.speakReply;
+  let spoken = null;
+  window.speakReply = (txt) => { spoken = txt; };
+  botAction("read-aloud").click();
+  await flush(30);
+  window.speakReply = origSpeak;
+  check("68 read aloud calls the existing TTS path with the reply text",
+    spoken === "Free reply text.");
+
+  // No navigator.share in jsdom: share falls back to copying
+  // the reply text.
+  botAction("share").click();
+  await flush(30);
+  const shareCopied = window.__lastCopiedText === "Free reply text.";
+  let shared = null;
+  try {
+    Object.defineProperty(window.navigator, "share", { value: async (d) => { shared = d; }, configurable: true });
+  } catch (e) {}
+  window.__lastCopiedText = null;
+  botAction("share").click();
+  await flush(30);
+  check("69 share uses navigator.share when available, otherwise copies the reply text",
+    shareCopied && shared && shared.text === "Free reply text." && window.__lastCopiedText === null);
+
+  const usersBefore = countMsgs("user");
+  const botsBefore = countMsgs("bot");
+  const callsBeforeRetry = agentCalls();
+  userAction("retry").click();
+  await flush(60); await flush(60); await flush(60);
+  check("70 retry deletes the following bot reply and resends without a duplicate user bubble",
+    countMsgs("user") === usersBefore && countMsgs("bot") === botsBefore &&
+    agentCalls() === callsBeforeRetry + 1 && logText().includes("Free reply text."));
+
+  const callsBeforeRegen = agentCalls();
+  botAction("regenerate").click();
+  await flush(60); await flush(60); await flush(60);
+  check("71 regenerate deletes the reply and produces a fresh one from the last user message",
+    countMsgs("user") === usersBefore && countMsgs("bot") === botsBefore &&
+    agentCalls() === callsBeforeRegen + 1 && logText().includes("Free reply text."));
+
+  userAction("edit").click();
+  await flush(30);
+  const editor = userBubble().querySelector(".msg-edit-input");
+  const editorOk = editor && editor.value === "2+2";
+  if (editor) {
+    editor.value = "3+3";
+    editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  }
+  const callsBeforeEdit = agentCalls();
+  userBubble().querySelector('[data-edit="save"]').click();
+  await flush(60); await flush(60); await flush(60);
+  check("72 edit saves the new text, deletes the old reply, and resends",
+    editorOk && userBubble().textContent.includes("3+3") && !userBubble().textContent.includes("2+2") &&
+    countMsgs("bot") === botsBefore && agentCalls() === callsBeforeEdit + 1);
+
+  userAction("edit").click();
+  await flush(30);
+  const editor2 = userBubble().querySelector(".msg-edit-input");
+  if (editor2) editor2.value = "9+9";
+  const callsBeforeCancel = agentCalls();
+  const botsBeforeCancel = countMsgs("bot");
+  userBubble().querySelector('[data-edit="cancel"]').click();
+  await flush(30);
+  check("73 edit cancel leaves the text and the reply unchanged (no resend)",
+    !!editor2 && userBubble().textContent.includes("3+3") && !userBubble().textContent.includes("9+9") &&
+    countMsgs("bot") === botsBeforeCancel && agentCalls() === callsBeforeCancel);
+
+  check("74 action bars are 360px-safe: small icon buttons, bar never wider than its bubble",
+    (() => {
+      const cs = (el, p) => window.getComputedStyle(el).getPropertyValue(p);
+      const bar = botBubble().querySelector(".msg-actions");
+      const btn = botAction("copy");
+      return cs(bar, "display") === "flex" && cs(bar, "max-width") === "100%" &&
+        cs(btn, "width") === "28px" && cs(btn, "height") === "28px";
+    })());
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR", e); process.exit(2); });

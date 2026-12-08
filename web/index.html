@@ -337,6 +337,23 @@
   .msg { margin: 20px 0; white-space: pre-wrap; line-height: 1.7; overflow-wrap: break-word; }
   .msg.user { background: var(--user-bubble); border-radius: 18px; padding: 10px 16px; margin-inline-start: auto; width: fit-content; max-width: 82%; }
   .msg.bot::before { content: "D"; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: .8rem; font-weight: 700; margin-bottom: 8px; }
+  /* §108 (message actions): per-message action bar — retry/edit
+     on user bubbles; copy/regenerate/like/dislike/read-aloud/
+     share on bot replies. Icon buttons; visible on hover/focus
+     on desktop, always visible on touch (no hover there) and
+     while a vote is set, so the vote state stays visible. The
+     bar sizes to its buttons (max-content) so it never forces
+     a user bubble wider than its text, and wraps if the bubble
+     is narrower than the row. */
+  .msg-actions { display: flex; gap: 2px; margin-top: 8px; flex-wrap: wrap; width: max-content; max-width: 100%; opacity: 0; transition: opacity .15s ease; }
+  .msg:hover .msg-actions, .msg:focus-within .msg-actions, .msg-actions.always { opacity: 1; }
+  @media (hover: none) { .msg-actions { opacity: 1; } }
+  .msg-action { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 8px; cursor: pointer; font-size: 1rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .msg-action:hover { background: var(--surface); color: var(--text); }
+  .msg-action.active, .msg-action.copied { color: var(--accent); }
+  .msg-action:disabled { opacity: .45; cursor: default; }
+  .msg-edit-input { width: 100%; box-sizing: border-box; resize: none; font: inherit; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); padding: 8px 10px; margin-top: 6px; }
+  .msg-edit-row { display: flex; gap: 6px; margin-top: 6px; }
   .msg[dir="rtl"] { text-align: right; }
   .msg .meta { font-size: .8rem; color: var(--muted); margin-top: 4px; }
   .msg .g-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 1px 8px; border-radius: 20px; margin-top: 6px; }
@@ -362,7 +379,7 @@
      both inside the same rounded box. The notebook/tutor
      composers keep the plain row layout. */
   .composer-main { flex-direction: column; align-items: stretch; gap: 6px; }
-  .composer-row { display: flex; gap: 6px; align-items: center; }
+  .composer-row { display: flex; gap: 6px; align-items: flex-end; }
   .composer-pills { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   /* §98 (F-15): the DeepThink pill + source selector must stay on ONE row at 360px — no wrap, horizontal scroll instead. */
   .composer-pills::-webkit-scrollbar { display: none; }
@@ -470,7 +487,7 @@
      inline-end side in both directions (left in RTL, right
      in LTR) without hardcoding a side. 40px tap target,
      theme variables, subtle shadow. [hidden] hides it. */
-  .scroll-bottom-btn { position: sticky; bottom: 120px; z-index: 5; align-self: flex-end; flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
+  .scroll-bottom-btn { position: sticky; bottom: 120px; z-index: 5; align-self: center; flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
   .scroll-bottom-btn[hidden] { display: none; }
   .effort-picker { position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; min-width: 240px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; z-index: 20; }
   .effort-picker[hidden] { display: none; }
@@ -590,8 +607,8 @@
   .thinking summary { cursor: pointer; padding: 6px 10px; font-size: .85rem; color: var(--muted); font-weight: 600; list-style: none; }
   .thinking summary::-webkit-details-marker { display: none; }
   .thinking-body { padding: 0 10px 8px; font-size: .9rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .composer input[type="text"] { flex: 1; min-width: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; }
-  .composer input[type="text"]:focus { outline: none; }
+  .composer #chat-input { flex: 1; min-width: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; font: inherit; resize: none; overflow-y: auto; line-height: 1.45; max-height: 150px; }
+  .composer #chat-input:focus { outline: none; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
   .icon-btn:hover { background: rgba(0,0,0,.06); color: var(--text); }
   html.dark .icon-btn:hover { background: rgba(255,255,255,.1); }
@@ -666,6 +683,13 @@
     /* §98 (F-15): extra compaction at <=400px — the pill row never wraps. */
     .composer-pills { flex-wrap: nowrap; overflow-x: auto; }
     .composer-pill, .source-selector { flex-shrink: 0; }
+    /* §108 (expanded bar): at phone widths each lib selector takes
+       the FULL row width on its own line, so its buttons always have
+       the whole row to wrap within — the layout no longer depends on
+       font metrics (AR vs EN labels, system font scale) for whether
+       the last option fits. Desktop and the collapsed bar are
+       untouched (this rule only fires at <=400px). */
+    #lib-scope-selector, #lib-mode-selector { flex: 1 1 100%; }
   }
   .memory-screen-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .memory-screen-head h2 { margin: 0; flex: 1; min-width: 0; }
@@ -848,7 +872,7 @@
       </div>
       <div class="composer-row">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
-      <input type="text" id="chat-input" data-i18n-ph="chat_ph" placeholder="Type a message…">
+      <textarea id="chat-input" rows="1" data-i18n-ph="chat_ph" placeholder="Type a message…"></textarea>
       <!-- §97 (item 7): ONE mic button + caret — the two
            identical mic icons are gone. Main mic = dictation
            (record → transcribe into the input, never
@@ -1863,6 +1887,21 @@ const I18N = {
     chat_send: "Send",
     code_copy: "Copy",
     code_copied: "Copied!",
+    // §108 (message actions): per-message buttons — retry/edit
+    // on user bubbles; copy/regenerate/like/dislike/read-aloud/
+    // share on bot replies.
+    msg_copy: "Copy",
+    msg_copied: "Copied!",
+    msg_regenerate: "Regenerate",
+    msg_retry: "Resend",
+    msg_edit: "Edit",
+    msg_save: "Save",
+    msg_cancel: "Cancel",
+    msg_like: "Like",
+    msg_dislike: "Dislike",
+    msg_read_aloud: "Read aloud",
+    msg_share: "Share",
+    msg_edit_ph: "Edit your message…",
     fc_question: "Question",
     fc_answer: "Answer",
     fc_tap_flip: "Tap to reveal the answer",
@@ -2392,6 +2431,21 @@ const I18N = {
     chat_send: "إرسال",
     code_copy: "نسخ",
     code_copied: "تم النسخ!",
+    // §108 (message actions): per-message buttons — retry/edit
+    // on user bubbles; copy/regenerate/like/dislike/read-aloud/
+    // share on bot replies.
+    msg_copy: "نسخ",
+    msg_copied: "تم النسخ!",
+    msg_regenerate: "إعادة التوليد",
+    msg_retry: "إعادة الإرسال",
+    msg_edit: "تعديل",
+    msg_save: "حفظ",
+    msg_cancel: "إلغاء",
+    msg_like: "أعجبني",
+    msg_dislike: "لم يعجبني",
+    msg_read_aloud: "اقرأ بصوت عالٍ",
+    msg_share: "مشاركة",
+    msg_edit_ph: "عدّل رسالتك…",
     fc_question: "السؤال",
     fc_answer: "الإجابة",
     fc_tap_flip: "اضغط لعرض الإجابة",
@@ -9145,6 +9199,7 @@ function startNewChat(opts) {
   applyModeUI();
   refreshTutorActions();
   $("chat-input").value = "";
+  fitChatInput();
   clearChatFile();
   refreshSendButton();
   $("chat-input").focus();
@@ -9164,6 +9219,7 @@ function resetChatForUser() {
   applyModeUI();
   refreshTutorActions();
   $("chat-input").value = "";
+  fitChatInput();
   clearChatFile();
   refreshSendButton();
 }
@@ -9309,6 +9365,176 @@ function normalizeResearchSources(list) {
 }
 function researchSourceOf(sources) {
   return (sources || []).some((s) => (s && s.kind) === "library") ? "rag" : "web";
+}
+// §108 (message actions): per-message buttons — retry/edit on
+// user bubbles; copy/regenerate/like/dislike/read-aloud/share
+// on bot replies. The bar is built from the message RECORD, so
+// a re-render (or reload) restores it with its state (votes).
+// The record object IS the chatMsgs entry, so indexOf(m) finds
+// the message and its neighbours in the open thread.
+function plainTextFromMarkdown(text) {
+  let s = String(text == null ? "" : text);
+  // Fenced code: keep the code, drop the fences.
+  s = s.replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?/g, ""));
+  s = s.replace(/`([^`]*)`/g, "$1");
+  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  s = s.replace(/^#{1,6}\s+/gm, "");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1");
+  s = s.replace(/(^|\s)\*([^*\n]+)\*/g, "$1$2").replace(/(^|\s)_([^_\n]+)_/g, "$1$2");
+  s = s.replace(/\n{3,}/g, "\n\n");
+  return s.trim();
+}
+// Copy a reply's readable text. Mirrors copyCodeText (same
+// clipboard + fallback path) and sets the same harness hook
+// with the copied string. The button shows a brief ✓ state.
+function copyMessageText(btn, text) {
+  window.__lastCopiedText = text;
+  const done = () => {
+    if (!btn || !btn.isConnected) return;
+    btn.textContent = "✓";
+    btn.classList.add("copied");
+    btn.setAttribute("aria-label", t("msg_copied"));
+    btn.title = t("msg_copied");
+    setTimeout(() => {
+      if (!btn.isConnected) return;
+      btn.textContent = btn.dataset.icon || "⧉";
+      btn.classList.remove("copied");
+      btn.setAttribute("aria-label", btn.dataset.label || "");
+      btn.title = btn.dataset.label || "";
+    }, 1500);
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+      return;
+    }
+  } catch (e) {}
+  fallbackCopy(text, done);
+}
+function buildMessageActions(m, div, displayText) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+  const mk = (action, icon, label) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "msg-action";
+    b.dataset.action = action;
+    b.dataset.icon = icon;
+    b.dataset.label = label;
+    b.textContent = icon;
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    return b;
+  };
+  if (m.who === "user") {
+    const retry = mk("retry", "↻", t("msg_retry"));
+    retry.addEventListener("click", async () => {
+      if (busyThreads.has(chatId)) return;
+      const i = chatMsgs.indexOf(m);
+      if (i < 0) return;
+      // Delete the following bot reply, if one exists, then
+      // re-run the same text through the normal send path —
+      // no second user bubble (routeText never adds one).
+      if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") chatMsgs.splice(i + 1, 1);
+      saveCurrentChat();
+      renderChatLog();
+      await resendChatMessage(m.text || "", { mode: m.chat_mode || m.mode || currentMode });
+    });
+    const edit = mk("edit", "✎", t("msg_edit"));
+    edit.addEventListener("click", () => {
+      if (busyThreads.has(chatId)) return;
+      const ta = document.createElement("textarea");
+      ta.className = "msg-edit-input";
+      ta.value = m.text || "";
+      ta.rows = 2;
+      ta.setAttribute("aria-label", t("msg_edit_ph"));
+      const row = document.createElement("div");
+      row.className = "msg-edit-row";
+      const save = document.createElement("button");
+      save.type = "button"; save.className = "secondary"; save.dataset.edit = "save";
+      save.textContent = t("msg_save");
+      const cancel = document.createElement("button");
+      cancel.type = "button"; cancel.className = "secondary"; cancel.dataset.edit = "cancel";
+      cancel.textContent = t("msg_cancel");
+      row.appendChild(save); row.appendChild(cancel);
+      // The editor replaces the whole bubble; cancel restores
+      // via a full re-render (the record is unchanged).
+      div.innerHTML = "";
+      div.appendChild(ta); div.appendChild(row);
+      ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      const autogrow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 150) + "px"; };
+      ta.addEventListener("input", autogrow); autogrow();
+      cancel.addEventListener("click", () => { renderChatLog(); });
+      save.addEventListener("click", async () => {
+        const next = ta.value.trim();
+        if (!next || next === (m.text || "")) { renderChatLog(); return; }
+        const i = chatMsgs.indexOf(m);
+        if (i < 0) { renderChatLog(); return; }
+        m.text = next;
+        if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") chatMsgs.splice(i + 1, 1);
+        saveCurrentChat();
+        renderChatLog();
+        await resendChatMessage(next, { mode: m.chat_mode || m.mode || currentMode });
+      });
+    });
+    bar.appendChild(retry);
+    bar.appendChild(edit);
+    return bar;
+  }
+  // Bot reply: copy / regenerate / like / dislike / read aloud /
+  // share. Regenerate only exists when a user message precedes
+  // this reply (a greeting has none to re-run).
+  const copy = mk("copy", "⧉", t("msg_copy"));
+  copy.addEventListener("click", () => copyMessageText(copy, plainTextFromMarkdown(displayText || "")));
+  const idx = chatMsgs.indexOf(m);
+  let prevUser = null;
+  for (let i = idx - 1; i >= 0; i--) { if (chatMsgs[i].who === "user") { prevUser = chatMsgs[i]; break; } }
+  let regen = null;
+  if (prevUser) {
+    regen = mk("regenerate", "↻", t("msg_regenerate"));
+    regen.addEventListener("click", async () => {
+      if (busyThreads.has(chatId)) return;
+      const j = chatMsgs.indexOf(m);
+      if (j < 0) return;
+      chatMsgs.splice(j, 1);
+      saveCurrentChat();
+      renderChatLog();
+      await resendChatMessage(prevUser.text || "", { mode: prevUser.chat_mode || prevUser.mode || currentMode });
+    });
+  }
+  const like = mk("like", "👍", t("msg_like"));
+  const dislike = mk("dislike", "👎", t("msg_dislike"));
+  // Votes live on the stored record (local persistence only —
+  // no server endpoint): toggling updates the record + saves
+  // it, and paints the state in place — never a re-render, so
+  // a streaming reply and the typing indicator are untouched.
+  const paintVote = () => {
+    like.classList.toggle("active", m.vote === "like");
+    dislike.classList.toggle("active", m.vote === "dislike");
+    bar.classList.toggle("always", !!m.vote);
+  };
+  like.addEventListener("click", () => { m.vote = m.vote === "like" ? null : "like"; saveCurrentChat(); paintVote(); });
+  dislike.addEventListener("click", () => { m.vote = m.vote === "dislike" ? null : "dislike"; saveCurrentChat(); paintVote(); });
+  paintVote();
+  const read = mk("read-aloud", "🔊", t("msg_read_aloud"));
+  read.addEventListener("click", () => speakReply(displayText || "", m.lang));
+  const share = mk("share", "↗", t("msg_share"));
+  share.addEventListener("click", async () => {
+    const shareText = plainTextFromMarkdown(displayText || "");
+    if (navigator.share) {
+      try { await navigator.share({ text: shareText }); } catch (e) { /* user cancelled — silent */ }
+      return;
+    }
+    copyMessageText(share, shareText);
+  });
+  bar.appendChild(copy);
+  if (regen) bar.appendChild(regen);
+  bar.appendChild(like);
+  bar.appendChild(dislike);
+  bar.appendChild(read);
+  bar.appendChild(share);
+  return bar;
 }
 function buildMessageNode(m, opts) {
   opts = opts || {};
@@ -9582,6 +9808,11 @@ function buildMessageNode(m, opts) {
     }
     div.appendChild(listen);
   }
+  // §108 (message actions): retry/edit on user bubbles;
+  // copy/regenerate/like/dislike/read-aloud/share on bot
+  // replies. Built from the message record, so a re-render
+  // (or reload) restores them with their state (votes).
+  div.appendChild(buildMessageActions(m, div, text));
   return div;
 }
 let _chatLogRendered = -1;
@@ -9706,10 +9937,36 @@ function syncThreadToServer(threadId) {
 function appendStoredBotMsg(threadId, text, opts) {
   appendStoredMsg(threadId, Object.assign({ who: "bot", text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
 }
+// §108 (double typing): one indicator per send. addChatTyping
+// is called by both a send entry point (sendChat, tutor
+// actions, dictation) and the routed path (sendLibraries),
+// so a libraries turn used to show TWO "Typing..." bubbles.
+// A per-thread refcount shares the one already showing:
+// each caller gets a handle, the bubble detaches only when
+// the last handle is released. Handles close over their own
+// record, so a stale handle can never detach a newer bubble,
+// and a direct log clear (querySelectorAll(".typing").remove())
+// is tolerated — the next add sees el.isConnected false and
+// starts a fresh record.
+const _chatTypingRecs = new Map(); // thread key -> {el, count, key}
+function releaseChatTypingRec(rec) {
+  if (!rec || rec.count <= 0) return;
+  rec.count--;
+  if (rec.count <= 0) {
+    if (_chatTypingRecs.get(rec.key) === rec) _chatTypingRecs.delete(rec.key);
+    if (rec.el.isConnected) rec.el.remove();
+  }
+}
 function addChatTyping(threadId) {
   // §88 (item 5): no typing indicator in a thread the send
   // does not belong to — the caller gets a no-op remover.
   if (threadId && threadId !== chatId) return { remove() {} };
+  const key = threadId || "";
+  const rec = _chatTypingRecs.get(key);
+  if (rec && rec.el.isConnected) {
+    rec.count++;
+    return { remove() { releaseChatTypingRec(rec); } };
+  }
   const log = $("chat-log");
   const div = document.createElement("div");
   div.className = "msg bot typing";
@@ -9717,7 +9974,9 @@ function addChatTyping(threadId) {
   const wasNear = logNearBottom(log);
   log.appendChild(div);
   if (wasNear) scrollLogToBottom(log);
-  return div;
+  const fresh = { el: div, count: 1, key };
+  _chatTypingRecs.set(key, fresh);
+  return { remove() { releaseChatTypingRec(fresh); } };
 }
 function refreshChatTypingLabels() {
   document.querySelectorAll("#chat-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
@@ -9909,6 +10168,7 @@ async function onMicStopped() {
     typing.remove();
     const transcript = (job.result && job.result.transcript) || "";
     $("chat-input").value = transcript;
+    fitChatInput();
     addChatMsg("bot", t("chat_mic_heard") + (transcript || t("aud_empty")), { source: "transcript" });
     $("chat-input").focus();
   } catch (e) {
@@ -9988,9 +10248,26 @@ function ragContext(d) {
 // text, so it survives md() and a page text search, like the
 // server's saved .txt mark. The server mirrors this in Python
 // (_mark_unsourced_numbers) for the notebook actions.
+// §108 (libraries marking mirror of the server fix in
+// problem1_rag/notebooks.py): classical evidence writes ١٣ where
+// an answer writes 13 — fold Arabic-Indic (٠-٩) and Extended
+// Arabic-Indic (۰-۹) digits to Western digits before matching,
+// so the two spellings of the same number count as the same
+// number (a "13" the evidence states as ١٣ is sourced, never
+// «غير موثّق»).
+const AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const AR_DIGITS_EXT = "۰۱۲۳۴۵۶۷۸۹";
+function foldArabicDigits(s) {
+  return String(s).replace(/[٠-٩۰-۹]/g, (d) => {
+    const i = AR_DIGITS.indexOf(d);
+    if (i !== -1) return String(i);
+    return String(AR_DIGITS_EXT.indexOf(d));
+  });
+}
 function numberSourcedInText(canonical, contextText) {
   if (!contextText) return false;
-  const flat = contextText.replace(/,/g, "").replace(/٬/g, "");
+  const flat = foldArabicDigits(contextText.replace(/,/g, "").replace(/٬/g, ""));
+  canonical = foldArabicDigits(canonical);
   const variants = new Set([canonical]);
   const num = Number(canonical);
   if (Number.isFinite(num)) {
@@ -10009,7 +10286,7 @@ function markUnsourcedNumbers(answer, retrieved) {
   const contextText = chunks.map((r) => (r && r.text) || "").filter(Boolean).join("\n\n");
   if (!contextText) return answer;
   const mark = t("nb_unsourced");
-  const parts = String(answer).split(/(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\])/);
+  const parts = String(answer).split(/(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\]|\[L\d+\])/);
   const numRe = /(?<![\d.])\d[\d,]*(?:\.\d+)?%?(?!\d)/g;
   for (let i = 0; i < parts.length; i += 2) {
     const part = parts[i];
@@ -10025,8 +10302,13 @@ function markUnsourcedNumbers(answer, retrieved) {
         // through to the sourced check.
         if ((after.length > 1 && /\d/.test(after.charAt(1))) || atLineStart) return tok;
       }
-      // Line-start "1)" ordinal: structure, not a value.
-      if (tok.indexOf(".") === -1 && tok.indexOf("%") === -1 && after.charAt(0) === ")" && atLineStart) return tok;
+      // Line-start "1)" ordinal: structure, not a value. The same
+      // holds for a line-start "1-" / "1–" / "1—" ordinal — Arabic
+      // lists are commonly written "١- ..." / "1- ...", and the
+      // number there is the item's position, never a value to
+      // source-check (live failure: "1 (غير موثّق)- النية ..."
+      // stamped a list ordinal as unverified).
+      if (tok.indexOf(".") === -1 && tok.indexOf("%") === -1 && [")", "-", "–", "—"].includes(after.charAt(0)) && atLineStart) return tok;
       const canonical = tok.replace(/,/g, "").replace(/%$/, "");
       if (numberSourcedInText(canonical, contextText)) return tok;
       return tok + " (" + mark + ")";
@@ -10648,6 +10930,19 @@ async function routeDocuments(text, opts) {
 async function askRag(text, opts) {
   return routeDocuments(text, opts || {});
 }
+// §108 (composer): the input is an auto-growing textarea —
+// one row by default, growing with content up to ~5 lines
+// (~150px), then scrolling internally. Reset to "auto" first
+// so it can shrink again; an empty value stays one row. The
+// scrollHeight > 0 guard keeps jsdom (scrollHeight 0) from
+// collapsing the field to 0px.
+const CHAT_INPUT_MAX_HEIGHT = 150;
+function fitChatInput() {
+  const el = $("chat-input");
+  if (!el) return;
+  el.style.height = "auto";
+  if (el.value && el.scrollHeight > 0) el.style.height = Math.min(el.scrollHeight, CHAT_INPUT_MAX_HEIGHT) + "px";
+}
 async function sendChat() {
   // §88 (items 3 + 5): the busy flag is per-thread and is set
   // BEFORE the user bubble renders — the old code rendered
@@ -10672,6 +10967,7 @@ async function sendChat() {
   // the mode this message is sent in onto the stored message.
   addChatMsg("user", userText, { mode: currentMode, threadId });
   input.value = "";
+  fitChatInput();
   clearChatFile();
   const typing = addChatTyping(threadId);
   try {
@@ -10818,6 +11114,39 @@ async function resumePendingSend() {
   }
   return true;
 }
+// §108 (message actions): re-run a message's generation
+// WITHOUT adding a second user bubble — the retry, edit-save
+// and regenerate actions all funnel here. Modeled on
+// resumePendingSend (same guards, same routeText entry, same
+// typing-indicator discipline): the busy flag is per-thread,
+// the pending-send record is saved so a reload mid-flight
+// recovers it, and the reply lands in this thread even if the
+// user switches threads. Returns false when nothing was sent
+// (busy thread or empty text).
+async function resendChatMessage(text, opts) {
+  opts = opts || {};
+  const threadId = opts.threadId || chatId;
+  if (busyThreads.has(threadId)) return false;
+  if (!text || !String(text).trim()) return false;
+  const mode = opts.mode || currentMode;
+  busyThreads.add(threadId);
+  refreshSendButton();
+  savePendingSend({ threadId, text, mode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
+  const typing = addChatTyping(threadId);
+  try {
+    await routeText(text, { threadId, mode,
+      notebookId: opts.notebookId !== undefined ? opts.notebookId : (currentScope && currentScope.type === "notebook" ? currentScope.notebookId : null),
+      forceLibrary: opts.forceLibrary });
+  } catch (e) {
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId });
+  } finally {
+    typing.remove();
+    clearPendingSend(threadId);
+    busyThreads.delete(threadId);
+    refreshSendButton();
+  }
+  return true;
+}
 // §92 (part C): tutor actions + listen button.
 // (The composer tools row — translate / summarize pills —
 // was removed in §97 at the user's instruction; the
@@ -10889,7 +11218,8 @@ if (_docListenBtn) _docListenBtn.addEventListener("click", () => { sendListenSum
 refreshTutorActions();
 refreshScrollBottomBtns();
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
-$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!chatBusy) $("chat-send-btn").click(); } });
+$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!chatBusy) $("chat-send-btn").click(); } });
+$("chat-input").addEventListener("input", fitChatInput);
 const pillDt = $("pill-deepthink");
 if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
 // §86: the caret opens the level picker WITHOUT toggling the

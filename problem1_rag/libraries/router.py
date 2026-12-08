@@ -267,6 +267,10 @@ class CompareResponse(BaseModel):
     comparison: str | None = None
     sections: dict[str, str] = {}
     disagreement_found: bool | None = None
+    # True when the evidence holds a single distinct source:
+    # no two-opinion comparison was generated (the comparison
+    # text says so honestly instead).
+    single_source: bool = False
     groups: list[SourceGroupOut] = []
     citations: list[CitationOut] = []
     retrieved: list[LibraryResult] = []
@@ -359,6 +363,7 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
         source_scope=body.source_scope,
         comparison=out["comparison"], sections=out["sections"],
         disagreement_found=out["disagreement_found"],
+        single_source=out.get("single_source", False),
         groups=out["groups"], citations=out["citations"],
         retrieved=out["retrieved"],
         providers=_providers_out(out["providers"]),

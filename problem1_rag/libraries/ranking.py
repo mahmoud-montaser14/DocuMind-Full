@@ -36,6 +36,18 @@ Components (all 0..1 unless noted):
   normalised book title / author name.
 * **Metadata quality** — fraction of citation fields actually
   present (title, author, volume/page, edition, publisher, URL).
+* **Focus** — query-token DENSITY in the passage: the share
+  of the passage's tokens that are query tokens. The lexical
+  leg is binary per token (present / absent), so in a fiqh
+  corpus a 4,000-token article that mentions «الصلاة» once
+  scores the same lexical 1.0 as the fatwa that lists the
+  pillars — the live failure behind «4 of 5 sources
+  off-topic». Density separates them: the on-topic passage
+  is ABOUT the query (1 in 9 tokens is a query token in the
+  live L1 fatwa), the off-topic one merely mentions it
+  (1 in 300). Focus is capped at a density of 0.05 (1 query
+  token in 20) — above that a passage is fully focused, and
+  longer on-topic passages are not punished for length.
 * **Completeness** — passage length scaled to 400 chars (a
   one-line snippet scores low; a full passage scores 1).
 
@@ -65,13 +77,15 @@ Fusion (configurable via env, see ``config.LibrarySettings``):
 
 Either way the final score is::
 
-    fusion = 0.85 * base + 0.05 * phrase + 0.04 * title
-             + 0.03 * author + 0.03 * metadata
+    fusion = 0.70 * base + 0.15 * focus + 0.05 * phrase
+             + 0.04 * title + 0.03 * author + 0.03 * metadata
 
 so the small boosts can break ties and lift exact-phrase /
 title matches but can never outrank a genuinely relevant
-passage. ``relevance_score`` on the ranked result IS this
-fusion score, derived from rank — phases 2–3 left it ``None``
+passage, while the focus leg (0.15) is large enough to demote
+a long passage that merely mentions the query tokens once.
+``relevance_score`` on the ranked result IS this fusion
+score, derived from rank — phases 2–3 left it ``None``
 because neither provider exposes one; nothing here pretends
 to be a provider score.
 
@@ -104,13 +118,18 @@ from .schema import LibraryResult
 
 logger = logging.getLogger("problem1_rag.libraries.ranking")
 
-# Fusion blend: the base (RRF or weighted) dominates; the small
-# boosts break ties and reward exact phrases / title matches.
-_BASE_WEIGHT = 0.85
+# Fusion blend: the base (RRF or weighted) dominates; the
+# focus leg demotes long passages that merely mention the
+# query; the small boosts break ties and reward exact
+# phrases / title matches.
+_BASE_WEIGHT = 0.70
+_FOCUS_WEIGHT = 0.15
 _PHRASE_WEIGHT = 0.05
 _TITLE_WEIGHT = 0.04
 _AUTHOR_WEIGHT = 0.03
 _METADATA_WEIGHT = 0.03
+# Focus saturates at this query-token density (1 in 20 tokens).
+_FOCUS_DENSITY_CAP = 0.05
 # Completeness saturates at this many characters of passage text.
 _COMPLETENESS_CHARS = 400
 # Answerability bar for the RAG layer (see is_answerable): a top
@@ -138,6 +157,11 @@ class RankedResult:
     author_score: float = 0.0
     metadata_score: float = 0.0
     completeness_score: float = 0.0
+    # Query-token density (0..1): the share of the passage's
+    # tokens that are query tokens. A passage ABOUT the query
+    # scores near 1; a long passage that merely mentions the
+    # query tokens once scores near 0.
+    focus_score: float = 0.0
     # 1-based rank inside this candidate's own provider (the
     # provider's ranking, before fusion).
     provider_rank: int = 0
@@ -160,6 +184,7 @@ class RankedResult:
             "author": round(self.author_score, 4),
             "metadata": round(self.metadata_score, 4),
             "completeness": round(self.completeness_score, 4),
+            "focus": round(self.focus_score, 4),
             "semantic_available": self.semantic_available,
         }
         return data
@@ -255,6 +280,21 @@ def _metadata_score(result: LibraryResult) -> float:
         elif val:
             present += 1
     return present / len(_METADATA_FIELDS)
+
+
+def _focus_score(query_tokens: list[str],
+                 candidate_tokens: list[str]) -> float:
+    """Query-token density: occurrences of query tokens /
+    total passage tokens, capped at ``_FOCUS_DENSITY_CAP``.
+    Binary lexical coverage cannot tell a passage ABOUT the
+    query from a long passage that mentions its tokens once;
+    density can. Empty passage -> 0."""
+    if not query_tokens or not candidate_tokens:
+        return 0.0
+    wanted = set(query_tokens)
+    hits = sum(1 for tok in candidate_tokens if tok in wanted)
+    return min(1.0, (hits / len(candidate_tokens))
+               / _FOCUS_DENSITY_CAP)
 
 
 def _phrase_score(query: str, normalized_text: str) -> float:
@@ -373,6 +413,8 @@ def rank_candidates(results: list[LibraryResult], query: str, *,
     query_tokens = normalize_tokens(query)
     candidate_tokens = [set(normalize_tokens(r.text or ""))
                         for r in deduped]
+    candidate_token_lists = [normalize_tokens(r.text or "")
+                             for r in deduped]
     lexical = _lexical_scores(query_tokens, candidate_tokens)
     texts = [(r.text or "")[:2000] for r in deduped]
     semantic, semantic_ok = _semantic_scores(query, texts,
@@ -391,6 +433,8 @@ def rank_candidates(results: list[LibraryResult], query: str, *,
             metadata_score=_metadata_score(r),
             completeness_score=min(
                 1.0, len(r.text or "") / _COMPLETENESS_CHARS),
+            focus_score=_focus_score(query_tokens,
+                                     candidate_token_lists[i]),
             provider_rank=0,  # filled below, per provider
             semantic_available=semantic_ok,
         ))
@@ -441,6 +485,7 @@ def rank_candidates(results: list[LibraryResult], query: str, *,
     for item, b in zip(ranked, base):
         item.fusion_score = min(1.0, (
             _BASE_WEIGHT * b
+            + _FOCUS_WEIGHT * item.focus_score
             + _PHRASE_WEIGHT * item.phrase_score
             + _TITLE_WEIGHT * item.title_score
             + _AUTHOR_WEIGHT * item.author_score

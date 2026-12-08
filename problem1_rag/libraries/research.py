@@ -90,6 +90,13 @@ COMPARE_SYSTEM_PROMPT = """أنت مساعد بحثي يقارن بين أقوا
 - لا تخترع مراجع ولا أرقام صفحات ولا مؤلفين ولا طبعات ولا روابط. لا تنسب قولًا إلى مؤلف إلا إذا نص الدليل عليه صراحة.
 - إذا لم تثبت الأدلة خلافًا حقيقيًا بين العلماء فقل ذلك صراحة في قسم «أوجه الاختلاف»: «لا يوجد خلاف حقيقي موثق في المصادر المسترجعة»، ولا تصنع خلافًا من اختلاف لفظ أو طبعة أو نقل.
 - إذا اختلفت الطبعات أو النقل فبيّن ذلك في قسم «ملاحظات على اختلاف الطبعات أو النقل»، ولا تستخدم صفحة طبعة للاستشهاد بطبعة أخرى.
+- كل قسم «القول ... ومصدره» يجب أن يستند إلى مجموعة مصادر مختلفة عن القسم الآخر: لا تكتب قولين من المصدر نفسه؛ إذا لم تحتو الأدلة إلا على موقف واحد موثق فاكتب قسم قول واحد فقط وقل صراحة «لا يوجد قول ثانٍ موثق في الأدلة المسترجعة».
+- في «أوجه الاختلاف»: كل فرق تذكره يجب أن يستند إلى دليلين — ما يقوله كل طرف في مصدره — مع إشارة [L<n>] لكل طرف؛ وغياب بند من قائمة مصدر لا يُعد فرقًا ولا نفيًا إلا إذا نص الدليل صراحة على النفي، ولا تعرض بندًا ورد عند أحد الطرفين باسم آخر عند الطرف الآخر على أنه غائب عنه.
+- في «أوجه الاتفاق»: لا تدمج حكمين مختلفين في عبارة واحدة (مثل «القراءة» إذا كان أحد الطرفين يشترط الفاتحة بعينها والآخر يقبل أي قراءة)؛ اذكر كل حكم بدقته مع إشارته.
+- انقل قوائم كل مصدر كما هي: بنفس الترتيب والبنود، وضع إشارة [L<n>] بعد كل بند، واذكر عدد البنود كما ورد في المصدر نفسه، ولا تجمع عددين من مصدرين في جملة واحدة.
+- سطر «الخلاف الحقيقي: نعم» لا يُكتب إلا إذا سبقه في «أوجه الاختلاف» بيان ما هو الخلاف تحديدًا (في أي حكم، وبين من ومن) مستندًا إلى المصدرين؛ وإلا فاكتب «الخلاف الحقيقي: لا».
+- في «ملاحظات على اختلاف الطبعات أو النقل»: إذا كانت الأدلة من مصدر واحد فقل ذلك في سطر واحد ولا تسمها «المصدرين».
+- إذا سأل السؤال عن كل المذاهب وغطت الأدلة بعضها فقط فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه، ولا تقدم القائمة الجزئية على أنها كاملة.
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
 - أجب بالعربية، واستخدم العناوين التالية حرفيًا وبنفس الترتيب، كل عنوان في سطر مستقل:
@@ -113,6 +120,12 @@ RESEARCH_SYSTEM_PROMPT = """أنت مساعد بحثي يجمع ويرتب ال�
 - صنّف النصوص في مواضيع فرعية؛ كل موضوع يبدأ بسطر مستقل بصيغة «الموضوع: <اسم الموضوع>» ثم ملخصه المستند إلى الأدلة.
 - لا تخترع مراجع ولا أرقام صفحات ولا مؤلفين ولا طبعات ولا روابط. لا تنسب قولًا إلى مؤلف إلا إذا نص الدليل عليه صراحة.
 - لا تدّعِ تغطية شاملة للموضوع: أنت تلخص فقط ما استُرجع في هذا الطلب.
+- رقّم قوائم كل موضوع فرعي من 1 من جديد؛ لا تواصل ترقيم موضوع سابق.
+- عنوان كل موضوع فرعي اسم مميز يصف محتواه (مثل «أركان الصلاة عند الشافعية»)، ولا تكرر عنوان الموضوع العام نفسه لكل مستوى.
+- كل موضوع يلخص ما يضيفه هو فقط؛ لا تعيد سرد قائمة كاملة سبق سردها في موضوع آخر.
+- انقل قوائم المصدر كما هي: بنفس الترتيب والبنود؛ لا تحذف بندًا ولا تضف بندًا ولا تعيد ترتيبها، وضع إشارة [L<n>] بعد كل بند، واذكر عدد البنود كما ورد في المصدر نفسه.
+- غياب بند من قائمة مصدر لا يعني أنه ليس ركنًا أو حكمًا عند صاحبها: لا تعرض الغياب على أنه فرق أو نفي إلا إذا نص الدليل صراحة على النفي.
+- إذا سأل الموضوع عن كل المذاهب وغطت الأدلة بعضها فقط، فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه.
 - إذا كانت الأدلة غير كافية لموضوع فرعي فقل ذلك صراحة ولا تخمّن.
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
@@ -194,6 +207,105 @@ COMPARE_HEADINGS = (
     "المصادر الأصلية",
 )
 _DISAGREEMENT_RE = re.compile(r"الخلاف الحقيقي\s*:\s*(نعم|لا)")
+COMPARE_SINGLE_SOURCE_AR = (
+    "لا يمكن إجراء مقارنة موثقة في هذه المسألة من الأدلة "
+    "المسترجعة: الأدلة تغطي موقفًا واحدًا فقط من «{book}» "
+    "({library})، ولا يوجد مصدر ثانٍ مستقل يقارَن به. "
+    "المقارنة بين قولين من المصدر نفسه ليست مقارنة، لذا لم "
+    "تُولَّد مقارنة؛ انظر المجموعات والمصادر المرفقة أدناه.")
+_SINGLE_SOURCE_WARNING = (
+    "\n\nتنبيه: القولان في هذه المقارنة مستندان إلى المصدر "
+    "نفسه، فلا تُعد هذه مقارنة بين مصدرين مستقلين؛ الخلاف "
+    "المذكور أعلاه غير موثق كمقارنة بين مصدرين.")
+_DISAGREEMENT_UNGROUNDED_NOTE = (
+    "\n\nتنبيه: حكم «الخلاف الحقيقي: نعم» أعلاه لا يستند إلى "
+    "دليلين مستقلين في الأدلة المسترجعة، فلا يُعتمد كخلاف "
+    "موثق بين مصدرين.")
+
+
+def _opinion_group_ids(sections: dict[str, str],
+                       groups: list[SourceGroup]) -> dict[str, set[int]]:
+    """Each opinion section («القول الأول/الثاني/... ومصدره»)
+    -> the set of source-group indexes its citations point
+    at. A comparison is real only when the opinions cite
+    DIFFERENT groups."""
+    id_to_group: dict[str, int] = {}
+    for gi, group in enumerate(groups):
+        for eid in group.evidence_ids:
+            id_to_group[eid] = gi
+    out: dict[str, set[int]] = {}
+    for heading, body in (sections or {}).items():
+        if not heading.startswith("القول"):
+            continue
+        cited = {id_to_group[e] for e in extract_cited_ids(body)
+                 if e in id_to_group}
+        if cited:
+            out[heading] = cited
+    return out
+
+
+def _opinions_from_single_source(sections: dict[str, str],
+                                 groups: list[SourceGroup]) -> bool:
+    """True when two or more opinion sections exist but every
+    citation in them points at ONE source group — the live
+    failure where both «opinions» were the same fatwa."""
+    mapping = _opinion_group_ids(sections, groups)
+    if len(mapping) < 2:
+        return False
+    cited: set[int] = set()
+    for group_ids in mapping.values():
+        cited |= group_ids
+    return len(cited) <= 1
+
+
+def _disagreement_has_two_sides(sections: dict[str, str],
+                                groups: list[SourceGroup]) -> bool:
+    """True when the opinion sections plus «أوجه الاختلاف»
+    together cite at least two distinct source groups — a
+    «نعم» verdict needs its substance from both sides, not a
+    bare claim. The opinion sections count: a difference
+    section that states the substance in words («اختلفا في
+    العدد») is grounded when the two opinions it summarises
+    each cite their own source."""
+    id_to_group: dict[str, int] = {}
+    for gi, group in enumerate(groups):
+        for eid in group.evidence_ids:
+            id_to_group[eid] = gi
+    cited: set[int] = set()
+    for heading, body in (sections or {}).items():
+        if heading.startswith("القول") or heading == "أوجه الاختلاف":
+            cited |= {id_to_group[e] for e in extract_cited_ids(body)
+                      if e in id_to_group}
+    return len(cited) >= 2
+
+
+_LIST_LINE_RE = re.compile(
+    r"^\s*(?:[0-9٠-٩]+[.\-\)–—]\s+|[-•]\s+).+")
+_LIST_NUM_PREFIX_RE = re.compile(
+    r"^\s*[0-9٠-٩]+[.\-\)–—]\s+")
+
+
+def _dedupe_repeated_lists(text: str) -> str:
+    """Drop list-item lines that already appeared earlier in
+    the same text (same wording, ignoring the item number):
+    a research summary must not re-list, in a later theme,
+    the items it already listed — themes summarise and
+    organise, they do not repeat. Prose lines are never
+    dropped, and the first occurrence of every item stays."""
+    if not text:
+        return text
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in text.split("\n"):
+        if _LIST_LINE_RE.match(line):
+            key = normalize_arabic(
+                _LIST_NUM_PREFIX_RE.sub("", line))
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+        out.append(line)
+    return "\n".join(out)
 _THEME_RE = re.compile(
     r"(?m)^\s*(?:#{1,3}\s*)?الموضوع\s*[:：]\s*(.+?)\s*$")
 
@@ -580,7 +692,7 @@ async def compare_from_libraries(
     def _base(*, comparison, sections, disagreement_found, groups,
               citations, retrieved, providers, partial_failure,
               insufficient=False, generation_failed=False,
-              citations_verified=True):
+              citations_verified=True, single_source=False):
         return {
             "comparison": comparison,
             "sections": sections,
@@ -593,6 +705,9 @@ async def compare_from_libraries(
             "insufficient_evidence": insufficient,
             "generation_failed": generation_failed,
             "citations_verified": citations_verified,
+            # True when the evidence holds a single distinct
+            # source: no two-opinion comparison was generated.
+            "single_source": single_source,
         }
 
     if deadline is not None and time.monotonic() >= deadline:
@@ -615,6 +730,54 @@ async def compare_from_libraries(
         outcome.results, question, settings=settings, embed_fn=embed_fn,
         top_k=settings.rank_top_k)
     best_score = ranked[0].fusion_score if ranked else 0.0
+
+    # Facet expansion (same rule as the General path): a
+    # «كل مذهب» question whose evidence names only some
+    # schools gets one supplementary live search for the
+    # missing schools, merged and re-ranked — without it a
+    # comparison can only compare what the base query found.
+    if ranked:
+        from .rag import (
+            _MADHHAB_NAMES, asks_all_madhhabs, covered_madhhabs,
+            facet_search_query,
+        )
+        if asks_all_madhhabs(question):
+            top_text = "\n".join(
+                (item.result.text or "")
+                for item in ranked[:max(1, settings.compare_max_evidence)])
+            missing = [name for name, _ in _MADHHAB_NAMES
+                       if name not in covered_madhhabs(top_text)]
+            remaining = _remaining(deadline)
+            if missing and (remaining is None or remaining > 25.0):
+                try:
+                    extra = await service.search(
+                        facet_search_query(question, missing),
+                        source_scope=source_scope, book_id=book_id,
+                        limit=limit)
+                    for name, rep in extra.providers.items():
+                        slot = providers.setdefault(name, {
+                            "status": rep.status, "timing_ms": 0.0,
+                            "count": 0, "total": rep.total,
+                            "error": rep.error})
+                        slot["timing_ms"] = round(
+                            slot["timing_ms"] + rep.timing_ms, 1)
+                        slot["count"] += rep.count
+                        if rep.status == "success":
+                            slot["status"] = "success"
+                            slot["error"] = None
+                    merged = list(outcome.results) + list(extra.results)
+                    ranked = _rank_search_results(
+                        merged, question, settings=settings,
+                        embed_fn=embed_fn,
+                        top_k=settings.rank_top_k)
+                    best_score = (ranked[0].fusion_score if ranked
+                                  else 0.0)
+                    note, partial_failure = _provider_note(providers)
+                except Exception as exc:  # noqa: BLE001 -
+                    # best-effort; the base results stand
+                    logger.warning(
+                        "library compare facet expansion failed: %r",
+                        exc)
 
     if not ranked:
         return _base(comparison=COMPARE_NO_RESULTS_AR + (note or ""),
@@ -655,6 +818,34 @@ async def compare_from_libraries(
     citation_dicts = [c.to_dict() for c in citations]
     valid_ids = {c.evidence_id for c in citations}
 
+    # A comparison needs TWO distinct sources. With a single
+    # source group there is nothing to compare against: the
+    # mode degrades honestly instead of presenting one source
+    # as two opinions (the live failure: both «opinions» were
+    # the same fatwa, and the edition notes called it
+    # «المصدران»). The LLM is never called; the grouped
+    # evidence still rides along.
+    if len(groups) < 2:
+        from .rag import madhhab_coverage_note
+        sole = groups[0]
+        lib_name = {"shamela": "المكتبة الشاملة",
+                    "turath": "تراث"}.get(
+                        sole.source_library, sole.source_library)
+        single_text = COMPARE_SINGLE_SOURCE_AR.format(
+            book=sole.book_title or "كتاب غير معروف العنوان",
+            library=lib_name)
+        coverage = madhhab_coverage_note(question, evidence_text)
+        if coverage:
+            single_text += coverage
+        if note:
+            single_text += note
+        return _base(comparison=single_text, sections={},
+                     disagreement_found=None, groups=groups,
+                     citations=citation_dicts, retrieved=retrieved,
+                     providers=providers,
+                     partial_failure=partial_failure,
+                     single_source=True)
+
     if not chat_available:
         return _base(comparison=COMPARE_NO_LLM_AR + (note or ""),
                      sections={}, disagreement_found=None,
@@ -687,7 +878,14 @@ async def compare_from_libraries(
 
     comparison, citations_verified, stripped = _verify_and_repair(
         comparison, valid_ids, chat, messages, deadline)
-    comparison = _mark_unsourced(comparison, evidence_text)
+    # Each list restarts at 1; marking uses the passages PLUS
+    # the grouped citation lines (volume/page the citation
+    # itself states count as sourced).
+    from .citations import renumber_lists
+    from .rag import madhhab_coverage_note
+    comparison = renumber_lists(comparison)
+    comparison = _mark_unsourced(
+        comparison, evidence_text + "\n" + grouped_context)
     if stripped:
         comparison += _STRIPPED_NOTE
     else:
@@ -695,11 +893,28 @@ async def compare_from_libraries(
             comparison, valid_ids)
         if missing:
             comparison += _UNCITED_NOTE
+    coverage = madhhab_coverage_note(question, evidence_text)
+    if coverage:
+        comparison += coverage
     if note:
         comparison += note
+    sections = _parse_comparison_sections(comparison)
+    disagreement_found = _parse_disagreement(comparison)
+    # Deterministic guards the prompt alone cannot give: two
+    # «opinions» citing one source group are not a comparison,
+    # and a «نعم» verdict whose difference section cites fewer
+    # than two distinct groups has no documented substance —
+    # both downgrade to unknown (None) with an honest note.
+    if _opinions_from_single_source(sections, groups):
+        comparison += _SINGLE_SOURCE_WARNING
+        disagreement_found = None
+    elif (disagreement_found is True
+          and not _disagreement_has_two_sides(sections, groups)):
+        comparison += _DISAGREEMENT_UNGROUNDED_NOTE
+        disagreement_found = None
     return _base(comparison=comparison,
-                 sections=_parse_comparison_sections(comparison),
-                 disagreement_found=_parse_disagreement(comparison),
+                 sections=sections,
+                 disagreement_found=disagreement_found,
                  groups=groups, citations=citation_dicts,
                  retrieved=retrieved, providers=providers,
                  partial_failure=partial_failure,
@@ -813,8 +1028,68 @@ async def research_from_libraries(
     ranked = _rank_search_results(
         merged, topic, settings=settings, embed_fn=embed_fn,
         top_k=max_candidates)
+    # Facet expansion, second phase: the base expansion is
+    # [topic, its normalised form] — two searches of the SAME
+    # query, which is why research added nothing over a single
+    # search. For a «كل مذهب» topic whose merged evidence
+    # names only some schools, ONE further search for the
+    # missing schools runs (bounded by the caller's
+    # max_searches and the deadline), merged and re-ranked.
+    if ranked:
+        from .rag import (
+            _MADHHAB_NAMES, asks_all_madhhabs, covered_madhhabs,
+            facet_search_query, madhhab_coverage_note,
+        )
+        if asks_all_madhhabs(topic):
+            top_text = "\n".join(
+                (item.result.text or "")
+                for item in ranked[:max(1, settings.research_max_evidence)])
+            missing = [name for name, _ in _MADHHAB_NAMES
+                       if name not in covered_madhhabs(top_text)]
+            remaining = _remaining(deadline)
+            if (missing and searches_run < max_searches
+                    and (remaining is None or remaining > 25.0)):
+                facet_q = facet_search_query(topic, missing)
+                try:
+                    extra = await service.search(
+                        facet_q, source_scope=source_scope,
+                        book_id=book_id,
+                        limit=max(1, min(20, max_candidates)))
+                    for name, rep in extra.providers.items():
+                        slot = providers.setdefault(name, {
+                            "status": rep.status, "timing_ms": 0.0,
+                            "count": 0, "total": rep.total,
+                            "error": rep.error})
+                        slot["timing_ms"] = round(
+                            slot["timing_ms"] + rep.timing_ms, 1)
+                        slot["count"] += rep.count
+                        if rep.status == "success":
+                            slot["status"] = "success"
+                            slot["error"] = None
+                    merged.extend(extra.results)
+                    ranked = _rank_search_results(
+                        merged, topic, settings=settings,
+                        embed_fn=embed_fn, top_k=max_candidates)
+                    searches_run += 1
+                    queries.append(facet_q)
+                    note, partial_failure = _provider_note(providers)
+                except Exception as exc:  # noqa: BLE001 -
+                    # best-effort; the base searches stand
+                    logger.warning(
+                        "library research facet expansion failed: %r",
+                        exc)
     coverage_note = _COVERAGE_NOTE.format(
         searches=searches_run, passages=len(ranked))
+    if ranked:
+        from .rag import madhhab_coverage_note as _mcn
+        _cov = _mcn(topic, "\n".join(
+            (it.result.text or "") for it in ranked[
+                :max(1, settings.research_max_evidence)]))
+        if _cov:
+            # The coverage note carries the per-madhhab
+            # admission (covered vs missing), not just the
+            # search counts — a partial result must say so.
+            coverage_note += " " + _cov.strip()
 
     if not ranked:
         return _base(summary=RESEARCH_NO_RESULTS_AR + (note or ""),
@@ -904,7 +1179,15 @@ async def research_from_libraries(
 
     summary, citations_verified, stripped = _verify_and_repair(
         summary, valid_ids, chat, messages, deadline)
-    summary = _mark_unsourced(summary, evidence_text)
+    # One marking rule for all three modes: each list restarts
+    # at 1, repeated list items across themes are dropped (a
+    # theme summarises, it does not re-list), and marking uses
+    # the passages PLUS the grouped citation lines.
+    from .citations import renumber_lists
+    summary = _dedupe_repeated_lists(summary)
+    summary = renumber_lists(summary)
+    summary = _mark_unsourced(summary, evidence_text + "\n"
+                              + grouped_context)
     if stripped:
         summary += _STRIPPED_NOTE
     else:
