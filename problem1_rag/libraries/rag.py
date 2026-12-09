@@ -102,9 +102,13 @@ def asks_all_madhhabs(question: str) -> bool:
     """True when the question asks for every madhhab — a
     universality cue (كل / جميع + مذهب / المذاهب), not a
     topic. Any question carrying the cue gets the coverage
-    check, whatever its subject."""
-    from .normalize import normalize_arabic
-    words = set(normalize_arabic(question or "").split())
+    check, whatever its subject. Cue words are matched on
+    punctuation-free tokens (`normalize_words`): the live
+    failure was a question ending in ؟, where
+    `normalize_arabic(...).split()` produced the token
+    "مذهب?" and the cue never fired."""
+    from .normalize import normalize_arabic, normalize_words
+    words = set(normalize_words(question or ""))
     universal = bool(words & {"كل", "جميع"})
     schools = bool(words & {"مذهب", "مذاهب", "المذهب", "المذاهب"})
     return (universal and schools) or (
@@ -138,7 +142,8 @@ def covered_madhhabs(evidence_text: str) -> list[str]:
 _VARIANT_TO_MADHHAB = {
     "شافعيه": "الشافعية", "حنفيه": "الأحناف",
     "مالكيه": "المالكية", "احناف": "الأحناف",
-    "حنبله": "الحنابلة", "شافعي": "الشافعية",
+    "حنابله": "الحنابلة", "حنبله": "الحنابلة",
+    "شافعي": "الشافعية",
     "حنفي": "الأحناف", "مالكي": "المالكية",
     "حنبلي": "الحنابلة",
 }
@@ -208,15 +213,150 @@ def madhhab_coverage_note(question: str, evidence_text: str) -> str | None:
         "عرضًا كاملًا لكل المذاهب.")
 
 
+# Universality scaffolding stripped from a search topic before
+# it is reused as a facet query: «حسب / وفق كل مذهب» and the
+# «المذاهب الأربعة» marker carry the cue, not the subject.
+_FACET_CUE_WORDS = frozenset({
+    "حسب", "وفق", "كل", "جميع", "مذهب", "مذاهب",
+    "المذهب", "المذاهب", "الاربعه"})
+
+
 def facet_search_query(question: str, missing: list[str]) -> str:
     """Supplementary search query for the missing madhhabs:
-    the original question plus the missing schools' names.
-    The providers' keyword search then returns passages that
-    actually discuss those schools (verified live: this form
-    surfaces a four-madhhab fiqh book the base query missed).
-    The query is built from the question itself + the missing
-    facets — no topic is hardcoded."""
-    return f"{(question or '').strip()} {' '.join(missing)}"
+    the TOPIC CORE (the search topic minus the universality
+    scaffolding) + «عند» + the missing schools' names. The
+    «عند» form is what the providers answer with
+    list-bearing passages (verified live 2026-12-09: «اركان
+    الصلاه عند المالكيه الحنابله» surfaces موسوعة أحكام
+    الصلوات الخمس p.246, the p.92 Maliki/Hanbali fatwa and
+    الزحيلي p.771 in the top 4 — while the old form, the
+    full topic + bare school names, returned only passing
+    mentions and off-topic fatwas). The query is built from
+    the topic itself + the missing facets — no topic is
+    hardcoded. A topic that is nothing but scaffolding falls
+    back to the full topic."""
+    from .normalize import normalize_words
+    core = [w for w in normalize_words(question or "")
+            if w not in _FACET_CUE_WORDS]
+    base = " ".join(core) if core else (question or "").strip()
+    return f"{base} عند {' '.join(missing)}"
+
+
+def schools_needing_evidence(items, *, min_passages: int = 2
+                             ) -> list[str]:
+    """Schools with fewer than `min_passages` distinct passages
+    attributing a position to them in `items` (ranked evidence
+    or the top window). ONE attributing passage is thin
+    evidence, not coverage: the live failure was a Maliki
+    position carried by a single fatwa about following an
+    imam, and a Hanbali position by a single concessions
+    passage — both counted as «covered» under the old
+    count-≥1 rule, so the facet search never fired and the
+    answer had no Maliki/Hanbali list. Two independent
+    passages make a passing mention unlikely. Used for the
+    facet trigger and the injection decision in all three
+    paths (one rule); the coverage NOTE still reports plain
+    name-mention, because a mention is a mention."""
+    counts: dict[str, int] = {}
+    for item in items:
+        for name in covered_madhhabs_by_position(
+                item.result.text or ""):
+            counts[name] = counts.get(name, 0) + 1
+    return [name for name, _ in _MADHHAB_NAMES
+            if counts.get(name, 0) < min_passages]
+
+
+def inject_missing_school_evidence(
+        ranked, facet_results, *, max_evidence):
+    """The ONE injection rule, shared by General and Compare
+    (Research's `_extend_evidence_for_missing_schools` is
+    the same rule in append form — its evidence grows, so it
+    pulls below-cut passages in instead of swapping).
+
+    For each school still NEEDING evidence in the top-
+    `max_evidence` window — fewer than two passages
+    attributing a position to it (`schools_needing_evidence`)
+    — promote the best-ranked facet passage attributing a
+    position to it into the window, swapping out the
+    lowest-ranked window item that is not the sole carrier
+    of another school's position. One facet passage can cover
+    several needing schools; a school with no attributing
+    facet passage stays needing — evidence is never invented.
+    The window never grows (the char cap is enforced
+    downstream by `build_evidence_context`, as before) and
+    the top of the list never moves. Facet passages are
+    matched by normalised text, not object identity: the
+    merge re-rank dedupes cross-provider copies, so a facet
+    passage may survive under its base twin's object.
+    Returns a new list; `ranked` is untouched.
+    """
+    from .normalize import normalize_arabic
+    window_n = max(1, max_evidence)
+    if not ranked or not facet_results:
+        return list(ranked)
+    facet_texts = {
+        normalize_arabic(r.text or "") for r in facet_results
+        if (r.text or "").strip()}
+    if not facet_texts:
+        return list(ranked)
+    out = list(ranked)
+    window = out[:window_n]
+    item_schools = [covered_madhhabs_by_position(
+        it.result.text or "") for it in window]
+    counts: dict[str, int] = {}
+    for schools in item_schools:
+        for name in schools:
+            counts[name] = counts.get(name, 0) + 1
+    missing = schools_needing_evidence(window)
+    if not missing:
+        return out
+    facet_items = [
+        it for it in out
+        if (it.result.text or "").strip()
+        and normalize_arabic(it.result.text or "") in facet_texts]
+    window_ids = {id(it) for it in window}
+    for school in missing:
+        if counts.get(school, 0) >= 2:
+            continue  # covered by an earlier injection
+        cand = None
+        for it in facet_items:
+            if id(it) in window_ids:
+                continue
+            if school in covered_madhhabs_by_position(
+                    it.result.text or ""):
+                cand = it
+                break
+        if cand is None:
+            continue
+        # Victim: lowest-ranked window item that is not the
+        # sole carrier of any school's position. With a window
+        # of 5+ and four schools one always exists; if none
+        # does, the school stays missing rather than losing a
+        # sourced position elsewhere.
+        victim_pos = None
+        for pos in range(len(window) - 1, -1, -1):
+            if all(counts.get(name, 0) > 1
+                   for name in item_schools[pos]):
+                victim_pos = pos
+                break
+        if victim_pos is None:
+            continue
+        victim = window[victim_pos]
+        cand_pos = next(i for i, it in enumerate(out)
+                        if it is cand)
+        out[victim_pos] = cand
+        out[cand_pos] = victim
+        window[victim_pos] = cand
+        window_ids.discard(id(victim))
+        window_ids.add(id(cand))
+        for name in item_schools[victim_pos]:
+            counts[name] -= 1
+        item_schools[victim_pos] = covered_madhhabs_by_position(
+            cand.result.text or "")
+        for name in item_schools[victim_pos]:
+            counts[name] = counts.get(name, 0) + 1
+    return out
+
 
 LIBRARY_ABSTENTION_AR = (
     "الأدلة المتاحة من المكتبتين غير كافية للإجابة عن هذا السؤال "
@@ -435,20 +575,20 @@ async def answer_from_libraries(
     # remains for generation afterwards; a failure keeps the
     # base results, never an error.
     if ranked and asks_all_madhhabs(question):
-        # Missing is judged on the TOP evidence (what the
+        # Needing is judged on the TOP evidence (what the
         # answer is actually grounded in), not on all
         # candidates: a Maliki passage ranked #9 does not
         # ground the answer, so it does not count as covered.
         # And it is judged by SOURCED POSITIONS, not
         # name-mention: one fatwa naming all four schools
         # must not read as four schools covered (Stage A
-        # item 2 — the live single-source failure).
-        top_text = "\n".join(
-            (item.result.text or "")
-            for item in ranked[:max(1, settings.max_evidence)])
-        covered = covered_madhhabs_by_position(top_text)
-        missing = [name for name, _ in _MADHHAB_NAMES
-                   if name not in covered]
+        # item 2 — the live single-source failure). And one
+        # attributing passage is THIN, not coverage
+        # (Stage C): a Maliki position carried by a single
+        # fatwa about following an imam is a passing mention,
+        # not a per-school answer.
+        missing = schools_needing_evidence(
+            ranked[:max(1, settings.max_evidence)])
         remaining = _remaining(deadline)
         if missing and (remaining is None or remaining > 25.0):
             try:
@@ -479,6 +619,14 @@ async def answer_from_libraries(
                                         settings=settings)
                 best_score = (ranked[0].fusion_score if ranked
                               else 0.0)
+                # Reserved slots: a facet passage that never
+                # cracks the top-`max_evidence` window on fusion
+                # alone still grounds the answer for its school
+                # (the live failure: facet results ranked below
+                # the cut, so Maliki/Hanbali never grounded).
+                ranked = inject_missing_school_evidence(
+                    ranked, extra.results,
+                    max_evidence=settings.max_evidence)
                 # The provider picture may have changed (a
                 # provider that failed the base search can
                 # answer the facet search): recompute the note.

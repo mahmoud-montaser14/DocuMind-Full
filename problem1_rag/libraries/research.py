@@ -702,42 +702,43 @@ def _split_lead_and_themes(text: str) -> tuple[str, list[dict]]:
 def _extend_evidence_for_missing_schools(
         evidence: list[RankedResult], ranked: list[RankedResult],
         *, max_extra: int = 4) -> list[RankedResult]:
-    """Pull school-mentioning passages from below the
+    """Pull school-position passages from below the
     evidence cut into the evidence set (Stage A item 3).
     The live failure: the all-schools fatwa sat ranked 13th,
     below the top-10 evidence cut, so the LLM never saw it
     and the Hanbali theme was never written. For each school
-    whose position is NOT sourced in the current evidence
-    (attribution-based coverage), append the best-ranked
-    passage beyond the cut that names it — one passage can
-    cover several missing schools. Bounded: at most
-    `max_extra` passages, evidence order otherwise
-    untouched. No passage beyond the cut, or no school
-    missing, returns the evidence unchanged."""
+    NEEDING evidence — fewer than two passages attributing
+    a position to it in the current evidence
+    (`schools_needing_evidence`, Stage C: one passing
+    mention is thin, not a per-school answer) — append the
+    best-ranked passage beyond the cut that ATTRIBUTES a
+    position to it; a bare name-mention does not ground a
+    theme, so it does not count (same rule as
+    `inject_missing_school_evidence`, in append form: the
+    research evidence grows, so passages are pulled in
+    instead of swapped). One passage can cover several
+    needing schools. Bounded: at most `max_extra` passages,
+    evidence order otherwise untouched. No passage beyond
+    the cut, or no school needing, returns the evidence
+    unchanged."""
     if len(ranked) <= len(evidence) or not evidence:
         return evidence
     from .rag import (
-        _MADHHAB_NAMES, covered_madhhabs,
-        covered_madhhabs_by_position,
+        covered_madhhabs_by_position, schools_needing_evidence,
     )
-    evidence_text = "\n".join(
-        (item.result.text or "") for item in evidence)
-    covered = covered_madhhabs_by_position(evidence_text)
-    missing = [name for name, _ in _MADHHAB_NAMES
-               if name not in covered]
-    if not missing:
-        return evidence
     extra: list[RankedResult] = []
+    current = list(evidence)
     for item in ranked[len(evidence):]:
         if len(extra) >= max_extra:
             break
-        mentioned = covered_madhhabs(item.result.text or "")
-        newly = [m for m in missing if m in mentioned]
-        if newly:
+        missing = schools_needing_evidence(current)
+        if not missing:
+            break
+        mentioned = covered_madhhabs_by_position(
+            item.result.text or "")
+        if any(m in mentioned for m in missing):
             extra.append(item)
-            missing = [m for m in missing if m not in newly]
-            if not missing:
-                break
+            current.append(item)
     return list(evidence) + extra
 
 
@@ -871,20 +872,19 @@ async def compare_from_libraries(
     # comparison can only compare what the base query found.
     if ranked:
         from .rag import (
-            _MADHHAB_NAMES, asks_all_madhhabs,
-            covered_madhhabs_by_position, facet_search_query,
+            asks_all_madhhabs, facet_search_query,
+            schools_needing_evidence,
         )
         if asks_all_madhhabs(question):
-            top_text = "\n".join(
-                (item.result.text or "")
-                for item in ranked[:max(1, settings.compare_max_evidence)])
-            # Missing is judged by SOURCED POSITIONS, not
+            # Needing is judged by SOURCED POSITIONS, not
             # name-mention (Stage A item 2): one fatwa naming
             # all four schools must not read as four schools
-            # covered — that is exactly the live failure.
-            covered = covered_madhhabs_by_position(top_text)
-            missing = [name for name, _ in _MADHHAB_NAMES
-                       if name not in covered]
+            # covered — that is exactly the live failure. And
+            # one attributing passage is THIN, not coverage
+            # (Stage C): a single passing mention is not a
+            # per-school answer.
+            missing = schools_needing_evidence(
+                ranked[:max(1, settings.compare_max_evidence)])
             remaining = _remaining(deadline)
             if missing and (remaining is None or remaining > 25.0):
                 try:
@@ -910,6 +910,15 @@ async def compare_from_libraries(
                         top_k=settings.rank_top_k)
                     best_score = (ranked[0].fusion_score if ranked
                                   else 0.0)
+                    # Same reserved-slot rule as the General
+                    # path: a facet passage that never cracks
+                    # the top-`compare_max_evidence` window on
+                    # fusion alone still grounds the comparison
+                    # for its school.
+                    from .rag import inject_missing_school_evidence
+                    ranked = inject_missing_school_evidence(
+                        ranked, extra.results,
+                        max_evidence=settings.compare_max_evidence)
                     note, partial_failure = _provider_note(providers)
                 except Exception as exc:  # noqa: BLE001 -
                     # best-effort; the base results stand
@@ -1243,15 +1252,21 @@ async def research_from_libraries(
     # instead of spending another search.
     if ranked:
         from .rag import (
-            _MADHHAB_NAMES, covered_madhhabs_by_position,
-            facet_search_query, madhhab_coverage_note,
+            _MADHHAB_NAMES, facet_search_query,
+            schools_needing_evidence,
         )
-        top_text = "\n".join(
-            (item.result.text or "")
-            for item in ranked[:max(1, settings.research_max_evidence)])
-        covered = covered_madhhabs_by_position(top_text)
-        missing = [name for name, _ in _MADHHAB_NAMES
-                   if name not in covered]
+        top_items = ranked[
+            :max(1, settings.research_max_evidence)]
+        # The gate is «some school sourced» (≥1 passage):
+        # zero schools covered means the topic shows no school
+        # structure at all. The facet itself targets schools
+        # NEEDING evidence — fewer than two attributing
+        # passages (Stage C): one passing mention is thin,
+        # not a per-school answer.
+        covered = [name for name, _ in _MADHHAB_NAMES
+                   if name not in schools_needing_evidence(
+                       top_items, min_passages=1)]
+        missing = schools_needing_evidence(top_items)
         remaining = _remaining(deadline)
         if (covered and missing and searches_run < max_searches
                 and (remaining is None or remaining > 25.0)):
@@ -1306,7 +1321,7 @@ async def research_from_libraries(
                      coverage_note=coverage_note, insufficient=True)
 
     evidence = ranked[:max(1, settings.research_max_evidence)]
-    # A school-mentioning passage ranked just below the cut
+    # A school-position passage ranked just below the cut
     # is still the evidence the synthesis needs (Stage A
     # item 3 — the all-schools fatwa ranked 13th never
     # reached the LLM): pull the best such passages in,

@@ -71,6 +71,25 @@ _PUNCT_MAP = str.maketrans({"؟": "?", "،": ",", "؛": ";",
                             "«": '"', "»": '"', "“": '"', "”": '"',
                             "…": " ", "ـ": " "})
 _WS = re.compile(r"\s+")
+# Word tokens (Unicode letters/digits): punctuation never joins
+# a token, so a cue word carrying attached punctuation
+# («مذهب؟», «كل،») still matches as a word. Used for word-set
+# cue detection (asks_all_madhhabs), where `normalize_arabic`
+# alone is NOT enough: it unifies ؟ -> ? but keeps it
+# attached, so "مذهب?" never matched "مذهب" and the facet
+# search never fired for a question ending in ؟.
+_WORD_RE = re.compile(r"\w+", re.UNICODE)
+
+
+def normalize_words(text: str) -> list[str]:
+    """Punctuation-free word tokens of the normalised form of
+    `text` (new list; `text` is untouched). Same spelling
+    normalisation as `normalize_arabic` (alef/ة variants,
+    diacritics stripped), but every punctuation mark is a
+    token boundary, never part of a token. Use this — never
+    `normalize_arabic(...).split()` — wherever a cue word is
+    matched against a word set."""
+    return _WORD_RE.findall(normalize_arabic(text or ""))
 
 
 def normalize_arabic(text: str, *, ta_marbuta: str = "ha") -> str:

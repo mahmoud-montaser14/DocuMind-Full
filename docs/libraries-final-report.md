@@ -1073,6 +1073,33 @@ Fix worker for the live-verification failures on `f79524a` (2026-12-08 ~23:59 EE
 - Branch harness `node test-libraries-ui.js`: **125 passed, 0 failed** (112 pre-existing + 13 new: 113, 114, 115, 116, 117, 118a/b/c, 119, 120/120b, 121, 122). The shared `~/workspace/test-notebooks-ui.js` was NOT run — it targets main, not this branch.
 - Deliberately left out: a live-browser check (no live browser in this stage — owed to the coordinator's live verification on the fresh preview, which must re-run the exact live cases: Compare "قارن بين أقوال العلماء في شروط صحة البيع" with `search_topic` captured, single-source Compare badge, Research numbering/Hanbali/count, coding DeepThink, edit→reload, and a real `.py` upload + question about its code); a harness check driving a real `.py` file send end-to-end (the gate is covered; the upload path needs a `/qa/upload` mock the harness lacks); persisting partials for notebook-scoped streams beyond the shared token handler (covered by the same handler, untested in the harness).
 
+## 26. Madhhab facet fix round — cue punctuation, thin coverage, «عند» facet query, Hanbali variant (2026-12-09, on main)
+
+Reported failure (his live test on production): General answer to «ما هي أركان الصلاة حسب كل مذهب؟» gave Shafi'i (13) + Hanafi (8) lists from L2, but Maliki/Hanbali only «لم يرد في الأدلة المرفقة قائمة مفصلة». Live diagnosis proved the libraries DO hold the content (direct «أركان الصلاة عند المالكية» → the p.92 Maliki/Hanbali fatwa, الزحيلي p.771, موسوعة أحكام الصلوات الخمس p.246; «الفقه على المذاهب الأربعة أركان الصلاة» → fatwa p.7375) — the failure was in our code, in three places, and the fix needed two refinements before the acceptance test passed.
+
+### 26.1 Bug 1 — cue detection breaks on attached punctuation
+
+`asks_all_madhhabs` used `normalize_arabic(...).split()`; `normalize_arabic` turns trailing ؟ into ? but keeps it attached, so the token was "مذهب?" and the universality cue never fired — the facet expansion (and the deterministic coverage note) never ran for his exact question. Fix: new `normalize_words()` in `normalize.py` (punctuation-free word tokens; the docstring forbids `normalize_arabic(...).split()` for cue matching); `asks_all_madhhabs` uses it. Audit: every other word-set site uses `normalize_tokens` (regex findall — punctuation-safe by construction), so rag.py was the only vulnerable site.
+
+### 26.2 Bug 2 — facet results never grounded the answer
+
+Merged + re-ranked facet results stayed below the top-`max_evidence` window. Fix: one shared injection rule, `inject_missing_school_evidence(ranked, facet_results, *, max_evidence)` in `rag.py` — for each school needing evidence, the best-ranked facet passage attributing a position to it swaps into the window for the lowest-ranked window item that is not the sole carrier of another school's position (window never grows; top never moves; matched by normalised text, dedupe-proof). Applied in General and in Compare (same merge+re-rank flaw). Research keeps `_extend_evidence_for_missing_schools` (append form) with the same selection criterion.
+
+### 26.3 Bug 2b — Hanbali plural variant misspelled
+
+`_VARIANT_TO_MADHHAB` had «حنبله» (no alef) while the normalised form of «الحنابلة» is «حنابله» — `covered_madhhabs_by_position` NEVER saw a Hanbali position from an «عند الحنابلة» passage. Fix: «حنابله» added («حنبله» kept — it matches the rare «حنبلة» form). All other variants verified correct.
+
+### 26.4 Two refinements the live evidence forced
+
+The prescribed fix alone did NOT pass the acceptance test. (1) **Thin coverage trigger** — with Bug 2b fixed, the base top-5 already «covered» all four schools by position (a Maliki position in one imam-following fatwa, a Hanbali position in one concessions passage), so the facet never fired and the evidence was unchanged. New `schools_needing_evidence(items, *, min_passages=2)`: fewer than two attributing passages is thin, not coverage; used by the facet trigger and the injection decision in all three paths (Research's gate stays «≥1 school sourced»). (2) **Facet query form** — the old «full topic + bare school names» returned only passing mentions; the «عند» form (`facet_search_query` now builds topic-core minus scaffolding words + «عند» + missing schools, one query) surfaces the list-bearing passages live: «اركان الصلاه عند المالكيه الحنابله» → موسوعة p.246, p.92 (both providers), الزحيلي p.771 in the top 4. Known limitation: a school attributed by ≥2 passing mentions still reads as covered (the thin rule counts passages, not list-bearing).
+
+### 26.5 Verification
+
+- New `problem1_rag/tests/test_libraries_fix_stage_c.py`, **13 tests** (Bug 1 punctuation table incl. unlisted forms; Bug 2b Hanbali plural + chain; injection unit incl. sole-carrier protection + bare-mention noop; facet-query form + needing-count unit; General + Compare integration with mocked providers; Research extension verification for this question's shape + bare-mention discrimination). Discrimination proven in-process: without injection the facet passages stay out of the top-5; with the old cue the facet never runs; with the old variant map «عند الحنابلة» matches nothing.
+- **Live end-to-end (fixed code, live providers, stub chat, 2 runs, stable):** the exact question now fires the facet (provider counts 20/20 = base 10 + facet 10) and the **p.92 Maliki/Hanbali fatwa lands in the evidence at L5**; evidence covers all four schools by position; no coverage note.
+- Gates: full suite **2410 passed, 14 skipped, 0 failed** (22:52); branch harness **125/125**; shared harness **483/483** (clean re-run; an earlier concurrent run showed 482/1 — a load flake from running it beside the full suite, no client code changed in this round).
+- Still owed: the live check of the exact question ON PRODUCTION (needs his Google sign-in — the app-level answer, with the real LLM, must now list Maliki + Hanbali pillars from L5/p.92); Vercel usage check first (75% of free Fluid Active CPU).
+
 ## Appendix — Phase history
 
 | Phase | Commit | What landed |
