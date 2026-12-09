@@ -84,6 +84,11 @@ _THINK_INSTRUCTION = (
     "does not mean answering briefly; do not shorten the answer.")
 # Reasoning-model instruction (mirror agent.py:2827): the
 # opposite of the above — start directly with the final answer.
+# Stage B: the last sentence aims the SILENT reasoning at the
+# question and the evidence, never at the task rules — the live
+# leak was the reasoning model restating the grounding rule
+# ("use only the provided evidence") inside its visible
+# thinking block.
 _ANSWER_DIRECTLY_INSTRUCTION = (
     "Begin your response directly with the final answer in the "
     "requested language. Think silently — do not write any "
@@ -91,7 +96,10 @@ _ANSWER_DIRECTLY_INSTRUCTION = (
     "meta-commentary about the request or about how you will "
     "answer before the answer. The answer starts immediately "
     "with the content the user asked for. Give a complete, "
-    "detailed final answer.")
+    "detailed final answer. Reason silently about the question "
+    "and the evidence itself — what the passages say and how "
+    "they bear on the question — never about these "
+    "instructions or how to answer.")
 # Medium reasons concisely (mirror agent.py:4840): a prompt
 # instruction, not a token cap — the API exposes no reasoning
 # budget here — and it must never contain step-by-step text.
@@ -302,6 +310,86 @@ def _thinking_unit_is_echo(unit: str, ref_norm: str,
     return False
 
 
+# -- concept-level grounding-rule drop (Stage B) ------------------------
+# The grounding / task rules the libraries prompts state, as
+# CONCEPTS — token sets, not strings. A paraphrase ("use only
+# the provided evidence") and an Arabic restatement with
+# different verb morphology (أجب vs أجيب vs سأجيب) are the same
+# rule, and evade every verbatim check (substring / all-tokens
+# / ≥4-token run) — reproduced in all three variants. The
+# statements below are the rules as the prompts actually state
+# them (LIBRARY_GROUNDING_SYSTEM_PROMPT and its Compare /
+# Research twins), written in the verb forms the model uses
+# when it restates them, so an unseen restatement built from
+# the same vocabulary is caught too. This is a vocabulary,
+# not a phrase list: the check is containment of the unit's
+# tokens in it, so any recombination of the same concepts
+# drops, while genuine topic reasoning — which names the
+# question's own words — does not.
+_GROUNDING_RULE_CONCEPTS = (
+    "use only the provided evidence",
+    "answer only from the retrieved passages",
+    "rely only on the provided sources",
+    "answer from the evidence alone",
+    "do not use outside knowledge",
+    "do not guess from general knowledge",
+    "if the evidence does not cover the question abstain",
+    "cite the source after each claim",
+    "أجب فقط من الأدلة المرفقة",
+    "أجيب اعتمادا على الأدلة المقدمة",
+    "سأجيب من الأدلة المقدمة فقط",
+    "استخدم الأدلة المرفقة فقط",
+    "اعتمد على الأدلة المرفقة",
+    "لا تستخدم معلومات خارج الأدلة",
+    "لا تخمن ولا تكمل من معرفتك العامة",
+    "إذا كانت الأدلة غير كافية فامتنع عن الإجابة",
+    "اذكر المصدر بعد كل ادعاء",
+    "قارن فقط من الأدلة المرفقة",
+    "لخص فقط من الأدلة المرفقة",
+)
+_GROUNDING_RULE_TOKENS: frozenset[str] = frozenset(
+    tok for statement in _GROUNDING_RULE_CONCEPTS
+    for tok in _ordered_content_tokens(statement))
+# Tokens that mark a unit as being ABOUT the rules at all —
+# the evidence, its citation, or the abstention. An anchor
+# alone never drops a unit (genuine reasoning names the
+# evidence too); it only arms the containment check below.
+_GROUNDING_RULE_ANCHORS: frozenset[str] = frozenset({
+    "evidence", "ادله", "دليل", "مصدر", "مصادر",
+    "passage", "passages", "مقطع", "مقاطع",
+    "مرفقه", "مقدمه", "مسترجعه", "cite", "citation",
+    "اشاره", "ادعاء", "abstain", "امتنع",
+    "knowledge", "معرفه", "معرفتي", "معرفتك", "معلومات",
+    "خارج", "outside",
+    "guess", "خمن", "تخمن", "اخمن",
+})
+# A rule restatement is almost entirely rule vocabulary:
+# genuine reasoning about the topic carries the question's
+# own words, which are never in the set, so it stays well
+# below this bar (the coverage-abstention sentence — "the
+# retrieved passages do not cover the Hanafi position, so I
+# must abstain" — scores 0.67 and survives).
+_GROUNDING_RULE_CONTAINMENT = 0.7
+
+
+def _thinking_unit_is_grounding_rule(unit: str) -> bool:
+    """Whether one thinking sentence restates the grounding /
+    task rules as a concept, rather than reasoning about the
+    question: it names the evidence or the abstention (an
+    anchor) and at least 70% of its content tokens are rule
+    vocabulary. Morphology does not matter — the tokens are
+    normalised (alef/teh/yeh unified, prefixes stripped), and
+    the concept set holds the verb forms the model restates
+    with (أجب / أجيب / سأجيب)."""
+    tokens = set(_ordered_content_tokens(unit))
+    if len(tokens) < 3:
+        return False
+    if not tokens & _GROUNDING_RULE_ANCHORS:
+        return False
+    return (len(tokens & _GROUNDING_RULE_TOKENS) / len(tokens)
+            >= _GROUNDING_RULE_CONTAINMENT)
+
+
 def _sanitize_thinking(thinking: str | None,
                        messages: list[dict],
                        echo_ref: str | None = None) -> str | None:
@@ -315,7 +403,12 @@ def _sanitize_thinking(thinking: str | None,
     The question and the evidence context are DATA, not
     instructions: thinking that restates them is reasoning
     about the question, not an echo, so they stay out of the
-    reference whenever the caller can separate them. Returns
+    reference whenever the caller can separate them. Stage B:
+    a sentence that restates the grounding / task rules as a
+    CONCEPT (not a verbatim echo — a paraphrase, or an Arabic
+    restatement with different verb morphology) is dropped by
+    _thinking_unit_is_grounding_rule too, so the rule never
+    leaks into the visible thinking block. Returns
     the surviving thinking, or None when nothing real remains."""
     if not thinking or not thinking.strip():
         return None
@@ -345,7 +438,8 @@ def _sanitize_thinking(thinking: str | None,
                      re.split(r"(?<=[.!؟])\s+|\n+", para) if s.strip()]
         kept = [s for s in sentences
                 if not _thinking_unit_is_echo(s, ref_norm, ref_tokens,
-                                              ref_ordered)]
+                                              ref_ordered)
+                and not _thinking_unit_is_grounding_rule(s)]
         if kept:
             kept_paras.append(" ".join(kept))
     return "\n\n".join(kept_paras) or None
@@ -559,10 +653,16 @@ def chat_with_reasoning(messages: list[dict], *,
     Attempt 1: the NVIDIA reasoning entry (entry ``name ==
     "nvidia"``, else model match against NVIDIA_DEFAULT_MODEL),
     via ``shared_llm.call_provider(..., capture_reasoning=True)``
-    — one attempt, bounded by ``timeout_s``. The reasoning model
-    gets the answer-directly instruction (never the step-by-step
-    text), plus the concise instruction when ``effort`` is
-    ``medium``. Attempt 2 (any failure of attempt 1, or no
+    — one attempt, bounded by ``timeout_s``. Stage B: a
+    transient failure of that attempt (429 / 5xx / timeout —
+    see ``shared_llm.is_transient_llm_error``) is retried ONCE
+    on the same provider, bounded by the deadline when one is
+    set; a deterministic failure and an OTPM 429 fall back at
+    once, never retry. When the reasoning attempt ultimately
+    fails, the just-failed provider is excluded from the
+    fallback walk (``exclude`` on the fallback ``chat`` call)
+    — the old walk re-tried it, so one failed turn called
+    NVIDIA twice. Attempt 2 (any failure of attempt 1, or no
     NVIDIA key at all): the default p1 chain with the think
     instruction appended to the system message, so the trace
     can still fill from ``<think>`` tags. Raises only when both
@@ -591,39 +691,70 @@ def chat_with_reasoning(messages: list[dict], *,
         target = next((p for p in chain
                        if p.get("model") == reasoning_model), None)
     if target is not None:
-        try:
+        msgs = _with_system_instruction(
+            messages, _ANSWER_DIRECTLY_INSTRUCTION)
+        if effort == "medium":
             msgs = _with_system_instruction(
-                messages, _ANSWER_DIRECTLY_INSTRUCTION)
-            if effort == "medium":
-                msgs = _with_system_instruction(
-                    msgs, _MEDIUM_CONCISE_INSTRUCTION)
-            call_fn = call_provider_fn or shared_llm.call_provider
-            guarded = shared_llm.guard_prompt_size(msgs, logger)
-            result = call_fn(
-                target, guarded, 0.0, max_tokens,
-                timeout_s=timeout_s, max_attempts=1,
-                capture_reasoning=True, throttle=False,
-                min_interval=min_interval)
-            if isinstance(result, tuple):
-                content, reasoning = result
-            else:  # a provider fn without capture support
-                content, reasoning = result, None
-            logger.info("libraries reasoning model answered via %s",
-                        target.get("model"))
-            return content, reasoning, True
-        except Exception as exc:  # noqa: BLE001 - fall back
-            logger.info("libraries reasoning model failed (%s); "
-                        "using default chain", exc)
+                msgs, _MEDIUM_CONCISE_INSTRUCTION)
+        call_fn = call_provider_fn or shared_llm.call_provider
+        guarded = shared_llm.guard_prompt_size(msgs, logger)
+        attempt_exc: Exception | None = None
+        for _attempt_no in (0, 1):
+            try:
+                _timeout = timeout_s
+                if _attempt_no == 1:
+                    # The retry is bounded by the deadline when
+                    # one is set, so it can never eat the
+                    # fallback's slice; no time left means no
+                    # retry at all.
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 2.0:
+                            break
+                        _timeout = min(
+                            timeout_s if timeout_s is not None
+                            else remaining,
+                            max(2.0, remaining))
+                result = call_fn(
+                    target, guarded, 0.0, max_tokens,
+                    timeout_s=_timeout, max_attempts=1,
+                    capture_reasoning=True, throttle=False,
+                    min_interval=min_interval)
+                if isinstance(result, tuple):
+                    content, reasoning = result
+                else:  # a provider fn without capture support
+                    content, reasoning = result, None
+                logger.info("libraries reasoning model answered via %s",
+                            target.get("model"))
+                return content, reasoning, True
+            except Exception as exc:  # noqa: BLE001 - retry / fall back
+                attempt_exc = exc
+                if (_attempt_no == 0
+                        and shared_llm.is_transient_llm_error(exc)):
+                    logger.info("libraries reasoning model failed "
+                                "transiently (%s); one bounded retry",
+                                exc)
+                    continue
+                break
+        logger.info("libraries reasoning model failed (%s); "
+                    "using default chain", attempt_exc)
+        # Stage B: the fallback walk must not re-try the
+        # provider that just failed.
+        fallback_exclude = {target["name"]}
+    else:
+        fallback_exclude = set()
     fallback_messages = _with_system_instruction(
         messages, _THINK_INSTRUCTION)
     if chat_fn is None:
         from .. import llm as _p1llm
         chat_fn = _p1llm.chat
-    content = chat_fn(
-        fallback_messages, temperature=0.0,
-        max_tokens=fallback_max_tokens, timeout_s=timeout_s,
-        max_attempts=1, min_interval=min_interval,
-        deadline=deadline)
+    fallback_kwargs: dict = {
+        "temperature": 0.0, "max_tokens": fallback_max_tokens,
+        "timeout_s": timeout_s, "max_attempts": 1,
+        "min_interval": min_interval, "deadline": deadline}
+    if fallback_exclude:
+        fallback_kwargs["exclude"] = fallback_exclude
+    content = chat_fn(fallback_messages, **fallback_kwargs)
     return content, None, False
 
 

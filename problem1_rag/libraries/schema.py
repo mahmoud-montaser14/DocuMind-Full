@@ -56,6 +56,14 @@ class LibraryResult(BaseModel):
     # the id to pass back to the provider's read call. Never cited
     # as a printed page.
     digital_page_id: int | None = None
+    # Cross-provider duplicates collapsed into THIS result by
+    # ``ranking._dedupe``: the same passage served by a second
+    # library (same fatwa on Shamela and Turath) keeps ONE
+    # evidence record, and the collapsed copies' citations are
+    # recorded here so provenance is not lost — the surviving
+    # group can still say which libraries served the passage.
+    # Each entry: {"source_library", "book_id", "source_url"}.
+    merged_copies: list[dict] = Field(default_factory=list)
     # Turath only: the API exposes NO per-row sub-library field
     # (no field in /search or /book, verified 2026-12-08) and /book
     # ``type`` varies within the Turath library, so it is never

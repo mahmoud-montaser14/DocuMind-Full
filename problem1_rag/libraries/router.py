@@ -221,11 +221,20 @@ class GroupPassageOut(BaseModel):
     page: int | None = None
     printed_page: int | None = None
     source_url: str | None = None
+    # Cross-provider copies of this passage collapsed onto it
+    # by ranking._dedupe (same fatwa served by both libraries):
+    # each entry names the other library + its book id / URL.
+    merged_copies: list[dict] = []
     citation_status: str = "partial"
 
 
 class SourceGroupOut(BaseModel):
     source_library: str
+    # Every library that served a passage in this group —
+    # the primary library plus any merged cross-provider
+    # copies — so one fatwa carried by two libraries is
+    # never mistaken for two sources.
+    source_libraries: list[str] = []
     book_id: str
     book_title: str | None = None
     author: str | None = None
@@ -257,6 +266,12 @@ class CompareRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     source_scope: Literal["all", "shamela", "turath"] = "all"
     book_id: str | None = None
+    # Accepted for API compatibility, but Compare ALWAYS
+    # searches 20/provider (compare_from_libraries forces
+    # it): a comparison needs the wide pool, and the old
+    # "explicit limit respected" behaviour let the frontend's
+    # pinned limit: 10 silently defeat the 10 -> 20 widening
+    # (Stage A item 1, 2026-12-09).
     limit: int | None = Field(default=None, ge=1, le=20)
     deepthink: bool = False
     deepthink_effort: str | None = None

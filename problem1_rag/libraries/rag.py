@@ -44,6 +44,7 @@ reused — the same rule the chat path applies client-side).
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from .citations import (
@@ -121,6 +122,69 @@ def covered_madhhabs(evidence_text: str) -> list[str]:
         if any(normalize_arabic(v) in norm for v in variants):
             covered.append(name)
     return covered
+
+
+# A school counts as COVERED for the facet decision only when
+# a passage ATTRIBUTES A POSITION to it — «عند الشافعية»،
+# «قال الشافعي»، «مذهب الأحناف»، «الشافعية يشترطون» — never
+# for a bare collective mention («من الشافعية والأحناف
+# والمالكية والحنابلة»). The live failure (Stage A item 2):
+# one fatwa named all four schools, so name-mention coverage
+# reported every school covered, the facet search never
+# fired, and the comparison stayed single-source. Variant
+# spellings are the normalised forms (ة -> ه, أ/إ/آ -> ا),
+# longest first so «الشافعيه» matches whole, never as
+# «شافعي» + a stray ه.
+_VARIANT_TO_MADHHAB = {
+    "شافعيه": "الشافعية", "حنفيه": "الأحناف",
+    "مالكيه": "المالكية", "احناف": "الأحناف",
+    "حنبله": "الحنابلة", "شافعي": "الشافعية",
+    "حنفي": "الأحناف", "مالكي": "المالكية",
+    "حنبلي": "الحنابلة",
+}
+_VARIANT_ALT = "|".join(sorted(
+    _VARIANT_TO_MADHHAB, key=len, reverse=True))
+_POSITION_MARKERS = (
+    "قال", "يقول", "يري", "ذهب", "عند", "مذهب", "قول", "راي",
+    "اشترط", "يشترط", "يشترطون", "قالوا", "يرون", "يذهب")
+_ATTRIBUTION_RE = re.compile(
+    r"(?:%s)\s+((?:ال)?(?:%s)(?:\s+و(?:ال)?(?:%s))*)"
+    % ("|".join(_POSITION_MARKERS), _VARIANT_ALT, _VARIANT_ALT))
+_SCHOOL_FIRST_RE = re.compile(
+    r"((?:ال)?(?:%s))\s+(?:قال|يقول|يري|ذهب|اشترط|يشترط|"
+    r"يشترطون|يرون|قالوا)" % _VARIANT_ALT)
+_VARIANT_TOKEN_RE = re.compile(r"(?:ال)?(%s)" % _VARIANT_ALT)
+
+
+def covered_madhhabs_by_position(evidence_text: str) -> list[str]:
+    """Which of the four madhhabs the evidence actually
+    attributes a position to (see the table above). A school
+    named only inside a collective list — «جمهور الفقهاء من
+    الشافعية والأحناف والمالكية والحنابلة» — counts for NONE
+    of them: naming a school is not sourcing its position.
+    Order is the canonical order, as `covered_madhhabs`
+    returns it. Used ONLY for the facet search's `missing`
+    computation (General / Compare / Research); the coverage
+    NOTE still uses `covered_madhhabs`, because it reports
+    what the evidence «mentions», and a mention is a
+    mention."""
+    from .normalize import normalize_arabic
+    norm = normalize_arabic(evidence_text or "")
+    covered: set[str] = set()
+
+    def _add(variant: str) -> None:
+        name = _VARIANT_TO_MADHHAB.get(variant)
+        if name:
+            covered.add(name)
+
+    for match in _ATTRIBUTION_RE.finditer(norm):
+        for tok in _VARIANT_TOKEN_RE.findall(match.group(1)):
+            _add(tok)
+    for match in _SCHOOL_FIRST_RE.finditer(norm):
+        tok = _VARIANT_TOKEN_RE.match(match.group(1))
+        if tok:
+            _add(tok.group(1))
+    return [name for name, _ in _MADHHAB_NAMES if name in covered]
 
 
 def madhhab_coverage_note(question: str, evidence_text: str) -> str | None:
@@ -375,11 +439,16 @@ async def answer_from_libraries(
         # answer is actually grounded in), not on all
         # candidates: a Maliki passage ranked #9 does not
         # ground the answer, so it does not count as covered.
+        # And it is judged by SOURCED POSITIONS, not
+        # name-mention: one fatwa naming all four schools
+        # must not read as four schools covered (Stage A
+        # item 2 — the live single-source failure).
         top_text = "\n".join(
             (item.result.text or "")
             for item in ranked[:max(1, settings.max_evidence)])
+        covered = covered_madhhabs_by_position(top_text)
         missing = [name for name, _ in _MADHHAB_NAMES
-                   if name not in covered_madhhabs(top_text)]
+                   if name not in covered]
         remaining = _remaining(deadline)
         if missing and (remaining is None or remaining > 25.0):
             try:

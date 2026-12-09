@@ -459,19 +459,25 @@ def test_research_theme_numbering_restarts_and_no_relist():
         chat=_research_chat(summary), chat_available=True,
         service=service, embed_fn=_zero_embed))
     assert out["summary"] is not None
+    # The generated text lives in the themes now (Stage A
+    # item 3: the summary no longer duplicates theme bodies),
+    # so the numbering / relist / marking assertions read the
+    # joined theme bodies.
+    body = "\n".join(t["text"] for t in out["themes"])
     # Numbering restarts in the second theme (no 4-/5-/6-).
-    assert "4- النية" not in out["summary"]
-    assert "6- القعدة" not in out["summary"]
-    second = out["summary"].split("الأحناف")[1]
+    assert "4- النية" not in body
+    assert "6- القعدة" not in body
+    second = out["themes"][1]["text"]
+    assert out["themes"][1]["title"].endswith("الأحناف")
     assert "1- القعدة" in second
     # The repeated items (النية، الإمساك) are NOT re-listed
     # in the second theme; the distinct item stays.
-    assert out["summary"].count("الإمساك") == 1
-    assert "القعدة" in out["summary"]
+    assert body.count("الإمساك") == 1
+    assert "القعدة" in body
     # Unified marking: "3" is sourced (evidence states ٣),
     # "99" is not — the same rule as General/Comparison.
-    assert "3 (غير موثّق)" not in out["summary"]
-    assert "99 (غير موثّق)" in out["summary"]
+    assert "3 (غير موثّق)" not in body
+    assert "99 (غير موثّق)" in body
     # Themes are parsed from the repaired summary.
     assert len(out["themes"]) >= 2
     assert out["themes"][1]["evidence_ids"] == ["L1"]

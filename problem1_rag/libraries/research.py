@@ -282,27 +282,28 @@ def _disagreement_has_two_sides(sections: dict[str, str],
     return len(cited) >= 2
 
 
-_LIST_LINE_RE = re.compile(
-    r"^\s*(?:[0-9٠-٩]+[.\-\)–—]\s+|[-•]\s+).+")
-_LIST_NUM_PREFIX_RE = re.compile(
-    r"^\s*[0-9٠-٩]+[.\-\)–—]\s+")
-
-
 def _dedupe_repeated_lists(text: str) -> str:
     """Drop list-item lines that already appeared earlier in
     the same text (same wording, ignoring the item number):
     a research summary must not re-list, in a later theme,
     the items it already listed — themes summarise and
     organise, they do not repeat. Prose lines are never
-    dropped, and the first occurrence of every item stays."""
+    dropped, and the first occurrence of every item stays.
+    What counts as a list item is shared with
+    ``citations.renumber_lists`` (same shapes, same prefix
+    stripping) — the two must never drift apart."""
+    from .citations import (
+        is_numbered_list_item, strip_list_number_prefix,
+    )
     if not text:
         return text
     seen: set[str] = set()
     out: list[str] = []
     for line in text.split("\n"):
-        if _LIST_LINE_RE.match(line):
+        if is_numbered_list_item(line) or _BULLET_LINE_RE.match(line):
+            stripped = strip_list_number_prefix(line)
             key = normalize_arabic(
-                _LIST_NUM_PREFIX_RE.sub("", line))
+                stripped if stripped is not None else line)
             if key and key in seen:
                 continue
             if key:
@@ -311,6 +312,9 @@ def _dedupe_repeated_lists(text: str) -> str:
     return "\n".join(out)
 _THEME_RE = re.compile(
     r"(?m)^\s*(?:#{1,3}\s*)?الموضوع\s*[:：]\s*(.+?)\s*$")
+# A bare bullet list line (no number): a list item for the
+# repeated-list dedupe, never a numbered item.
+_BULLET_LINE_RE = re.compile(r"^\s*[-•]\s+.+")
 
 
 # -- grouping (spec §8–§10) ------------------------------------------------
@@ -334,8 +338,21 @@ class SourceGroup:
     results: list[LibraryResult] = field(default_factory=list)
 
     def to_dict(self) -> dict:
+        # A group can hold a passage the other library also
+        # served (ranking._dedupe collapses the copy onto the
+        # survivor and records it in merged_copies): the group
+        # names every library that served its passages, so a
+        # reader can see the passage is one source carried by
+        # two libraries — never two sources.
+        source_libraries: list[str] = []
+        for r in self.results:
+            for lib in [r.source_library, *(c.get("source_library")
+                        for c in (r.merged_copies or []))]:
+                if lib and lib not in source_libraries:
+                    source_libraries.append(lib)
         return {
             "source_library": self.source_library,
+            "source_libraries": source_libraries,
             "book_id": self.book_id,
             "book_title": self.book_title,
             "author": self.author,
@@ -351,6 +368,7 @@ class SourceGroup:
                  "volume": r.volume, "volume_label": r.volume_label,
                  "page": r.page, "printed_page": r.printed_page,
                  "source_url": r.source_url,
+                 "merged_copies": list(r.merged_copies or []),
                  "citation_status": r.citation_status}
                 for eid, r in zip(self.evidence_ids, self.results)
             ],
@@ -621,6 +639,27 @@ def _parse_disagreement(text: str) -> bool | None:
     return match.group(1) == "نعم"
 
 
+_CLEAR_DISAGREEMENT_RE = re.compile(
+    r"ال?خلاف[ًٌٍَُِْـ]*\s+واضح")
+
+
+def _rewrite_single_source_verdict(text: str) -> str:
+    """Rewrite a comparison that cannot stand as a
+    two-source disagreement: the marker becomes «الخلاف
+    الحقيقي: لا», and any «خلاف واضح» verdict language
+    becomes an explicit «لا يوجد خلاف موثق». Downgrading
+    `disagreement_found` to None is not enough — the live
+    failure showed the READER the «خلاف واضح» verdict while
+    the payload quietly said unknown. The warning note
+    (appended by the caller) still names the single source;
+    this rewrite only removes the verdict the evidence
+    cannot support."""
+    if not text:
+        return text
+    text = _DISAGREEMENT_RE.sub("الخلاف الحقيقي: لا", text)
+    return _CLEAR_DISAGREEMENT_RE.sub("لا يوجد خلاف موثق", text)
+
+
 def _parse_themes(text: str) -> list[dict]:
     """Split a research summary into thematic sections on
     «الموضوع: <name>» lines. Each theme carries the evidence
@@ -641,6 +680,65 @@ def _parse_themes(text: str) -> list[dict]:
         themes.append({"title": title, "text": body,
                        "evidence_ids": sorted(extract_cited_ids(body))})
     return themes
+
+
+def _split_lead_and_themes(text: str) -> tuple[str, list[dict]]:
+    """Split a research summary into its lead (any prose
+    BEFORE the first «الموضوع:» line) and its themes. The
+    lead is the only part of the generated text that is NOT
+    inside a theme — so it is the only part the ``summary``
+    payload field may still carry without duplicating a
+    theme body (Stage A item 3: the client renders summary
+    AND themes, and every theme body used to be a substring
+    of summary). No theme lines -> the whole text is one
+    untitled theme and the lead is empty."""
+    themes = _parse_themes(text)
+    if not _THEME_RE.search(text or ""):
+        return "", themes
+    first = _THEME_RE.search(text or "")
+    return (text or "")[:first.start()].strip(), themes
+
+
+def _extend_evidence_for_missing_schools(
+        evidence: list[RankedResult], ranked: list[RankedResult],
+        *, max_extra: int = 4) -> list[RankedResult]:
+    """Pull school-mentioning passages from below the
+    evidence cut into the evidence set (Stage A item 3).
+    The live failure: the all-schools fatwa sat ranked 13th,
+    below the top-10 evidence cut, so the LLM never saw it
+    and the Hanbali theme was never written. For each school
+    whose position is NOT sourced in the current evidence
+    (attribution-based coverage), append the best-ranked
+    passage beyond the cut that names it — one passage can
+    cover several missing schools. Bounded: at most
+    `max_extra` passages, evidence order otherwise
+    untouched. No passage beyond the cut, or no school
+    missing, returns the evidence unchanged."""
+    if len(ranked) <= len(evidence) or not evidence:
+        return evidence
+    from .rag import (
+        _MADHHAB_NAMES, covered_madhhabs,
+        covered_madhhabs_by_position,
+    )
+    evidence_text = "\n".join(
+        (item.result.text or "") for item in evidence)
+    covered = covered_madhhabs_by_position(evidence_text)
+    missing = [name for name, _ in _MADHHAB_NAMES
+               if name not in covered]
+    if not missing:
+        return evidence
+    extra: list[RankedResult] = []
+    for item in ranked[len(evidence):]:
+        if len(extra) >= max_extra:
+            break
+        mentioned = covered_madhhabs(item.result.text or "")
+        newly = [m for m in missing if m in mentioned]
+        if newly:
+            extra.append(item)
+            missing = [m for m in missing if m not in newly]
+            if not missing:
+                break
+    return list(evidence) + extra
 
 
 def _resolve_chat(chat, chat_available):
@@ -702,13 +800,17 @@ async def compare_from_libraries(
     # (prompts, coverage notes, payloads); only search +
     # ranking + facet queries use the topic.
     search_topic = extract_search_topic(question)
-    # Compare needs a wider pool than General: a comparison
-    # needs at least two positions, and the reported failure
-    # was on-topic passages sitting below the top 10. Research
-    # already searches 20 per provider; an explicit caller
-    # limit is respected.
-    if limit is None:
-        limit = 20
+    # Compare ALWAYS searches 20/provider (Stage A item 1):
+    # a comparison needs the wide pool, and the combined
+    # round's "limit is None -> 20" never fired in production
+    # — the frontend pins `limit: 10` in sendLibraries, so
+    # every real Compare arrived with an explicit 10 and the
+    # widening was dead code. The caller limit is accepted
+    # for API compatibility and then ignored here, the single
+    # source of truth no caller can regress; the frontend
+    # `limit: 10` removal is the client's job, not this
+    # module's. Research already searches 20 per provider.
+    limit = 20
 
     def _base(*, comparison, sections, disagreement_found, groups,
               citations, retrieved, providers, partial_failure,
@@ -769,15 +871,20 @@ async def compare_from_libraries(
     # comparison can only compare what the base query found.
     if ranked:
         from .rag import (
-            _MADHHAB_NAMES, asks_all_madhhabs, covered_madhhabs,
-            facet_search_query,
+            _MADHHAB_NAMES, asks_all_madhhabs,
+            covered_madhhabs_by_position, facet_search_query,
         )
         if asks_all_madhhabs(question):
             top_text = "\n".join(
                 (item.result.text or "")
                 for item in ranked[:max(1, settings.compare_max_evidence)])
+            # Missing is judged by SOURCED POSITIONS, not
+            # name-mention (Stage A item 2): one fatwa naming
+            # all four schools must not read as four schools
+            # covered — that is exactly the live failure.
+            covered = covered_madhhabs_by_position(top_text)
             missing = [name for name, _ in _MADHHAB_NAMES
-                       if name not in covered_madhhabs(top_text)]
+                       if name not in covered]
             remaining = _remaining(deadline)
             if missing and (remaining is None or remaining > 25.0):
                 try:
@@ -957,12 +1064,22 @@ async def compare_from_libraries(
     # and a «نعم» verdict whose difference section cites fewer
     # than two distinct groups has no documented substance —
     # both downgrade to unknown (None) with an honest note.
+    # Downgrading the FLAG is not enough: the verdict TEXT
+    # must be rewritten too (Stage A item 2) — a reader who
+    # sees «الخلاف الحقيقي: نعم» / «خلاف واضح» above the
+    # warning has still been told there is a disagreement.
+    # Sections are re-parsed after the rewrite so the payload
+    # matches the text the reader sees.
     if _opinions_from_single_source(sections, groups):
+        comparison = _rewrite_single_source_verdict(comparison)
         comparison += _SINGLE_SOURCE_WARNING
+        sections = _parse_comparison_sections(comparison)
         disagreement_found = None
     elif (disagreement_found is True
           and not _disagreement_has_two_sides(sections, groups)):
+        comparison = _rewrite_single_source_verdict(comparison)
         comparison += _DISAGREEMENT_UNGROUNDED_NOTE
+        sections = _parse_comparison_sections(comparison)
         disagreement_found = None
     # The DeepThink honesty note, if any, goes LAST — after
     # every guard and note — so it is never mistaken for
@@ -1109,53 +1226,64 @@ async def research_from_libraries(
     # Facet expansion, second phase: the base expansion is
     # [topic, its normalised form] — two searches of the SAME
     # query, which is why research added nothing over a single
-    # search. For a «كل مذهب» topic whose merged evidence
-    # names only some schools, ONE further search for the
-    # missing schools runs (bounded by the caller's
+    # search. For a topic whose merged evidence attributes
+    # positions to SOME schools but not all, ONE further search
+    # for the missing schools runs (bounded by the caller's
     # max_searches and the deadline), merged and re-ranked.
+    # Stage A item 3: the universality cue is NO longer
+    # required — the live Hanbali gap was a BARE topic
+    # («أركان الصلاة») whose evidence covered two schools and
+    # missed the third. The trigger is partial school
+    # structure in the evidence itself (at least one school
+    # sourced, at least one missing): zero schools covered
+    # means the topic shows no school structure at all, and a
+    # facet query would be a shot in the dark — that case is
+    # covered below by the evidence extension, which pulls
+    # already-retrieved school passages into the evidence set
+    # instead of spending another search.
     if ranked:
         from .rag import (
-            _MADHHAB_NAMES, asks_all_madhhabs, covered_madhhabs,
+            _MADHHAB_NAMES, covered_madhhabs_by_position,
             facet_search_query, madhhab_coverage_note,
         )
-        if asks_all_madhhabs(topic):
-            top_text = "\n".join(
-                (item.result.text or "")
-                for item in ranked[:max(1, settings.research_max_evidence)])
-            missing = [name for name, _ in _MADHHAB_NAMES
-                       if name not in covered_madhhabs(top_text)]
-            remaining = _remaining(deadline)
-            if (missing and searches_run < max_searches
-                    and (remaining is None or remaining > 25.0)):
-                facet_q = facet_search_query(search_topic, missing)
-                try:
-                    extra = await service.search(
-                        facet_q, source_scope=source_scope,
-                        book_id=book_id,
-                        limit=max(1, min(20, max_candidates)))
-                    for name, rep in extra.providers.items():
-                        slot = providers.setdefault(name, {
-                            "status": rep.status, "timing_ms": 0.0,
-                            "count": 0, "total": rep.total,
-                            "error": rep.error})
-                        slot["timing_ms"] = round(
-                            slot["timing_ms"] + rep.timing_ms, 1)
-                        slot["count"] += rep.count
-                        if rep.status == "success":
-                            slot["status"] = "success"
-                            slot["error"] = None
-                    merged.extend(extra.results)
-                    ranked = _rank_search_results(
-                        merged, search_topic, settings=settings,
-                        embed_fn=embed_fn, top_k=max_candidates)
-                    searches_run += 1
-                    queries.append(facet_q)
-                    note, partial_failure = _provider_note(providers)
-                except Exception as exc:  # noqa: BLE001 -
-                    # best-effort; the base searches stand
-                    logger.warning(
-                        "library research facet expansion failed: %r",
-                        exc)
+        top_text = "\n".join(
+            (item.result.text or "")
+            for item in ranked[:max(1, settings.research_max_evidence)])
+        covered = covered_madhhabs_by_position(top_text)
+        missing = [name for name, _ in _MADHHAB_NAMES
+                   if name not in covered]
+        remaining = _remaining(deadline)
+        if (covered and missing and searches_run < max_searches
+                and (remaining is None or remaining > 25.0)):
+            facet_q = facet_search_query(search_topic, missing)
+            try:
+                extra = await service.search(
+                    facet_q, source_scope=source_scope,
+                    book_id=book_id,
+                    limit=max(1, min(20, max_candidates)))
+                for name, rep in extra.providers.items():
+                    slot = providers.setdefault(name, {
+                        "status": rep.status, "timing_ms": 0.0,
+                        "count": 0, "total": rep.total,
+                        "error": rep.error})
+                    slot["timing_ms"] = round(
+                        slot["timing_ms"] + rep.timing_ms, 1)
+                    slot["count"] += rep.count
+                    if rep.status == "success":
+                        slot["status"] = "success"
+                        slot["error"] = None
+                merged.extend(extra.results)
+                ranked = _rank_search_results(
+                    merged, search_topic, settings=settings,
+                    embed_fn=embed_fn, top_k=max_candidates)
+                searches_run += 1
+                queries.append(facet_q)
+                note, partial_failure = _provider_note(providers)
+            except Exception as exc:  # noqa: BLE001 -
+                # best-effort; the base searches stand
+                logger.warning(
+                    "library research facet expansion failed: %r",
+                    exc)
     coverage_note = _COVERAGE_NOTE.format(
         searches=searches_run, passages=len(ranked))
     if ranked:
@@ -1178,6 +1306,13 @@ async def research_from_libraries(
                      coverage_note=coverage_note, insufficient=True)
 
     evidence = ranked[:max(1, settings.research_max_evidence)]
+    # A school-mentioning passage ranked just below the cut
+    # is still the evidence the synthesis needs (Stage A
+    # item 3 — the all-schools fatwa ranked 13th never
+    # reached the LLM): pull the best such passages in,
+    # bounded, before groups / citations / retrieval are
+    # built from the evidence set.
+    evidence = _extend_evidence_for_missing_schools(evidence, ranked)
     groups = group_by_book_author(evidence)
     retrieved = [item.to_dict() for item in evidence]
     evidence_text = "\n".join((item.result.text or "")
@@ -1280,31 +1415,46 @@ async def research_from_libraries(
         summary, valid_ids, chat, messages, deadline)
     # One marking rule for all three modes: each list restarts
     # at 1, repeated list items across themes are dropped (a
-    # theme summarises, it does not re-list), and marking uses
-    # the passages PLUS the grouped citation lines.
-    from .citations import renumber_lists, strip_question_restatement
+    # theme summarises, it does not re-list), a stated count
+    # is reconciled with the list actually shown, and marking
+    # uses the passages PLUS the grouped citation lines.
+    from .citations import (
+        _reconcile_counts, renumber_lists, strip_question_restatement,
+    )
     summary = _dedupe_repeated_lists(summary)
     summary = strip_question_restatement(summary, topic)
     summary = renumber_lists(summary)
+    summary = _reconcile_counts(summary)
     summary = _mark_unsourced(summary, evidence_text + "\n"
                               + grouped_context)
+    # Notes (stripped / uncited / partial-failure) are
+    # collected, not appended to the body: they belong to the
+    # summary lead, never inside the last theme's text (where
+    # they used to land) and never duplicated across summary
+    # and themes.
+    notes = ""
     if stripped:
-        summary += _STRIPPED_NOTE
+        notes += _STRIPPED_NOTE
     else:
         _cited, _unknown, missing = verify_citations(
             summary, valid_ids)
         if missing:
-            summary += _UNCITED_NOTE
+            notes += _UNCITED_NOTE
     if note:
-        summary += note
-    # Themes are parsed BEFORE the DeepThink note: the note is
-    # turn metadata, not summary content, and must not land
-    # inside the last theme's text.
-    themes = _parse_themes(summary)
+        notes += note
+    # The payload must not duplicate content (Stage A item 3):
+    # every theme body used to be a substring of `summary`
+    # and the client rendered both. Now `summary` carries
+    # only the lead prose (before the first theme) plus the
+    # notes; the theme bodies live ONLY in `themes`. When the
+    # LLM wrote no theme headings, the whole text is one
+    # untitled theme and the summary is the notes alone.
+    lead, themes = _split_lead_and_themes(summary)
+    summary = (lead + notes).strip()
     # The DeepThink honesty note, if any, goes LAST — after
-    # every guard and note — so it is never mistaken for summary
-    # content and never passes through citation verification or
-    # F-07 marking.
+    # every guard and note — so it is never mistaken for
+    # summary content and never passes through citation
+    # verification or F-07 marking.
     if deepthink_status in ("reasoning_failed", "no_thinking"):
         summary = append_deepthink_note(summary, deepthink_status)
     return _base(summary=summary,

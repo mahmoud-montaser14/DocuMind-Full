@@ -174,6 +174,14 @@ logger = logging.getLogger(__name__)
 # chat() call ("primary", "nvidia", "gemini" or "openai"), or None
 # before any call has succeeded.
 _last_provider: str | None = None
+# Stage B: the cause of the most recent failed reasoning-model
+# attempt ("503 ..." / "timed out ..." / ...), or None when the
+# last attempt succeeded or none ran. The agent reads it into
+# the turn trace, so a DeepThink failure leaves attributable
+# evidence instead of only the user-facing note. Same
+# module-global pattern as _last_provider (one process-wide
+# last value, overwritten by the next reasoning attempt).
+last_reasoning_failure: str | None = None
 _last_call_at = 0.0
 
 
@@ -429,7 +437,7 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
     length (see shared_llm.chain_walk_timeout) instead of
     reusing `timeout_s` per provider, so a hung fallback chain
     cannot run past the caller's overall budget."""
-    global _last_provider
+    global _last_provider, last_reasoning_failure
     chain = resolve_llm_chain()
     reasoning_model = _clean_env("NVIDIA_MODEL") or NVIDIA_DEFAULT_MODEL
     target = next((p for p in chain if p["name"] == "nvidia"), None)
@@ -440,15 +448,36 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
         # An excluded provider is never tried — not even as the
         # reasoning model.
         target = None
+    # Stage B: the just-failed reasoning provider is excluded
+    # from the fallback walk below — the old walk re-tried it
+    # (proven: NVIDIA called twice for one failed turn). Set
+    # here when the attempt fails; the caller's own `exclude`
+    # still applies on top.
+    fallback_exclude: set[str] = set(exclude or set())
     if target is not None:
-        try:
+        # One attempt, plus ONE bounded retry for transient
+        # failures only (429 / 5xx / timeout — see
+        # shared_llm.is_transient_llm_error). A deterministic
+        # failure (400 / auth / empty reply) and an OTPM 429
+        # (the 60 s window cannot clear inside this request)
+        # fall back at once, never retry. On the streaming
+        # path a retry is allowed only while nothing was
+        # emitted yet — a retry after emitted deltas would
+        # re-emit the prefix the user already saw (the same
+        # rule as run_chain's stream path). The retry's
+        # timeout is bounded by the deadline when one is set,
+        # so it can never eat the fallback walk's slice.
+        emitted: list[bool] = [False]
+
+        def _attempt(attempt_timeout_s: float | None,
+                     is_retry: bool) -> tuple[str, str | None]:
             # Pass timeout_s / max_attempts only when set — the
             # same stub rule as chat_utility and agent._llm_json:
             # callers that never bound the call must keep working
             # with stubs that do not take those kwargs.
             provider_kwargs: dict = {}
-            if timeout_s is not None:
-                provider_kwargs["timeout_s"] = timeout_s
+            if attempt_timeout_s is not None:
+                provider_kwargs["timeout_s"] = attempt_timeout_s
             if max_attempts is not None:
                 provider_kwargs["max_attempts"] = max_attempts
             if per_model_throttle:
@@ -460,25 +489,68 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
                 # Single attempt (the DeepThink contract already
                 # passes max_attempts=1); the throttle wait is the
                 # per-model one, like run_chain's stream path.
-                if per_model_throttle:
+                # A retry never re-pays the throttle wait: the
+                # first attempt already waited, and the failure
+                # already cost time.
+                if per_model_throttle and not is_retry:
                     shared_llm.throttle_per_model(
                         target["name"], target["model"], min_interval)
-                content, reasoning = shared_llm.stream_provider(
+
+                def _emit(text: str) -> None:
+                    emitted[0] = True
+                    on_token(text)
+
+                return shared_llm.stream_provider(
                     target, _guard_prompt_size(messages),
                     temperature, max_tokens,
-                    timeout_s=timeout_s, on_token=on_token,
+                    timeout_s=attempt_timeout_s, on_token=_emit,
                     capture_reasoning=True)
-            else:
-                content, reasoning = _call_provider_full(
-                    target, _guard_prompt_size(messages), temperature,
-                    max_tokens, min_interval, **provider_kwargs)
-            _last_provider = target["name"]
-            logger.info("LLM answered via reasoning model %s",
-                        target["model"])
-            return content, reasoning, True
-        except Exception as exc:  # noqa: BLE001 - fall back
-            logger.info("Reasoning model failed (%s); using default chain",
-                        exc)
+            # A retry never re-pays the throttle wait either
+            # (min_interval 0.0 — the §96 intra-request rule).
+            return _call_provider_full(
+                target, _guard_prompt_size(messages), temperature,
+                max_tokens, 0.0 if is_retry else min_interval,
+                **provider_kwargs)
+
+        def _retry_timeout_s() -> float | None:
+            if deadline is None:
+                return timeout_s
+            remaining = deadline - time.monotonic()
+            if remaining <= shared_llm.CHAIN_WALK_MIN_TIMEOUT_S:
+                return None
+            cap = (timeout_s if timeout_s is not None else remaining)
+            return min(cap, max(
+                shared_llm.CHAIN_WALK_MIN_TIMEOUT_S, remaining))
+
+        last_reasoning_failure = None
+        attempt_exc: Exception | None = None
+        for _attempt_no in (0, 1):
+            emitted[0] = False
+            try:
+                _timeout = (timeout_s if _attempt_no == 0
+                            else _retry_timeout_s())
+                if _attempt_no == 1 and _timeout is None:
+                    break
+                content, reasoning = _attempt(_timeout,
+                                              _attempt_no == 1)
+                _last_provider = target["name"]
+                logger.info("LLM answered via reasoning model %s",
+                            target["model"])
+                return content, reasoning, True
+            except Exception as exc:  # noqa: BLE001 - retry / fall back
+                attempt_exc = exc
+                if (_attempt_no == 0
+                        and not emitted[0]
+                        and shared_llm.is_transient_llm_error(exc)):
+                    logger.info(
+                        "Reasoning model failed transiently (%s); "
+                        "one bounded retry", exc)
+                    continue
+                break
+        last_reasoning_failure = str(attempt_exc)
+        fallback_exclude.add(target["name"])
+        logger.info("Reasoning model failed (%s); using default chain",
+                    attempt_exc)
     fallback_messages = messages
     if fallback_instruction:
         fallback_messages = [dict(m) for m in messages]
@@ -498,8 +570,11 @@ def chat_with_reasoning(messages: list[dict], temperature: float = 0.0,
         fallback_kwargs["timeout_s"] = timeout_s
     if max_attempts is not None:
         fallback_kwargs["max_attempts"] = max_attempts
-    if exclude:
-        fallback_kwargs["exclude"] = exclude
+    if fallback_exclude:
+        # Stage B: the caller's exclusion plus the just-failed
+        # reasoning provider (when the attempt ran and failed)
+        # — the fallback walk never re-tries it.
+        fallback_kwargs["exclude"] = fallback_exclude
     if deadline is not None:
         fallback_kwargs["deadline"] = deadline
     elif timeout_s is not None:

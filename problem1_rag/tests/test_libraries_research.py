@@ -131,9 +131,14 @@ def test_grouping_and_bibliography_traceability():
         == retrieved_titles
     assert {b["author"] for b in out["bibliography"]} == {
         "المرداوي", "ابن قدامة"}
-    # Every citation in the summary maps to the bibliography.
+    # Every citation in the generated text maps to the
+    # bibliography. The generated text lives in the themes
+    # now (Stage A item 3: the summary no longer duplicates
+    # theme bodies), so citations are gathered from there.
     from problem1_rag.libraries.citations import extract_cited_ids
-    cited = extract_cited_ids(out["summary"])
+    cited = set()
+    for theme in out["themes"]:
+        cited |= extract_cited_ids(theme["text"])
     assert cited and cited <= bib_ids
     assert out["citations_verified"] is True
     # Themes carry their own cited evidence IDs.
@@ -147,8 +152,11 @@ def test_no_comprehensive_coverage_claim():
     assert out["coverage_note"]
     assert "ليس تغطية شاملة" in out["coverage_note"]
     assert "أُجريت" in out["coverage_note"]
-    # The summary itself never claims comprehensiveness.
-    assert "تغطية شاملة" not in out["summary"].replace(
+    # The generated text itself never claims
+    # comprehensiveness. It lives in the themes now (Stage A
+    # item 3: the summary no longer duplicates theme bodies).
+    body = "\n".join(t["text"] for t in out["themes"])
+    assert "تغطية شاملة" not in body.replace(
         "ليس تغطية شاملة", "")
 
 

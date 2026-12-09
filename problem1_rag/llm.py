@@ -347,6 +347,7 @@ def chat(messages: list[dict], temperature: float = 0.0,
          min_interval: float | None = None,
          deadline: float | None = None,
          on_token: Callable[[str], None] | None = None,
+         exclude: set[str] | frozenset | None = None,
          per_model_throttle: bool = False) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
@@ -387,7 +388,12 @@ def chat(messages: list[dict], temperature: float = 0.0,
     `on_token` (§perf, streaming): when set, the final reply is
     streamed token-by-token to the callback (see
     shared_llm.run_chain); None (the default) keeps the old
-    non-streaming behaviour. `per_model_throttle` (§perf): when
+    non-streaming behaviour. `exclude` (Stage B): provider names
+    the walk must skip — the libraries reasoning fallback passes
+    the just-failed reasoning provider here, so a failed NVIDIA
+    attempt is never re-tried by its own fallback. None (the
+    default) keeps the old behaviour exactly.
+    `per_model_throttle` (§perf): when
     True, the throttle wait is keyed per (provider, model)
     instead of the process-global last call.
     """
@@ -398,6 +404,7 @@ def chat(messages: list[dict], temperature: float = 0.0,
         guard_fn=_guard_prompt_size, temperature=temperature,
         max_tokens=max_tokens, timeout_s=timeout_s,
         deadline=deadline, on_token=on_token,
+        exclude=exclude,
         per_model_throttle=per_model_throttle,
         max_attempts=max_attempts, min_interval=min_interval,
         call_kwargs_for=lambda i, attempted: {"throttle": i == 0},

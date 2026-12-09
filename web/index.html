@@ -352,6 +352,9 @@
      but no reasoning trace came back — a plain answer must
      never silently stand in for an Ultra answer. */
   .deepthink-note { font-size: .85rem; color: var(--amber-text); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  /* Stage C (item 5b): a streamed reply persisted mid-stream
+     is shown marked as partial until its generation finishes. */
+  .partial-note { font-size: .85rem; color: var(--amber-text); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
   /* §91 (restore): the restore dialog lists candidate chats
      with a checkbox each (none checked by default — the user
      must pick), title + date per row. */
@@ -2134,6 +2137,7 @@ const I18N = {
     confirm_delete: "Delete",
     confirm_ok: "OK",
     chat_interrupted: "The previous reply was interrupted by a reload. Send your message again to retry.",
+    chat_partial: "Partial reply — interrupted before it finished.",
     rag_citations: "Citations",
     rag_audio_too_big: "Audio file {name} is over 4.5 MB — skipped (Vercel upload limit).",
     rag_audio_empty: "No speech recognised in {name} — skipped.",
@@ -2292,7 +2296,7 @@ const I18N = {
     chat_attached_file: "Attached file: {name}",
     chat_img_phase2: "Image reading is coming in phase 2 — I can't read images yet, so “{name}” wasn't sent anywhere. Attach a PDF or TXT document, or an audio file, instead.",
     chat_img_phase2_short: "Images can't be read yet (phase 2) — this file won't be sent.",
-    chat_err_filetype: "“{name}” isn't a supported type. Attach a .pdf/.txt document or a .wav/.mp3/.m4a audio file.",
+    chat_err_filetype: "“{name}” isn't a supported type. Attach a .pdf/.txt document, a code file (.py, .js, .java, …), or a .wav/.mp3/.m4a audio file.",
     chat_mic_unsupported: "Voice recording isn't supported in this browser. Try Chrome or Edge, or attach an audio file instead.",
     chat_mic_denied: "Microphone access was denied. Allow the microphone in the browser prompt, or attach an audio file instead.",
     chat_mic_failed: "Couldn't start recording. Try attaching an audio file instead.",
@@ -2530,6 +2534,7 @@ const I18N = {
     lib_disagreement_yes: "A real disagreement is documented in the sources.",
     lib_disagreement_no: "No real disagreement is documented in the retrieved sources.",
     lib_disagreement_unknown: "Whether the scholars disagree is not established by the retrieved sources.",
+    lib_single_source: "The retrieved evidence covers a single source, so no comparison between two independent sources is possible.",
     lib_volume: "Vol. {v}",
     lib_page: "p. {p}",
     lib_library_shamela: "Al-Maktaba Al-Shamela",
@@ -2676,6 +2681,7 @@ const I18N = {
     confirm_delete: "حذف",
     confirm_ok: "حسناً",
     chat_interrupted: "انقطع الرد السابق بسبب إعادة تحميل الصفحة. أرسل رسالتك مرة أخرى لإعادة المحاولة.",
+    chat_partial: "رد جزئي — انقطع قبل اكتماله.",
     rag_citations: "الاستشهادات",
     rag_audio_too_big: "الملف الصوتي {name} أكبر من 4.5 ميجا — تم تخطيه (حد الرفع على Vercel).",
     rag_audio_empty: "لم يتم التعرف على كلام في {name} — تم تخطيه.",
@@ -2834,7 +2840,7 @@ const I18N = {
     chat_attached_file: "الملف المرفق: {name}",
     chat_img_phase2: "قراءة الصور قادمة في المرحلة الثانية — لا أستطيع قراءة الصور بعد، لذا لم يُرسَل «{name}» إلى أي مكان. أرفق مستند PDF أو TXT، أو ملفاً صوتياً، بدلاً من ذلك.",
     chat_img_phase2_short: "لا يمكن قراءة الصور بعد (المرحلة الثانية) — لن يُرسَل هذا الملف.",
-    chat_err_filetype: "«{name}» ليس نوعاً مدعوماً. أرفق مستند .pdf/.txt أو ملفاً صوتياً .wav/.mp3/.m4a.",
+    chat_err_filetype: "«{name}» ليس نوعاً مدعوماً. أرفق مستند .pdf/.txt، أو ملف كود (.py أو .js أو .java…)، أو ملفاً صوتياً .wav/.mp3/.m4a.",
     chat_mic_unsupported: "تسجيل الصوت غير مدعوم في هذا المتصفح. جرّب Chrome أو Edge، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
     chat_mic_denied: "تم رفض الوصول إلى الميكروفون. اسمح بالميكروفون من نافذة المتصفح، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
     chat_mic_failed: "تعذّر بدء التسجيل. جرّب إرفاق ملف صوتي بدلاً من ذلك.",
@@ -3070,6 +3076,7 @@ const I18N = {
     lib_disagreement_yes: "يوجد خلاف حقيقي موثّق في المصادر.",
     lib_disagreement_no: "لا يوجد خلاف حقيقي موثّق في المصادر المسترجعة.",
     lib_disagreement_unknown: "لم تثبت المصادر المسترجعة وجود خلاف من عدمه.",
+    lib_single_source: "الأدلة المسترجعة تغطي مصدراً واحداً فقط، فلا يمكن إجراء مقارنة بين مصدرين مستقلين.",
     lib_volume: "الجزء {v}",
     lib_page: "الصفحة {p}",
     lib_library_shamela: "المكتبة الشاملة",
@@ -3097,6 +3104,15 @@ function t(key, vars) {
   let s = (I18N[uiLang] && I18N[uiLang][key]) || I18N.en[key] || key;
   if (vars) for (const k in vars) s = s.split("{" + k + "}").join(String(vars[k]));
   return s;
+}
+// Stage C (item 2): t() follows the UI language, but a badge
+// that annotates an ANSWER must follow the answer's language
+// (an Arabic answer with the default English UI used to wear
+// an English badge). tLang renders one key in an explicit
+// language; the caller decides the language from the answer.
+function tLang(key, lang) {
+  const l = (lang === "ar" || lang === "en") ? lang : "en";
+  return (I18N[l] && I18N[l][key]) || I18N.en[key] || key;
 }
 
 let lastHealth = null, lastAudio = null, lastAudioStatus = null;
@@ -3474,6 +3490,11 @@ function sseChatToken(acc, threadId, type, data) {
   acc.text += delta;
   if (!_streamBubble) showStreamBubble(threadId);
   updateStreamBubble(acc.text);
+  // Stage C (item 5b): persist the streamed partial,
+  // throttled — a mid-stream reload must never show zero
+  // replies. Local-only (no server PUT): the final delivery
+  // below syncs the finished reply as before.
+  persistStreamPartial(acc, threadId);
 }
 // Perf §106 (F-106-1): a `progress` event — the turn entered a
 // long silent phase (tutor search/explain/quiz, DeepThink
@@ -3503,6 +3524,9 @@ function showStreamBubble(threadId, initialText) {
   // The send's thread is not on screen — tokens only
   // accumulate; the final delivery routes to the stored
   // record through the normal path.
+  // Stage C (item 5b): remember which thread this stream
+  // belongs to, so hideStreamBubble can drop its partial.
+  _streamBubbleThread = threadId || chatId || null;
   if (threadId && threadId !== chatId) return;
   hideStreamBubble();
   const nodes = [];
@@ -3579,6 +3603,87 @@ function hideStreamBubble() {
   if (_streamBubble.timer) { try { clearTimeout(_streamBubble.timer); } catch (e) {} }
   for (const n of _streamBubble.nodes) { try { n.remove(); } catch (e) {} }
   _streamBubble = null;
+  // Stage C (item 5b): the bubble is hidden only when the
+  // stream is done or falling back — either way a delivery
+  // follows, so any persisted partial is superseded. Drop it
+  // here (one place, every stream path) instead of at each
+  // delivery site; a stream that is still running re-creates
+  // it on the next token.
+  dropStreamPartial(_streamBubbleThread);
+}
+let _streamBubbleThread = null;
+// Stage C (item 5b): throttled persistence of the streamed
+// partial reply. The bubble is DOM-only until `done`, so a
+// reload mid-stream used to leave the thread with the user
+// question and zero replies. The partial is stored as a bot
+// message flagged partial:true (rendered with the partial
+// note, never as a finished reply) and updated in place —
+// never appended twice. Local-only: it rides in the thread
+// record, not in a server PUT; the finished reply's normal
+// save+sync replaces it. At most one write per second.
+function persistStreamPartial(acc, threadId) {
+  if (!acc || !(acc.text || "").trim()) return;
+  const now = Date.now();
+  if (acc._lastPartialSave && now - acc._lastPartialSave < 1000) return;
+  acc._lastPartialSave = now;
+  const tid = threadId || acc.threadId || chatId;
+  if (!tid) return;
+  const msg = { who: "bot", text: acc.text, partial: true, mode: acc.mode || null, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false };
+  if (tid === chatId) {
+    const last = chatMsgs[chatMsgs.length - 1];
+    if (last && last.who === "bot" && last.partial) last.text = acc.text;
+    else chatMsgs.push(msg);
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (!rec) return;
+    rec.msgs = dedupeChatMsgs(chatMsgs.slice(-CHAT_MSGS_MAX));
+    rec.updated = now;
+    storeChatThread(data, tid);
+  } else {
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (!rec) return;
+    const msgs = rec.msgs || [];
+    const last = msgs[msgs.length - 1];
+    if (last && last.who === "bot" && last.partial) last.text = acc.text;
+    else { msgs.push(msg); rec.msgs = msgs.slice(-CHAT_MSGS_MAX); }
+    rec.updated = now;
+    storeChatThread(data, tid);
+  }
+}
+// Stage C (item 5b): drop the trailing partial(s) of one
+// thread — the generation that supersedes them has finished
+// (or is about to start again). Open thread: remove from
+// chatMsgs + any rendered node; other thread: same on the
+// stored record. A non-partial reply is never touched.
+function dropStreamPartial(threadId) {
+  const tid = threadId || chatId;
+  if (!tid) return;
+  if (tid === chatId) {
+    let removed = false;
+    for (let i = chatMsgs.length - 1; i >= 0; i--) {
+      if (chatMsgs[i].who === "bot" && chatMsgs[i].partial) { chatMsgs.splice(i, 1); removed = true; }
+      else break;
+    }
+    if (!removed) return;
+    document.querySelectorAll("#chat-log .msg.partial, #notebook-log .msg.partial").forEach((n) => { try { n.remove(); } catch (e) {} });
+    _chatLogRendered = chatMsgs.length;
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (rec) { rec.msgs = dedupeChatMsgs(chatMsgs.slice(-CHAT_MSGS_MAX)); rec.updated = Date.now(); storeChatThread(data, tid); }
+  } else {
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (!rec || !Array.isArray(rec.msgs)) return;
+    let removed = false;
+    for (let i = rec.msgs.length - 1; i >= 0; i--) {
+      if (rec.msgs[i].who === "bot" && rec.msgs[i].partial) { rec.msgs.splice(i, 1); removed = true; }
+      else break;
+    }
+    if (!removed) return;
+    rec.updated = Date.now();
+    storeChatThread(data, tid);
+  }
 }
 async function loadConfig() {
   try { supabaseCfg = await cachedApi("/config"); }
@@ -4315,7 +4420,14 @@ function refreshSendButton() {
 // which runs from restoreChats() at script bottom, so on a real
 // reload it was still in its temporal dead zone and the resume
 // threw ReferenceError before doing anything.
-const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview"];
+// Stage C (item 5a): coding + writing resume like free —
+// both are stateless single askAgentChat calls (routeText's
+// generic prompt-mode branch), the same shape as free, so a
+// mid-stream reload re-runs the generation instead of
+// showing the "interrupted by a reload" notice. tutor /
+// libraries stay excluded (stateful: tutor learn-path
+// state, libraries multi-endpoint turns).
+const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview", "coding", "writing"];
 const PENDING_KEY_BASE = "documind-pending";
 function pendingKey() { return PENDING_KEY_BASE + ":" + chatUserId(); }
 function savePendingSend(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) {} }
@@ -5192,9 +5304,30 @@ let _syncTimers = new Map(), _lastSyncPayloadById = new Map();
 // server echoes the accepted version; a kept_server response
 // carries the server version — adopt it and let the next pull
 // replace the stale local copy, never re-upload over it.
+// Stage C (item 5c): the counter used to live ONLY in memory,
+// so the first PUT after any reload restarted at 1 and was
+// spuriously rejected by the version guard (kept_server). It
+// is persisted alongside the threads (one small key per user)
+// and restored at boot, so a reload resumes the count.
 let _chatVersions = new Map();
-function nextChatVersion(id) { const v = (_chatVersions.get(id) || 0) + 1; _chatVersions.set(id, v); return v; }
-function noteChatVersion(id, v) { if (typeof v === "number" && v >= 1) _chatVersions.set(id, v); }
+function chatVersionsKey() { return "documind-chat-versions:" + chatUserId(); }
+function saveChatVersions() {
+  try {
+    const obj = {};
+    let n = 0;
+    for (const [id, v] of _chatVersions) { if (n >= 200) break; obj[id] = v; n++; }
+    localStorage.setItem(chatVersionsKey(), JSON.stringify(obj));
+  } catch (e) {}
+}
+try {
+  const _rawVersions = localStorage.getItem(chatVersionsKey());
+  if (_rawVersions) {
+    const _obj = JSON.parse(_rawVersions);
+    if (_obj && typeof _obj === "object") for (const k in _obj) if (typeof _obj[k] === "number" && _obj[k] >= 1) _chatVersions.set(k, _obj[k]);
+  }
+} catch (e) {}
+function nextChatVersion(id) { const v = (_chatVersions.get(id) || 0) + 1; _chatVersions.set(id, v); saveChatVersions(); return v; }
+function noteChatVersion(id, v) { if (typeof v === "number" && v >= 1) { _chatVersions.set(id, v); saveChatVersions(); } }
 function syncChatToServer() {
   if (!isSignedIn() || !chatId) return;
   const data = loadStoredChats();
@@ -9487,10 +9620,25 @@ $("chat-new-btn").addEventListener("click", () => { startNewChat(); });
 const CHAT_MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024;
 const CHAT_IMG_EXTS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 const CHAT_DOC_EXTS = [".pdf", ".txt"];
+// Stage C (item 5d): source-code files are plain text too —
+// the server already allows them (problem1_rag/pdf_loader.py
+// CODE_EXTENSIONS) and the picker's accept list already lets
+// the user pick them, but the client gate below rejected
+// them. This set is an exact copy of the server's
+// CODE_EXTENSIONS — keep the two in sync by hand; the
+// server is the upload gate and the code filter, this is
+// only the picker gate.
+const CHAT_CODE_EXTS = [
+  ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".c", ".h",
+  ".cpp", ".cc", ".cxx", ".hpp", ".go", ".rs", ".cs", ".php",
+  ".rb", ".swift", ".kt", ".kts", ".scala", ".sh", ".sql",
+  ".html", ".css", ".scss", ".json", ".yaml", ".yml", ".toml",
+];
 const CHAT_AUDIO_EXTS = [".wav", ".mp3", ".m4a"];
 const fileExt = (name) => { const i = (name || "").lastIndexOf("."); return i < 0 ? "" : name.slice(i).toLowerCase(); };
 const isImageFile = (f) => CHAT_IMG_EXTS.includes(fileExt(f.name));
 const isDocFile = (f) => CHAT_DOC_EXTS.includes(fileExt(f.name));
+const isCodeFile = (f) => CHAT_CODE_EXTS.includes(fileExt(f.name));
 const isAudioFile = (f) => CHAT_AUDIO_EXTS.includes(fileExt(f.name));
 const isSimplifyAsk = (text) =>
   /(^|[\s"'«»(])(بسّط|بسط|simplify)(?=$|[\s"'»\)\.,!?])/i.test(text || "") || /سهّل/.test(text || "");
@@ -9821,7 +9969,7 @@ function buildMessageActions(m, div, displayText) {
 function buildMessageNode(m, opts) {
   opts = opts || {};
   const div = document.createElement("div");
-  div.className = "msg " + m.who;
+  div.className = "msg " + m.who + (m.partial ? " partial" : "");
   const text = (opts.text !== undefined) ? opts.text : (m.text || "");
   div.dir = isArabicText(text) ? "rtl" : "ltr";
   const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
@@ -9842,6 +9990,12 @@ function buildMessageNode(m, opts) {
     // trace came back — say so honestly instead of showing
     // a plain answer as if it were an Ultra answer.
     html += '<div class="deepthink-note">' + esc(m.deepthinkNote) + '</div>';
+  }
+  // Stage C (item 5b): a streamed partial that never
+  // completed is labelled as partial, never shown as a
+  // finished reply.
+  if (m.who === "bot" && m.partial) {
+    html += '<div class="partial-note">' + esc(t("chat_partial")) + '</div>';
   }
   // §98 (C3): the server may flag an answer as stale
   // (stale_context:true on /qa/ask or /agent/chat) — render a
@@ -9912,7 +10066,7 @@ function buildMessageNode(m, opts) {
   // below the answer, never flattened into the plain citation
   // line above (library citations have no doc_id, so
   // formatCitation would render them as empty names).
-  if (m.who === "bot" && m.lib) html += libMessageHtml(m.lib);
+  if (m.who === "bot" && m.lib) html += libMessageHtml(m.lib, m.text);
   if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
   // §96 (P1-7): m.meta is stored but never rendered — the
   // source badge already says RAG/free; raw tokens like
@@ -10281,7 +10435,7 @@ $("chat-attach-btn").addEventListener("click", () => $("chat-file").click());
 $("chat-file").addEventListener("change", () => {
   const f = $("chat-file").files[0];
   if (!f) return;
-  if (!isImageFile(f) && !isDocFile(f) && !isAudioFile(f)) {
+  if (!isImageFile(f) && !isDocFile(f) && !isCodeFile(f) && !isAudioFile(f)) {
     addChatMsg("bot", t("chat_err_filetype", { name: f.name }));
     $("chat-file").value = "";
     return;
@@ -10714,7 +10868,7 @@ async function askAgentChat(text, opts) {
   // it. The bubble stays up while the fallback runs, so the
   // user still sees what arrived instead of a dead gap.
   let d = null;
-  const acc = { text: "" };
+  const acc = { text: "", threadId: opts.threadId || chatId, mode: storedMode };
   try {
     d = await streamJsonEvents("/agent/chat/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, opts.threadId || null, type, data); else sseChatToken(acc, opts.threadId || null, type, data); });
   } catch (e) {
@@ -10778,14 +10932,25 @@ async function askAgentChat(text, opts) {
   // this message (body.deepthink, same condition as the
   // request below); when it was requested and NO trace came
   // back, the message carries an honest note instead of a
-  // silently plain answer — the server's own note when it
-  // sends one (deepthink_note), else the client-side note
-  // for the observed request/response. Never invent a
-  // thinking block client-side.
+  // silently plain answer — the note is already in the reply
+  // text (the server appends it there; Stage C item 4), so
+  // the client adds only the generic backstop note when the
+  // server reports no deepthink_status at all. Never invent
+  // a thinking block client-side.
   const thinking = d.thinking || (d.data && d.data.free_chat && d.data.free_chat.thinking) || null;
   const deepthinkSent = !!(pillDeepthink && pillEnabled(mode, "deepthink"));
-  const serverDeepthinkNote = d.deepthink_note || d.thinking_note ||
-    (d.data && d.data.free_chat && (d.data.free_chat.deepthink_note || d.data.free_chat.thinking_note)) || null;
+  // Stage C (item 4): the server NEVER sends deepthink_note
+  // (Stage B left it unsent deliberately) — the honest note
+  // is already appended into the reply text, so reading the
+  // field here could only render the note twice. Any truthy
+  // deepthink_status means the server handled the turn: "ok"
+  // (trace above), "reasoning_failed" / "no_thinking" (note
+  // in the text), or "not_attempted" (reasoning was never
+  // attempted on this reroute — e.g. the Documents-pill
+  // reroute — so a "no reasoning trace" note would be
+  // wrong). The generic note is only a backstop for a server
+  // that reports no status at all.
+  const dtStatus = d.deepthink_status || (d.data && d.data.free_chat && d.data.free_chat.deepthink_status) || null;
   // §100 (guard badge): a prompt-guard refusal is not a model
   // answer at all — the trace action `prompt_guard_blocked`
   // is emitted only by the two guard refusals (handle_message
@@ -10817,8 +10982,9 @@ async function askAgentChat(text, opts) {
     // when it reports a deepthink_status — the note is already
     // in the reply text, so adding the client generic note
     // would show it twice. The generic note is only a backstop
-    // for a server that reports no status at all.
-    deepthinkNote: (!thinking && deepthinkSent) ? (serverDeepthinkNote || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
+    // for a server that reports no status at all (Stage C:
+    // that includes "not_attempted" — a status, so no note).
+    deepthinkNote: (!thinking && deepthinkSent && !dtStatus) ? t("deepthink_no_thinking") : null,
     // §98 (C3): stale_context rides on the message so the
     // renderer can note it; absent/false = no note.
     staleContext: d.stale_context === true || (d.data && d.data.stale_context) === true,
@@ -11139,7 +11305,7 @@ async function routeDocuments(text, opts) {
       // payload processed exactly like the non-stream response
       // below; ANY stream failure falls back to /qa/ask.
       let d = null;
-      const acc = { text: "" };
+      const acc = { text: "", threadId: tid, mode: threadMode };
       try {
         d = await streamJsonEvents("/qa/ask/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, tid, type, data); else sseChatToken(acc, tid, type, data); });
       } catch (e) {
@@ -11289,7 +11455,11 @@ async function sendChat() {
       try { await routeText(effective, { threadId }); } finally { t2.remove(); }
       return;
     }
-    if (file && isDocFile(file)) {
+    // Stage C (item 5d): code files upload as document
+    // sources exactly like .pdf/.txt (the server decodes
+    // them as UTF-8 through the same path) — without this
+    // the accepted attachment was silently ignored.
+    if (file && (isDocFile(file) || isCodeFile(file))) {
       if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
         typing.remove();
         addChatMsg("bot", t("auth_need_sign_in"), { threadId });
@@ -11309,7 +11479,7 @@ async function sendChat() {
         // Perf §3.4a: stream the RAG answer like routeDocuments
         // above; ANY stream failure falls back to /qa/ask.
         let d = null;
-        const acc = { text: "" };
+        const acc = { text: "", threadId, mode: currentMode };
         try {
           d = await streamJsonEvents("/qa/ask/stream", { question: text }, (type, data) => { if (type === "progress") sseChatProgress(acc, threadId, type, data); else sseChatToken(acc, threadId, type, data); });
         } catch (e) {
@@ -11382,7 +11552,11 @@ async function resumePendingSend() {
   const userIdx = rec.msgs.map((m) => m.who).lastIndexOf("user");
   if (userIdx < 0) { clearPendingSend(p.threadId); return false; }
   if ((rec.msgs[userIdx].text || "") !== p.text) { clearPendingSend(p.threadId); return false; }
-  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim())) { clearPendingSend(p.threadId); return false; }
+  // Stage C (item 5b): a persisted PARTIAL reply is not an
+  // answer — the generation never finished, so the pending
+  // send still resumes (and drops the partial first, below,
+  // so the fresh reply does not duplicate it).
+  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim() && !m.partial)) { clearPendingSend(p.threadId); return false; }
   if (!PENDING_RESUME_MODES.includes(p.mode)) {
     addChatMsg("bot", t("chat_interrupted"), { threadId: p.threadId });
     clearPendingSend(p.threadId);
@@ -11391,6 +11565,9 @@ async function resumePendingSend() {
   busyThreads.add(p.threadId);
   refreshSendButton();
   try {
+    // Stage C (item 5b): the resumed generation supersedes
+    // any partial persisted before the reload.
+    dropStreamPartial(p.threadId);
     await routeText(p.text, { threadId: p.threadId, mode: p.mode || "free",
       notebookId: p.scope && p.scope.type === "notebook" ? p.scope.notebookId : null,
       forceLibrary: !(p.scope && p.scope.type === "notebook") });
@@ -11420,6 +11597,9 @@ async function resendChatMessage(text, opts) {
   const mode = opts.mode || currentMode;
   busyThreads.add(threadId);
   refreshSendButton();
+  // Stage C (item 5b): a retry / edit-resend supersedes any
+  // partial persisted from the interrupted attempt.
+  dropStreamPartial(threadId);
   savePendingSend({ threadId, text, mode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
   const typing = addChatTyping(threadId);
   try {
@@ -11808,7 +11988,53 @@ function libGroupsHtml(groups) {
   });
   return html;
 }
-function libMessageHtml(lib) {
+// Stage C (item 3): strip structured bodies out of the flat
+// answer text. The server returns BOTH the full text
+// (comparison / summary) AND the parsed sections/themes —
+// every section body is a substring of the flat text, so
+// rendering both shows the whole answer twice. The flat
+// text keeps only the lead prose (and the trailing notes,
+// which live in no section); the sections/themes render
+// below it from libMessageHtml. With the Stage A payload
+// the research summary is already lead-only, so this is a
+// no-op there — it is the guard for a stale / duplicative
+// payload, and the real fix for Compare, whose comparison
+// text still carries every section body.
+function libStripStructured(text, parts) {
+  parts = (parts || []).filter((p) => p && typeof p.body === "string" && p.body.trim());
+  if (!parts.length) return text || "";
+  const normHeading = (s) => String(s || "").trim()
+    .replace(/^\s*#{1,3}\s*/, "").replace(/^\s*\d+[.\-\)]\s*/, "")
+    .replace(/^\*\*/, "").replace(/\*\*\s*$/, "").replace(/\s*[:：]\s*$/, "").trim();
+  const lines = String(text || "").split("\n");
+  const nonEmpty = lines.map((t, i) => ({ i, t: (t || "").trim() })).filter((o) => o.t);
+  const dropIdx = new Set();
+  parts.forEach((p) => {
+    // Heading line (compare: the section title; research:
+    // "الموضوع: <title>").
+    if (p.heading) {
+      const want = normHeading(p.heading);
+      lines.forEach((line, i) => { if (normHeading(line) === want) dropIdx.add(i); });
+    }
+    // Body: a run of non-empty lines, verbatim (blank lines
+    // inside the body are skipped on both sides).
+    const bodyLines = p.body.split("\n").map((s) => (s || "").trim()).filter(Boolean);
+    if (!bodyLines.length) return;
+    for (let s = 0; s + bodyLines.length <= nonEmpty.length; s++) {
+      let ok = true;
+      for (let j = 0; j < bodyLines.length; j++) if (nonEmpty[s + j].t !== bodyLines[j]) { ok = false; break; }
+      if (ok) { for (let j = 0; j < bodyLines.length; j++) dropIdx.add(nonEmpty[s + j].i); break; }
+    }
+  });
+  // The disagreement marker line ("الخلاف الحقيقي: نعم/لا")
+  // is metadata, not section content — the badge below
+  // carries it; an orphaned marker line in the lead would
+  // read as a verdict with no context.
+  lines.forEach((line, i) => { if (/^\s*الخلاف الحقيقي\s*[:：]\s*(نعم|لا)\s*$/.test(line || "")) dropIdx.add(i); });
+  const kept = lines.filter((_, i) => !dropIdx.has(i));
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function libMessageHtml(lib, answerText) {
   lib = lib || {};
   let html = "";
   html += libPartialHtml(lib);
@@ -11820,8 +12046,20 @@ function libMessageHtml(lib) {
     // error / empty reply.
     const hasCompare = (lib.sections && Object.keys(lib.sections).length) || (lib.groups && lib.groups.length);
     if (hasCompare) {
-      html += '<div class="lib-note">' + esc(lib.disagreement_found === true ? t("lib_disagreement_yes")
-        : lib.disagreement_found === false ? t("lib_disagreement_no") : t("lib_disagreement_unknown")) + '</div>';
+      // Stage C (item 2): the badge follows the ANSWER's
+      // language, not the UI default — an Arabic answer with
+      // the default English UI used to wear the English
+      // "Whether the scholars disagree..." line. And when the
+      // evidence holds a single source there is no verdict
+      // to badge at all — the single-source admission
+      // replaces the badge, never an "unknown" line.
+      const ansLang = isArabicText(answerText) ? "ar" : "en";
+      if (lib.single_source) {
+        html += '<div class="lib-note">' + esc(tLang("lib_single_source", ansLang)) + '</div>';
+      } else {
+        html += '<div class="lib-note">' + esc(lib.disagreement_found === true ? tLang("lib_disagreement_yes", ansLang)
+          : lib.disagreement_found === false ? tLang("lib_disagreement_no", ansLang) : tLang("lib_disagreement_unknown", ansLang)) + '</div>';
+      }
     }
   } else if (lib.kind === "research") {
     const themes = Array.isArray(lib.themes) ? lib.themes : [];
@@ -11866,18 +12104,35 @@ async function sendLibraries(text, opts) {
   const typing = addChatTyping(tid);
   try {
     if (libMode === "compare") {
-      const body = { question: text, source_scope: scope, limit: 10 };
+      // Stage C (item 1): no client-side limit — the server
+      // (Stage A) forces the Compare pool to 20; the old
+      // `limit: 10` pinned here silently defeated it.
+      const body = { question: text, source_scope: scope };
       if (bookId) body.book_id = bookId;
       if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
       const d = await api("/libraries/compare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
-      addChatMsg("bot", (d.comparison && d.comparison.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+      // Stage C (item 3): the flat comparison text carries
+      // every section body — render only its lead prose
+      // here; the sections render below from lib.sections.
+      // An empty lead with sections present renders no
+      // flat text at all (never the misleading "no passages"
+      // note — the sections ARE the answer).
+      const cmpSections = d.sections || {};
+      const cmpFlat = libStripStructured(d.comparison || "", Object.keys(cmpSections).map((h) => ({ heading: h, body: cmpSections[h] })));
+      addChatMsg("bot", (cmpFlat.trim()) || (Object.keys(cmpSections).length ? "" : t("lib_empty")), { source: "libraries", mode: threadMode, threadId: tid,
         thinking: d.thinking || null,
         deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
-        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.single_source)
-          ? (d.deepthink_note || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
-        lib: { kind: "compare", sections: d.sections || {}, groups: d.groups || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, disagreement_found: (d.disagreement_found === undefined ? null : d.disagreement_found), empty: !(d.comparison && d.comparison.trim()) } });
+        // Stage C (item 4): the server never sends
+        // deepthink_note — the honest note is already in the
+        // reply text — and any truthy deepthink_status means
+        // the server handled it (ok / failed-with-note /
+        // not_attempted). The generic note is only a backstop
+        // for a server that reports no status at all.
+        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.single_source && !d.deepthink_status)
+          ? t("deepthink_no_thinking") : null,
+        lib: { kind: "compare", sections: cmpSections, groups: d.groups || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, disagreement_found: (d.disagreement_found === undefined ? null : d.disagreement_found), single_source: !!d.single_source, empty: !(d.comparison && d.comparison.trim()) } });
       maybeExtractMemories(text);
       return;
     }
@@ -11888,12 +12143,23 @@ async function sendLibraries(text, opts) {
       const d = await api("/libraries/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
-      addChatMsg("bot", (d.summary && d.summary.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+      // Stage C (item 3): render the summary as lead prose
+      // only — strip any theme body a stale payload still
+      // carries in it, so a theme is never shown twice. With
+      // the Stage A payload this is a no-op (the summary is
+      // already lead + notes). An empty lead with themes
+      // present renders no flat text (never lib_empty).
+      const resThemes = d.themes || [];
+      const resFlat = libStripStructured(d.summary || "", resThemes.map((th) => ({ heading: (th.title || "").trim() ? "الموضوع: " + (th.title || "").trim() : "", body: th.text || "" })));
+      addChatMsg("bot", (resFlat.trim()) || (resThemes.length ? "" : t("lib_empty")), { source: "libraries", mode: threadMode, threadId: tid,
         thinking: d.thinking || null,
         deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
-        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence)
-          ? (d.deepthink_note || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
-        lib: { kind: "research", themes: d.themes || [], groups: d.groups || [], bibliography: d.bibliography || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, coverage_note: d.coverage_note || "", empty: !(d.summary && d.summary.trim()) } });
+        // Stage C (item 4): see the compare branch — no
+        // deepthink_note read; generic note only when the
+        // server reports no status at all.
+        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.deepthink_status)
+          ? t("deepthink_no_thinking") : null,
+        lib: { kind: "research", themes: resThemes, groups: d.groups || [], bibliography: d.bibliography || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, coverage_note: d.coverage_note || "", empty: !(d.summary && d.summary.trim()) } });
       maybeExtractMemories(text);
       return;
     }
@@ -11908,8 +12174,11 @@ async function sendLibraries(text, opts) {
       deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
       // Abstention is not a DeepThink failure — no note when
       // the answer abstained or the evidence was insufficient.
-      deepthinkNote: (!d.thinking && deepthinkSent && !d.abstained && !d.insufficient_evidence)
-        ? (d.deepthink_note || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
+      // Stage C (item 4): see the compare branch — no
+      // deepthink_note read; generic note only when the
+      // server reports no status at all.
+      deepthinkNote: (!d.thinking && deepthinkSent && !d.abstained && !d.insufficient_evidence && !d.deepthink_status)
+        ? t("deepthink_no_thinking") : null,
       lib: { kind: "question", citations: d.citations || [], retrieved: d.retrieved || [], providers: libProviders, partial_failure: !!(d.libraries && d.libraries.partial_failure), insufficient_evidence: !!d.insufficient_evidence, abstained: !!d.abstained, empty: !(d.citations && d.citations.length) } });
     maybeExtractMemories(text);
   } catch (e) {

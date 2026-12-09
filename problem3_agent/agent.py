@@ -3286,23 +3286,28 @@ def _sanitize_thinking(thinking: str | None,
     §102 note above). The echo reference is the INSTRUCTIONS
     the model was sent — `echo_ref` when the caller supplies
     one (it knows which half of its prompt is instruction and
-    which half is data), else the messages themselves. System
-    messages are instructions by definition and are always in
-    the reference, as is the think instruction passed to the
-    reasoning model. The question, the history and the source
-    notes are DATA, not instructions: thinking that restates
-    them is reasoning about the question, not an echo, so they
-    stay out of the reference whenever the caller can separate
-    them. Returns the surviving thinking, or None when nothing
-    real remains."""
+    which half is data), else the messages themselves. Stage B:
+    an explicit `echo_ref` IS the whole reference — the system
+    messages are NOT added on top of it. The old code always
+    added them, so in _node_free the reference was the entire
+    system message (mode instruction + code rules + search
+    results + document context), and thinking that reasoned
+    about the task ("explain the code") was eaten as an echo
+    of the mode instruction. With no `echo_ref` the old
+    behaviour stands (all messages are the reference). The
+    question, the history and the source notes are DATA, not
+    instructions: thinking that restates them is reasoning
+    about the question, not an echo, so they stay out of the
+    reference whenever the caller can separate them. Returns
+    the surviving thinking, or None when nothing real remains."""
     if not thinking or not thinking.strip():
         return None
     ref_parts: list[str] = []
     if echo_ref:
         ref_parts.append(echo_ref)
-    ref_parts += [(m.get("content") or "") for m in messages
-                  if m.get("role") == "system"]
-    if not echo_ref:
+    else:
+        ref_parts += [(m.get("content") or "") for m in messages
+                      if m.get("role") == "system"]
         ref_parts += [(m.get("content") or "") for m in messages
                       if m.get("role") != "system"]
     ref_parts.append(_THINK_INSTRUCTION)
@@ -4887,6 +4892,28 @@ def _normalize_deepthink_effort(value: object) -> str:
     return _DEEPTHINK_DEFAULT_EFFORT
 
 
+def _deepthink_not_attempted_fields(state: dict) -> dict:
+    """The deepthink trio for a turn that answered WITHOUT
+    attempting reasoning (Stage B): a reroute (the caller runs
+    the library search instead), a deterministic answer (the
+    library-meta reply, the learn-path reply, the grounded
+    answer), or a failure before the reasoning call (no LLM,
+    search forced but failed, turn deadline spent). The status
+    says reasoning was not attempted — never a fake "ok" — the
+    effort is the one the user asked for (None when DeepThink
+    was not requested for this mode), and verified is False.
+    The client shows no generic DeepThink note for a truthy
+    status, so a reroute the client continues elsewhere
+    (/qa/ask) never wears one — the live bug was exactly that
+    note, caused by these returns carrying no status at all."""
+    requested = bool(state.get("deepthink")) and deepthink_allowed(
+        state.get("chat_mode"))
+    effort = _normalize_deepthink_effort(state.get("deepthink_effort"))
+    return {"deepthink_status": ("not_attempted" if requested else None),
+            "deepthink_effort": effort if requested else None,
+            "deepthink_verified": False}
+
+
 # Arabic clitic prefixes: the definite article (with or
 # without the tatweel) and the single-letter conjunctions /
 # prepositions. They glue to the following word in normal
@@ -6406,6 +6433,9 @@ def _library_meta_reply(state: dict, trace: "_Trace",
         "reply": answer,
         "router": "keyword",
         "thinking": None,
+        # Stage B: a deterministic inventory answer — no
+        # reasoning was attempted for this turn.
+        **_deepthink_not_attempted_fields(state),
         "trace": trace.steps,
         "skip_slip_repair": True,
     }
@@ -6713,6 +6743,9 @@ def _free_learn_path_reply(state: dict, trace: "_Trace", clean: str,
                                    "verified": False,
                                    "needs_documents": False}},
             "reply": reply, "router": "rule", "thinking": None,
+            # Stage B: the learn-path answer comes from the plain
+            # chain — no reasoning was attempted for this turn.
+            **_deepthink_not_attempted_fields(state),
             "trace": trace.steps}
 
 
@@ -6988,6 +7021,20 @@ def _node_free(state: dict) -> dict:
         trace.add("free_router",
                   f"intent={free_route['intent']}: "
                   f"{free_route['reason']} ({free_route['by']})")
+    # §86 / Stage B: the DeepThink gating for this message is
+    # computed HERE, before every early return below — the
+    # reroute returns carry the deepthink trio (status / effort
+    # / verified), and they need these values. (The pills block
+    # below still computes search_wins; it reuses
+    # deepthink_pills from here.) Low means the default model,
+    # minimal reasoning — effectively DeepThink off, so it takes
+    # the plain path below and no reasoning model is ever called
+    # for it.
+    deepthink_pills = deepthink_allowed(chat_mode)
+    deepthink_requested = bool(state.get("deepthink")) and deepthink_pills
+    effort = _normalize_deepthink_effort(
+        state.get("deepthink_effort"))
+    deepthink = deepthink_requested and effort != "low"
     # §97 (3a, live): a library-meta question is answered from
     # the real library HERE, before the documents early return
     # and before any search/free answer — Documents mode +
@@ -7028,6 +7075,10 @@ def _node_free(state: dict) -> dict:
                 "reply": "",
                 "router": free_route["by"],
                 "thinking": None,
+                # Stage B: reasoning was not attempted on this
+                # reroute — the status says so, so the client
+                # never shows its generic DeepThink note here.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     # Decision 74-memory-UI, item B: the Search pill forces a web
     # search for this message — it ADDS search, never removes the
@@ -7054,7 +7105,6 @@ def _node_free(state: dict) -> dict:
     # library instead. search_wins is the guard the two returns
     # check.
     search_pills = search_allowed(chat_mode)
-    deepthink_pills = deepthink_allowed(chat_mode)
     force_search = bool(state.get("force_search")) and search_pills
     search_wins = force_search and free_route["intent"] not in (
         "profile_lookup", "conversation_recall", "memory_update")
@@ -7086,6 +7136,9 @@ def _node_free(state: dict) -> dict:
                 "reply": "",
                 "router": free_route["by"],
                 "thinking": None,
+                # Stage B: reasoning was not attempted on this
+                # reroute — see the documents-mode return above.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     # §86 (Documents pill): the user turned the pill ON for this
     # message — documents-first, in every mode that reaches this
@@ -7121,15 +7174,10 @@ def _node_free(state: dict) -> dict:
                 "reply": "",
                 "router": free_route["by"],
                 "thinking": None,
+                # Stage B: reasoning was not attempted on this
+                # reroute — see the documents-mode return above.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
-    # §86: the DeepThink effort for this message (default
-    # high). Low means the default model, minimal reasoning —
-    # effectively DeepThink off, so it takes the plain path
-    # below and no reasoning model is ever called for it.
-    deepthink_requested = bool(state.get("deepthink")) and deepthink_pills
-    effort = _normalize_deepthink_effort(
-        state.get("deepthink_effort"))
-    deepthink = deepthink_requested and effort != "low"
     need_search = free_route["need_web_search"] or search_wins
     if chat_mode == "translate":
         # §91: a translation never needs a web search — the
@@ -7278,6 +7326,10 @@ def _node_free(state: dict) -> dict:
                     "verified": False}},
                 "reply": reply,
                 "router": free_route["by"],
+                "thinking": None,
+                # Stage B: no LLM at all, so no reasoning was
+                # attempted — the status says so.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     history = list(state.get("history") or [])[-6:]
     # §103: a zero-to-hero request in plain free chat gets a
@@ -7602,8 +7654,10 @@ def _node_free(state: dict) -> dict:
                 "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
-                "deepthink_status": None,
-                "deepthink_verified": False,
+                # Stage B: the search failed before any reasoning
+                # was attempted — the status says so, and the
+                # effort rides along for the client badge.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     if grounded is None and search_info is None:
         # The main model answers this one (no key, the gate said
@@ -7671,6 +7725,10 @@ def _node_free(state: dict) -> dict:
                        _split_thinking(grounded["text"])[0]),
                    "router": free_route["by"],
                    "thinking": None,
+                   # Stage B: the grounded answer came from the
+                   # search leg, not the reasoning model — no
+                   # reasoning was attempted for this turn.
+                   **_deepthink_not_attempted_fields(state),
                    "trace": trace.steps}
         if note is not None:
             updates["last_topic"] = canonical_topic(note["key"])
@@ -7782,14 +7840,27 @@ def _node_free(state: dict) -> dict:
                 trace.add("deepthink_reasoning" if used
                           else "deepthink_fallback",
                           "reasoning model answered" if used else
-                          "reasoning model unavailable; default chain "
-                          "answered with the think instruction")
-            except Exception:  # noqa: BLE001 - plain default call
+                          "reasoning model unavailable"
+                          + (f" ({llm.last_reasoning_failure})"
+                             if llm.last_reasoning_failure else "")
+                          + "; default chain answered with the "
+                          "think instruction")
+            except Exception as exc:  # noqa: BLE001 - plain default call
                 # Last resort (even the internal fallback
                 # failed): the default chain answers with the
                 # think instruction, so the trace still fills.
                 # §88: bounded too — one short attempt per
-                # provider, never the unbounded chain.
+                # provider, never the unbounded chain. Stage B:
+                # the trace names BOTH causes — the reasoning
+                # failure and the fallback failure — so a turn
+                # that answers here leaves attributable evidence.
+                trace.add("deepthink_fallback",
+                          "reasoning model unavailable"
+                          + (f" ({llm.last_reasoning_failure})"
+                             if llm.last_reasoning_failure else "")
+                          + f" and its fallback walk failed ({exc}); "
+                          "last-resort default chain answering with "
+                          "the think instruction")
                 fallback_msgs = [dict(m) for m in msgs]
                 for m in fallback_msgs:
                     if m.get("role") == "system":
@@ -7835,20 +7906,25 @@ def _node_free(state: dict) -> dict:
             # echo-only block is no thinking at all, so a failed
             # reasoning attempt whose default-chain answer
             # carries a think-tag echo still reports
-            # reasoning_failed with NO thinking block. The echo
-            # reference is the system message (the instructions)
-            # — the question and the history are data, and
-            # thinking that restates them is reasoning, not an
-            # echo. (The search results ride inside the system
-            # message, so thinking that quotes one result line
-            # is measured against them too; the paragraph bar
-            # is 0.75 containment, so a quoted line inside real
-            # reasoning survives.)
-            system_text = next(
-                (m.get("content") or "" for m in msgs
-                 if m.get("role") == "system"), "")
+            # reasoning_failed with NO thinking block. Stage B:
+            # the echo reference is the DeepThink instruction
+            # ONLY (answer-directly, plus the medium-concise
+            # line when it rode along) — never the whole system
+            # message. The system message carries the mode
+            # instruction and the code rules, and thinking that
+            # reasons about the task ("explain the code") was
+            # eaten as an echo of them. The question, the
+            # history, the search results and the document /
+            # code context are data, not instructions, so they
+            # stay out of the reference too — thinking that
+            # quotes a result line is reasoning about it, not
+            # an echo of it.
+            deepthink_instructions = _ANSWER_DIRECTLY_INSTRUCTION
+            if effort == "medium":
+                deepthink_instructions += (
+                    "\n" + _MEDIUM_CONCISE_INSTRUCTION)
             thinking_here = _sanitize_thinking(
-                thinking_here, msgs, echo_ref=system_text)
+                thinking_here, msgs, echo_ref=deepthink_instructions)
             clean = _strip_citation_markers(clean)
             # Fix round 10: rewrite the answer with the clean
             # default model — but ONLY when the reasoning model
@@ -8002,8 +8078,11 @@ def _node_free(state: dict) -> dict:
                 "data": {"free_chat": free_data}, "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
-                "deepthink_status": None,
-                "deepthink_verified": False,
+                # Stage B: the deadline ran out before the turn
+                # could finish — no reasoning result was ever
+                # delivered, so the status says not attempted
+                # rather than leaving the client to guess.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
@@ -8015,7 +8094,13 @@ def _node_free(state: dict) -> dict:
                 "data": {"free_chat": free_data}, "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
-                "deepthink_status": None,
+                # Stage B: the turn's LLM call failed, so
+                # DeepThink did not deliver — reasoning_failed
+                # when it was requested, None when it was not.
+                "deepthink_status": ("reasoning_failed"
+                                     if deepthink_requested else None),
+                "deepthink_effort": (effort if deepthink_requested
+                                     else None),
                 "deepthink_verified": False,
                 "trace": trace.steps}
     # Decision 68: the same one-retry rule as the Gemini branch,

@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .normalize import normalize_tokens
+from .normalize import normalize_arabic, normalize_tokens
 from .ranking import RankedResult
 from .schema import LibraryResult
 
@@ -187,12 +187,46 @@ def strip_unknown_citations(answer: str, valid_ids: set[str]) -> str:
 # -- list renumbering (one list per section) ---------------------------
 
 _AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+# A numbered list item, in every shape the models actually emit
+# (live 2026-12-08: «1 - item» with spaces round the dash was
+# the common one, plus «N:», «N.item», «(N)», «• N.»):
+#   optional indent / bullet, optional opening paren, the
+#   number, then a separator — a close paren, or an optional
+#   space + . - ) – — : — and the item text. The text after
+#   the separator must start with whitespace or a non-digit:
+#   a bare «2026-12-09» or «3:30» at line start is a date /
+#   time, never a list item, and «12.5%» is a decimal — the
+#   no-space + digit guard keeps all three out. Groups:
+#   (1) indent/bullet/paren, (2) number, (3) separator,
+#   (4) item text (leading space kept, so rebuilding is
+#   byte-identical apart from the number).
 _LIST_ITEM_RE = re.compile(
-    r"^(\s*)([0-9٠-٩]+)([.\-\)–—])(\s+.*)$")
+    r"^(\s*(?:[-•]\s+)?\(?)([0-9٠-٩]+)"
+    r"((?:\)|\s*[.\-\)–—:]))"
+    r"((?:\s+.*|[^\d\s].*))$")
+_THEME_HEADING_RE = re.compile(r"^\s*(?:#{1,3}\s*)?الموضوع\s*[:：]")
 
 
 def _to_ar_digits(n: int) -> str:
     return str(n).translate(_AR_DIGITS)
+
+
+def is_numbered_list_item(line: str) -> bool:
+    """True when `line` is a numbered list item in any shape
+    `renumber_lists` recognises (see `_LIST_ITEM_RE`)."""
+    return _LIST_ITEM_RE.match(line or "") is not None
+
+
+def strip_list_number_prefix(line: str) -> str | None:
+    """`line` with its list-number prefix removed, or None
+    when `line` is not a numbered list item. The shared
+    helper for `_dedupe_repeated_lists` (research.py), so the
+    two modules never drift apart on what counts as a list
+    item."""
+    match = _LIST_ITEM_RE.match(line or "")
+    if not match:
+        return None
+    return match.group(4).strip()
 
 
 def renumber_lists(text: str) -> str:
@@ -202,15 +236,20 @@ def renumber_lists(text: str) -> str:
     sections (a second madhhab's list continuing 14–21 after
     the first list's 1–13), so the numbers contradict the
     list's own count ("ثمانية أركان" reading 14–21). A list
-    is a run of line-start ``N.`` / ``N-`` / ``N)`` items;
-    blank lines do not break it, but any other non-blank line
-    (a heading, a prose sentence, a new section) ends it, so
-    the next list restarts at 1. The numeral system of the
-    first item (Western / Arabic-Indic) is kept for the whole
-    list; the separator (``.`` / ``-`` / ``)``) is kept per
-    item. Lines that are not list items pass through
-    untouched — fatwa numbers and page references mid-line
-    are never renumbered."""
+    is a run of line-start list items (any of the shapes in
+    `_LIST_ITEM_RE`); blank lines do not break it, but any
+    other non-blank line (a heading, a prose sentence, a new
+    section) ends it, so the next list restarts at 1 — and a
+    theme heading («الموضوع: …») always restarts it, so
+    numbering restarts at 1 per theme even when two themes'
+    lists would otherwise run together. The numeral system
+    of the first item (Western / Arabic-Indic) is kept for
+    the whole list; the separator (``.`` / ``-`` / ``)`` /
+    ``:`` …) and its surrounding spaces are kept per item.
+    Lines that are not list items pass through untouched —
+    fatwa numbers and page references mid-line are never
+    renumbered, and neither are line-start dates («2026-…»)
+    or times («3:30»)."""
     if not text:
         return text
     lines = text.split("\n")
@@ -231,9 +270,235 @@ def renumber_lists(text: str) -> str:
         if line.strip() == "":
             out.append(line)
             continue
-        # Any other non-blank line ends the current list.
+        # Any other non-blank line ends the current list — a
+        # theme heading does so explicitly, so numbering
+        # restarts at 1 per theme.
         counter = 0
         out.append(line)
+    return "\n".join(out)
+
+
+# -- count-vs-list reconciliation --------------------------------------
+# A stated count («15 ركناً») is LLM-copied from source prose;
+# truncation and _dedupe_repeated_lists can silently shorten
+# the list that follows it, so the answer claims 15 while
+# showing 6 (live 2026-12-08, Maliki theme). The patterns
+# below match the RAW text (character classes for alef / taa
+# / ya variants, so spans map 1:1 onto the original); only
+# the VALUE lookup normalises. Number words are tried
+# longest-first (teens before ones), so «خمسة عشر» is one
+# number 15, never «خمسة» + a stray «عشر».
+_NUMBER_WORD_PATTERNS: tuple[tuple[int, str], ...] = (
+    (20, r"عشرون"),
+    (19, r"تسع[ةه]\s+عشر"),
+    (18, r"ثماني[ةه]\s+عشر"),
+    (17, r"سبع[ةه]\s+عشر"),
+    (16, r"ست[ةه]\s+عشر"),
+    (15, r"خمس[ةه]\s+عشر"),
+    (14, r"اربع[ةه]\s+عشر"),
+    (13, r"ثلاث[ةه]\s+عشر"),
+    (12, r"اثن[اي]\s+عشر"),
+    (11, r"[اأإآ]حد\s+عشر"),
+    (10, r"عشر[ةه]"),
+    (9, r"تسع[ةه]"),
+    (8, r"ثماني[ةه]"),
+    (7, r"سبع[ةه]"),
+    (6, r"ست[ةه]"),
+    (5, r"خمس[ةه]"),
+    (4, r"اربع[ةه]"),
+    (3, r"ثلاث[ةه]"),
+    (2, r"اثن[اي]ن"),
+    (1, r"واحد"),
+)
+_NUMBER_WORD_VALUES = {
+    "واحد": 1, "اثنان": 2, "اثنين": 2, "ثلاثه": 3, "اربعه": 4,
+    "خمسه": 5, "سته": 6, "سبعه": 7, "ثمانيه": 8, "تسعه": 9,
+    "عشره": 10, "احد عشر": 11, "اثنا عشر": 12, "اثني عشر": 12,
+    "ثلاثه عشر": 13, "اربعه عشر": 14, "خمسه عشر": 15,
+    "سته عشر": 16, "سبعه عشر": 17, "ثمانيه عشر": 18,
+    "تسعه عشر": 19, "عشرون": 20,
+}
+_NUMBER_WORDS_OUT = {
+    1: "واحد", 2: "اثنان", 3: "ثلاثة", 4: "أربعة", 5: "خمسة",
+    6: "ستة", 7: "سبعة", 8: "ثمانية", 9: "تسعة", 10: "عشرة",
+    11: "أحد عشر", 12: "اثنا عشر", 13: "ثلاثة عشر",
+    14: "أربعة عشر", 15: "خمسة عشر", 16: "ستة عشر",
+    17: "سبعة عشر", 18: "ثمانية عشر", 19: "تسعة عشر",
+    20: "عشرون",
+}
+_NUM_RE = r"(?:[0-9٠-٩]+|%s)" % "|".join(
+    pat for _, pat in _NUMBER_WORD_PATTERNS)
+# Countable nouns as written: (pattern, singular stem, plural).
+# The stem is what the dual / singular-accusative forms are
+# built from; the plural is what counts 3–10 take.
+_COUNT_NOUNS: tuple[tuple[str, str, str], ...] = (
+    (r"ركن(?:اً|ً|ا)?", "ركن", "أركان"),
+    (r"أركان", "ركن", "أركان"),
+    (r"شرط(?:اً|ً|ا)?", "شرط", "شروط"),
+    (r"شروط", "شرط", "شروط"),
+    (r"بند(?:اً|ً|ا)?", "بند", "بنود"),
+    (r"بنود", "بند", "بنود"),
+    (r"حكم(?:اً|ً|ا)?", "حكم", "أحكام"),
+    (r"أحكام", "حكم", "أحكام"),
+    (r"قول(?:اً|ً|ا)?", "قول", "أقوال"),
+    (r"أقوال", "قول", "أقوال"),
+    (r"مس[أا]ل[ةه]", "مسألة", "مسائل"),
+    (r"مسائل", "مسألة", "مسائل"),
+    (r"فرض(?:اً|ً|ا)?", "فرض", "فرائض"),
+    (r"فرائض", "فرض", "فرائض"),
+    (r"سن[ةه]", "سنة", "سنن"),
+    (r"سنن", "سنة", "سنن"),
+    (r"واجب(?:اً|ً|ا)?", "واجب", "واجبات"),
+    (r"واجبات", "واجب", "واجبات"),
+    (r"ناقض(?:اً|ً|ا)?", "ناقض", "نواقض"),
+    (r"نواقض", "ناقض", "نواقض"),
+)
+
+
+def _parse_claim_number(raw: str) -> int | None:
+    """A count token — Western / Arabic-Indic digits, or an
+    Arabic number word — as an int, else None."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"[0-9٠-٩]+", raw):
+        digits = raw.translate(
+            str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        return int(digits)
+    return _NUMBER_WORD_VALUES.get(normalize_arabic(raw).strip())
+
+
+def _render_number(count: int, *, words: bool, use_ar: bool) -> str:
+    """`count` in the claim's own form: words stay words
+    (past 20 there is no word form here — digits), digits
+    stay digits in the claim's numeral system."""
+    if words and count in _NUMBER_WORDS_OUT:
+        return _NUMBER_WORDS_OUT[count]
+    if use_ar:
+        return _to_ar_digits(count)
+    return str(count)
+
+
+def _render_count(stem: str, plural: str, count: int, *,
+                  words: bool, use_ar: bool) -> str:
+    """The count phrase for `count` items: dual for 2, plural
+    for 3–10, singular accusative for 11+ — the noun form
+    follows the corrected number, so a corrected count never
+    leaves a mismatched noun behind («6 ركناً» would still
+    be wrong)."""
+    if count == 1:
+        return f"{stem} واحد" if words else f"1 {stem}"
+    if count == 2:
+        if stem.endswith(("ة", "ه")):
+            return stem[:-1] + "تان"
+        return stem + "ان"
+    num = _render_number(count, words=words, use_ar=use_ar)
+    if count <= 10:
+        return f"{num} {plural}"
+    if stem.endswith(("ة", "ه")):
+        return f"{num} {stem}"
+    return f"{num} {stem}اً"
+
+
+def _find_count_claim(line: str):
+    """The first count claim in `line`, if any:
+    ``(kind, match, stem, plural)`` — kind ``"before"`` for
+    «15 ركناً» / «خمسة عشر ركناً», ``"after"`` for «عدد
+    الأركان 15» / «أركانها 15». None when the line states no
+    count."""
+    best = None
+    for noun_pat, stem, plural in _COUNT_NOUNS:
+        match = re.search(r"(%s)\s+(%s)" % (_NUM_RE, noun_pat), line)
+        if match and (best is None or match.start() < best[0]):
+            best = (match.start(), "before", match, stem, plural)
+    if best is not None:
+        return best
+    for noun_pat, stem, plural in _COUNT_NOUNS:
+        for template in (r"عدد\s+(?:ال)?%s\s+(%s)",
+                         r"%sها\s+(%s)"):
+            match = re.search(template % (noun_pat, _NUM_RE), line)
+            if match and (best is None or match.start() < best[0]):
+                best = (match.start(), "after", match, stem, plural)
+    return best
+
+
+def _rewrite_count_claim(line: str, shown: int) -> str | None:
+    """Rewrite the first count claim in `line` when it states
+    more items than `shown`, else None. A claim the shown
+    list supports is never touched."""
+    found = _find_count_claim(line)
+    if found is None:
+        return None
+    _, kind, match, stem, plural = found
+    claimed = _parse_claim_number(match.group(1))
+    if claimed is None or claimed <= shown:
+        return None
+    num_raw = match.group(1)
+    words = not re.fullmatch(r"[0-9٠-٩]+", num_raw)
+    use_ar = bool(re.search(r"[٠-٩]", num_raw))
+    if kind == "before":
+        replacement = _render_count(
+            stem, plural, shown, words=words, use_ar=use_ar)
+        return line[:match.start()] + replacement + line[match.end():]
+    new_num = _render_number(shown, words=words, use_ar=use_ar)
+    start, end = match.span(1)
+    return line[:start] + new_num + line[end:]
+
+
+def _reconcile_counts(text: str) -> str:
+    """Reconcile a stated item count with the list actually
+    shown: a theme that says «15 ركناً» but lists 6 items —
+    because retrieval or dedupe shortened the list — must
+    never state 15. The count claim lives in the prose line
+    (or theme heading) directly above the list; when it
+    states more than the list shows, it is rewritten to the
+    shown count (noun form adjusted). A claim the list
+    supports is never touched, and a list with no claim is
+    left alone. Runs AFTER dedupe + renumber, so the length
+    it sees is the length the reader sees."""
+    if not text:
+        return text
+    lines = text.split("\n")
+    out = list(lines)
+    total = len(lines)
+    i = 0
+    while i < total:
+        if not _LIST_ITEM_RE.match(lines[i]):
+            i += 1
+            continue
+        # A list run: items, blank lines allowed inside.
+        j = i
+        items = 0
+        while j < total:
+            if _LIST_ITEM_RE.match(lines[j]):
+                items += 1
+                j += 1
+            elif lines[j].strip() == "":
+                j += 1
+            else:
+                break
+        # Candidate claim lines: nearest non-blank lines
+        # above the list, at most two, never past a theme
+        # heading (a heading belongs to this list; the
+        # previous theme's prose does not).
+        candidates: list[int] = []
+        k = i - 1
+        while k >= 0 and len(candidates) < 2:
+            if lines[k].strip() == "":
+                k -= 1
+                continue
+            if _LIST_ITEM_RE.match(lines[k]):
+                break
+            candidates.append(k)
+            if _THEME_HEADING_RE.match(lines[k]):
+                break
+            k -= 1
+        for idx in candidates:
+            rewritten = _rewrite_count_claim(out[idx], items)
+            if rewritten is not None:
+                out[idx] = rewritten
+                break
+        i = j
     return "\n".join(out)
 
 

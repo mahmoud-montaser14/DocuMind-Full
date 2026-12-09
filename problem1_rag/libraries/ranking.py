@@ -93,7 +93,19 @@ Deduplication: genuinely duplicated results are dropped by key
 ``(source_library, book_id, digital_page_id or page, edition)``
 — plus identical normalised text under the same key. Different
 books, authors, editions, or pages are NEVER merged (same title
-+ different edition stays two results).
++ different edition stays two results). One exception, added
+2026-12-09 (Stage A item 2): the SAME passage served by BOTH
+providers — the same fatwa on Shamela and Turath — collapses
+to ONE result. The two copies form two "source groups"
+otherwise (the grouping key includes the library), so a
+comparison of one fatwa with itself looked like a comparison
+of two sources. The collapse needs identical normalised text
+AND a distinctive passage (40+ chars) AND the same book by
+title or the same page locator — a short identical sentence
+in two different books is a quotation, not a duplicate, and
+never collapses. The collapsed copy's citation is recorded on
+the survivor (``LibraryResult.merged_copies``), so the group
+still names both libraries.
 
 Reranker: a clean optional hook only (``LibraryReranker`` /
 ``NoOpReranker``). No reranker vendor is added in this phase;
@@ -132,6 +144,10 @@ _METADATA_WEIGHT = 0.03
 _FOCUS_DENSITY_CAP = 0.05
 # Completeness saturates at this many characters of passage text.
 _COMPLETENESS_CHARS = 400
+# Cross-provider dedupe (ranking._dedupe) only collapses a
+# passage this long: a shorter identical string is a stock
+# phrase or a quoted sentence that different books share.
+_MIN_CROSS_PROVIDER_TEXT_LEN = 40
 # Answerability bar for the RAG layer (see is_answerable): a top
 # candidate must clear it AND carry real lexical or semantic
 # signal — metadata boosts alone must never trigger generation.
@@ -314,8 +330,24 @@ def _dedupe(results: list[LibraryResult]) -> list[LibraryResult]:
     book, page locator AND edition apart — two editions of one
     title, or two pages of one book, never collapse. A second
     copy with identical normalised text under the same key is
-    the only thing dropped."""
+    the only thing dropped — plus, across providers, the same
+    passage served by both libraries: identical normalised
+    text from a DIFFERENT provider collapses into the first
+    copy, and the collapsed copy's citation is recorded on
+    the survivor's ``merged_copies`` so provenance is not
+    lost. The cross-provider collapse needs MORE than
+    identical text: the same sentence occurs in different
+    books (a quoted phrase, one position stated twice), and
+    collapsing those would merge genuinely distinct sources
+    — so it also requires a distinctive passage (40+ chars)
+    AND the same book by title or the same page locator.
+    Same-provider copies never collapse on text alone
+    (different editions of one book share their text and must
+    stay separate), and the survivor is replaced by a copy —
+    the caller's result objects are never mutated, so shared
+    fixtures stay clean across tests."""
     seen: dict[tuple, str] = {}
+    text_owner: dict[str, tuple[int, str, object]] = {}
     kept: list[LibraryResult] = []
     for r in results:
         locator = (r.digital_page_id if r.digital_page_id is not None
@@ -325,6 +357,30 @@ def _dedupe(results: list[LibraryResult]) -> list[LibraryResult]:
         if key in seen and seen[key] == norm_text:
             continue
         seen.setdefault(key, norm_text)
+        if len(norm_text) >= _MIN_CROSS_PROVIDER_TEXT_LEN:
+            owner = text_owner.get(norm_text)
+            if owner is not None:
+                owner_idx, owner_title, owner_locator = owner
+                survivor = kept[owner_idx]
+                same_title = bool(
+                    owner_title and normalize_arabic(
+                        r.book_title or "") == owner_title)
+                same_page = (owner_locator is not None
+                             and locator is not None
+                             and locator == owner_locator)
+                if (survivor.source_library != r.source_library
+                        and (same_title or same_page)):
+                    kept[owner_idx] = survivor.model_copy(update={
+                        "merged_copies": [
+                            *survivor.merged_copies,
+                            {"source_library": r.source_library,
+                             "book_id": r.book_id,
+                             "source_url": r.source_url}]})
+                    continue
+            else:
+                text_owner[norm_text] = (
+                    len(kept), normalize_arabic(r.book_title or ""),
+                    locator)
         kept.append(r)
     return kept
 

@@ -383,12 +383,19 @@ def test_compare_searches_extracted_topic_at_limit_20():
     assert "شروط صحة البيع" in out["retrieved"][0]["text"]
 
 
-def test_compare_explicit_limit_is_respected_not_forced_to_20():
+def test_compare_explicit_limit_is_forced_to_20():
+    # Stage A item 1: Compare ALWAYS searches 20/provider —
+    # the combined round's "explicit limit respected" let the
+    # frontend's pinned limit: 10 silently defeat the 10 ->
+    # 20 widening, so the caller limit is now ignored here
+    # (the single source of truth no caller can regress).
     shamela = FakeProvider("shamela", _settings(), results=[POS_A])
     service = _service(shamela=shamela)
-    out = _compare_reported(service, _chat_disagreement, limit=5)
-    assert shamela.calls[0]["limit"] == 5
+    out = _compare_reported(service, _chat_disagreement, limit=10)
+    assert shamela.calls[0]["limit"] == 20
     assert out["search_topic"] == "شروط صحه البيع"
+    out = _compare_reported(service, _chat_disagreement, limit=5)
+    assert shamela.calls[0]["limit"] == 20
 
 
 def test_compare_bare_topic_searches_unchanged():

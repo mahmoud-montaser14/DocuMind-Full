@@ -50,8 +50,9 @@ const fakeJwt = `${b64url({ alg: "none" })}.${b64url({ sub: "user-1", email: "a@
 const calls = []; // {method, path, body}
 let qaMode = "answer"; // "answer" | "empty" | "error" | "echo" (echo: answer quotes the question, so an edited question's new answer is distinguishable)
 let qaDelayMs = 0; // delay the /qa/ask fake (ms) — lets the debounced session PUT fire mid-resend, like the real LLM round-trip
-let compareMode = "ok"; // "ok" | "error"
-let researchMode = "ok"; // "ok" | "error"
+let compareMode = "ok"; // "ok" | "error" | "single" | "dup" ("single": one source only; "dup": flat comparison text carries every section body, the pre-Stage-C duplicative shape)
+let researchMode = "ok"; // "ok" | "error" | "dup" ("dup": flat summary carries every theme body, the pre-Stage-A duplicative shape)
+let agentDtMode = "off"; // "off" | "not_attempted" | "failed" (what the /agent/chat mock echoes back for DeepThink)
 let healthMode = "degraded"; // "degraded" | "error" (fetch fails)
 let providersMode = "ok"; // "ok" | "error" (fetch fails)
 let deepthinkMode = "off"; // "off" | "thinking" | "failed" | "no_status" (what the libraries mocks echo back for DeepThink)
@@ -107,16 +108,19 @@ const dtEcho = (body) => {
   return {};
 };
 
-const qaAnswer = (body) => ({
-  trace_id: "t-qa", answer: qaMode === "echo" ? `إجابة عن «${body.question}» [L1] [L2].` : "البيع صحيح بشروطه [L1] وعند بعض العلماء [L2].",
-  abstained: false, free_fallback: false, best_score: 0.87,
-  citations: CITATIONS, mode: "libraries", notebook_id: null,
-  scope: { type: "libraries", source_scope: body.scope.source_scope, book_id: body.scope.book_id },
-  question: body.question, retrieved: RETRIEVED,
-  libraries: { providers: PROVIDERS_PARTIAL, partial_failure: true, source_scope: body.scope.source_scope, book_id: body.scope.book_id },
-  insufficient_evidence: false,
-  ...dtEcho(body),
-});
+const qaAnswer = (body) => {
+  const text = qaMode === "echo" ? `إجابة عن «${body.question}» [L1] [L2].` : "البيع صحيح بشروطه [L1] وعند بعض العلماء [L2].";
+  return {
+    trace_id: "t-qa", answer: deepthinkMode === "failed" ? text + "\n\n— SERVER-DEEPTHINK-NOTE" : text,
+    abstained: false, free_fallback: false, best_score: 0.87,
+    citations: CITATIONS, mode: "libraries", notebook_id: null,
+    scope: { type: "libraries", source_scope: body.scope.source_scope, book_id: body.scope.book_id },
+    question: body.question, retrieved: RETRIEVED,
+    libraries: { providers: PROVIDERS_PARTIAL, partial_failure: true, source_scope: body.scope.source_scope, book_id: body.scope.book_id },
+    insufficient_evidence: false,
+    ...dtEcho(body),
+  };
+};
 const qaEmpty = (body) => ({
   trace_id: "t-qa", answer: "لم يعثر البحث الحي على نتائج.", abstained: true,
   free_fallback: false, best_score: 0, citations: [], mode: "libraries",
@@ -125,38 +129,76 @@ const qaEmpty = (body) => ({
   libraries: { providers: PROVIDERS_OK, partial_failure: false, source_scope: body.scope.source_scope, book_id: body.scope.book_id },
   insufficient_evidence: true,
 });
-const compareAnswer = (body) => ({
-  request_id: "r-c", question: body.question, source_scope: body.source_scope,
-  comparison: "موضوع المسألة: شروط صحة البيع.",
-  sections: {
-    "موضوع المسألة": "المسألة هي شروط صحة البيع.",
-    "القول الأول ومصدره": "القول الأول … [L1]",
-    "القول الثاني ومصدره": "القول الثاني … [L2]",
-    "أوجه الاتفاق": "اتفقا على اشتراط التراضي.",
-    "أوجه الاختلاف": "لا يوجد خلاف حقيقي موثق في المصادر المسترجعة",
-    "ملاحظات على اختلاف الطبعات أو النقل": "لا ملاحظات.",
-    "خلاصة مقارنة": "الخلاصة …",
-    "المصادر الأصلية": "انظر المصادر أدناه.",
-  },
-  disagreement_found: false, groups: GROUPS, citations: CITATIONS, retrieved: RETRIEVED,
-  providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
-  generation_failed: false, citations_verified: true,
-  ...dtEcho(body),
-});
-const researchAnswer = (body) => ({
-  request_id: "r-r", topic: body.topic, source_scope: body.source_scope,
-  queries_used: [body.topic, body.topic], searches_run: 2,
-  summary: "ملخص البحث … [L1] [L2]",
-  themes: [
-    { title: "شروط الصحة", text: "نصوص عن الشروط [L1]", evidence_ids: ["L1"] },
-    { title: "أركان البيع", text: "نصوص عن الأركان [L2]", evidence_ids: ["L2"] },
-  ],
-  bibliography: CITATIONS, groups: GROUPS, citations: CITATIONS, retrieved: RETRIEVED,
-  providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
-  generation_failed: false, citations_verified: true,
-  coverage_note: "أُجري بحثان واسترجع 4 نصوص؛ هذا الملخص مقتصر على ما أعاده المزوّدان في هذا الطلب وليس تغطية شاملة للموضوع.",
-  ...dtEcho(body),
-});
+const compareAnswer = (body) => {
+  // Stage C (item 2): "single" — both opinions cite the ONE
+  // fatwa (served by both libraries: source_libraries lists
+  // both, so it is one source, not two).
+  if (compareMode === "single") return {
+    request_id: "r-c", question: body.question, source_scope: body.source_scope,
+    comparison: "الأدلة تغطي موقفاً واحداً فقط من المغني.",
+    sections: {
+      "موضوع المسألة": "المسألة هي شروط صحة البيع.",
+      "القول الأول ومصدره": "القول الأول … [L1]",
+      "القول الثاني ومصدره": "القول الثاني … [L1]",
+      "أوجه الاتفاق": "اتفقا على اشتراط التراضي.",
+      "أوجه الاختلاف": "لا يوجد خلاف موثق",
+      "خلاصة مقارنة": "الخلاصة …",
+    },
+    disagreement_found: null, single_source: true,
+    groups: [{ ...GROUPS[0], source_libraries: ["shamela", "turath"] }],
+    citations: CITATIONS, retrieved: RETRIEVED,
+    providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
+    generation_failed: false, citations_verified: true,
+    ...dtEcho(body),
+  };
+  // Stage C (item 3): "dup" — the flat comparison text
+  // carries every section body (the duplicative shape the
+  // client must now render only once).
+  const comparison = compareMode === "dup"
+    ? "مقدمة المقارنة.\n\nموضوع المسألة\nالمسألة هي شروط صحة البيع.\n\nالقول الأول ومصدره\nالقول الأول … [L1]\n\nالقول الثاني ومصدره\nالقول الثاني … [L2]\n\nأوجه الاتفاق\nاتفقا على اشتراط التراضي.\n\nأوجه الاختلاف\nلا يوجد خلاف حقيقي موثق في المصادر المسترجعة\n\nخلاصة مقارنة\nالخلاصة …\n\nالمصادر الأصلية\nانظر المصادر أدناه."
+    : "موضوع المسألة: شروط صحة البيع.";
+  return {
+    request_id: "r-c", question: body.question, source_scope: body.source_scope,
+    comparison: deepthinkMode === "failed" ? comparison + "\n\n— SERVER-DEEPTHINK-NOTE" : comparison,
+    sections: {
+      "موضوع المسألة": "المسألة هي شروط صحة البيع.",
+      "القول الأول ومصدره": "القول الأول … [L1]",
+      "القول الثاني ومصدره": "القول الثاني … [L2]",
+      "أوجه الاتفاق": "اتفقا على اشتراط التراضي.",
+      "أوجه الاختلاف": "لا يوجد خلاف حقيقي موثق في المصادر المسترجعة",
+      "ملاحظات على اختلاف الطبعات أو النقل": "لا ملاحظات.",
+      "خلاصة مقارنة": "الخلاصة …",
+      "المصادر الأصلية": "انظر المصادر أدناه.",
+    },
+    disagreement_found: false, groups: GROUPS, citations: CITATIONS, retrieved: RETRIEVED,
+    providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
+    generation_failed: false, citations_verified: true,
+    ...dtEcho(body),
+  };
+};
+const researchAnswer = (body) => {
+  // Stage C (item 3): "dup" — the flat summary carries every
+  // theme body (the pre-Stage-A duplicative shape the client
+  // must now render only once). Default is the Stage A shape
+  // (lead prose only).
+  const summary = researchMode === "dup"
+    ? "مقدمة البحث.\n\nالموضوع: شروط الصحة\nنصوص عن الشروط [L1]\n\nالموضوع: أركان البيع\nنصوص عن الأركان [L2]"
+    : "ملخص البحث … [L1] [L2]";
+  return {
+    request_id: "r-r", topic: body.topic, source_scope: body.source_scope,
+    queries_used: [body.topic, body.topic], searches_run: 2,
+    summary: deepthinkMode === "failed" ? summary + "\n\n— SERVER-DEEPTHINK-NOTE" : summary,
+    themes: [
+      { title: "شروط الصحة", text: "نصوص عن الشروط [L1]", evidence_ids: ["L1"] },
+      { title: "أركان البيع", text: "نصوص عن الأركان [L2]", evidence_ids: ["L2"] },
+    ],
+    bibliography: CITATIONS, groups: GROUPS, citations: CITATIONS, retrieved: RETRIEVED,
+    providers: PROVIDERS_OK, partial_failure: false, insufficient_evidence: false,
+    generation_failed: false, citations_verified: true,
+    coverage_note: "أُجري بحثان واسترجع 4 نصوص؛ هذا الملخص مقتصر على ما أعاده المزوّدان في هذا الطلب وليس تغطية شاملة للموضوع.",
+    ...dtEcho(body),
+  };
+};
 
 const fakeFetch = async (path, opts = {}) => {
   const method = (opts.method || "GET").toUpperCase();
@@ -204,7 +246,13 @@ const fakeFetch = async (path, opts = {}) => {
     // so the highlighting + copy-button checks exercise the
     // real render path.
     if (body && body.mode === "coding") {
-      return mkResponse({ reply: "Here is the fix:\n```python\ndef add(a, b):\n    return a + b\n```\nDone.", mode: "coding", session_id: body && body.session_id });
+      const base = { reply: "Here is the fix:\n```python\ndef add(a, b):\n    return a + b\n```\nDone.", mode: "coding", session_id: body && body.session_id };
+      // Stage C (item 4b): DeepThink status echoes for the
+      // agent path — "not_attempted" (a reroute never
+      // attempted reasoning) and "failed" (note in the text).
+      if (agentDtMode === "not_attempted") return mkResponse({ ...base, deepthink_status: "not_attempted" });
+      if (agentDtMode === "failed") return mkResponse({ ...base, reply: base.reply + "\n\n— SERVER-AGENT-DT-NOTE", deepthink_status: "reasoning_failed" });
+      return mkResponse(base);
     }
     return mkResponse({ reply: "Free reply text.", mode: "free", session_id: body && body.session_id });
   }
@@ -442,8 +490,13 @@ function check(name, ok, extra) {
     logText().includes("المغني") && logText().includes("التحبير شرح التحرير"));
   check("20 compare renders agreement + disagreement sections",
     logText().includes("أوجه الاتفاق") && logText().includes("أوجه الاختلاف"));
-  check("21 compare disagreement note is honest (no real disagreement)",
-    logText().includes("No real disagreement is documented"));
+  // Stage C (item 2): the badge follows the ANSWER's
+  // language — the Arabic answer wears the Arabic badge
+  // even though the UI default is English; the English
+  // "No real disagreement..." line must never appear.
+  check("21 compare disagreement note is honest (no real disagreement), in the answer's language",
+    logText().includes("لا يوجد خلاف حقيقي موثّق في المصادر المسترجعة") &&
+    !logText().includes("No real disagreement is documented"));
   check("22 scholar card shows the server edition note when edition is missing",
     logText().includes("بيانات الطبعة غير متاحة"));
   check("23 scholar card links only the verified source URL",
@@ -1260,8 +1313,10 @@ function check(name, ok, extra) {
     logHtml().includes("مسار تفكير تجريبي"));
 
   // reasoning_failed + no thinking: the server owns the
-  // honesty note (deepthink_note) — it renders exactly
-  // once, and the client adds no generic note on top.
+  // honesty note IN THE ANSWER TEXT (Stage C item 4: the
+  // deepthink_note field is never sent and the client never
+  // reads it) — it renders exactly once, and the client
+  // adds no generic note on top.
   deepthinkMode = "failed";
   $("chat-new-btn").click(); await flush(60);
   await enterLibraries();
@@ -1362,6 +1417,147 @@ function check(name, ok, extra) {
       const html = window.md("```brainfuck\n++[>++]\n```");
       return html.includes("code-block") && !html.includes('class="hljs"') && html.includes("++[&gt;++");
     })());
+
+  // --- Stage C fix round (2026-12-09): client fixes ---
+  const countOccur = (hay, needle) => (hay.split(needle).length - 1);
+
+  // Item 1: the compare request no longer pins limit: 10
+  // (the server forces the 20 pool; the pin defeated it).
+  await enterLibraries();
+  modeSegs[1].click();
+  await send("قارن بين أقوال العلماء في شروط صحة البيع");
+  check("113 compare request body carries no limit field",
+    !!lastCall("POST", "/libraries/compare") &&
+    !("limit" in lastCall("POST", "/libraries/compare").body));
+
+  // Item 2: single-source compare renders the admission in
+  // the answer's language, never an English "unknown" line.
+  compareMode = "single";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[1].click();
+  await send("قارن بين أقوال العلماء في شروط صحة البيع");
+  const singleText = logText();
+  check("114 single-source compare renders the single-source admission (Arabic) and no English unknown line",
+    singleText.includes(window.eval("I18N.ar.lib_single_source")) &&
+    !singleText.includes("Whether the scholars disagree") &&
+    !singleText.includes(window.eval("I18N.ar.lib_disagreement_unknown")) &&
+    !singleText.includes(window.eval("I18N.en.lib_disagreement_unknown")));
+  compareMode = "ok";
+
+  // Item 3: duplicative Compare payload — each section body
+  // renders exactly once (lead prose once, sections once).
+  compareMode = "dup";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[1].click();
+  await send("قارن بين أقوال العلماء في شروط صحة البيع");
+  const dupCmpText = logText();
+  check("115 duplicative compare payload renders each section body exactly once (lead kept, no double render)",
+    countOccur(dupCmpText, "القول الأول … [L1]") === 1 &&
+    countOccur(dupCmpText, "اتفقا على اشتراط التراضي.") === 1 &&
+    dupCmpText.includes("مقدمة المقارنة."));
+  compareMode = "ok";
+
+  // Item 3: duplicative Research payload — each theme body
+  // renders exactly once.
+  researchMode = "dup";
+  $("chat-new-btn").click(); await flush(60);
+  await enterLibraries();
+  modeSegs[2].click();
+  await send("شروط صحة البيع");
+  const dupResText = logText();
+  check("116 duplicative research payload renders each theme body exactly once (lead kept, no double render)",
+    countOccur(dupResText, "نصوص عن الشروط [L1]") === 1 &&
+    countOccur(dupResText, "نصوص عن الأركان [L2]") === 1 &&
+    dupResText.includes("مقدمة البحث."));
+  researchMode = "ok";
+
+  // Item 5a: coding + writing resume like free; tutor /
+  // libraries stay excluded (stateful).
+  check("117 PENDING_RESUME_MODES includes coding + writing and still excludes tutor + libraries",
+    (() => {
+      const modes = window.eval("PENDING_RESUME_MODES");
+      return modes.includes("coding") && modes.includes("writing") &&
+        !modes.includes("tutor") && !modes.includes("libraries");
+    })());
+
+  // Item 5d: the attach gate accepts code files and still
+  // rejects an unsupported type.
+  const setAttachFile = (name) => {
+    const f = new window.File(["x = 1\n"], name, { type: "text/plain" });
+    Object.defineProperty($("chat-file"), "files", { value: [f], configurable: true });
+    $("chat-file").dispatchEvent(new window.Event("change", { bubbles: true }));
+  };
+  setAttachFile("script.py");
+  check("118a attaching a .py file is accepted (attach bar shows it)",
+    !$("chat-attach").hidden && $("chat-attach-name").textContent.includes("script.py") &&
+    window.eval("CHAT_CODE_EXTS").includes(".py"));
+  setAttachFile("app.js");
+  check("118b attaching a .js file is accepted",
+    !$("chat-attach").hidden && $("chat-attach-name").textContent.includes("app.js"));
+  setAttachFile("evil.exe");
+  check("118c attaching a .exe file is rejected with the filetype error",
+    logText().includes(window.t("chat_err_filetype", { name: "evil.exe" })));
+  // Leave the attach bar clean for the checks below.
+  window.eval("clearChatFile()");
+
+  // Item 5c: the per-thread version counter survives a
+  // reload (restored from localStorage, not restarted at 1).
+  const v1 = window.nextChatVersion("probe-thread-stagec");
+  const verKey = "documind-chat-versions:user-1";
+  const verRaw = window.localStorage.getItem(verKey);
+  const domV = makeDom({ [verKey]: verRaw });
+  const wV = domV.window;
+  await flush(60);
+  check("119 version counter persists across reload (next bump continues, not restarts)",
+    v1 === 1 && verRaw && JSON.parse(verRaw)["probe-thread-stagec"] === 1 &&
+    wV.nextChatVersion("probe-thread-stagec") === 2);
+
+  // Item 5b: a streamed partial persists (marked partial)
+  // and is dropped when superseded.
+  const activeId = window.eval("chatId");
+  window.persistStreamPartial({ text: "PARTIAL-REPLY-STAGEC", mode: "free", threadId: activeId }, null);
+  const partialRec = window.loadStoredChats().chats.find((c) => c.id === activeId);
+  const partialOk = !!partialRec && partialRec.msgs.some((m) => m.who === "bot" && m.partial === true && m.text === "PARTIAL-REPLY-STAGEC");
+  // A reload renders the partial with its note (never as a
+  // finished reply): rebuild the DOM from the stored keys.
+  const idxRaw = window.localStorage.getItem("documind-chats-index:user-1");
+  const threadRaw = window.localStorage.getItem("documind-chats-thread:user-1:" + activeId);
+  const domP = makeDom({
+    "documind-chats-index:user-1": idxRaw,
+    ["documind-chats-thread:user-1:" + activeId]: threadRaw,
+  });
+  await flush(80);
+  const partialLog = domP.window.document.getElementById("chat-log").textContent;
+  check("120 streamed partial persists marked partial and renders with the partial note after reload",
+    partialOk && partialLog.includes("PARTIAL-REPLY-STAGEC") &&
+    partialLog.includes("Partial reply — interrupted"));
+  window.dropStreamPartial(activeId);
+  const droppedRec = window.loadStoredChats().chats.find((c) => c.id === activeId);
+  check("120b dropping the partial removes it from the stored thread",
+    !!droppedRec && !droppedRec.msgs.some((m) => m.partial === true));
+
+  // Item 4b: agent path — "not_attempted" wears no generic
+  // note (reasoning was never attempted on that reroute);
+  // a genuine failure's note lives in the reply text only.
+  await setDt(true);
+  agentDtMode = "not_attempted";
+  $("chat-new-btn").click(); await flush(60);
+  codingChip().click(); await flush(60);
+  await send("Explain this function:\n```python\ndef f():\n    return 1\n```");
+  check("121 DeepThink ON + deepthink_status not_attempted renders no generic no-thinking note",
+    !logHtml().includes("deepthink-note") &&
+    !logHtml().includes(window.t("deepthink_no_thinking")));
+  agentDtMode = "failed";
+  $("chat-new-btn").click(); await flush(60);
+  codingChip().click(); await flush(60);
+  await send("Explain this function:\n```python\ndef f():\n    return 1\n```");
+  check("122 DeepThink ON + reasoning_failed renders the in-text note once, with no separate note div",
+    countOccur(logHtml(), "SERVER-AGENT-DT-NOTE") === 1 &&
+    !logHtml().includes("deepthink-note"));
+  agentDtMode = "off";
+  await setDt(false);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
