@@ -19,6 +19,12 @@
      Loaded deferred; the page only touches window.TinyVoca lazily on
      audio actions, and treats its absence as "unsupported". -->
 <script src="tts/tiny-voca.js" defer></script>
+<!-- Coding mode: syntax highlighting (web/highlight.min.js,
+     highlight.js 11.11.1 common bundle, vendored same-origin
+     so it works offline and inside the CSP — script-src
+     'self'). Loaded deferred; codeBlockHtml treats its
+     absence as "plain text" (no highlight), never an error. -->
+<script src="highlight.min.js" defer></script>
 <title>DocuMind — Document Q&amp;A, Audio Notes, Study Tutor, Simplifier</title>
 <style>
   * { box-sizing: border-box; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
@@ -67,23 +73,50 @@
   .sidebar-avatar-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 4px; border-radius: 10px; cursor: pointer; align-self: flex-start; }
   .sidebar-avatar-btn[hidden] { display: none; }
   .sidebar-avatar-btn:hover { background: rgba(13,13,13,.05); }
-  .recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  /* Drawer round: .recent-chats must NOT carry min-height: 0.
+     With it, the sidebar's flex squeeze compressed the section
+     below its content floor (~265px) and the excess spilled
+     out (overflow: visible) over .sidebar-foot — health,
+     quota and count lines painted on top of each other. With
+     the automatic minimum (content height) the section keeps
+     its floor and the sidebar scrolls instead. Do NOT add
+     overflow: hidden here either — it would zero the
+     automatic minimum again and clip .recent-count. */
+  .recent-chats { border-top: 1px solid var(--border); padding: 10px 4px 0; flex: 1; display: flex; flex-direction: column; }
   .recent-chats[hidden] { display: none; }
   .recent-chats h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
   /* §89 item 5: the list keeps a real minimum height (it
      collapsed to a sliver on a 360px phone) and scrolls on
-     its own; the head/filter/bar above it never shrink, and
-     the notebooks section yields first (min-height: 0). */
-  .recent-list { flex: 1; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+     its own; the head/filter/bar above it never shrink.
+     Drawer round: the basis MUST be the definite 140px, not
+     the `flex: 1` 0% — a percentage basis against the
+     parent's indefinite content height falls back to the
+     list's full content, so .recent-chats' floor ballooned
+     to every chat at once (420px for 8 chats) instead of
+     the ~265px floor, and the squeeze collapsed .notebooks
+     instead. With a 140px basis the floor is the intended
+     one; grow still lets the list take free space. */
+  .recent-list { flex: 1 1 140px; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   .recent-item { display: flex; align-items: center; gap: 6px; width: 100%; border: none; background: transparent; color: var(--sidebar-text); padding: 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; text-align: start; }
   .recent-item:hover { background: rgba(13,13,13,.05); }
   html.dark .recent-item:hover { background: rgba(255,255,255,.05); }
   .recent-item.active { background: var(--nav-active); font-weight: 600; }
   .recent-item .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+  /* Drawer round: NO min-height: 0 here — the §89 "notebooks
+     yields first" design let the section collapse to 11px
+     (list to 0px) when .recent-chats stopped yielding, which
+     hid every notebook row, covered "+ دفتر جديد", and
+     printed the two section headers on top of each other.
+     With the automatic minimum the section keeps its floor
+     (header + 90px list + button) and the sidebar scrolls
+     for any deficit instead. */
+  .notebooks { border-top: 1px solid var(--border); padding: 10px 4px 0; display: flex; flex-direction: column; gap: 2px; }
   .notebooks[hidden] { display: none; }
   .notebooks h3 { margin: 0 0 4px; padding: 0 10px; font-size: .95rem; font-weight: 600; color: var(--sidebar-muted); }
-  .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
+  /* Drawer round: max-height 90px shows exactly TWO notebook
+     rows (44px each + 2px gap) — the rest scrolls inside the
+     list; "+ دفتر جديد" sits below the list, outside it. */
+  .notebook-list { display: flex; flex-direction: column; gap: 2px; max-height: 90px; overflow-y: auto; }
   .notebook-row { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: .95rem; width: 100%; border: none; background: transparent; color: var(--sidebar-text); font: inherit; text-align: start; }
   .notebook-row:hover { background: rgba(13,13,13,.05); }
   .notebook-row.active { background: var(--nav-active); font-weight: 600; }
@@ -256,7 +289,7 @@
   }
   #health { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .quota-indicator { font-size: .8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 10px 0; }
-  .recent-count { font-size: .85rem; color: var(--muted); padding: 6px 10px 0; }
+  .recent-count { font-size: .85rem; color: var(--muted); padding: 6px 10px 0; flex-shrink: 0; }
   .recent-load-more { margin: 6px 10px 0; }
   .restore-server-title { font-weight: 700; margin: 10px 0 4px; }
   .restore-server-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
@@ -319,6 +352,9 @@
      but no reasoning trace came back — a plain answer must
      never silently stand in for an Ultra answer. */
   .deepthink-note { font-size: .85rem; color: var(--amber-text); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  /* Stage C (item 5b): a streamed reply persisted mid-stream
+     is shown marked as partial until its generation finishes. */
+  .partial-note { font-size: .85rem; color: var(--amber-text); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
   /* §91 (restore): the restore dialog lists candidate chats
      with a checkbox each (none checked by default — the user
      must pick), title + date per row. */
@@ -337,6 +373,29 @@
   .msg { margin: 20px 0; white-space: pre-wrap; line-height: 1.7; overflow-wrap: break-word; }
   .msg.user { background: var(--user-bubble); border-radius: 18px; padding: 10px 16px; margin-inline-start: auto; width: fit-content; max-width: 82%; }
   .msg.bot::before { content: "D"; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: .8rem; font-weight: 700; margin-bottom: 8px; }
+  /* §108 (message actions): per-message action bar — retry/edit
+     on user bubbles; copy/regenerate/like/dislike/read-aloud
+     on bot replies (share removed in the follow-up round).
+     Polished inline SVG icons (thin outline stroke, uniform
+     width, muted color) — no text/emoji glyphs. Icon buttons;
+     visible on hover/focus on desktop, always visible on touch
+     (no hover there) and while a vote is set, so the vote state
+     stays visible. The bar sizes to its buttons (max-content)
+     so it never forces a user bubble wider than its text, and
+     wraps if the bubble is narrower than the row. */
+  .msg-actions { display: flex; gap: 2px; margin-top: 8px; flex-wrap: wrap; width: max-content; max-width: 100%; opacity: 0; transition: opacity .15s ease; }
+  .msg:hover .msg-actions, .msg:focus-within .msg-actions, .msg-actions.always { opacity: 1; }
+  @media (hover: none) { .msg-actions { opacity: 1; } }
+  .msg-action { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .msg-action:hover { background: var(--surface); color: var(--text); }
+  .msg-action.active, .msg-action.copied { color: var(--accent); }
+  .msg-action svg { width: 19px; height: 19px; display: block; flex-shrink: 0; }
+  /* Selected vote: the thumbs fill with the accent (a subtle
+     solid fill, not an emoji) — stroke-only elsewhere. */
+  .msg-action[data-action="like"].active svg, .msg-action[data-action="dislike"].active svg { fill: currentColor; }
+  .msg-action:disabled { opacity: .45; cursor: default; }
+  .msg-edit-input { width: 100%; box-sizing: border-box; resize: none; font: inherit; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); padding: 8px 10px; margin-top: 6px; }
+  .msg-edit-row { display: flex; gap: 6px; margin-top: 6px; }
   .msg[dir="rtl"] { text-align: right; }
   .msg .meta { font-size: .8rem; color: var(--muted); margin-top: 4px; }
   .msg .g-badge { display: inline-block; font-size: .75rem; font-weight: 700; padding: 1px 8px; border-radius: 20px; margin-top: 6px; }
@@ -356,13 +415,32 @@
   .msg.typing span.dot:nth-child(3) { animation-delay: .4s; }
   .msg.typing .typing-label { font-size: .85rem; color: var(--muted); margin-inline-start: 4px; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-  .composer { display: flex; gap: 6px; align-items: center; position: sticky; bottom: 16px; margin-top: 20px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding-block: 8px; padding-inline-start: 12px; padding-inline-end: 8px; }
+  /* Fix round (scroll button, outside): the sticky wrapper
+     holds the composer card + the scroll-to-bottom button
+     (outside the card, above it). The wrapper is the sticky
+     element (bottom: 16px) so the button — absolutely
+     positioned above the composer's top edge — rides up and
+     down as the composer grows, exactly tracking it. The
+     composer itself is position: relative, which keeps its
+     ::after skirt and the effort picker anchored to it. */
+  .composer-wrap { position: sticky; bottom: 16px; margin-top: 20px; }
+  .composer { display: flex; gap: 6px; align-items: center; position: relative; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 28px; box-shadow: 0 2px 6px rgba(0,0,0,0.02); padding-block: 8px; padding-inline-start: 12px; padding-inline-end: 8px; }
+  /* Item C (responsive): the composer sticks 16px above the
+     viewport bottom and the PAGE scrolls (the log itself does
+     not scroll internally), so log content slides through the
+     16px strip below the card as the user scrolls — measured
+     at 320px, a bot "D" avatar peeking out at y≈785. This
+     skirt paints the page background over exactly that strip,
+     so the gap below the composer always reads as empty page,
+     never as stray message content. Keep its height in sync
+     with the composer's `bottom` above. */
+  .composer::after { content: ""; position: absolute; top: 100%; left: 0; right: 0; height: 16px; background: var(--bg); }
   /* Pills inside the composer (Gemini-style): the main chat
      composer is a column — input row on top, pill row below,
      both inside the same rounded box. The notebook/tutor
      composers keep the plain row layout. */
   .composer-main { flex-direction: column; align-items: stretch; gap: 6px; }
-  .composer-row { display: flex; gap: 6px; align-items: center; }
+  .composer-row { display: flex; gap: 6px; align-items: flex-end; }
   .composer-pills { display: flex; gap: 8px; margin: 2px 2px 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   /* §98 (F-15): the DeepThink pill + source selector must stay on ONE row at 360px — no wrap, horizontal scroll instead. */
   .composer-pills::-webkit-scrollbar { display: none; }
@@ -383,6 +461,70 @@
   .source-seg[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
   .source-seg:disabled { opacity: .45; cursor: not-allowed; }
   .composer-pill:disabled { opacity: .55; cursor: default; }
+  /* Phase 7 (libraries): the libraries bar reuses the
+     .source-selector segmented control for the library scope
+     and the search mode, so it stays in the same visual
+     language as the three-way source selector. The bar is a
+     direct child of .composer-main (like the effort picker),
+     so it is never clipped by the scrolling pills row. */
+  .libraries-bar { margin: 8px 2px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
+  .libraries-bar[hidden] { display: none; }
+  /* §107 (libraries bar): the two lib selectors WRAP instead
+     of overflowing a 360px phone. The shared
+     .composer-pill, .source-selector { flex-shrink: 0 } rule
+     (line 369, for the one-row pills row) kept each selector
+     at its max-content width — EN scope 360px / mode 338px
+     against a 272px row, so Turath was entirely off-screen
+     and Research showed ~20px. Scoped here to the two lib
+     selectors only: the main three-way #source-selector is
+     untouched. flex: 0 1 auto lets the selector shrink to the
+     row and wrap its segments onto further lines; every
+     option stays visible and tappable. */
+  #lib-scope-selector, #lib-mode-selector { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+  /* §107: collapsible library details — the bar is one slim
+     header row by default (summary of the current picks +
+     chevron); tapping it expands the scope / mode / book /
+     providers rows. The summary truncates with an ellipsis
+     instead of wrapping. */
+  .lib-details-toggle { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .85rem; font-weight: 600; padding: 2px 0; cursor: pointer; text-align: start; }
+  .lib-details-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-details-chevron { flex-shrink: 0; display: inline-flex; color: var(--muted); transition: transform .15s ease; }
+  .lib-details-toggle[aria-expanded="true"] .lib-details-chevron { transform: rotate(180deg); }
+  .lib-details { display: flex; flex-direction: column; gap: 8px; }
+  .lib-details[hidden] { display: none; }
+  .lib-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .lib-label { font-size: .8rem; font-weight: 700; color: var(--muted); min-width: 74px; }
+  .lib-book-input { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: .85rem; width: 150px; }
+  .lib-provider-status { display: inline-flex; gap: 12px; flex-wrap: wrap; font-size: .8rem; color: var(--muted); }
+  .lib-provider { display: inline-flex; align-items: center; gap: 5px; }
+  .lib-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  .lib-dot.ok { background: #2e7d32; }
+  .lib-dot.error { background: #b3261e; }
+  .lib-dot.unknown { background: #b26a00; }
+  /* Phase 7 (libraries): message blocks — a partial-failure
+     warning, citation / scholar cards, comparison sections,
+     research themes and bibliography. Verified citations get
+     a green edge, partial an amber one, unavailable a red one,
+     so complete and incomplete citations are visibly distinct. */
+  .lib-warning { font-size: .85rem; color: var(--amber-text); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  .lib-note { font-size: .85rem; color: var(--muted); margin-top: 6px; }
+  .lib-cite { border: 1px solid var(--border); border-inline-start: 3px solid var(--muted); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: .85rem; }
+  .lib-cite-verified { border-inline-start-color: #2e7d32; }
+  .lib-cite-partial { border-inline-start-color: #b26a00; }
+  .lib-cite-unavailable { border-inline-start-color: #b3261e; }
+  .lib-cite-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .lib-cite-id { font-weight: 700; }
+  .lib-cite-title { font-weight: 700; }
+  .lib-cite-status { font-size: .75rem; font-weight: 700; padding: 1px 8px; border-radius: 20px; }
+  .lib-cite-verified .lib-cite-status { background: var(--green-bg); color: var(--green-text); }
+  .lib-cite-partial .lib-cite-status { background: var(--amber-bg); color: var(--amber-text); }
+  .lib-cite-unavailable .lib-cite-status { background: rgba(179,38,30,.12); color: #b3261e; }
+  .lib-cite-meta { color: var(--muted); margin-top: 2px; }
+  .lib-cite-text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .lib-cite a { color: var(--accent); }
+  .lib-section { margin-top: 10px; }
+  .lib-section h4 { margin: 0 0 4px; font-size: .9rem; }
+  .lib-subhead { font-size: .85rem; font-weight: 700; margin-top: 10px; }
   /* §92 (part C): tutor action row above the composer — the
      same pill look as the composer pills, visible in tutor
      mode only (refreshTutorActions, never applyModeUI). */
@@ -390,7 +532,7 @@
   .tutor-actions-row[hidden] { display: none; }
   /* §86: DeepThink effort picker — a small popover above the
      composer, anchored to the (positioned) composer box
-     (.composer is position: sticky) so it stays inside the
+     (.composer is position: relative) so it stays inside the
      composer on 360px mobile RTL. §100 bug 1: it must NOT
      live inside .composer-pills — that row scrolls
      horizontally (overflow-x: auto), which clips anything
@@ -398,16 +540,33 @@
      opens it without toggling the pill. */
   .composer-pills { position: relative; }
   .pill-caret { font-size: .7rem; line-height: 1; margin-inline-start: -2px; }
-  /* §97 (item 6): floating scroll-to-bottom button (↓) above
-     the composer, ChatGPT-style. Sticky to the viewport
-     bottom while the log scrolls, so it floats over the log
-     when scrolled up and rests just above the composer at
-     the bottom; align-self: flex-end puts it on the
-     inline-end side in both directions (left in RTL, right
-     in LTR) without hardcoding a side. 40px tap target,
-     theme variables, subtle shadow. [hidden] hides it. */
-  .scroll-bottom-btn { position: sticky; bottom: 120px; z-index: 5; align-self: flex-end; flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
+  /* §97 (item 6) / fix round (scroll button, outside): the ↓
+     button floats OUTSIDE the composer card, in the gap
+     directly above it — horizontally centered, 8px above the
+     card's top edge — so it is ALWAYS directly above the
+     writing area. It is a child of .composer-wrap (NOT of
+     .composer) and absolutely positioned against the wrapper,
+     which is the sticky element: as the composer grows
+     (textarea to ~5 lines, libraries bar expands/collapses)
+     the wrapper's top edge rises and the button rides with
+     it, never mid-screen over the log, never inside the card
+     (the in-flow version bloated the composer by ~48px and
+     Mahmoud asked for it back outside). 40px tap target,
+     theme variables, subtle shadow. [hidden] hides it and,
+     being absolute, it takes no layout space. Residual: log
+     text can pass UNDER the button while scrolling, as with
+     any floating button — the solid button face itself never
+     shows text through it. */
+  .scroll-bottom-btn { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); flex-shrink: 0; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--accent); color: var(--accent-text); font-size: 1.1rem; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.20); padding: 0; }
   .scroll-bottom-btn[hidden] { display: none; }
+  /* The notebook composer is a column like .composer-main;
+     its input row keeps the old centered alignment and the
+     input flexes to fill it. (Its scroll button lives in the
+     same .composer-wrap as the main one — outside the card,
+     above it — not inside the composer.) */
+  .composer-nb { flex-direction: column; align-items: stretch; }
+  .composer-nb .composer-row { align-items: center; }
+  .composer-row #notebook-input { flex: 1; min-width: 0; }
   .effort-picker { position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; min-width: 240px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; z-index: 20; }
   .effort-picker[hidden] { display: none; }
   .effort-picker-title { font-size: .78rem; font-weight: 700; color: var(--muted); padding: 6px 10px 4px; }
@@ -432,7 +591,7 @@
   .mic-menu [role="menuitem"] svg { flex-shrink: 0; color: var(--muted); }
   /* Change 1: the mode picker is a horizontal slider in the
      top nav (the .topbar is sticky, so it stays visible while
-     chatting). The track scrolls sideways — all 5 modes fit
+     chatting). The track scrolls sideways — all 7 modes fit
      at 360px by scrolling, never wrapping or overflowing the
      viewport. The slider is a full-width row of the (also
      sticky, wrapping) topbar. Pills use the theme variables,
@@ -460,6 +619,27 @@
      Code is always LTR, even on an RTL page. */
   .msg code, .answer code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .code-block { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--sidebar-bg); }
+  /* Coding mode: highlight.js token colours, theme-aware —
+     one palette that reads on both the light and the dark
+     background (no vendored theme file, so dark mode needs no
+     second stylesheet). Unknown-language blocks stay plain. */
+  .code-block code.hljs { background: transparent; padding: 0; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: #7c5cd6; }
+  .hljs-string, .hljs-regexp, .hljs-attr { color: #1a7f37; }
+  .hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
+  .hljs-number, .hljs-literal { color: #b3541e; }
+  .hljs-title, .hljs-title.function_, .hljs-title.class_ { color: #1f6feb; }
+  .hljs-type, .hljs-built_in { color: #0a7d8c; }
+  .hljs-variable, .hljs-template-variable { color: #953800; }
+  .hljs-operator, .hljs-punctuation { color: var(--text); }
+  .hljs-meta, .hljs-selector-class, .hljs-selector-id { color: #7c5cd6; }
+  html[data-theme="dark"] .hljs-keyword, html[data-theme="dark"] .hljs-selector-tag { color: #c792ea; }
+  html[data-theme="dark"] .hljs-string, html[data-theme="dark"] .hljs-regexp, html[data-theme="dark"] .hljs-attr { color: #7ee787; }
+  html[data-theme="dark"] .hljs-number, html[data-theme="dark"] .hljs-literal { color: #f0883e; }
+  html[data-theme="dark"] .hljs-title, html[data-theme="dark"] .hljs-title.function_, html[data-theme="dark"] .hljs-title.class_ { color: #79c0ff; }
+  html[data-theme="dark"] .hljs-type, html[data-theme="dark"] .hljs-built_in { color: #39c5cf; }
+  html[data-theme="dark"] .hljs-variable, html[data-theme="dark"] .hljs-template-variable { color: #ffa657; }
+  html[data-theme="dark"] .hljs-meta, html[data-theme="dark"] .hljs-selector-class, html[data-theme="dark"] .hljs-selector-id { color: #c792ea; }
   .code-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .code-lang { font-size: .78rem; font-weight: 700; color: var(--muted); }
   .code-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 8px 12px; min-height: 36px; font-size: .78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
@@ -511,8 +691,6 @@
   .recent-filter-row select { width: 100%; padding: 6px 8px; font-size: .85rem; }
   .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px 4px; flex-shrink: 0; }
   .recent-head h3 { margin: 0; padding: 0; }
-  .recent-select-btn { flex-shrink: 0; font-size: .8rem; padding: 4px 10px; }
-  .recent-select-btn[hidden] { display: none; }
   .recent-select-bar { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; flex-wrap: wrap; flex-shrink: 0; }
   .recent-select-bar[hidden] { display: none; }
   .recent-select-bar span { flex: 1; min-width: 0; font-size: .85rem; color: var(--sidebar-muted); overflow-wrap: anywhere; }
@@ -526,8 +704,13 @@
   .thinking summary { cursor: pointer; padding: 6px 10px; font-size: .85rem; color: var(--muted); font-weight: 600; list-style: none; }
   .thinking summary::-webkit-details-marker { display: none; }
   .thinking-body { padding: 0 10px 8px; font-size: .9rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .composer input[type="text"] { flex: 1; min-width: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; }
-  .composer input[type="text"]:focus { outline: none; }
+  /* Fix round (composer compact): the global textarea rule
+     sets min-height: 110px — that made the chat composer
+     ~170px tall with an empty input. The composer textarea
+     is one line by default (autogrow sets its height);
+     min-height: 0 restores it. Other textareas keep 110px. */
+  .composer #chat-input { flex: 1; min-width: 0; min-height: 0; border: none; padding: 8px 6px; background: transparent; box-shadow: none !important; font: inherit; resize: none; overflow-y: auto; line-height: 1.45; max-height: 150px; }
+  .composer #chat-input:focus { outline: none; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
   .icon-btn:hover { background: rgba(0,0,0,.06); color: var(--text); }
   html.dark .icon-btn:hover { background: rgba(255,255,255,.1); }
@@ -564,12 +747,23 @@
   .account-sheet[hidden] { display: none; }
   .account-sheet-card { position: relative; width: min(360px, 100%); max-width: 100%; min-width: 0; height: 100%; background: var(--surface); box-shadow: 0 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; padding: 20px 18px; overflow-y: auto; overflow-x: hidden; border-inline-end: 1px solid var(--border); }
   .account-sheet-close { position: absolute; top: 8px; inset-inline-end: 12px; border: none; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; }
-  .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; }
+  .account-sheet-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 8px; flex-shrink: 0; }
   .account-avatar-big { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: 1.7rem; flex-shrink: 0; }
   .account-name { margin-top: 12px; font-size: 1.15rem; font-weight: 700; overflow-wrap: break-word; }
   .account-sub { font-size: .9rem; color: var(--muted); }
-  .account-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; }
-  .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
+  /* Settings + typo round: the card is a column flex container
+     exactly one viewport tall, and its content is taller than
+     the viewport — so the card MUST overflow and scroll. The
+     .account-group cards carry overflow:hidden, which zeroes
+     their automatic flex minimum size, so the column used to
+     SHRINK them below their content instead of overflowing:
+     rows were sliced mid-glyph (Workspace, Plan, Theme,
+     About) and the card never scrolled (scrollHeight ==
+     clientHeight). flex-shrink: 0 on every direct child pins
+     each section at its content height; the card then
+     overflows honestly and overflow-y: auto scrolls it. */
+  .account-group-label { font-size: .85rem; color: var(--muted); margin: 18px 2px 6px; flex-shrink: 0; }
+  .account-group { background: var(--sidebar-bg); border-radius: 12px; overflow: hidden; border: 1px solid var(--border); flex-shrink: 0; }
   .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; flex-wrap: wrap; }
   .account-row + .account-row { border-top: 1px solid var(--border); }
   .account-row-label { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
@@ -602,6 +796,13 @@
     /* §98 (F-15): extra compaction at <=400px — the pill row never wraps. */
     .composer-pills { flex-wrap: nowrap; overflow-x: auto; }
     .composer-pill, .source-selector { flex-shrink: 0; }
+    /* §108 (expanded bar): at phone widths each lib selector takes
+       the FULL row width on its own line, so its buttons always have
+       the whole row to wrap within — the layout no longer depends on
+       font metrics (AR vs EN labels, system font scale) for whether
+       the last option fits. Desktop and the collapsed bar are
+       untouched (this rule only fires at <=400px). */
+    #lib-scope-selector, #lib-mode-selector { flex: 1 1 100%; }
   }
   .memory-screen-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .memory-screen-head h2 { margin: 0; flex: 1; min-width: 0; }
@@ -670,7 +871,6 @@
        brand tagline, tighten gaps, cap the notebooks list. */
     .sidebar { gap: 10px; padding: 12px 10px; }
     .brand p { display: none; }
-    .notebook-list { max-height: 132px; }
   }
 </style>
 </head>
@@ -704,8 +904,6 @@
   <div class="recent-chats" id="recent-chats" hidden>
     <div class="recent-head">
       <h3 data-i18n="recent_chats">Recent chats</h3>
-      <button type="button" class="secondary recent-select-btn" id="recent-restore-btn" data-i18n="recent_restore">Restore chats</button>
-      <button type="button" class="secondary recent-select-btn" id="recent-select-btn" data-i18n="recent_select">Select</button>
     </div>
     <div class="recent-select-bar" id="recent-select-bar" hidden>
       <span id="recent-select-count"></span>
@@ -760,9 +958,6 @@
       <button type="button" class="secondary" id="doc-listen-btn" data-i18n="listen_summary">Listen to the summary</button>
     </div>
     <div class="chat" id="chat-log"></div>
-    <!-- §97 (item 6): floating scroll-to-bottom button — shows
-         only when scrolled up (refreshScrollBottomBtns). -->
-    <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
     <div class="attach-bar" id="chat-attach" hidden>
       <span class="file-chip" id="chat-attach-name"></span>
       <span class="muted" id="chat-attach-hint" hidden></span>
@@ -774,7 +969,14 @@
       <button class="secondary" id="tutor-doc-remove" type="button" data-i18n="tut_doc_remove" hidden>Remove</button>
       <span id="tutor-session" class="muted" hidden></span>
     </div>
-    <div class="composer composer-main">
+    <div class="composer-wrap">
+      <!-- Fix round (scroll button, outside): the ↓ button is
+           a child of the wrapper, NOT of the composer card —
+           it floats 8px above the card, centered (see
+           .scroll-bottom-btn). Shows only when scrolled up
+           (refreshScrollBottomBtns). -->
+      <button type="button" class="scroll-bottom-btn" id="chat-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
+      <div class="composer composer-main">
       <!-- §92 (part C): tutor actions — tutor mode only
            (refreshTutorActions). They send in tutor mode;
            the topic comes from the conversation title. -->
@@ -784,7 +986,7 @@
       </div>
       <div class="composer-row">
       <button type="button" class="icon-btn" id="chat-attach-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="visually-hidden" data-i18n="chat_attach">Attach</span></button>
-      <input type="text" id="chat-input" data-i18n-ph="chat_ph" placeholder="Type a message…">
+      <textarea id="chat-input" rows="1" data-i18n-ph="chat_ph" placeholder="Type a message…"></textarea>
       <!-- §97 (item 7): ONE mic button + caret — the two
            identical mic icons are gone. Main mic = dictation
            (record → transcribe into the input, never
@@ -812,6 +1014,48 @@
         <button type="button" class="composer-pill source-seg" id="src-documents" role="radio" aria-checked="false" data-source="documents"><span data-i18n="source_documents">المستندات</span></button>
       </div>
     </div>
+    <!-- Phase 7 (libraries): scope + search-mode + optional
+         book filter + provider availability. The two segmented
+         controls reuse the .source-selector component; the
+         book filter is a plain book_id the providers accept
+         (Shamela filters client-side, Turath server-side —
+         phases 2–3). Provider dots come from
+         GET /libraries/providers + GET /libraries/health and
+         are refreshed from each answer's providers map.
+         §107: the details are COLLAPSED by default — the bar
+         is one slim header row (summary of the current picks
+         + chevron); tapping the header expands/collapses the
+         three rows below. The bar is Libraries mode's
+         composer control and is visible ONLY in that mode. -->
+    <div class="libraries-bar" id="libraries-bar" hidden>
+      <button type="button" class="lib-details-toggle" id="lib-details-toggle" aria-expanded="false" aria-controls="lib-details" aria-label="Library details">
+        <span class="lib-details-summary" id="lib-details-summary">All libraries · General question</span>
+        <span class="lib-details-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
+      </button>
+      <div class="lib-details" id="lib-details" hidden>
+      <div class="lib-row">
+        <span class="lib-label" data-i18n="lib_scope_label">Library</span>
+        <div class="source-selector" id="lib-scope-selector" role="radiogroup" aria-label="Library">
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="true" data-lib-scope="all"><span data-i18n="lib_scope_all">All libraries</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-scope="shamela"><span data-i18n="lib_scope_shamela">Al-Maktaba Al-Shamela</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-scope="turath"><span data-i18n="lib_scope_turath">Turath</span></button>
+        </div>
+      </div>
+      <div class="lib-row">
+        <span class="lib-label" data-i18n="lib_mode_label">Search mode</span>
+        <div class="source-selector" id="lib-mode-selector" role="radiogroup" aria-label="Search mode">
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="true" data-lib-mode="question"><span data-i18n="lib_mode_question">General question</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-mode="compare"><span data-i18n="lib_mode_compare">Comparison</span></button>
+          <button type="button" class="composer-pill source-seg" role="radio" aria-checked="false" data-lib-mode="research"><span data-i18n="lib_mode_research">Research</span></button>
+        </div>
+        <input type="text" id="lib-book-id" class="lib-book-input" data-i18n-ph="lib_book_ph" placeholder="Book ID (optional)" inputmode="numeric" autocomplete="off" aria-label="Book ID">
+      </div>
+      <div class="lib-row">
+        <span class="lib-label" data-i18n="lib_providers">Providers</span>
+        <span id="lib-provider-status" class="lib-provider-status" aria-live="polite"></span>
+      </div>
+      </div>
+    </div>
     <!-- §100 bug 1: the DeepThink effort picker used to live
          INSIDE #chat-pills, but that row scrolls horizontally
          (overflow-x: auto, §98 F-15) — per CSS that forces
@@ -820,7 +1064,7 @@
          in every mode (reported in deep_research: the pill
          only toggled on/off, the menu never opened). It now
          lives here, a direct child of .composer-main (which
-         is positioned — .composer is position: sticky), so it
+         is positioned — .composer is position: relative), so it
          opens above the whole composer, follows it on mobile,
          and is never clipped by the scrolling row. Choosing a
          level turns DeepThink on at that level; Off turns it
@@ -836,7 +1080,8 @@
       <button type="button" data-effort="off" role="menuitem"><span data-i18n="effort_off">Off</span><small data-i18n="effort_off_desc">DeepThink off</small></button>
     </div>
     </div>
-    <input type="file" id="chat-file" accept=".pdf,.txt,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
+    </div>
+    <input type="file" id="chat-file" accept=".pdf,.txt,.py,.js,.jsx,.ts,.tsx,.java,.c,.h,.cpp,.cc,.cxx,.hpp,.go,.rs,.cs,.php,.rb,.swift,.kt,.kts,.scala,.sh,.sql,.html,.css,.scss,.json,.yaml,.yml,.toml,.wav,.mp3,.m4a,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
   </section>
 
   <!-- §93: live two-way voice conversation — fixed full-screen
@@ -961,12 +1206,17 @@
         <p class="muted" id="nb-chips-hint" data-i18n="nb_chips_hint" hidden>أضف مصدرًا أولاً لتفعيل الاقتراحات.</p>
       </div>
       <div class="chat" id="notebook-log"></div>
-      <!-- §97 (item 6): floating scroll-to-bottom button — shows
-           only when scrolled up (refreshScrollBottomBtns). -->
-      <button type="button" class="scroll-bottom-btn" id="nb-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
-      <div class="composer">
+      <div class="composer-wrap">
+        <!-- Fix round (scroll button, outside): child of the
+             wrapper, NOT of the composer card — floats 8px
+             above the card, centered. -->
+        <button type="button" class="scroll-bottom-btn" id="nb-scroll-bottom-btn" aria-label="Scroll to bottom" hidden>↓</button>
+        <div class="composer composer-nb">
+        <div class="composer-row">
         <input type="text" id="notebook-input" data-i18n-ph="nb_ph" placeholder="Ask about this notebook…">
         <button type="button" class="icon-btn send" id="notebook-send-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg><span class="visually-hidden" data-i18n="chat_send">Send</span></button>
+        </div>
+        </div>
       </div>
     </div>
 
@@ -1436,11 +1686,34 @@ function renderMath(tex, display) {
   return '<span class="' + cls + ' math-fallback" dir="ltr" data-tex="' + encodeURIComponent(raw) + '">' + esc(latexToText(raw)) + "</span>";
 }
 
+// Coding mode: a fenced block, syntax-highlighted when the
+// vendored highlight.js loaded AND it knows the fence's
+// language — otherwise the plain escaped code (the old
+// behaviour, byte-identical). highlight() returns escaped
+// HTML, so the highlighted form is safe to inject; an
+// unknown language never auto-detects (a wrong guess is
+// worse than plain text). The copy button still carries the
+// RAW code in data-code, never the highlighted markup.
+function highlightCode(lang, escapedCode, rawCode) {
+  try {
+    const hljs = (typeof window !== "undefined") ? window.hljs : null;
+    const name = String(lang || "").toLowerCase();
+    if (hljs && typeof hljs.highlight === "function" &&
+        name && typeof hljs.getLanguage === "function" &&
+        hljs.getLanguage(name)) {
+      return { html: hljs.highlight(rawCode, { language: name }).value,
+               highlighted: true };
+    }
+  } catch (e) { /* fall through to plain text */ }
+  return { html: escapedCode, highlighted: false };
+}
+
 function codeBlockHtml(lang, escapedCode, rawCode) {
   const label = String(lang || "").replace(/[^a-zA-Z0-9_+#.-]/g, "") || "code";
+  const hl = highlightCode(lang, escapedCode, rawCode);
   return '<div class="code-block" dir="ltr"><div class="code-block-head"><span class="code-lang">' + esc(label) + '</span>' +
     '<button type="button" class="code-copy" data-code="' + encodeURIComponent(rawCode) + '">' + esc(t("code_copy")) + "</button></div>" +
-    "<pre><code>" + escapedCode + "</code></pre></div>";
+    "<pre><code" + (hl.highlighted ? ' class="hljs"' : "") + ">" + hl.html + "</code></pre></div>";
 }
 
 // Change 3: the copy action. window.__lastCopiedCode is the
@@ -1480,6 +1753,27 @@ document.addEventListener("click", (e) => {
   try { code = decodeURIComponent(raw); } catch (err) { code = raw; }
   copyCodeText(btn, code);
 });
+
+// Coding mode: a user message that pastes code — the fence
+// renders as the same highlighted code block bot replies
+// get, everything else as plain escaped text. Without a
+// fence the output is byte-identical to esc(text), so
+// non-code user messages render exactly as before.
+function renderUserText(text) {
+  const src = String(text == null ? "" : text);
+  if (src.indexOf("```") === -1) return esc(src);
+  const parts = src.split(/^```(\S*)\s*\n([\s\S]*?)^```[ \t]*$/gm);
+  if (parts.length < 4) return esc(src);
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 3 === 0) { out += esc(parts[i]); continue; }
+    const lang = parts[i] || "";
+    const code = parts[i + 1] || "";
+    out += codeBlockHtml(lang, esc(code), code);
+    i += 1;
+  }
+  return out;
+}
 
 function md(text) {
   // Fenced code is extracted FIRST, from the raw text, so a
@@ -1749,6 +2043,21 @@ const I18N = {
     chat_send: "Send",
     code_copy: "Copy",
     code_copied: "Copied!",
+    // §108 (message actions): per-message buttons — retry/edit
+    // on user bubbles; copy/regenerate/like/dislike/read-aloud
+    // on bot replies.
+    msg_copy: "Copy",
+    msg_copied: "Copied!",
+    msg_regenerate: "Regenerate",
+    msg_retry: "Resend",
+    msg_edit: "Edit",
+    msg_resend_busy: "Still sending the previous message — please wait a moment, then try again.",
+    msg_save: "Save",
+    msg_cancel: "Cancel",
+    msg_like: "Like",
+    msg_dislike: "Dislike",
+    msg_read_aloud: "Read aloud",
+    msg_edit_ph: "Edit your message…",
     fc_question: "Question",
     fc_answer: "Answer",
     fc_tap_flip: "Tap to reveal the answer",
@@ -1809,7 +2118,6 @@ const I18N = {
     recent_delete_mismatch_gone: "is gone",
     recent_delete_mismatch_title: "title changed",
     recent_delete_mismatch_dup: "duplicate selection",
-    recent_restore: "Restore chats",
     restore_title: "Restore chats",
     restore_action: "Restore selected",
     restore_empty: "No chats to restore — every synced chat is already on the server.",
@@ -1829,6 +2137,7 @@ const I18N = {
     confirm_delete: "Delete",
     confirm_ok: "OK",
     chat_interrupted: "The previous reply was interrupted by a reload. Send your message again to retry.",
+    chat_partial: "Partial reply — interrupted before it finished.",
     rag_citations: "Citations",
     rag_audio_too_big: "Audio file {name} is over 4.5 MB — skipped (Vercel upload limit).",
     rag_audio_empty: "No speech recognised in {name} — skipped.",
@@ -1987,7 +2296,7 @@ const I18N = {
     chat_attached_file: "Attached file: {name}",
     chat_img_phase2: "Image reading is coming in phase 2 — I can't read images yet, so “{name}” wasn't sent anywhere. Attach a PDF or TXT document, or an audio file, instead.",
     chat_img_phase2_short: "Images can't be read yet (phase 2) — this file won't be sent.",
-    chat_err_filetype: "“{name}” isn't a supported type. Attach a .pdf/.txt document or a .wav/.mp3/.m4a audio file.",
+    chat_err_filetype: "“{name}” isn't a supported type. Attach a .pdf/.txt document, a code file (.py, .js, .java, …), or a .wav/.mp3/.m4a audio file.",
     chat_mic_unsupported: "Voice recording isn't supported in this browser. Try Chrome or Edge, or attach an audio file instead.",
     chat_mic_denied: "Microphone access was denied. Allow the microphone in the browser prompt, or attach an audio file instead.",
     chat_mic_failed: "Couldn't start recording. Try attaching an audio file instead.",
@@ -2194,6 +2503,42 @@ const I18N = {
     effort_ultra_desc: "Full thinking + rewrite + verification",
     effort_off: "Off",
     effort_off_desc: "DeepThink off",
+    lib_pill: "Libraries",
+    lib_scope_label: "Library",
+    lib_scope_all: "All libraries",
+    lib_scope_shamela: "Al-Maktaba Al-Shamela",
+    lib_scope_turath: "Turath",
+    lib_mode_label: "Search mode",
+    lib_mode_question: "General question",
+    lib_mode_compare: "Comparison",
+    lib_mode_research: "Research",
+    lib_book_ph: "Book ID (optional)",
+    lib_providers: "Providers",
+    lib_details_toggle: "Library details",
+    lib_provider_ok: "available",
+    lib_provider_error: "unavailable",
+    lib_provider_disabled: "disabled",
+    lib_provider_unknown: "status unknown",
+    lib_providers_error: "Could not check provider status.",
+    lib_partial: "Partial results — {name} is unavailable, so only the other library's results are shown.",
+    lib_partial_all: "Both libraries are unavailable — no live results could be retrieved.",
+    lib_empty: "No passages were found in the selected libraries for this question.",
+    lib_error: "The library search failed — {err}",
+    lib_cite_verified: "Verified",
+    lib_cite_partial: "Incomplete citation",
+    lib_cite_unavailable: "Citation unavailable",
+    lib_edition_missing: "Edition data unavailable",
+    lib_sources: "Sources",
+    lib_bibliography: "Bibliography",
+    lib_open_source: "Open source",
+    lib_disagreement_yes: "A real disagreement is documented in the sources.",
+    lib_disagreement_no: "No real disagreement is documented in the retrieved sources.",
+    lib_disagreement_unknown: "Whether the scholars disagree is not established by the retrieved sources.",
+    lib_single_source: "The retrieved evidence covers a single source, so no comparison between two independent sources is possible.",
+    lib_volume: "Vol. {v}",
+    lib_page: "p. {p}",
+    lib_library_shamela: "Al-Maktaba Al-Shamela",
+    lib_library_turath: "Turath",
     mode_scope_label: "Scope",
     mode_scope_library: "Entire library",
     mode_simplify_level: "Level",
@@ -2243,6 +2588,21 @@ const I18N = {
     chat_send: "إرسال",
     code_copy: "نسخ",
     code_copied: "تم النسخ!",
+    // §108 (message actions): per-message buttons — retry/edit
+    // on user bubbles; copy/regenerate/like/dislike/read-aloud
+    // on bot replies.
+    msg_copy: "نسخ",
+    msg_copied: "تم النسخ!",
+    msg_regenerate: "إعادة التوليد",
+    msg_retry: "إعادة الإرسال",
+    msg_edit: "تعديل",
+    msg_resend_busy: "ما زالت الرسالة السابقة قيد الإرسال — انتظر لحظة ثم أعد المحاولة.",
+    msg_save: "حفظ",
+    msg_cancel: "إلغاء",
+    msg_like: "أعجبني",
+    msg_dislike: "لم يعجبني",
+    msg_read_aloud: "اقرأ بصوت عالٍ",
+    msg_edit_ph: "عدّل رسالتك…",
     fc_question: "السؤال",
     fc_answer: "الإجابة",
     fc_tap_flip: "اضغط لعرض الإجابة",
@@ -2302,7 +2662,6 @@ const I18N = {
     recent_delete_mismatch_gone: "غير موجود",
     recent_delete_mismatch_title: "تغيّر العنوان",
     recent_delete_mismatch_dup: "تحديد مكرر",
-    recent_restore: "استعادة المحادثات",
     restore_title: "استعادة المحادثات",
     restore_action: "استعادة المحدد",
     restore_empty: "لا توجد محادثات للاستعادة — كل المحادثات المتزامنة موجودة على الخادم بالفعل.",
@@ -2322,6 +2681,7 @@ const I18N = {
     confirm_delete: "حذف",
     confirm_ok: "حسناً",
     chat_interrupted: "انقطع الرد السابق بسبب إعادة تحميل الصفحة. أرسل رسالتك مرة أخرى لإعادة المحاولة.",
+    chat_partial: "رد جزئي — انقطع قبل اكتماله.",
     rag_citations: "الاستشهادات",
     rag_audio_too_big: "الملف الصوتي {name} أكبر من 4.5 ميجا — تم تخطيه (حد الرفع على Vercel).",
     rag_audio_empty: "لم يتم التعرف على كلام في {name} — تم تخطيه.",
@@ -2480,7 +2840,7 @@ const I18N = {
     chat_attached_file: "الملف المرفق: {name}",
     chat_img_phase2: "قراءة الصور قادمة في المرحلة الثانية — لا أستطيع قراءة الصور بعد، لذا لم يُرسَل «{name}» إلى أي مكان. أرفق مستند PDF أو TXT، أو ملفاً صوتياً، بدلاً من ذلك.",
     chat_img_phase2_short: "لا يمكن قراءة الصور بعد (المرحلة الثانية) — لن يُرسَل هذا الملف.",
-    chat_err_filetype: "«{name}» ليس نوعاً مدعوماً. أرفق مستند .pdf/.txt أو ملفاً صوتياً .wav/.mp3/.m4a.",
+    chat_err_filetype: "«{name}» ليس نوعاً مدعوماً. أرفق مستند .pdf/.txt، أو ملف كود (.py أو .js أو .java…)، أو ملفاً صوتياً .wav/.mp3/.m4a.",
     chat_mic_unsupported: "تسجيل الصوت غير مدعوم في هذا المتصفح. جرّب Chrome أو Edge، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
     chat_mic_denied: "تم رفض الوصول إلى الميكروفون. اسمح بالميكروفون من نافذة المتصفح، أو أرفق ملفاً صوتياً بدلاً من ذلك.",
     chat_mic_failed: "تعذّر بدء التسجيل. جرّب إرفاق ملف صوتي بدلاً من ذلك.",
@@ -2685,6 +3045,42 @@ const I18N = {
     effort_ultra_desc: "تفكير كامل + إعادة صياغة + تحقق",
     effort_off: "إيقاف",
     effort_off_desc: "DeepThink متوقف",
+    lib_pill: "المكتبات",
+    lib_scope_label: "المكتبة",
+    lib_scope_all: "كل المكتبات",
+    lib_scope_shamela: "المكتبة الشاملة",
+    lib_scope_turath: "تراث",
+    lib_mode_label: "نوع البحث",
+    lib_mode_question: "سؤال عام",
+    lib_mode_compare: "مقارنة",
+    lib_mode_research: "بحث علمي",
+    lib_book_ph: "معرّف الكتاب (اختياري)",
+    lib_providers: "المزوّدون",
+    lib_details_toggle: "تفاصيل المكتبة",
+    lib_provider_ok: "متاح",
+    lib_provider_error: "غير متاح",
+    lib_provider_disabled: "معطّل",
+    lib_provider_unknown: "الحالة غير معروفة",
+    lib_providers_error: "تعذّر التحقق من حالة المزوّدين.",
+    lib_partial: "نتائج جزئية — {name} غير متاح، وتُعرض نتائج المكتبة الأخرى فقط.",
+    lib_partial_all: "المكتبتان غير متاحتين — تعذّر استرجاع أي نتائج حية.",
+    lib_empty: "لم يُعثر على نصوص في المكتبات المحددة لهذا السؤال.",
+    lib_error: "فشل البحث في المكتبات — {err}",
+    lib_cite_verified: "استشهاد موثّق",
+    lib_cite_partial: "استشهاد ناقص",
+    lib_cite_unavailable: "الاستشهاد غير متاح",
+    lib_edition_missing: "بيانات الطبعة غير متاحة",
+    lib_sources: "المصادر",
+    lib_bibliography: "قائمة المصادر",
+    lib_open_source: "فتح المصدر",
+    lib_disagreement_yes: "يوجد خلاف حقيقي موثّق في المصادر.",
+    lib_disagreement_no: "لا يوجد خلاف حقيقي موثّق في المصادر المسترجعة.",
+    lib_disagreement_unknown: "لم تثبت المصادر المسترجعة وجود خلاف من عدمه.",
+    lib_single_source: "الأدلة المسترجعة تغطي مصدراً واحداً فقط، فلا يمكن إجراء مقارنة بين مصدرين مستقلين.",
+    lib_volume: "الجزء {v}",
+    lib_page: "الصفحة {p}",
+    lib_library_shamela: "المكتبة الشاملة",
+    lib_library_turath: "تراث",
     mode_scope_label: "النطاق",
     mode_scope_library: "كل المكتبة",
     mode_simplify_level: "المستوى",
@@ -2708,6 +3104,15 @@ function t(key, vars) {
   let s = (I18N[uiLang] && I18N[uiLang][key]) || I18N.en[key] || key;
   if (vars) for (const k in vars) s = s.split("{" + k + "}").join(String(vars[k]));
   return s;
+}
+// Stage C (item 2): t() follows the UI language, but a badge
+// that annotates an ANSWER must follow the answer's language
+// (an Arabic answer with the default English UI used to wear
+// an English badge). tLang renders one key in an explicit
+// language; the caller decides the language from the answer.
+function tLang(key, lang) {
+  const l = (lang === "ar" || lang === "en") ? lang : "en";
+  return (I18N[l] && I18N[l][key]) || I18N.en[key] || key;
 }
 
 let lastHealth = null, lastAudio = null, lastAudioStatus = null;
@@ -2748,6 +3153,9 @@ function applyLangText() {
   setAria("recent-mode-filter", "recent_filter_label");
   setAria("nav-toggle", "nav_menu");
   setAria("source-selector", "source_label");
+  setAria("lib-scope-selector", "lib_scope_label");
+  setAria("lib-mode-selector", "lib_mode_label");
+  setAria("lib-details-toggle", "lib_details_toggle");
   setAria("auth-close-btn", "dialog_close");
   setAria("voice-close-btn", "dialog_close");
   setAria("account-sheet-close-btn", "dialog_close");
@@ -3082,6 +3490,11 @@ function sseChatToken(acc, threadId, type, data) {
   acc.text += delta;
   if (!_streamBubble) showStreamBubble(threadId);
   updateStreamBubble(acc.text);
+  // Stage C (item 5b): persist the streamed partial,
+  // throttled — a mid-stream reload must never show zero
+  // replies. Local-only (no server PUT): the final delivery
+  // below syncs the finished reply as before.
+  persistStreamPartial(acc, threadId);
 }
 // Perf §106 (F-106-1): a `progress` event — the turn entered a
 // long silent phase (tutor search/explain/quiz, DeepThink
@@ -3111,6 +3524,9 @@ function showStreamBubble(threadId, initialText) {
   // The send's thread is not on screen — tokens only
   // accumulate; the final delivery routes to the stored
   // record through the normal path.
+  // Stage C (item 5b): remember which thread this stream
+  // belongs to, so hideStreamBubble can drop its partial.
+  _streamBubbleThread = threadId || chatId || null;
   if (threadId && threadId !== chatId) return;
   hideStreamBubble();
   const nodes = [];
@@ -3187,6 +3603,87 @@ function hideStreamBubble() {
   if (_streamBubble.timer) { try { clearTimeout(_streamBubble.timer); } catch (e) {} }
   for (const n of _streamBubble.nodes) { try { n.remove(); } catch (e) {} }
   _streamBubble = null;
+  // Stage C (item 5b): the bubble is hidden only when the
+  // stream is done or falling back — either way a delivery
+  // follows, so any persisted partial is superseded. Drop it
+  // here (one place, every stream path) instead of at each
+  // delivery site; a stream that is still running re-creates
+  // it on the next token.
+  dropStreamPartial(_streamBubbleThread);
+}
+let _streamBubbleThread = null;
+// Stage C (item 5b): throttled persistence of the streamed
+// partial reply. The bubble is DOM-only until `done`, so a
+// reload mid-stream used to leave the thread with the user
+// question and zero replies. The partial is stored as a bot
+// message flagged partial:true (rendered with the partial
+// note, never as a finished reply) and updated in place —
+// never appended twice. Local-only: it rides in the thread
+// record, not in a server PUT; the finished reply's normal
+// save+sync replaces it. At most one write per second.
+function persistStreamPartial(acc, threadId) {
+  if (!acc || !(acc.text || "").trim()) return;
+  const now = Date.now();
+  if (acc._lastPartialSave && now - acc._lastPartialSave < 1000) return;
+  acc._lastPartialSave = now;
+  const tid = threadId || acc.threadId || chatId;
+  if (!tid) return;
+  const msg = { who: "bot", text: acc.text, partial: true, mode: acc.mode || null, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false };
+  if (tid === chatId) {
+    const last = chatMsgs[chatMsgs.length - 1];
+    if (last && last.who === "bot" && last.partial) last.text = acc.text;
+    else chatMsgs.push(msg);
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (!rec) return;
+    rec.msgs = dedupeChatMsgs(chatMsgs.slice(-CHAT_MSGS_MAX));
+    rec.updated = now;
+    storeChatThread(data, tid);
+  } else {
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (!rec) return;
+    const msgs = rec.msgs || [];
+    const last = msgs[msgs.length - 1];
+    if (last && last.who === "bot" && last.partial) last.text = acc.text;
+    else { msgs.push(msg); rec.msgs = msgs.slice(-CHAT_MSGS_MAX); }
+    rec.updated = now;
+    storeChatThread(data, tid);
+  }
+}
+// Stage C (item 5b): drop the trailing partial(s) of one
+// thread — the generation that supersedes them has finished
+// (or is about to start again). Open thread: remove from
+// chatMsgs + any rendered node; other thread: same on the
+// stored record. A non-partial reply is never touched.
+function dropStreamPartial(threadId) {
+  const tid = threadId || chatId;
+  if (!tid) return;
+  if (tid === chatId) {
+    let removed = false;
+    for (let i = chatMsgs.length - 1; i >= 0; i--) {
+      if (chatMsgs[i].who === "bot" && chatMsgs[i].partial) { chatMsgs.splice(i, 1); removed = true; }
+      else break;
+    }
+    if (!removed) return;
+    document.querySelectorAll("#chat-log .msg.partial, #notebook-log .msg.partial").forEach((n) => { try { n.remove(); } catch (e) {} });
+    _chatLogRendered = chatMsgs.length;
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (rec) { rec.msgs = dedupeChatMsgs(chatMsgs.slice(-CHAT_MSGS_MAX)); rec.updated = Date.now(); storeChatThread(data, tid); }
+  } else {
+    const data = loadStoredChats();
+    const rec = data.chats.find((c) => c.id === tid);
+    if (!rec || !Array.isArray(rec.msgs)) return;
+    let removed = false;
+    for (let i = rec.msgs.length - 1; i >= 0; i--) {
+      if (rec.msgs[i].who === "bot" && rec.msgs[i].partial) { rec.msgs.splice(i, 1); removed = true; }
+      else break;
+    }
+    if (!removed) return;
+    rec.updated = Date.now();
+    storeChatThread(data, tid);
+  }
 }
 async function loadConfig() {
   try { supabaseCfg = await cachedApi("/config"); }
@@ -3923,7 +4420,14 @@ function refreshSendButton() {
 // which runs from restoreChats() at script bottom, so on a real
 // reload it was still in its temporal dead zone and the resume
 // threw ReferenceError before doing anything.
-const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview"];
+// Stage C (item 5a): coding + writing resume like free —
+// both are stateless single askAgentChat calls (routeText's
+// generic prompt-mode branch), the same shape as free, so a
+// mid-stream reload re-runs the generation instead of
+// showing the "interrupted by a reload" notice. tutor /
+// libraries stay excluded (stateful: tutor learn-path
+// state, libraries multi-endpoint turns).
+const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview", "coding", "writing"];
 const PENDING_KEY_BASE = "documind-pending";
 function pendingKey() { return PENDING_KEY_BASE + ":" + chatUserId(); }
 function savePendingSend(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) {} }
@@ -4252,6 +4756,7 @@ function saveCurrentChat() {
   syncChatToServer();
 }
 let recentMenuAt = 0;
+let recentLongPressSuppressClick = false; // the release click after a long-press must not toggle/open — consumed by the next click; cleared by the next pointerdown (a new press means the old release click will never come)
 async function askDeleteChat(c) {
   const now = Date.now();
   if (now - recentMenuAt < 1500) return;
@@ -4387,18 +4892,50 @@ function renderRecentChats() {
     const rowChatId = c.id;
     const rowChatTitle = c.title || t("nav_new_chat");
     let pressTimer = null;
-    item.addEventListener("contextmenu", (ev) => { if (recentSelecting) return; ev.preventDefault(); askDeleteChat({ id: rowChatId, title: rowChatTitle }); });
-    item.addEventListener("touchstart", () => { pressTimer = setTimeout(() => {
-      // A long-press whose row was re-rendered away mid-press
-      // is stale — the timer still fires on the detached
-      // element, so never open a delete dialog for a row that
-      // is no longer in the list.
-      if (!document.contains(item)) return;
-      askDeleteChat({ id: rowChatId, title: rowChatTitle });
-    }, 600); }, { passive: true });
-    item.addEventListener("touchend", () => clearTimeout(pressTimer));
-    item.addEventListener("touchmove", () => clearTimeout(pressTimer));
+    let pressX = 0, pressY = 0;
+    item.addEventListener("contextmenu", (ev) => { if (recentSelecting || recentLongPressSuppressClick) return; ev.preventDefault(); askDeleteChat({ id: rowChatId, title: rowChatTitle }); });
+    // Drawer round: a long-press (~500ms, touch or mouse)
+    // is the ONLY way into selection mode — it selects this
+    // chat and shows the selection bar. A long-press whose
+    // row was re-rendered away mid-press is stale — the
+    // timer still fires on the detached element, so check
+    // containment first. The entry re-renders the list
+    // (replacing the row under the finger), so the release
+    // click that follows lands on the NEW row: it must not
+    // toggle the just-selected chat off (or open it), so the
+    // timer sets recentLongPressSuppressClick and the click
+    // handler below consumes it. A timestamp guard would be
+    // wrong here — a hold longer than the window would let
+    // the release click through. Touch long-press no longer
+    // opens the delete dialog — delete is via selection (or
+    // right-click). A scroll gesture cancels the timer
+    // (pointermove > 10px / pointercancel).
+    item.addEventListener("pointerdown", (ev) => {
+      // A new press means any unconsumed release click from
+      // a previous long-press will never come — clear it so
+      // the next tap is never swallowed by a stale flag.
+      recentLongPressSuppressClick = false;
+      if (recentSelecting) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      pressX = ev.clientX || 0; pressY = ev.clientY || 0;
+      pressTimer = setTimeout(() => {
+        if (!document.contains(item)) return;
+        recentLongPressSuppressClick = true;
+        recentSelected.add(rowChatId);
+        setRecentSelecting(true);
+      }, 500);
+    });
+    const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    item.addEventListener("pointerup", clearPress);
+    item.addEventListener("pointercancel", clearPress);
+    item.addEventListener("pointerleave", clearPress);
+    item.addEventListener("pointermove", (ev) => {
+      if (!pressTimer) return;
+      const dx = (ev.clientX || 0) - pressX, dy = (ev.clientY || 0) - pressY;
+      if (dx * dx + dy * dy > 100) clearPress();
+    });
     item.addEventListener("click", () => {
+      if (recentLongPressSuppressClick) { recentLongPressSuppressClick = false; return; }
       if (recentSelecting) {
         if (recentSelected.has(rowChatId)) recentSelected.delete(rowChatId); else recentSelected.add(rowChatId);
         renderRecentChats();
@@ -4498,7 +5035,6 @@ async function deleteChat(id) {
   if (id === chatId) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
-$("recent-select-btn").addEventListener("click", () => setRecentSelecting(!recentSelecting));
 $("recent-select-cancel").addEventListener("click", () => setRecentSelecting(false));
 $("recent-select-all").addEventListener("click", () => toggleSelectAll());
 $("recent-select-delete").addEventListener("click", () => deleteSelectedChats());
@@ -4633,7 +5169,6 @@ async function restoreSelectedChats() {
 }
 function closeRestoreDialog() { $("restore-dialog").hidden = true; _dialogClosed("restore-dialog"); }
 $("restore-dialog-signin").addEventListener("click", () => { closeRestoreDialog(); openAuthModal("signin"); });
-$("recent-restore-btn").addEventListener("click", () => openRestoreDialog());
 // §98 (F-27/F-30): Load more — first reveals more already-loaded
 // local rows; only when those run out does it fetch the next
 // server page (limit/offset). The fetched page merges with
@@ -4769,9 +5304,30 @@ let _syncTimers = new Map(), _lastSyncPayloadById = new Map();
 // server echoes the accepted version; a kept_server response
 // carries the server version — adopt it and let the next pull
 // replace the stale local copy, never re-upload over it.
+// Stage C (item 5c): the counter used to live ONLY in memory,
+// so the first PUT after any reload restarted at 1 and was
+// spuriously rejected by the version guard (kept_server). It
+// is persisted alongside the threads (one small key per user)
+// and restored at boot, so a reload resumes the count.
 let _chatVersions = new Map();
-function nextChatVersion(id) { const v = (_chatVersions.get(id) || 0) + 1; _chatVersions.set(id, v); return v; }
-function noteChatVersion(id, v) { if (typeof v === "number" && v >= 1) _chatVersions.set(id, v); }
+function chatVersionsKey() { return "documind-chat-versions:" + chatUserId(); }
+function saveChatVersions() {
+  try {
+    const obj = {};
+    let n = 0;
+    for (const [id, v] of _chatVersions) { if (n >= 200) break; obj[id] = v; n++; }
+    localStorage.setItem(chatVersionsKey(), JSON.stringify(obj));
+  } catch (e) {}
+}
+try {
+  const _rawVersions = localStorage.getItem(chatVersionsKey());
+  if (_rawVersions) {
+    const _obj = JSON.parse(_rawVersions);
+    if (_obj && typeof _obj === "object") for (const k in _obj) if (typeof _obj[k] === "number" && _obj[k] >= 1) _chatVersions.set(k, _obj[k]);
+  }
+} catch (e) {}
+function nextChatVersion(id) { const v = (_chatVersions.get(id) || 0) + 1; _chatVersions.set(id, v); saveChatVersions(); return v; }
+function noteChatVersion(id, v) { if (typeof v === "number" && v >= 1) { _chatVersions.set(id, v); saveChatVersions(); } }
 function syncChatToServer() {
   if (!isSignedIn() || !chatId) return;
   const data = loadStoredChats();
@@ -4780,6 +5336,18 @@ function syncChatToServer() {
   const fields = { title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null };
   const payload = JSON.stringify(fields);
   if (payload === _lastSyncPayloadById.get(chatId)) return;
+  // Fix round (edit-resend): the server's newer-wins guard
+  // (§96 _is_stale_upsert) treats a strictly shorter array
+  // with NO timestamp as stale and keeps its copy — an edit
+  // that deletes a reply then PUTs [edited question] was
+  // ALWAYS rejected, so the delete never reached the server
+  // and a later pull/reopen resurrected the old reply under
+  // the new answer. Send this save's timestamp with the PUT:
+  // a shorter array WITH a newer timestamp is a legitimate
+  // trim and is accepted. The stamp rides in the fired body
+  // only, never in the dedup payload (it changes on every
+  // save and would defeat the skip-when-unchanged check).
+  const updatedAt = new Date(rec.updated || Date.now()).toISOString();
   const syncId = chatId;
   const prev = _syncTimers.get(syncId);
   if (prev) clearTimeout(prev);
@@ -4788,7 +5356,7 @@ function syncChatToServer() {
     _lastSyncPayloadById.set(syncId, payload);
     api("/chat/sessions/" + encodeURIComponent(syncId), {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(Object.assign({}, fields, { version: nextChatVersion(syncId) }))
+      body: JSON.stringify(Object.assign({}, fields, { updated_at: updatedAt, version: nextChatVersion(syncId) }))
     }).then((res) => {
       if (res && typeof res.version === "number") noteChatVersion(syncId, res.version);
       // §98 (F-31): kept_server means the server kept its newer
@@ -4842,7 +5410,11 @@ async function pullChatsFromServer() {
       try {
         const res = await api("/chat/sessions/" + encodeURIComponent(c.id), {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null, version: nextChatVersion(c.id) })
+          // Fix round (edit-resend): carry this copy's
+          // timestamp, so a legitimate trim (a deleted reply)
+          // is not rejected by the server's shorter-array
+          // guard (§96 _is_stale_upsert).
+          body: JSON.stringify({ title: freshUp.title || "", messages: freshUp.msgs || [], notebook_id: freshUp.notebook_id || null, mode: freshUp.mode || "free", scope: freshUp.scope || null, updated_at: new Date(freshUp.updated || Date.now()).toISOString(), version: nextChatVersion(c.id) })
         });
         if (res && typeof res.version === "number") noteChatVersion(c.id, res.version);
         return { ok: true, c, freshUp };
@@ -5242,10 +5814,10 @@ async function maybeExtractMemories(text) {
   } catch (e) {}
 }
 
-// --- Unified modes (5) ------------------------------------------
-// One chat screen, 5 modes. The switcher renders from
+// --- Unified modes (7) ------------------------------------------
+// One chat screen, 7 modes. The switcher renders from
 // GET /agent/modes when the server answers, with this hardcoded
-// list as the fallback (same 5 modes, same groups). Mode is a
+// list as the fallback (same 7 modes, same groups). Mode is a
 // property of the MESSAGE, not of the conversation (change 2):
 // the slider picks the mode for the NEXT message only; the
 // chat record keeps the LATEST mode used in the conversation
@@ -5298,6 +5870,31 @@ const MODE_FALLBACK = [
     greeting_en: "What should we write together?", greeting_ar: "ماذا نكتب معاً؟",
     chips_en: ["Help me draft a cover letter", "Write an email about the meeting"],
     chips_ar: ["ساعدني أكتب خطاب تقديم", "اكتب بريداً عن الاجتماع"] },
+  // Libraries mode (2026-12-08, his request: "عايز المكتبات
+  // يكون وضع منفصل زي المدرس والمحادثة الحرة"): a sixth
+  // slider mode. The client routes a libraries turn to the
+  // live Shamela / Turath endpoints instead of /agent/chat.
+  // The three-way source selector stays hidden here (the
+  // libraries bar carries the scope instead — same precedent
+  // as Documents mode), and DeepThink shows like in tutor
+  // and free chat. The bar is this mode's composer control
+  // and is visible ONLY here.
+  { id: "libraries", label_ar: "المكتبات", label_en: "Libraries", group: "search", pills: ["deepthink", "search", "documents"],
+    placeholder_en: "Ask the libraries…", placeholder_ar: "اسأل في المكتبات…",
+    greeting_en: null, greeting_ar: null,
+    chips_en: ["What are the pillars of prayer per school?", "Compare views on a valid sale", "Research the nullifiers of Islam"],
+    chips_ar: ["ما أركان الصلاة حسب كل مذهب؟", "قارن بين أقوال العلماء في شروط البيع", "ابحث في نواقض الإسلام"] },
+  // Coding mode (2026-12-08, his pick: in-app chat mode for
+  // now; the local agent that edits files on his PC is later).
+  // Chat-based only: explain / write / debug / review /
+  // refactor / convert — never edits files, never runs a
+  // shell. Code files uploaded to the library are retrieved
+  // as context; code blocks render syntax-highlighted.
+  { id: "coding", label_ar: "البرمجة", label_en: "Coding", group: "create", pills: ["deepthink", "documents", "search"],
+    placeholder_en: "Ask about code…", placeholder_ar: "اسأل عن الكود…",
+    greeting_en: null, greeting_ar: null,
+    chips_en: ["Explain this function", "Help me fix this error", "Review this code"],
+    chips_ar: ["اشرح لي هذه الدالة", "ساعدني أصلح هذا الخطأ", "راجع لي هذا الكود"] },
 ];
 
 // A Studio kind label for the modes that render one (nb_kind_*).
@@ -5369,14 +5966,12 @@ async function toggleSelectAll() {
   renderRecentChats();
 }
 function setRecentSelecting(on) {
+  // Drawer round: selection is entered ONLY by long-pressing
+  // a chat row (the header Select button was removed) — there
+  // is no header button to hide or relabel here anymore. The
+  // bar's Cancel is the single visible exit.
   recentSelecting = !!on;
   if (!recentSelecting) recentSelected.clear();
-  const btn = $("recent-select-btn");
-  // §89 item 4: the header button only ENTERS selection
-  // mode — while selecting it hides, so the bar's Cancel is
-  // the single visible exit (it used to relabel to Cancel,
-  // showing two "إلغاء" buttons at once with the bar's).
-  if (btn) { btn.hidden = recentSelecting; if (!recentSelecting) btn.textContent = t("recent_select"); }
   updateRecentSelectBar();
   renderRecentChats();
 }
@@ -5462,7 +6057,7 @@ async function deleteChats(ids) {
   if (wasOpen) { chatId = null; chatMsgs = []; startNewChat(); }
   else renderRecentChats();
 }
-// §92: the slider keeps only 5 modes — old threads (and the
+// §92: the slider keeps only 6 modes — old threads (and the
 // stored last-mode) may still carry one of the 9 removed ids.
 // They map to the kept mode that now owns the feature, so old
 // chats still open and render with a kept-mode badge instead of
@@ -5517,11 +6112,13 @@ function modePills(id) {
 // explicitly ("انا عايز التفكير العميق يشتغل مع المدرس
 // والكتابة عادي"), reversing the §100 "search only,
 // DeepThink stays OFF" reading. Search and DeepThink are
-// gated separately — both gates now cover all five modes.
+// gated separately — both gates now cover all six modes
+// (libraries mode, 2026-12-08: DeepThink shows there too,
+// like tutor and free chat).
 // pillsAllowed is the DeepThink gate; searchAllowed is the
 // Search gate.
-function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
-function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing"].includes(id); }
+function pillsAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries", "coding"].includes(id); }
+function searchAllowed(id) { return ["free", "documents", "deep_research", "tutor", "writing", "libraries", "coding"].includes(id); }
 // §86: the Documents pill is allowed in EVERY mode —
 // documents-first with a free fallback is a property of the
 // message, not of the mode. (Search and DeepThink used to be
@@ -5740,6 +6337,15 @@ function applyModeUI() {
   const input = $("chat-input");
   if (input) input.placeholder = modePlaceholder(currentMode) || t("chat_ph");
   const dt = $("pill-deepthink");
+  // Libraries mode (2026-12-08): DeepThink is AVAILABLE here,
+  // like tutor and free chat — the pill shows, and the flag
+  // now rides on libraries turns too (sendLibraries sends
+  // deepthink + deepthink_effort to /libraries/compare,
+  // /libraries/research and /qa/ask, and renders the
+  // thinking trace / honesty note from the response).
+  // The old Phase 7 rule hid the pill while the libraries
+  // override was on, because the libraries endpoints took
+  // no deepthink flag — that is no longer true.
   if (dt) dt.hidden = !pillEnabled(currentMode, "deepthink");
   // §92: the pill row is never hidden now — the source selector
   // is in every mode except deep_research (where DeepThink still
@@ -5748,6 +6354,10 @@ function applyModeUI() {
   // the source's effective state (stored choice, else the
   // per-mode default).
   refreshSource();
+  // Libraries mode (2026-12-08): the bar follows the mode,
+  // and the source selector's visibility is decided in
+  // applyPills (hidden in Libraries mode).
+  refreshLibrariesBar();
   applyPills();
   const scopeRow = $("doc-scope-row");
   if (scopeRow) scopeRow.hidden = currentMode !== "documents";
@@ -5887,6 +6497,10 @@ function effectiveSourceFor(mode) {
   // Deep research never takes a forced source: research always
   // uses web + library by design, and the selector is hidden.
   if (mode === "deep_research") return "model";
+  // Libraries mode never takes a forced source either: the
+  // libraries bar carries the scope instead, and the selector
+  // is hidden (same precedent as Documents / deep_research).
+  if (mode === "libraries") return "model";
   // §100 (Fix 2, live 2026-12-07): Documents mode is always
   // documents-first — the selector is hidden there, so a stored
   // explicit model pick can no longer silently force free
@@ -5925,6 +6539,42 @@ function setSource(v) {
   applyPills();
 }
 refreshSource();
+// Libraries mode (2026-12-08): live Shamela / Turath search,
+ // routed from routeText when the current mode is "libraries".
+ // There is NO toggle state anymore — the mode IS the toggle:
+ // "libraries on" is exactly currentMode === "libraries", so
+ // no libActive variable exists (it used to drift out of sync
+ // with currentMode, which openChat / startNewChat / notebook
+ // opens assign directly). The scope/mode picks persist per
+ // user in localStorage (same pattern as the source selector);
+ // the book filter is a one-off per question and is NOT
+ // persisted. Declared here, next to the source-selector
+ // state, so applyModeUI / applyPills can never run before it.
+ // Migration: a user who had the old toggle ON when this
+ // landed restores into Libraries mode (the toggle was the
+ // live state; last-mode alone would lose it), then the old
+ // key is removed.
+const LIB_SCOPES = ["all", "shamela", "turath"];
+const LIB_MODES = ["question", "compare", "research"];
+let libScope = "all";
+let libMode = "question";
+// §107: the details rows are COLLAPSED by default; the
+// collapsed/expanded pick persists like scope/mode.
+let libDetailsOpen = false;
+let libProvidersLoaded = false;
+let libProviderStatus = null; // {name: "ok"|"error"|"disabled"|"unknown"} — bar indicators
+try {
+  if (localStorage.getItem("documind-libraries") === "on") {
+    currentMode = "libraries";
+    localStorage.setItem("documind-last-mode", "libraries");
+  }
+  localStorage.removeItem("documind-libraries");
+  const _libScope = localStorage.getItem("documind-lib-scope");
+  if (LIB_SCOPES.includes(_libScope)) libScope = _libScope;
+  const _libMode = localStorage.getItem("documind-lib-mode");
+  if (LIB_MODES.includes(_libMode)) libMode = _libMode;
+  libDetailsOpen = localStorage.getItem("documind-lib-details") === "open";
+} catch (e) {}
 // §86: DeepThink effort (low / medium / high / ultra), persisted
 // per user like the other pills. Default when DeepThink is
 // turned on: high — the DeepThink ON behaviour before this
@@ -5942,12 +6592,15 @@ function applyPills() {
   // current mode — never a disabled segment as selected. Hidden
   // in deep_research and in Documents mode (§100 Fix 2: the
   // user asked for no source buttons there — Documents mode is
-  // always documents-first). No segment is disabled any more:
-  // search is allowed in every mode now (§100 Items 4/5), so
-  // the stored preference is never lost, only hidden.
+  // always documents-first). Libraries mode (2026-12-08): also
+  // hidden — the libraries bar carries the scope instead, and
+  // the stored source pick is kept, not lost, so it still
+  // applies when Libraries mode is left. No segment is disabled
+  // any more: search is allowed in every mode now (§100 Items
+  // 4/5), so the stored preference is never lost, only hidden.
   const eff = effectiveSourceFor(currentMode);
   const sel = $("source-selector");
-  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents";
+  if (sel) sel.hidden = currentMode === "deep_research" || currentMode === "documents" || currentMode === "libraries";
   document.querySelectorAll("#source-selector .source-seg").forEach((b) => {
     const v = b.dataset.source;
     b.disabled = false;
@@ -8920,6 +9573,7 @@ function startNewChat(opts) {
   applyModeUI();
   refreshTutorActions();
   $("chat-input").value = "";
+  fitChatInput();
   clearChatFile();
   refreshSendButton();
   $("chat-input").focus();
@@ -8939,6 +9593,7 @@ function resetChatForUser() {
   applyModeUI();
   refreshTutorActions();
   $("chat-input").value = "";
+  fitChatInput();
   clearChatFile();
   refreshSendButton();
 }
@@ -8965,17 +9620,32 @@ $("chat-new-btn").addEventListener("click", () => { startNewChat(); });
 const CHAT_MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024;
 const CHAT_IMG_EXTS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 const CHAT_DOC_EXTS = [".pdf", ".txt"];
+// Stage C (item 5d): source-code files are plain text too —
+// the server already allows them (problem1_rag/pdf_loader.py
+// CODE_EXTENSIONS) and the picker's accept list already lets
+// the user pick them, but the client gate below rejected
+// them. This set is an exact copy of the server's
+// CODE_EXTENSIONS — keep the two in sync by hand; the
+// server is the upload gate and the code filter, this is
+// only the picker gate.
+const CHAT_CODE_EXTS = [
+  ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".c", ".h",
+  ".cpp", ".cc", ".cxx", ".hpp", ".go", ".rs", ".cs", ".php",
+  ".rb", ".swift", ".kt", ".kts", ".scala", ".sh", ".sql",
+  ".html", ".css", ".scss", ".json", ".yaml", ".yml", ".toml",
+];
 const CHAT_AUDIO_EXTS = [".wav", ".mp3", ".m4a"];
 const fileExt = (name) => { const i = (name || "").lastIndexOf("."); return i < 0 ? "" : name.slice(i).toLowerCase(); };
 const isImageFile = (f) => CHAT_IMG_EXTS.includes(fileExt(f.name));
 const isDocFile = (f) => CHAT_DOC_EXTS.includes(fileExt(f.name));
+const isCodeFile = (f) => CHAT_CODE_EXTS.includes(fileExt(f.name));
 const isAudioFile = (f) => CHAT_AUDIO_EXTS.includes(fileExt(f.name));
 const isSimplifyAsk = (text) =>
   /(^|[\s"'«»(])(بسّط|بسط|simplify)(?=$|[\s"'»\)\.,!?])/i.test(text || "") || /سهّل/.test(text || "");
 
 function chatSourceLabel(source) {
   return { rag: t("chat_src_rag"), tutor: t("chat_src_tutor"), free: t("chat_src_free"), simplify: t("chat_src_simplify"),
-    transcript: t("chat_src_transcript"), web: t("chat_src_web") }[source] || "";
+    transcript: t("chat_src_transcript"), web: t("chat_src_web"), libraries: t("lib_pill") }[source] || "";
 }
 function domainOf(link) {
   try { return new URL(link).hostname.replace(/^www\./, ""); }
@@ -9085,17 +9755,228 @@ function normalizeResearchSources(list) {
 function researchSourceOf(sources) {
   return (sources || []).some((s) => (s && s.kind) === "library") ? "rag" : "web";
 }
+// §108 (message actions): per-message buttons — retry/edit on
+// user bubbles; copy/regenerate/like/dislike/read-aloud/share
+// on bot replies. The bar is built from the message RECORD, so
+// a re-render (or reload) restores it with its state (votes).
+// The record object IS the chatMsgs entry, so indexOf(m) finds
+// the message and its neighbours in the open thread.
+function plainTextFromMarkdown(text) {
+  let s = String(text == null ? "" : text);
+  // Fenced code: keep the code, drop the fences.
+  s = s.replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?/g, ""));
+  s = s.replace(/`([^`]*)`/g, "$1");
+  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  s = s.replace(/^#{1,6}\s+/gm, "");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1");
+  s = s.replace(/(^|\s)\*([^*\n]+)\*/g, "$1$2").replace(/(^|\s)_([^_\n]+)_/g, "$1$2");
+  s = s.replace(/\n{3,}/g, "\n\n");
+  return s.trim();
+}
+// Copy a reply's readable text. Mirrors copyCodeText (same
+// clipboard + fallback path) and sets the same harness hook
+// with the copied string. The button shows a brief check-icon
+// state (SVG, same stroke language as the action icons).
+function copyMessageText(btn, text) {
+  window.__lastCopiedText = text;
+  const done = () => {
+    if (!btn || !btn.isConnected) return;
+    btn.innerHTML = MSG_ICONS.check;
+    btn.classList.add("copied");
+    btn.setAttribute("aria-label", t("msg_copied"));
+    btn.title = t("msg_copied");
+    setTimeout(() => {
+      if (!btn.isConnected) return;
+      btn.innerHTML = MSG_ICONS[btn.dataset.icon] || "";
+      btn.classList.remove("copied");
+      btn.setAttribute("aria-label", btn.dataset.label || "");
+      btn.title = btn.dataset.label || "";
+    }, 1500);
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+      return;
+    }
+  } catch (e) {}
+  fallbackCopy(text, done);
+}
+// Message action icons — polished inline SVG in the app's own
+// design language (thin outline stroke, uniform width, muted
+// color via currentColor), same stroke treatment as the chevron
+// SVG in the libraries bar. No text/emoji glyphs anywhere in
+// the action rows: the buttons carry an <svg> only, so they
+// render identically in both languages and at any font size.
+const MSG_ICON_ATTRS = 'width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+const MSG_ICONS = {
+  copy: '<svg ' + MSG_ICON_ATTRS + '><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  regenerate: '<svg ' + MSG_ICON_ATTRS + '><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  retry: '<svg ' + MSG_ICON_ATTRS + '><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  edit: '<svg ' + MSG_ICON_ATTRS + '><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>',
+  like: '<svg ' + MSG_ICON_ATTRS + '><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>',
+  dislike: '<svg ' + MSG_ICON_ATTRS + '><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H6.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>',
+  "read-aloud": '<svg ' + MSG_ICON_ATTRS + '><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>',
+  check: '<svg ' + MSG_ICON_ATTRS + '><polyline points="20 6 9 17 4 12"/></svg>'
+};
+function buildMessageActions(m, div, displayText) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+  const mk = (action, iconName, label) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "msg-action";
+    b.dataset.action = action;
+    b.dataset.icon = iconName;
+    b.dataset.label = label;
+    b.innerHTML = MSG_ICONS[iconName] || "";
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    return b;
+  };
+  if (m.who === "user") {
+    const retry = mk("retry", "retry", t("msg_retry"));
+    retry.addEventListener("click", async () => {
+      if (busyThreads.has(chatId)) { addChatMsg("bot", t("msg_resend_busy"), {}); return; }
+      const i = chatMsgs.indexOf(m);
+      if (i < 0) return;
+      // Delete the following bot reply, if one exists, then
+      // re-run the same text through the normal send path —
+      // no second user bubble (routeText never adds one).
+      // A failed resend must never fail silently: the deleted
+      // reply is kept so it can be restored, and the user gets
+      // an honest error instead of a vanished answer.
+      let deleted = null;
+      if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") deleted = chatMsgs.splice(i + 1, 1)[0];
+      saveCurrentChat();
+      renderChatLog();
+      const ok = await resendChatMessage(m.text || "", { mode: m.chat_mode || m.mode || currentMode });
+      if (!ok) {
+        if (deleted) { chatMsgs.splice(i + 1, 0, deleted); saveCurrentChat(); renderChatLog(); }
+        addChatMsg("bot", t("msg_resend_busy"), {});
+      }
+    });
+    const edit = mk("edit", "edit", t("msg_edit"));
+    edit.addEventListener("click", () => {
+      if (busyThreads.has(chatId)) return;
+      const ta = document.createElement("textarea");
+      ta.className = "msg-edit-input";
+      ta.value = m.text || "";
+      ta.rows = 2;
+      ta.setAttribute("aria-label", t("msg_edit_ph"));
+      const row = document.createElement("div");
+      row.className = "msg-edit-row";
+      const save = document.createElement("button");
+      save.type = "button"; save.className = "secondary"; save.dataset.edit = "save";
+      save.textContent = t("msg_save");
+      const cancel = document.createElement("button");
+      cancel.type = "button"; cancel.className = "secondary"; cancel.dataset.edit = "cancel";
+      cancel.textContent = t("msg_cancel");
+      row.appendChild(save); row.appendChild(cancel);
+      // The editor replaces the whole bubble; cancel restores
+      // via a full re-render (the record is unchanged).
+      div.innerHTML = "";
+      div.appendChild(ta); div.appendChild(row);
+      ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      const autogrow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 150) + "px"; };
+      ta.addEventListener("input", autogrow); autogrow();
+      cancel.addEventListener("click", () => { renderChatLog(); });
+      save.addEventListener("click", async () => {
+        const next = ta.value.trim();
+        if (!next || next === (m.text || "")) { renderChatLog(); return; }
+        // A send may have started while the editor was open
+        // (the composer stays live) — never delete the old
+        // reply into a busy thread; say so honestly instead.
+        if (busyThreads.has(chatId)) { renderChatLog(); addChatMsg("bot", t("msg_resend_busy"), {}); return; }
+        const i = chatMsgs.indexOf(m);
+        if (i < 0) { renderChatLog(); return; }
+        const oldText = m.text;
+        m.text = next;
+        let deleted = null;
+        if (chatMsgs[i + 1] && chatMsgs[i + 1].who === "bot") deleted = chatMsgs.splice(i + 1, 1)[0];
+        saveCurrentChat();
+        renderChatLog();
+        const ok = await resendChatMessage(next, { mode: m.chat_mode || m.mode || currentMode });
+        if (!ok) {
+          // Defense in depth: a failed resend restores the
+          // deleted reply AND the original question, and says
+          // so — never a duplicated or vanished answer.
+          m.text = oldText;
+          if (deleted) chatMsgs.splice(i + 1, 0, deleted);
+          saveCurrentChat();
+          renderChatLog();
+          addChatMsg("bot", t("msg_resend_busy"), {});
+        }
+      });
+    });
+    bar.appendChild(retry);
+    bar.appendChild(edit);
+    return bar;
+  }
+  // Bot reply: copy / regenerate / like / dislike / read aloud.
+  // Regenerate only exists when a user message precedes this
+  // reply (a greeting has none to re-run). Share was removed
+  // in the follow-up round (user request) — no share button.
+  const copy = mk("copy", "copy", t("msg_copy"));
+  copy.addEventListener("click", () => copyMessageText(copy, plainTextFromMarkdown(displayText || "")));
+  const idx = chatMsgs.indexOf(m);
+  let prevUser = null;
+  for (let i = idx - 1; i >= 0; i--) { if (chatMsgs[i].who === "user") { prevUser = chatMsgs[i]; break; } }
+  let regen = null;
+  if (prevUser) {
+    regen = mk("regenerate", "regenerate", t("msg_regenerate"));
+    regen.addEventListener("click", async () => {
+      if (busyThreads.has(chatId)) { addChatMsg("bot", t("msg_resend_busy"), {}); return; }
+      const j = chatMsgs.indexOf(m);
+      if (j < 0) return;
+      const deleted = chatMsgs.splice(j, 1)[0];
+      saveCurrentChat();
+      renderChatLog();
+      const ok = await resendChatMessage(prevUser.text || "", { mode: prevUser.chat_mode || prevUser.mode || currentMode });
+      if (!ok) {
+        // Defense in depth: a failed resend restores the
+        // deleted reply and says so — never a vanished answer.
+        chatMsgs.splice(j, 0, deleted);
+        saveCurrentChat();
+        renderChatLog();
+        addChatMsg("bot", t("msg_resend_busy"), {});
+      }
+    });
+  }
+  const like = mk("like", "like", t("msg_like"));
+  const dislike = mk("dislike", "dislike", t("msg_dislike"));
+  // Votes live on the stored record (local persistence only —
+  // no server endpoint): toggling updates the record + saves
+  // it, and paints the state in place — never a re-render, so
+  // a streaming reply and the typing indicator are untouched.
+  const paintVote = () => {
+    like.classList.toggle("active", m.vote === "like");
+    dislike.classList.toggle("active", m.vote === "dislike");
+    bar.classList.toggle("always", !!m.vote);
+  };
+  like.addEventListener("click", () => { m.vote = m.vote === "like" ? null : "like"; saveCurrentChat(); paintVote(); });
+  dislike.addEventListener("click", () => { m.vote = m.vote === "dislike" ? null : "dislike"; saveCurrentChat(); paintVote(); });
+  paintVote();
+  const read = mk("read-aloud", "read-aloud", t("msg_read_aloud"));
+  read.addEventListener("click", () => speakReply(displayText || "", m.lang));
+  bar.appendChild(copy);
+  if (regen) bar.appendChild(regen);
+  bar.appendChild(like);
+  bar.appendChild(dislike);
+  bar.appendChild(read);
+  return bar;
+}
 function buildMessageNode(m, opts) {
   opts = opts || {};
   const div = document.createElement("div");
-  div.className = "msg " + m.who;
+  div.className = "msg " + m.who + (m.partial ? " partial" : "");
   const text = (opts.text !== undefined) ? opts.text : (m.text || "");
   div.dir = isArabicText(text) ? "rtl" : "ltr";
   const hasCards = m.who === "bot" && Array.isArray(m.cards) && m.cards.length > 0;
   const parsedCards = !hasCards && m.who === "bot" ? parseFlashcardsText(m.text) : null;
   if (parsedCards) { m.cards = parsedCards; if (!m.kind) m.kind = "flashcards"; }
   const showDeck = hasCards || !!parsedCards;
-  let html = showDeck ? "" : (m.who === "bot" ? md(text) : esc(text));
+  let html = showDeck ? "" : (m.who === "bot" ? md(text) : renderUserText(text));
   // §91 (2b + deepthink): the message's OWN mode first
   // (chat_mode, then mode), falling back to the thread's
   // latest mode — never to "free" for a mode-scoped answer.
@@ -9109,6 +9990,12 @@ function buildMessageNode(m, opts) {
     // trace came back — say so honestly instead of showing
     // a plain answer as if it were an Ultra answer.
     html += '<div class="deepthink-note">' + esc(m.deepthinkNote) + '</div>';
+  }
+  // Stage C (item 5b): a streamed partial that never
+  // completed is labelled as partial, never shown as a
+  // finished reply.
+  if (m.who === "bot" && m.partial) {
+    html += '<div class="partial-note">' + esc(t("chat_partial")) + '</div>';
   }
   // §98 (C3): the server may flag an answer as stale
   // (stale_context:true on /qa/ask or /agent/chat) — render a
@@ -9173,6 +10060,13 @@ function buildMessageNode(m, opts) {
     }
     html += '</details>';
   }
+  // Phase 7 (libraries): a libraries answer carries its
+  // structured payload in m.lib (citations, groups, themes,
+  // bibliography, provider state) — rendered as source cards
+  // below the answer, never flattened into the plain citation
+  // line above (library citations have no doc_id, so
+  // formatCitation would render them as empty names).
+  if (m.who === "bot" && m.lib) html += libMessageHtml(m.lib, m.text);
   if (m.who === "bot" && m.kind) html += '<div class="nb-kind">' + esc(t("nb_kind_" + m.kind)) + '</div>';
   // §96 (P1-7): m.meta is stored but never rendered — the
   // source badge already says RAG/free; raw tokens like
@@ -9350,6 +10244,11 @@ function buildMessageNode(m, opts) {
     }
     div.appendChild(listen);
   }
+  // §108 (message actions): retry/edit on user bubbles;
+  // copy/regenerate/like/dislike/read-aloud/share on bot
+  // replies. Built from the message record, so a re-render
+  // (or reload) restores them with their state (votes).
+  div.appendChild(buildMessageActions(m, div, text));
   return div;
 }
 let _chatLogRendered = -1;
@@ -9468,16 +10367,45 @@ function syncThreadToServer(threadId) {
   if (!rec) return;
   api("/chat/sessions/" + encodeURIComponent(threadId), {
     method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null, version: nextChatVersion(threadId) })
+    // Fix round (edit-resend): carry this copy's timestamp,
+    // so a legitimate trim is not rejected by the server's
+    // shorter-array guard (§96 _is_stale_upsert).
+    body: JSON.stringify({ title: rec.title || "", messages: rec.msgs || [], notebook_id: rec.notebook_id || null, mode: rec.mode || "free", scope: rec.scope || null, updated_at: new Date(rec.updated || Date.now()).toISOString(), version: nextChatVersion(threadId) })
   }).then((res) => { if (res && typeof res.version === "number") noteChatVersion(threadId, res.version); }).catch(() => {});
 }
 function appendStoredBotMsg(threadId, text, opts) {
   appendStoredMsg(threadId, Object.assign({ who: "bot", text, source: null, grounding: null, citations: null, sources: null, meta: null, greeting: false }, opts || {}));
 }
+// §108 (double typing): one indicator per send. addChatTyping
+// is called by both a send entry point (sendChat, tutor
+// actions, dictation) and the routed path (sendLibraries),
+// so a libraries turn used to show TWO "Typing..." bubbles.
+// A per-thread refcount shares the one already showing:
+// each caller gets a handle, the bubble detaches only when
+// the last handle is released. Handles close over their own
+// record, so a stale handle can never detach a newer bubble,
+// and a direct log clear (querySelectorAll(".typing").remove())
+// is tolerated — the next add sees el.isConnected false and
+// starts a fresh record.
+const _chatTypingRecs = new Map(); // thread key -> {el, count, key}
+function releaseChatTypingRec(rec) {
+  if (!rec || rec.count <= 0) return;
+  rec.count--;
+  if (rec.count <= 0) {
+    if (_chatTypingRecs.get(rec.key) === rec) _chatTypingRecs.delete(rec.key);
+    if (rec.el.isConnected) rec.el.remove();
+  }
+}
 function addChatTyping(threadId) {
   // §88 (item 5): no typing indicator in a thread the send
   // does not belong to — the caller gets a no-op remover.
   if (threadId && threadId !== chatId) return { remove() {} };
+  const key = threadId || "";
+  const rec = _chatTypingRecs.get(key);
+  if (rec && rec.el.isConnected) {
+    rec.count++;
+    return { remove() { releaseChatTypingRec(rec); } };
+  }
   const log = $("chat-log");
   const div = document.createElement("div");
   div.className = "msg bot typing";
@@ -9485,7 +10413,9 @@ function addChatTyping(threadId) {
   const wasNear = logNearBottom(log);
   log.appendChild(div);
   if (wasNear) scrollLogToBottom(log);
-  return div;
+  const fresh = { el: div, count: 1, key };
+  _chatTypingRecs.set(key, fresh);
+  return { remove() { releaseChatTypingRec(fresh); } };
 }
 function refreshChatTypingLabels() {
   document.querySelectorAll("#chat-log .typing-label").forEach((el) => { el.textContent = t("tut_typing"); });
@@ -9505,7 +10435,7 @@ $("chat-attach-btn").addEventListener("click", () => $("chat-file").click());
 $("chat-file").addEventListener("change", () => {
   const f = $("chat-file").files[0];
   if (!f) return;
-  if (!isImageFile(f) && !isDocFile(f) && !isAudioFile(f)) {
+  if (!isImageFile(f) && !isDocFile(f) && !isCodeFile(f) && !isAudioFile(f)) {
     addChatMsg("bot", t("chat_err_filetype", { name: f.name }));
     $("chat-file").value = "";
     return;
@@ -9677,6 +10607,7 @@ async function onMicStopped() {
     typing.remove();
     const transcript = (job.result && job.result.transcript) || "";
     $("chat-input").value = transcript;
+    fitChatInput();
     addChatMsg("bot", t("chat_mic_heard") + (transcript || t("aud_empty")), { source: "transcript" });
     $("chat-input").focus();
   } catch (e) {
@@ -9756,9 +10687,26 @@ function ragContext(d) {
 // text, so it survives md() and a page text search, like the
 // server's saved .txt mark. The server mirrors this in Python
 // (_mark_unsourced_numbers) for the notebook actions.
+// §108 (libraries marking mirror of the server fix in
+// problem1_rag/notebooks.py): classical evidence writes ١٣ where
+// an answer writes 13 — fold Arabic-Indic (٠-٩) and Extended
+// Arabic-Indic (۰-۹) digits to Western digits before matching,
+// so the two spellings of the same number count as the same
+// number (a "13" the evidence states as ١٣ is sourced, never
+// «غير موثّق»).
+const AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const AR_DIGITS_EXT = "۰۱۲۳۴۵۶۷۸۹";
+function foldArabicDigits(s) {
+  return String(s).replace(/[٠-٩۰-۹]/g, (d) => {
+    const i = AR_DIGITS.indexOf(d);
+    if (i !== -1) return String(i);
+    return String(AR_DIGITS_EXT.indexOf(d));
+  });
+}
 function numberSourcedInText(canonical, contextText) {
   if (!contextText) return false;
-  const flat = contextText.replace(/,/g, "").replace(/٬/g, "");
+  const flat = foldArabicDigits(contextText.replace(/,/g, "").replace(/٬/g, ""));
+  canonical = foldArabicDigits(canonical);
   const variants = new Set([canonical]);
   const num = Number(canonical);
   if (Number.isFinite(num)) {
@@ -9777,7 +10725,7 @@ function markUnsourcedNumbers(answer, retrieved) {
   const contextText = chunks.map((r) => (r && r.text) || "").filter(Boolean).join("\n\n");
   if (!contextText) return answer;
   const mark = t("nb_unsourced");
-  const parts = String(answer).split(/(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\])/);
+  const parts = String(answer).split(/(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\]|\[L\d+\])/);
   const numRe = /(?<![\d.])\d[\d,]*(?:\.\d+)?%?(?!\d)/g;
   for (let i = 0; i < parts.length; i += 2) {
     const part = parts[i];
@@ -9793,8 +10741,13 @@ function markUnsourcedNumbers(answer, retrieved) {
         // through to the sourced check.
         if ((after.length > 1 && /\d/.test(after.charAt(1))) || atLineStart) return tok;
       }
-      // Line-start "1)" ordinal: structure, not a value.
-      if (tok.indexOf(".") === -1 && tok.indexOf("%") === -1 && after.charAt(0) === ")" && atLineStart) return tok;
+      // Line-start "1)" ordinal: structure, not a value. The same
+      // holds for a line-start "1-" / "1–" / "1—" ordinal — Arabic
+      // lists are commonly written "١- ..." / "1- ...", and the
+      // number there is the item's position, never a value to
+      // source-check (live failure: "1 (غير موثّق)- النية ..."
+      // stamped a list ordinal as unverified).
+      if (tok.indexOf(".") === -1 && tok.indexOf("%") === -1 && [")", "-", "–", "—"].includes(after.charAt(0)) && atLineStart) return tok;
       const canonical = tok.replace(/,/g, "").replace(/%$/, "");
       if (numberSourcedInText(canonical, contextText)) return tok;
       return tok + " (" + mark + ")";
@@ -9865,7 +10818,8 @@ async function askAgentChat(text, opts) {
   // force_search (only where the mode allows search); documents
   // sets use_documents (where the pill is enabled). Exactly one
   // flag ever rides on a message, never both. DeepThink is its
-  // own composable pill in all five modes (§101 item 2).
+  // own composable pill in all six modes (§101 item 2 +
+  // libraries mode).
   const effSource = effectiveSourceFor(mode);
   // §96 (Group F item 3): a composer tool (translate /
   // summarize / simplify) answers from the pasted text only —
@@ -9914,7 +10868,7 @@ async function askAgentChat(text, opts) {
   // it. The bubble stays up while the fallback runs, so the
   // user still sees what arrived instead of a dead gap.
   let d = null;
-  const acc = { text: "" };
+  const acc = { text: "", threadId: opts.threadId || chatId, mode: storedMode };
   try {
     d = await streamJsonEvents("/agent/chat/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, opts.threadId || null, type, data); else sseChatToken(acc, opts.threadId || null, type, data); });
   } catch (e) {
@@ -9978,14 +10932,25 @@ async function askAgentChat(text, opts) {
   // this message (body.deepthink, same condition as the
   // request below); when it was requested and NO trace came
   // back, the message carries an honest note instead of a
-  // silently plain answer — the server's own note when it
-  // sends one (deepthink_note), else the client-side note
-  // for the observed request/response. Never invent a
-  // thinking block client-side.
+  // silently plain answer — the note is already in the reply
+  // text (the server appends it there; Stage C item 4), so
+  // the client adds only the generic backstop note when the
+  // server reports no deepthink_status at all. Never invent
+  // a thinking block client-side.
   const thinking = d.thinking || (d.data && d.data.free_chat && d.data.free_chat.thinking) || null;
   const deepthinkSent = !!(pillDeepthink && pillEnabled(mode, "deepthink"));
-  const serverDeepthinkNote = d.deepthink_note || d.thinking_note ||
-    (d.data && d.data.free_chat && (d.data.free_chat.deepthink_note || d.data.free_chat.thinking_note)) || null;
+  // Stage C (item 4): the server NEVER sends deepthink_note
+  // (Stage B left it unsent deliberately) — the honest note
+  // is already appended into the reply text, so reading the
+  // field here could only render the note twice. Any truthy
+  // deepthink_status means the server handled the turn: "ok"
+  // (trace above), "reasoning_failed" / "no_thinking" (note
+  // in the text), or "not_attempted" (reasoning was never
+  // attempted on this reroute — e.g. the Documents-pill
+  // reroute — so a "no reasoning trace" note would be
+  // wrong). The generic note is only a backstop for a server
+  // that reports no status at all.
+  const dtStatus = d.deepthink_status || (d.data && d.data.free_chat && d.data.free_chat.deepthink_status) || null;
   // §100 (guard badge): a prompt-guard refusal is not a model
   // answer at all — the trace action `prompt_guard_blocked`
   // is emitted only by the two guard refusals (handle_message
@@ -10017,8 +10982,9 @@ async function askAgentChat(text, opts) {
     // when it reports a deepthink_status — the note is already
     // in the reply text, so adding the client generic note
     // would show it twice. The generic note is only a backstop
-    // for a server that reports no status at all.
-    deepthinkNote: (!thinking && deepthinkSent) ? (serverDeepthinkNote || (d.deepthink_status ? null : t("deepthink_no_thinking"))) : null,
+    // for a server that reports no status at all (Stage C:
+    // that includes "not_attempted" — a status, so no note).
+    deepthinkNote: (!thinking && deepthinkSent && !dtStatus) ? t("deepthink_no_thinking") : null,
     // §98 (C3): stale_context rides on the message so the
     // renderer can note it; absent/false = no note.
     staleContext: d.stale_context === true || (d.data && d.data.stale_context) === true,
@@ -10120,6 +11086,15 @@ async function routeText(text, opts) {
   // (id or null) = the resumed send's recorded scope.
   const nbId = opts.notebookId;
   const mode = opts.mode || currentMode;
+  // Libraries mode (2026-12-08): the mode IS the toggle — a
+  // message sent while the current mode is "libraries" goes
+  // to the live Shamela / Turath endpoints instead of the
+  // mode's normal path (same detour pattern as the Documents
+  // pill). The thread's mode is stamped on the reply, never
+  // rewritten. Branching on `mode` (not currentMode) keeps a
+  // resumed libraries send on the libraries path even if the
+  // user switched modes mid-flight.
+  if (mode === "libraries") { await sendLibraries(text, { threadId: tid, mode }); return; }
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
       const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -10330,7 +11305,7 @@ async function routeDocuments(text, opts) {
       // payload processed exactly like the non-stream response
       // below; ANY stream failure falls back to /qa/ask.
       let d = null;
-      const acc = { text: "" };
+      const acc = { text: "", threadId: tid, mode: threadMode };
       try {
         d = await streamJsonEvents("/qa/ask/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, tid, type, data); else sseChatToken(acc, tid, type, data); });
       } catch (e) {
@@ -10410,6 +11385,19 @@ async function routeDocuments(text, opts) {
 async function askRag(text, opts) {
   return routeDocuments(text, opts || {});
 }
+// §108 (composer): the input is an auto-growing textarea —
+// one row by default, growing with content up to ~5 lines
+// (~150px), then scrolling internally. Reset to "auto" first
+// so it can shrink again; an empty value stays one row. The
+// scrollHeight > 0 guard keeps jsdom (scrollHeight 0) from
+// collapsing the field to 0px.
+const CHAT_INPUT_MAX_HEIGHT = 150;
+function fitChatInput() {
+  const el = $("chat-input");
+  if (!el) return;
+  el.style.height = "auto";
+  if (el.value && el.scrollHeight > 0) el.style.height = Math.min(el.scrollHeight, CHAT_INPUT_MAX_HEIGHT) + "px";
+}
 async function sendChat() {
   // §88 (items 3 + 5): the busy flag is per-thread and is set
   // BEFORE the user bubble renders — the old code rendered
@@ -10434,6 +11422,7 @@ async function sendChat() {
   // the mode this message is sent in onto the stored message.
   addChatMsg("user", userText, { mode: currentMode, threadId });
   input.value = "";
+  fitChatInput();
   clearChatFile();
   const typing = addChatTyping(threadId);
   try {
@@ -10466,7 +11455,11 @@ async function sendChat() {
       try { await routeText(effective, { threadId }); } finally { t2.remove(); }
       return;
     }
-    if (file && isDocFile(file)) {
+    // Stage C (item 5d): code files upload as document
+    // sources exactly like .pdf/.txt (the server decodes
+    // them as UTF-8 through the same path) — without this
+    // the accepted attachment was silently ignored.
+    if (file && (isDocFile(file) || isCodeFile(file))) {
       if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
         typing.remove();
         addChatMsg("bot", t("auth_need_sign_in"), { threadId });
@@ -10486,7 +11479,7 @@ async function sendChat() {
         // Perf §3.4a: stream the RAG answer like routeDocuments
         // above; ANY stream failure falls back to /qa/ask.
         let d = null;
-        const acc = { text: "" };
+        const acc = { text: "", threadId, mode: currentMode };
         try {
           d = await streamJsonEvents("/qa/ask/stream", { question: text }, (type, data) => { if (type === "progress") sseChatProgress(acc, threadId, type, data); else sseChatToken(acc, threadId, type, data); });
         } catch (e) {
@@ -10559,7 +11552,11 @@ async function resumePendingSend() {
   const userIdx = rec.msgs.map((m) => m.who).lastIndexOf("user");
   if (userIdx < 0) { clearPendingSend(p.threadId); return false; }
   if ((rec.msgs[userIdx].text || "") !== p.text) { clearPendingSend(p.threadId); return false; }
-  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim())) { clearPendingSend(p.threadId); return false; }
+  // Stage C (item 5b): a persisted PARTIAL reply is not an
+  // answer — the generation never finished, so the pending
+  // send still resumes (and drops the partial first, below,
+  // so the fresh reply does not duplicate it).
+  if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim() && !m.partial)) { clearPendingSend(p.threadId); return false; }
   if (!PENDING_RESUME_MODES.includes(p.mode)) {
     addChatMsg("bot", t("chat_interrupted"), { threadId: p.threadId });
     clearPendingSend(p.threadId);
@@ -10568,6 +11565,9 @@ async function resumePendingSend() {
   busyThreads.add(p.threadId);
   refreshSendButton();
   try {
+    // Stage C (item 5b): the resumed generation supersedes
+    // any partial persisted before the reload.
+    dropStreamPartial(p.threadId);
     await routeText(p.text, { threadId: p.threadId, mode: p.mode || "free",
       notebookId: p.scope && p.scope.type === "notebook" ? p.scope.notebookId : null,
       forceLibrary: !(p.scope && p.scope.type === "notebook") });
@@ -10576,6 +11576,42 @@ async function resumePendingSend() {
   } finally {
     clearPendingSend(p.threadId);
     busyThreads.delete(p.threadId);
+    refreshSendButton();
+  }
+  return true;
+}
+// §108 (message actions): re-run a message's generation
+// WITHOUT adding a second user bubble — the retry, edit-save
+// and regenerate actions all funnel here. Modeled on
+// resumePendingSend (same guards, same routeText entry, same
+// typing-indicator discipline): the busy flag is per-thread,
+// the pending-send record is saved so a reload mid-flight
+// recovers it, and the reply lands in this thread even if the
+// user switches threads. Returns false when nothing was sent
+// (busy thread or empty text).
+async function resendChatMessage(text, opts) {
+  opts = opts || {};
+  const threadId = opts.threadId || chatId;
+  if (busyThreads.has(threadId)) return false;
+  if (!text || !String(text).trim()) return false;
+  const mode = opts.mode || currentMode;
+  busyThreads.add(threadId);
+  refreshSendButton();
+  // Stage C (item 5b): a retry / edit-resend supersedes any
+  // partial persisted from the interrupted attempt.
+  dropStreamPartial(threadId);
+  savePendingSend({ threadId, text, mode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
+  const typing = addChatTyping(threadId);
+  try {
+    await routeText(text, { threadId, mode,
+      notebookId: opts.notebookId !== undefined ? opts.notebookId : (currentScope && currentScope.type === "notebook" ? currentScope.notebookId : null),
+      forceLibrary: opts.forceLibrary });
+  } catch (e) {
+    addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId });
+  } finally {
+    typing.remove();
+    clearPendingSend(threadId);
+    busyThreads.delete(threadId);
     refreshSendButton();
   }
   return true;
@@ -10651,7 +11687,8 @@ if (_docListenBtn) _docListenBtn.addEventListener("click", () => { sendListenSum
 refreshTutorActions();
 refreshScrollBottomBtns();
 $("chat-send-btn").addEventListener("click", () => { sendChat(); });
-$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!chatBusy) $("chat-send-btn").click(); } });
+$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!chatBusy) $("chat-send-btn").click(); } });
+$("chat-input").addEventListener("input", fitChatInput);
 const pillDt = $("pill-deepthink");
 if (pillDt) pillDt.addEventListener("click", () => togglePill("deepthink"));
 // §86: the caret opens the level picker WITHOUT toggling the
@@ -10707,6 +11744,487 @@ $("source-selector").addEventListener("keydown", (e) => {
   setSource(next.dataset.source);
   next.focus();
 });
+// Libraries mode (2026-12-08): live Shamela / Turath search
+// UI. The scope/mode state lives next to the source selector
+// state (above); everything below is the bar, the provider
+// indicators, the send path and the message rendering.
+// Libraries is a sixth mode now, not a routing override —
+// routeText diverts on currentMode === "libraries", and the
+// bar is that mode's composer control, visible only there.
+function libBookId() {
+  const el = $("lib-book-id");
+  const v = el ? el.value.trim() : "";
+  return v || null;
+}
+function libSetScope(v) {
+  if (!LIB_SCOPES.includes(v)) return;
+  libScope = v;
+  try { localStorage.setItem("documind-lib-scope", libScope); } catch (e) {}
+  refreshLibrariesBar();
+}
+function libSetMode(v) {
+  if (!LIB_MODES.includes(v)) return;
+  libMode = v;
+  try { localStorage.setItem("documind-lib-mode", libMode); } catch (e) {}
+  refreshLibrariesBar();
+}
+function libSetDetailsOpen(open) {
+  libDetailsOpen = !!open;
+  try { localStorage.setItem("documind-lib-details", libDetailsOpen ? "open" : "closed"); } catch (e) {}
+  refreshLibrariesBar();
+}
+function refreshLibrariesBar() {
+  // Libraries mode (2026-12-08): the bar is this mode's
+  // composer control — visible ONLY while the current mode is
+  // "libraries", hidden in every other mode. There is no
+  // toggle pill anymore; the mode slider is the only entry.
+  const bar = $("libraries-bar");
+  if (bar) bar.hidden = currentMode !== "libraries";
+  // §107: header toggle + one-line summary of the current
+  // picks, composed from the existing scope/mode label keys
+  // (so it follows the UI language via applyLang ->
+  // applyModeUI -> here). Ellipsis truncation is CSS.
+  const toggle = $("lib-details-toggle");
+  if (toggle) toggle.setAttribute("aria-expanded", libDetailsOpen ? "true" : "false");
+  const det = $("lib-details");
+  if (det) det.hidden = !libDetailsOpen;
+  const sum = $("lib-details-summary");
+  if (sum) sum.textContent = t("lib_scope_" + libScope) + " · " + t("lib_mode_" + libMode);
+  document.querySelectorAll("#lib-scope-selector [data-lib-scope]").forEach((b) => {
+    b.setAttribute("aria-checked", b.dataset.libScope === libScope ? "true" : "false");
+  });
+  document.querySelectorAll("#lib-mode-selector [data-lib-mode]").forEach((b) => {
+    b.setAttribute("aria-checked", b.dataset.libMode === libMode ? "true" : "false");
+  });
+  if (currentMode === "libraries" && !libProvidersLoaded) refreshLibraryProviders();
+  else renderLibraryProviders();
+}
+function libLibraryName(name) {
+  if (name === "shamela") return t("lib_library_shamela");
+  if (name === "turath") return t("lib_library_turath");
+  return name || "";
+}
+function renderLibraryProviders() {
+  const slot = $("lib-provider-status");
+  if (!slot) return;
+  if (!libProviderStatus) { slot.textContent = ""; return; }
+  slot.innerHTML = "";
+  ["shamela", "turath"].forEach((name) => {
+    const st = libProviderStatus[name] || "unknown";
+    const span = document.createElement("span");
+    span.className = "lib-provider";
+    const dot = document.createElement("span");
+    dot.className = "lib-dot " + st;
+    span.appendChild(dot);
+    const label = document.createElement("span");
+    label.textContent = libLibraryName(name) + " · " + t(
+      st === "ok" ? "lib_provider_ok"
+      : st === "error" ? "lib_provider_error"
+      : st === "disabled" ? "lib_provider_disabled" : "lib_provider_unknown");
+    span.appendChild(label);
+    slot.appendChild(span);
+  });
+}
+async function refreshLibraryProviders() {
+  // One attempt per open: a failed check shows the honest
+  // error text, it does not silently retry or fake a status.
+  libProvidersLoaded = true;
+  let prov = null, health = null;
+  try { prov = await api("/libraries/providers"); } catch (e) { prov = null; }
+  try { health = await api("/libraries/health"); } catch (e) { health = null; }
+  if (!prov && !health) {
+    const slot = $("lib-provider-status");
+    if (slot) slot.textContent = t("lib_providers_error");
+    return;
+  }
+  const status = {};
+  const enabled = {};
+  if (prov && Array.isArray(prov.providers)) prov.providers.forEach((p) => { if (p && p.name) enabled[p.name] = !!p.enabled; });
+  if (health && health.providers) Object.keys(health.providers).forEach((name) => {
+    const s = health.providers[name] && health.providers[name].status;
+    status[name] = s === "ok" ? "ok" : s === "disabled" ? "disabled" : s === "error" ? "error" : "unknown";
+  });
+  ["shamela", "turath"].forEach((name) => {
+    if (!status[name]) status[name] = enabled[name] === false ? "disabled" : "unknown";
+  });
+  libProviderStatus = status;
+  renderLibraryProviders();
+}
+function updateLibProvidersFromResponse(providers) {
+  // An answer's providers map refreshes the bar's dots
+  // without another round trip: "success" -> ok, any other
+  // reported status -> error. Unknown names are never added.
+  if (!providers || typeof providers !== "object") return;
+  const status = Object.assign({}, libProviderStatus || {});
+  Object.keys(providers).forEach((name) => {
+    const s = providers[name] && providers[name].status;
+    if (s === "success") status[name] = "ok";
+    else if (typeof s === "string" && s) status[name] = "error";
+  });
+  libProviderStatus = status;
+  renderLibraryProviders();
+}
+// A source link is rendered ONLY when the server returned a
+// well-formed http(s) URL for that exact result — never
+// constructed from a book id, page or title (spec §6, §12).
+function libSafeUrl(u) {
+  if (typeof u !== "string") return null;
+  const s = u.trim();
+  if (!/^https?:\/\/\S+$/i.test(s)) return null;
+  try {
+    const p = new URL(s);
+    return (p.protocol === "http:" || p.protocol === "https:") ? s : null;
+  } catch (e) { return null; }
+}
+function libStatusText(st) {
+  return st === "verified" ? t("lib_cite_verified")
+    : st === "unavailable" ? t("lib_cite_unavailable") : t("lib_cite_partial");
+}
+function libStatusOf(c) {
+  return c && c.citation_status === "verified" ? "verified"
+    : c && c.citation_status === "unavailable" ? "unavailable" : "partial";
+}
+// The backend assigns evidence IDs positionally — L<n> is the
+// n-th evidence item (citations.py evidence_id: index 0 ->
+// "L1"), and /qa/ask + /libraries/compare + /libraries/research
+// all return the same evidence order in `retrieved`. The
+// excerpt is the provider's verbatim passage, truncated for
+// display only (never presented as the full page).
+function libExcerptFor(lib, evidenceId) {
+  const m = /^L(\d+)$/.exec(evidenceId || "");
+  if (!m || !Array.isArray(lib.retrieved)) return "";
+  const item = lib.retrieved[parseInt(m[1], 10) - 1];
+  const text = item && typeof item.text === "string" ? item.text.trim() : "";
+  if (!text) return "";
+  return text.length > 600 ? text.slice(0, 600).replace(/\s+$/, "") + " …" : text;
+}
+function libCitationHtml(c, i, excerpt) {
+  c = c || {};
+  const st = libStatusOf(c);
+  const evId = c.evidence_id || ("L" + (i + 1));
+  const parts = [];
+  if ((c.author || "").trim()) parts.push(esc(c.author));
+  const vol = c.volume_label || (c.volume != null ? t("lib_volume", { v: c.volume }) : "");
+  if (vol) parts.push(esc(vol));
+  const pg = c.printed_page != null ? c.printed_page : c.page;
+  if (pg != null) parts.push(esc(t("lib_page", { p: pg })));
+  parts.push(esc(c.edition ? c.edition : t("lib_edition_missing")));
+  if ((c.publisher || "").trim()) parts.push(esc(c.publisher));
+  if (c.source_library) parts.push(esc(libLibraryName(c.source_library)));
+  const url = libSafeUrl(c.source_url);
+  let html = '<div class="lib-cite lib-cite-' + st + '"><div class="lib-cite-head"><span class="lib-cite-id">' + esc(evId) + '</span>';
+  if ((c.book_title || "").trim()) html += '<span class="lib-cite-title">' + esc(c.book_title) + '</span>';
+  html += '<span class="lib-cite-status">' + esc(libStatusText(st)) + '</span></div>';
+  if (parts.length) html += '<div class="lib-cite-meta">' + parts.join(" · ") + '</div>';
+  if (excerpt) html += '<div class="lib-cite-text">' + esc(excerpt) + '</div>';
+  if (url) html += '<div><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(t("lib_open_source")) + '</a></div>';
+  return html + '</div>';
+}
+function libPartialHtml(lib) {
+  if (!lib.partial_failure) return "";
+  const down = [];
+  const providers = lib.providers || {};
+  Object.keys(providers).forEach((name) => {
+    const s = providers[name] && providers[name].status;
+    if (s && s !== "success") down.push(libLibraryName(name));
+  });
+  // No names -> no warning: a provider is never named down
+  // without the response actually saying so.
+  if (!down.length) return "";
+  if (down.length >= 2) return '<div class="lib-warning">' + esc(t("lib_partial_all")) + '</div>';
+  return '<div class="lib-warning">' + esc(t("lib_partial", { name: down.join("، ") })) + '</div>';
+}
+// Comparison sections render in the spec §8 canonical order;
+// a heading the server sent that is not in the list still
+// renders (never dropped silently), after the known ones.
+const LIB_COMPARE_HEADINGS = ["موضوع المسألة", "القول الأول ومصدره", "القول الثاني ومصدره", "القول الثالث ومصدره", "القول الرابع ومصدره", "القول الخامس ومصدره", "أوجه الاتفاق", "أوجه الاختلاف", "ملاحظات على اختلاف الطبعات أو النقل", "خلاصة مقارنة", "المصادر الأصلية"];
+function libSectionsHtml(sections) {
+  if (!sections || typeof sections !== "object") return "";
+  let html = "";
+  const render = (h) => {
+    const text = sections[h];
+    if (typeof text !== "string" || !text.trim()) return;
+    html += '<div class="lib-section"><h4>' + esc(h) + '</h4><div>' + md(text) + '</div></div>';
+  };
+  LIB_COMPARE_HEADINGS.forEach(render);
+  Object.keys(sections).forEach((h) => { if (LIB_COMPARE_HEADINGS.indexOf(h) === -1) render(h); });
+  return html;
+}
+// One card per scholar (group): the group's book / author /
+// edition, then each passage with its own [L<n>], volume,
+// page and verified link. Editions are never merged — the
+// grouping key already carries the edition (phase 6).
+function libGroupsHtml(groups) {
+  if (!Array.isArray(groups) || !groups.length) return "";
+  let html = "";
+  groups.forEach((g) => {
+    const passages = Array.isArray(g.passages) ? g.passages : [];
+    const statuses = passages.map((p) => p.citation_status);
+    const st = statuses.length && statuses.every((s) => s === "verified") ? "verified"
+      : statuses.length && statuses.every((s) => s === "unavailable") ? "unavailable" : "partial";
+    const meta = [];
+    if ((g.author || "").trim()) meta.push(esc(g.author));
+    meta.push(esc(g.edition ? g.edition : (g.edition_note || t("lib_edition_missing"))));
+    if ((g.publisher || "").trim()) meta.push(esc(g.publisher));
+    if ((g.editor || "").trim()) meta.push(esc(g.editor));
+    if (g.source_library) meta.push(esc(libLibraryName(g.source_library)));
+    let card = '<div class="lib-cite lib-cite-' + st + '"><div class="lib-cite-head">';
+    if ((g.book_title || "").trim()) card += '<span class="lib-cite-title">' + esc(g.book_title) + '</span>';
+    card += '<span class="lib-cite-status">' + esc(libStatusText(st)) + '</span></div>';
+    if (meta.length) card += '<div class="lib-cite-meta">' + meta.join(" · ") + '</div>';
+    passages.forEach((p) => {
+      const text = (p.text || "").trim();
+      if (text) card += '<div class="lib-cite-text">' + esc(text.length > 600 ? text.slice(0, 600).replace(/\s+$/, "") + " …" : text) + '</div>';
+      const bits = [];
+      if (p.evidence_id) bits.push(esc(p.evidence_id));
+      const vol = p.volume_label || (p.volume != null ? t("lib_volume", { v: p.volume }) : "");
+      if (vol) bits.push(esc(vol));
+      const pg = p.printed_page != null ? p.printed_page : p.page;
+      if (pg != null) bits.push(esc(t("lib_page", { p: pg })));
+      const url = libSafeUrl(p.source_url);
+      if (bits.length || url) card += '<div class="lib-cite-meta">' + bits.join(" · ") + (url ? (bits.length ? " · " : "") + '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(t("lib_open_source")) + '</a>' : "") + '</div>';
+    });
+    html += card + '</div>';
+  });
+  return html;
+}
+// Stage C (item 3): strip structured bodies out of the flat
+// answer text. The server returns BOTH the full text
+// (comparison / summary) AND the parsed sections/themes —
+// every section body is a substring of the flat text, so
+// rendering both shows the whole answer twice. The flat
+// text keeps only the lead prose (and the trailing notes,
+// which live in no section); the sections/themes render
+// below it from libMessageHtml. With the Stage A payload
+// the research summary is already lead-only, so this is a
+// no-op there — it is the guard for a stale / duplicative
+// payload, and the real fix for Compare, whose comparison
+// text still carries every section body.
+function libStripStructured(text, parts) {
+  parts = (parts || []).filter((p) => p && typeof p.body === "string" && p.body.trim());
+  if (!parts.length) return text || "";
+  const normHeading = (s) => String(s || "").trim()
+    .replace(/^\s*#{1,3}\s*/, "").replace(/^\s*\d+[.\-\)]\s*/, "")
+    .replace(/^\*\*/, "").replace(/\*\*\s*$/, "").replace(/\s*[:：]\s*$/, "").trim();
+  const lines = String(text || "").split("\n");
+  const nonEmpty = lines.map((t, i) => ({ i, t: (t || "").trim() })).filter((o) => o.t);
+  const dropIdx = new Set();
+  parts.forEach((p) => {
+    // Heading line (compare: the section title; research:
+    // "الموضوع: <title>").
+    if (p.heading) {
+      const want = normHeading(p.heading);
+      lines.forEach((line, i) => { if (normHeading(line) === want) dropIdx.add(i); });
+    }
+    // Body: a run of non-empty lines, verbatim (blank lines
+    // inside the body are skipped on both sides).
+    const bodyLines = p.body.split("\n").map((s) => (s || "").trim()).filter(Boolean);
+    if (!bodyLines.length) return;
+    for (let s = 0; s + bodyLines.length <= nonEmpty.length; s++) {
+      let ok = true;
+      for (let j = 0; j < bodyLines.length; j++) if (nonEmpty[s + j].t !== bodyLines[j]) { ok = false; break; }
+      if (ok) { for (let j = 0; j < bodyLines.length; j++) dropIdx.add(nonEmpty[s + j].i); break; }
+    }
+  });
+  // The disagreement marker line ("الخلاف الحقيقي: نعم/لا")
+  // is metadata, not section content — the badge below
+  // carries it; an orphaned marker line in the lead would
+  // read as a verdict with no context.
+  lines.forEach((line, i) => { if (/^\s*الخلاف الحقيقي\s*[:：]\s*(نعم|لا)\s*$/.test(line || "")) dropIdx.add(i); });
+  const kept = lines.filter((_, i) => !dropIdx.has(i));
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function libMessageHtml(lib, answerText) {
+  lib = lib || {};
+  let html = "";
+  html += libPartialHtml(lib);
+  if (lib.kind === "compare") {
+    html += libSectionsHtml(lib.sections);
+    html += libGroupsHtml(lib.groups);
+    // The disagreement badge only renders when the compare
+    // actually produced sections or groups — never on an
+    // error / empty reply.
+    const hasCompare = (lib.sections && Object.keys(lib.sections).length) || (lib.groups && lib.groups.length);
+    if (hasCompare) {
+      // Stage C (item 2): the badge follows the ANSWER's
+      // language, not the UI default — an Arabic answer with
+      // the default English UI used to wear the English
+      // "Whether the scholars disagree..." line. And when the
+      // evidence holds a single source there is no verdict
+      // to badge at all — the single-source admission
+      // replaces the badge, never an "unknown" line.
+      const ansLang = isArabicText(answerText) ? "ar" : "en";
+      if (lib.single_source) {
+        html += '<div class="lib-note">' + esc(tLang("lib_single_source", ansLang)) + '</div>';
+      } else {
+        html += '<div class="lib-note">' + esc(lib.disagreement_found === true ? tLang("lib_disagreement_yes", ansLang)
+          : lib.disagreement_found === false ? tLang("lib_disagreement_no", ansLang) : tLang("lib_disagreement_unknown", ansLang)) + '</div>';
+      }
+    }
+  } else if (lib.kind === "research") {
+    const themes = Array.isArray(lib.themes) ? lib.themes : [];
+    themes.forEach((th) => {
+      html += '<div class="lib-section">';
+      if (th.title) html += '<h4>' + esc(th.title) + '</h4>';
+      if ((th.text || "").trim()) html += '<div>' + md(th.text) + '</div>';
+      if (Array.isArray(th.evidence_ids) && th.evidence_ids.length) html += '<div class="lib-cite-meta">' + th.evidence_ids.map(esc).join(", ") + '</div>';
+      html += '</div>';
+    });
+    html += libGroupsHtml(lib.groups);
+    const bib = Array.isArray(lib.bibliography) ? lib.bibliography : [];
+    if (bib.length) {
+      html += '<div class="lib-subhead">' + esc(t("lib_bibliography")) + ' (' + bib.length + ')</div>';
+      bib.forEach((c, i) => { html += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+    } else if (!lib.error) {
+      html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
+    }
+    if ((lib.coverage_note || "").trim()) html += '<div class="lib-note">' + esc(lib.coverage_note) + '</div>';
+  } else {
+    const citations = Array.isArray(lib.citations) ? lib.citations : [];
+    if (citations.length) {
+      html += '<div class="lib-subhead">' + esc(t("lib_sources")) + ' (' + citations.length + ')</div>';
+      citations.forEach((c, i) => { html += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+    } else if (!lib.error) {
+      html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
+    }
+  }
+  return html;
+}
+async function sendLibraries(text, opts) {
+  opts = opts || {};
+  const tid = opts.threadId || null;
+  const threadMode = (typeof opts.mode === "string" && opts.mode.trim()) ? opts.mode.trim() : currentMode;
+  const scope = libScope;
+  const bookId = libBookId();
+  // DeepThink in libraries mode (2026-12-08): the flag rides
+  // on libraries turns too, like /agent/chat turns — the
+  // resumed-send mode (threadMode) gates it, not the mode
+  // the user happens to be looking at now.
+  const deepthinkSent = pillDeepthink && pillEnabled(threadMode, "deepthink");
+  const typing = addChatTyping(tid);
+  try {
+    if (libMode === "compare") {
+      // Stage C (item 1): no client-side limit — the server
+      // (Stage A) forces the Compare pool to 20; the old
+      // `limit: 10` pinned here silently defeated it.
+      const body = { question: text, source_scope: scope };
+      if (bookId) body.book_id = bookId;
+      if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
+      const d = await api("/libraries/compare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      typing.remove();
+      updateLibProvidersFromResponse(d.providers);
+      // Stage C (item 3): the flat comparison text carries
+      // every section body — render only its lead prose
+      // here; the sections render below from lib.sections.
+      // An empty lead with sections present renders no
+      // flat text at all (never the misleading "no passages"
+      // note — the sections ARE the answer).
+      const cmpSections = d.sections || {};
+      const cmpFlat = libStripStructured(d.comparison || "", Object.keys(cmpSections).map((h) => ({ heading: h, body: cmpSections[h] })));
+      addChatMsg("bot", (cmpFlat.trim()) || (Object.keys(cmpSections).length ? "" : t("lib_empty")), { source: "libraries", mode: threadMode, threadId: tid,
+        thinking: d.thinking || null,
+        deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
+        // Stage C (item 4): the server never sends
+        // deepthink_note — the honest note is already in the
+        // reply text — and any truthy deepthink_status means
+        // the server handled it (ok / failed-with-note /
+        // not_attempted). The generic note is only a backstop
+        // for a server that reports no status at all.
+        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.single_source && !d.deepthink_status)
+          ? t("deepthink_no_thinking") : null,
+        lib: { kind: "compare", sections: cmpSections, groups: d.groups || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, disagreement_found: (d.disagreement_found === undefined ? null : d.disagreement_found), single_source: !!d.single_source, empty: !(d.comparison && d.comparison.trim()) } });
+      maybeExtractMemories(text);
+      return;
+    }
+    if (libMode === "research") {
+      const body = { topic: text, source_scope: scope, max_searches: 5, max_candidates: 20 };
+      if (bookId) body.book_id = bookId;
+      if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
+      const d = await api("/libraries/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      typing.remove();
+      updateLibProvidersFromResponse(d.providers);
+      // Stage C (item 3): render the summary as lead prose
+      // only — strip any theme body a stale payload still
+      // carries in it, so a theme is never shown twice. With
+      // the Stage A payload this is a no-op (the summary is
+      // already lead + notes). An empty lead with themes
+      // present renders no flat text (never lib_empty).
+      const resThemes = d.themes || [];
+      const resFlat = libStripStructured(d.summary || "", resThemes.map((th) => ({ heading: (th.title || "").trim() ? "الموضوع: " + (th.title || "").trim() : "", body: th.text || "" })));
+      addChatMsg("bot", (resFlat.trim()) || (resThemes.length ? "" : t("lib_empty")), { source: "libraries", mode: threadMode, threadId: tid,
+        thinking: d.thinking || null,
+        deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
+        // Stage C (item 4): see the compare branch — no
+        // deepthink_note read; generic note only when the
+        // server reports no status at all.
+        deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.deepthink_status)
+          ? t("deepthink_no_thinking") : null,
+        lib: { kind: "research", themes: resThemes, groups: d.groups || [], bibliography: d.bibliography || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, coverage_note: d.coverage_note || "", empty: !(d.summary && d.summary.trim()) } });
+      maybeExtractMemories(text);
+      return;
+    }
+    const body = { question: text, scope: { type: "libraries", source_scope: scope, book_id: bookId } };
+    if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
+    const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    typing.remove();
+    const libProviders = (d.libraries && d.libraries.providers) || {};
+    updateLibProvidersFromResponse(libProviders);
+    addChatMsg("bot", (d.answer && d.answer.trim()) || t("lib_empty"), { source: "libraries", mode: threadMode, threadId: tid,
+      thinking: d.thinking || null,
+      deepthinkEffort: d.deepthink_effort || (deepthinkSent ? pillEffort : null),
+      // Abstention is not a DeepThink failure — no note when
+      // the answer abstained or the evidence was insufficient.
+      // Stage C (item 4): see the compare branch — no
+      // deepthink_note read; generic note only when the
+      // server reports no status at all.
+      deepthinkNote: (!d.thinking && deepthinkSent && !d.abstained && !d.insufficient_evidence && !d.deepthink_status)
+        ? t("deepthink_no_thinking") : null,
+      lib: { kind: "question", citations: d.citations || [], retrieved: d.retrieved || [], providers: libProviders, partial_failure: !!(d.libraries && d.libraries.partial_failure), insufficient_evidence: !!d.insufficient_evidence, abstained: !!d.abstained, empty: !(d.citations && d.citations.length) } });
+    maybeExtractMemories(text);
+  } catch (e) {
+    typing.remove();
+    addChatMsg("bot", t("lib_error", { err: (e && e.message) || String(e) }), { source: "libraries", mode: threadMode, threadId: tid,
+      lib: { kind: libMode, error: true, citations: [], retrieved: [], providers: {}, partial_failure: false } });
+  }
+}
+// §107: ONE delegated click handler on the bar container for
+// the scope segments, the mode segments and the details
+// toggle (replacing the per-button listeners). Delegation
+// keeps taps working even if a segment node is ever
+// re-created, and a tap on a segment's inner <span> still
+// resolves via closest(). (The old Libraries pill kept its
+// own direct listener here; the pill is gone — the mode
+// slider is the only entry now.)
+$("libraries-bar").addEventListener("click", (ev) => {
+  const scopeBtn = ev.target && ev.target.closest ? ev.target.closest("[data-lib-scope]") : null;
+  if (scopeBtn) { libSetScope(scopeBtn.dataset.libScope); return; }
+  const modeBtn = ev.target && ev.target.closest ? ev.target.closest("[data-lib-mode]") : null;
+  if (modeBtn) { libSetMode(modeBtn.dataset.libMode); return; }
+  if (ev.target && ev.target.closest && ev.target.closest("#lib-details-toggle")) {
+    libSetDetailsOpen(!libDetailsOpen);
+  }
+});
+// §96 (P2-7) pattern for the two new radiogroups: arrow keys
+// move across the segments, RTL-aware.
+function libRadiogroupKeys(id, attr, setter) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const segs = [...el.querySelectorAll("[" + attr + "]")];
+    if (segs.length < 2) return;
+    const rtl = document.documentElement.dir === "rtl";
+    const step = (e.key === "ArrowRight" ? 1 : -1) * (rtl ? -1 : 1);
+    const cur = segs.findIndex((b) => b.getAttribute("aria-checked") === "true");
+    const next = segs[(cur < 0 ? 0 : cur + step + segs.length) % segs.length];
+    e.preventDefault();
+    setter(next.getAttribute(attr));
+    next.focus();
+  });
+}
+libRadiogroupKeys("lib-scope-selector", "data-lib-scope", libSetScope);
+libRadiogroupKeys("lib-mode-selector", "data-lib-mode", libSetMode);
+refreshLibrariesBar();
 applyPills();
 
 

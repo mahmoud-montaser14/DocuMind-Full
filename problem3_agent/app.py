@@ -71,7 +71,7 @@ class ChatRequest(BaseModel):
     # the main chat never searches the library unasked.
     check_documents: bool = False
     # Unified modes (server P3 build, §92): the chat mode for
-    # this turn — one of the 5 listed ids in GET /agent/modes,
+    # this turn — one of the 6 listed ids in GET /agent/modes,
     # or one of the 9 legacy ids (socratic, quiz, flashcards,
     # audio_overview, voice, study_plan, summarize, translate,
     # simplify), which stay accepted with their existing
@@ -103,11 +103,11 @@ class ChatRequest(BaseModel):
 @router.get("/modes")
 def modes():
     """The unified-modes registry the client renders its mode
-    picker from: the 5 listed modes (§92) with labels, groups,
-    placeholders, suggestion chips and which pills each mode
-    allows. The 9 legacy modes are never listed here — they
-    stay accepted by POST /agent/chat, not shown in the
-    picker."""
+    picker from: the 6 listed modes (§92 + libraries mode) with
+    labels, groups, placeholders, suggestion chips and which
+    pills each mode allows. The 9 legacy modes are never listed
+    here — they stay accepted by POST /agent/chat, not shown in
+    the picker."""
     from .modes import MODE_GROUPS
     return {"modes": list_modes(), "groups": MODE_GROUPS}
 

@@ -288,7 +288,7 @@ def test_upload_rejects_unsupported_type_and_saves_nothing():
                     files=[("files", ("evil.exe", b"MZ" + b"\x00" * 10,
                                       "application/octet-stream"))])
     assert r.status_code == 400, r.text
-    assert "only .pdf and .txt" in r.json()["detail"]
+    assert "only .pdf, .txt and source-code files" in r.json()["detail"]
     assert _saved_files() == before_files
     assert len(store) == before_chunks
 

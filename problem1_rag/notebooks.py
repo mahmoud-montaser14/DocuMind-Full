@@ -1181,10 +1181,20 @@ def _number_sourced(canonical: str, context_text: str) -> bool:
     Matching is on digit boundaries in a comma-stripped
     context, so "49" matches "49" and "49.0" but not "490"
     or "149". No context at all means unsourced — a number
-    with nothing to check against cannot be called sourced."""
+    with nothing to check against cannot be called sourced.
+    Arabic-Indic digits (٠-٩) and Extended Arabic-Indic digits
+    (۰-۹) in the CONTEXT are folded to Western digits first:
+    classical evidence writes ١٣ where an answer writes 13,
+    and the two spellings of the same number must count as
+    the same number (a "13" the evidence states as ١٣ is
+    sourced, never «غير موثّق»)."""
     if not context_text:
         return False
+    _AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+                               "01234567890123456789")
     flat = context_text.replace(",", "").replace("٬", "")
+    flat = flat.translate(_AR_DIGITS)
+    canonical = canonical.translate(_AR_DIGITS)
     variants = {canonical}
     try:
         num = float(canonical)
@@ -1212,7 +1222,11 @@ def _number_sourced(canonical: str, context_text: str) -> bool:
 # _render_studio_text uses, so it survives markdown rendering
 # and a page text search alike.
 _UNSOURCED_MARK = " (غير موثّق)"
-_SKIP_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\])")
+# Spans never number-marked: code (fences + inline), [doc#...]
+# chunk citations — and, since phases 4–5, [L<n>] library
+# evidence citations (the digit inside "[L1]" is an evidence
+# ID, never a value to source-check).
+_SKIP_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\[doc#[^\]]*\]|\[L\d+\])")
 _NUMBER_TOKEN_RE = re.compile(
     r"(?<!\d)(?<!\.)\d[\d,]*(?:\.\d+)?%?(?!\d)")
 
@@ -1252,8 +1266,15 @@ def _mark_unsourced_numbers(text: str, context_text: str) -> str:
                         or at_line_start:
                     return tok
             # Line-start "1)" ordinal: structure, not a value.
+            # The same holds for a line-start "1-" / "1–" /
+            # "1—" ordinal — Arabic lists are commonly written
+            # "١- ..." / "1- ...", and the number there is the
+            # item's position, never a value to source-check
+            # (live failure: "1 (غير موثّق)- النية ..." stamped
+            # a list ordinal as unverified).
             if "." not in tok and "%" not in tok \
-                    and after.startswith(")") and at_line_start:
+                    and after[:1] in (")", "-", "–", "—") \
+                    and at_line_start:
                 return tok
             canonical = tok.replace(",", "").rstrip("%")
             if _number_sourced(canonical, context_text):

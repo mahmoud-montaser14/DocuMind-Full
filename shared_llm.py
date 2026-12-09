@@ -384,48 +384,90 @@ def payload(provider: dict, messages: list[dict],
     return body
 
 
-def parse_sse_line(line: str) -> tuple[str | None, str | None]:
+def is_transient_llm_error(exc: Exception) -> bool:
+    """True when a provider failure is worth ONE bounded retry
+    of the same provider: a 429 (rate limit), a 5xx, or a
+    timeout. Deterministic failures (400 / 401 / 403 / 404,
+    empty reply, bad JSON) are NOT transient — retrying them
+    can only fail the same way. An OTPM 429 is NOT transient
+    either: the per-minute output-token window is 60 s, so a
+    retry inside this request cannot succeed — §88 fails it
+    over at once instead (OTPMExhausted). The check works on
+    the raw httpx error AND on call_provider's wrapper
+    (RuntimeError("LLM call failed after N attempts: ...")),
+    which is what the non-streaming reasoning attempt raises."""
+    if isinstance(exc, OTPMExhausted) or is_otpm_error(exc):
+        return False
+    if isinstance(exc, httpx.TimeoutException):
+        return True
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    if status in (429, 500, 502, 503, 504):
+        return True
+    text = str(exc).lower()
+    if re.search(r"(?<!\d)(429|500|502|503|504)(?!\d)", text):
+        return True
+    return any(phrase in text for phrase in (
+        "timed out", "timeout", "temporarily unavailable",
+        "service unavailable", "bad gateway", "gateway timeout"))
+
+
+def parse_sse_line(line: str) -> tuple[str | None, str | None,
+                                       str | None]:
     """Parse one SSE text line from an OpenAI-compatible chat
     stream (Groq / NVIDIA / Gemini / OpenAI all speak this
     shape: `data: {json}` frames, `[DONE]` terminator).
 
-    Returns (kind, text): ("delta", content) for a reply-text
-    delta, ("reasoning", text) for a reasoning_content /
-    reasoning delta (a reasoning model's thinking — captured,
-    never shown as reply text), ("done", None) for the [DONE]
-    terminator, (None, None) for blank lines, non-data lines,
-    usage-only final chunks (empty choices), content None,
-    and malformed JSON. A bad line is skipped, never raises —
-    one corrupt frame must not kill the stream."""
+    Returns (kind, content, reasoning): ("delta", content,
+    reasoning-or-None) for a reply-text delta, ("reasoning",
+    None, reasoning) for a reasoning_content / reasoning delta
+    (a reasoning model's thinking — captured, never shown as
+    reply text), ("done", None, None) for the [DONE]
+    terminator, (None, None, None) for blank lines, non-data
+    lines, usage-only final chunks (empty choices), content
+    None, and malformed JSON. A bad line is skipped, never
+    raises — one corrupt frame must not kill the stream.
+
+    Stage B: a single delta may carry BOTH content and
+    reasoning_content (a reasoning model interleaving its
+    thinking with its answer). The old shape returned only
+    the content and silently dropped the reasoning — the turn
+    then reported `no_thinking` with a real answer even though
+    the reasoning model had reasoned. Both fields are returned
+    now; callers accumulate the reasoning alongside the
+    content and never drop it."""
     if not isinstance(line, str):
-        return None, None
+        return None, None, None
     stripped = line.strip()
     if not stripped.startswith("data:"):
-        return None, None
+        return None, None, None
     data = stripped[len("data:"):].strip()
     if data == "[DONE]":
-        return "done", None
+        return "done", None, None
     if not data:
-        return None, None
+        return None, None, None
     try:
         obj = json.loads(data)
     except Exception:  # noqa: BLE001 - malformed frame: skip it
-        return None, None
+        return None, None, None
     if not isinstance(obj, dict):
-        return None, None
+        return None, None, None
     choices = obj.get("choices") or []
     if not choices or not isinstance(choices[0], dict):
-        return None, None
+        return None, None, None
     delta = choices[0].get("delta") or {}
     if not isinstance(delta, dict):
-        return None, None
+        return None, None, None
     content = delta.get("content")
-    if isinstance(content, str) and content:
-        return "delta", content
+    content = content if isinstance(content, str) and content else None
     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-    if isinstance(reasoning, str) and reasoning:
-        return "reasoning", reasoning
-    return None, None
+    reasoning = (reasoning if isinstance(reasoning, str) and reasoning
+                 else None)
+    if content is not None:
+        return "delta", content, reasoning
+    if reasoning is not None:
+        return "reasoning", None, reasoning
+    return None, None, None
 
 
 def stream_provider(provider: dict, messages: list[dict],
@@ -466,15 +508,19 @@ def stream_provider(provider: dict, messages: list[dict],
                 json=body, timeout=timeout) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines():
-                kind, text = parse_sse_line(line)
+                kind, text, reasoning = parse_sse_line(line)
                 if kind == "done":
                     break
+                # Stage B: a delta may carry reasoning alongside
+                # its content — accumulate it whenever it is
+                # present, on delta lines as well as reasoning
+                # lines, and never let the content win silently.
+                if reasoning:
+                    reasoning_parts.append(reasoning)
                 if kind == "delta" and text:
                     parts.append(text)
                     if on_token is not None:
                         on_token(text)
-                elif kind == "reasoning" and text:
-                    reasoning_parts.append(text)
     except OTPMExhausted:
         raise
     except Exception as exc:

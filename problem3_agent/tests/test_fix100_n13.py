@@ -165,9 +165,13 @@ def _reasoning_chain() -> list[dict]:
 
 def test_chat_with_reasoning_fallback_honours_exclude(monkeypatch):
     """(b) `exclude` is honoured inside chat_with_reasoning's
-    fallback walk: with primary excluded, the walk tries nvidia
-    (fails) then gemini (answers) — primary is never tried, even
-    though it is first in the chain."""
+    fallback walk: with primary excluded, the walk tries
+    gemini (answers) — primary is never tried, even though it
+    is first in the chain. Stage B: the walk ALSO skips the
+    just-failed reasoning provider (nvidia failed the reasoning
+    attempt, so it is excluded from the fallback too) — the old
+    assertion (tried == ["nvidia", "gemini"]) was the exact
+    double-call the fix removes."""
     monkeypatch.setattr("problem3_agent.llm.resolve_llm_chain",
                         lambda: _reasoning_chain())
     reasoning_tried: list[str] = []
@@ -193,8 +197,9 @@ def test_chat_with_reasoning_fallback_honours_exclude(monkeypatch):
         [{"role": "user", "content": "hi"}], exclude={"primary"})
     assert (content, reasoning, used) == ("gemini answer", None, False)
     assert reasoning_tried == ["nvidia"]
-    assert tried == ["nvidia", "gemini"]
+    assert tried == ["gemini"]
     assert "primary" not in tried
+    assert "nvidia" not in tried
 
 
 def test_chat_with_reasoning_exclude_skips_reasoning_provider(monkeypatch):
@@ -221,8 +226,11 @@ def test_chat_with_reasoning_fallback_walk_bounded_by_reasoning_timeout(
         monkeypatch):
     """(a, reasoning level) The internal fallback walk reuses the
     reasoning timeout as its OVERALL budget, not per provider:
-    timeout_s=8 over a 4-provider chain takes ~8 s (2 s each),
-    not 4 x 8 s."""
+    timeout_s=8 over the walk takes ~8 s total, not 8 s per
+    provider. Stage B: the just-failed reasoning provider
+    (nvidia) is excluded from the walk, so the walk covers 3
+    providers (primary, gemini, openai) at ~8/3 s each instead
+    of 4 at 2 s each — the total stays ~8 s."""
     chain = _reasoning_chain() + [
         {"name": "openai", "base_url": "https://api.openai.com/v1",
          "model": "gpt-4o-mini", "api_key": "key-4"},
@@ -248,5 +256,7 @@ def test_chat_with_reasoning_fallback_walk_bounded_by_reasoning_timeout(
             [{"role": "user", "content": "hi"}],
             timeout_s=8.0, max_attempts=1)
     elapsed = time.monotonic() - start
-    assert [t for _, t in seen] == pytest.approx([2.0] * 4, abs=0.05)
+    assert [name for name, _ in seen] == ["primary", "gemini", "openai"]
+    assert [t for _, t in seen] == pytest.approx([8.0 / 3] * 3,
+                                                 abs=0.05)
     assert 7.0 <= elapsed < 12.0

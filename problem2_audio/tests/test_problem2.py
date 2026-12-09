@@ -454,14 +454,17 @@ def test_mp3_duration_comes_from_ffprobe():
     assert body["duration_source"] == "ffprobe", body
 
 
-def test_dialogue_diarization_two_speakers_7_of_7():
+def test_dialogue_diarization_two_speakers_7_of_7(_clean_voices):
     """Diarization (DIARIZE=1): the two-voice dialogue sample has
     6 turns alternating between Sara (Lessac) and Omar (Ryan).
     The endpoint must find exactly 2 speakers and label all 7 ASR
     segments with the right voice. Skipped when the embedding
     model cannot be loaded (needs onnxruntime + the 26 MB model).
     Note: the diarization check reads DIARIZE from the process
-    environment, so it is set here and restored afterwards."""
+    environment, so it is set here and restored afterwards.
+    Uses _clean_voices: this test asserts generic SPEAKER_xx labels,
+    so any enrolled voice (repo-local or /tmp) would rename them and
+    fail it — the fixture guarantees a voice-free state first."""
     _needs_asr()
     from problem2_audio import diarize
     if not diarize.available():
@@ -944,14 +947,17 @@ def test_calibrated_threshold_small():
         asr._calibration = old
 
 
-def test_separated_overlap_recovers_both_speakers():
+def test_separated_overlap_recovers_both_speakers(_clean_voices):
     """SepFormer pre-processing (SEPARATE_OVERLAP=1) on the
     overlap sample: the two separated tracks transcribe nearly
     perfectly (per-track WER 0.065 / 0.000 measured 2026-12-02),
     so the merged transcript scores WER < 0.15 against the full
     ground truth (was 0.612 unseparated) and the notes are
     produced instead of withheld, with one stream per speaker.
-    Skipped when SepFormer is unavailable (deps or weights)."""
+    Skipped when SepFormer is unavailable (deps or weights).
+    Uses _clean_voices: asserts exact SPEAKER_xx labels, which
+    enrolled voices would rename (same stale-voiceprint failure
+    as the diarization test, 2026-12-08)."""
     _needs_asr()
     from problem2_audio import separate
     if not separate.available():
@@ -1223,13 +1229,22 @@ def test_overlapping_speech_withholds_notes():
 @pytest.fixture
 def _clean_voices():
     """Voiceprints are on-disk state: wipe them before and after
-    each enrollment test so tests never see each other's voices."""
-    from problem2_audio.voices import VOICES_DIR
-    for p in VOICES_DIR.glob("*.json"):
-        p.unlink(missing_ok=True)
+    each enrollment test so tests never see each other's voices.
+    Both stores must be wiped: enroll() writes to the repo-local
+    VOICES_DIR *and* the shared _TMP_VOICES_DIR
+    (/tmp/documind-voiceprints), and load_voiceprints() reads both —
+    wiping only VOICES_DIR left stale tmp voiceprints behind, which
+    renamed SPEAKER_01/02 to enrolled names in the diarization test
+    (full-suite failure 2026-12-08: ['Omar', 'Sara'] instead of
+    ['SPEAKER_01', 'SPEAKER_02'])."""
+    from problem2_audio.voices import VOICES_DIR, _TMP_VOICES_DIR
+    for d in (VOICES_DIR, _TMP_VOICES_DIR):
+        for p in d.glob("*.json"):
+            p.unlink(missing_ok=True)
     yield
-    for p in VOICES_DIR.glob("*.json"):
-        p.unlink(missing_ok=True)
+    for d in (VOICES_DIR, _TMP_VOICES_DIR):
+        for p in d.glob("*.json"):
+            p.unlink(missing_ok=True)
 
 
 def _enroll(name: str, filename: str):

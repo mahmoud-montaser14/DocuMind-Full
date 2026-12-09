@@ -1,0 +1,471 @@
+"""Live Multi-Library Arabic RAG — HTTP routes (phases 3 + 6).
+
+Mounted at ``/libraries`` (no ``/api`` prefix — the backend uses
+``/qa/*`` and ``/agent/*``). Endpoints:
+
+* ``GET  /libraries/providers`` — provider list + capabilities.
+* ``POST /libraries/search``    — unified live search (spec §11).
+* ``POST /libraries/read``      — read one retrieved page/passage.
+* ``GET  /libraries/health``    — per-provider liveness.
+* ``POST /libraries/compare``   — cross-book comparison (§8).
+* ``POST /libraries/research``  — research assistant (§9).
+
+Response contract (spec §11): request IDs, provider-level timing,
+result counts, safe error messages, bounded retries (in the
+adapters), no stack traces or secrets in responses. A dead provider
+never fails the whole request: its report says ``error`` and the
+working provider's results are returned.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from .config import get_settings
+from .providers import LibraryProviderError, UnsupportedOperation
+from .schema import LibraryResult
+from .service import UnifiedLibrarySearch, build_service
+
+logger = logging.getLogger("problem1_rag.libraries.router")
+
+router = APIRouter(prefix="/libraries", tags=["libraries"])
+
+# Module-level service (one per process — Vercel serverless: one per
+# invocation). Tests replace it via ``_set_service``.
+_service: UnifiedLibrarySearch | None = None
+
+
+def get_service() -> UnifiedLibrarySearch:
+    global _service
+    if _service is None:
+        _service = build_service()
+    return _service
+
+
+def _set_service(service: UnifiedLibrarySearch | None) -> None:
+    """Test seam: inject a service with fake providers."""
+    global _service
+    _service = service
+
+
+def _request_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    limit: int | None = Field(default=None, ge=1, le=20)
+    # Opaque per-provider pagination, passed back verbatim:
+    # {"shamela": "<next_cursor>", "turath": "page:<n>" | <n>}.
+    pagination: dict | None = None
+
+
+class ProviderReportOut(BaseModel):
+    status: str
+    timing_ms: float = 0.0
+    count: int = 0
+    total: int | None = None
+    error: str | None = None
+
+
+class SearchResponse(BaseModel):
+    request_id: str
+    query: str
+    source_scope: str
+    results: list[LibraryResult]
+    providers: dict[str, ProviderReportOut]
+    pagination: dict | None = None
+    cache_hit: bool = False
+
+
+class ReadRequest(BaseModel):
+    source_library: Literal["shamela", "turath"]
+    book_id: str = Field(min_length=1)
+    # Digital locator (Shamela/Turath ``page_id``). Required: a
+    # printed page alone cannot be resolved without a search first.
+    page_id: int | None = None
+    volume: int | None = None
+    page: int | None = None
+    max_chars: int = Field(default=10_000, ge=500, le=16_000)
+
+
+class ReadResponse(BaseModel):
+    request_id: str
+    result: LibraryResult | None = None
+    found: bool = False
+
+
+@router.get("/providers")
+def list_providers() -> dict:
+    """Providers, their enabled state and explicit capabilities."""
+    service = get_service()
+    settings = get_settings()
+    out = []
+    for name in service.provider_names():
+        provider = service.get_provider(name)
+        if provider is None:
+            continue
+        info = provider.info(enabled=service.is_enabled(name))
+        out.append({
+            "name": info.name,
+            "enabled": info.enabled,
+            # Declared coverage scope (Turath: "turath" = the
+            # verified full-text library only; None = undeclared).
+            "scope": info.scope,
+            "capabilities": {
+                "search_books": info.capabilities.search_books,
+                "search_in_book": info.capabilities.search_in_book,
+                "get_page": info.capabilities.get_page,
+                "get_book_info": info.capabilities.get_book_info,
+                "get_author": info.capabilities.get_author,
+                "get_edition_info": info.capabilities.get_edition_info,
+                "canonical_urls": info.capabilities.canonical_urls,
+            },
+            "base_url": info.base_url,
+        })
+    return {"request_id": _request_id(), "providers": out,
+            "defaults": {
+                "request_timeout_s": settings.request_timeout,
+                "max_results": settings.max_results,
+                "cache_ttl_s": settings.cache_ttl,
+            }}
+
+
+@router.post("/search", response_model=SearchResponse)
+async def search_libraries(body: SearchRequest) -> SearchResponse:
+    request_id = _request_id()
+    service = get_service()
+    try:
+        outcome = await service.search(
+            body.query, source_scope=body.source_scope,
+            book_id=body.book_id, limit=body.limit,
+            pagination=body.pagination)
+    except ValueError as exc:
+        # Bad input (empty/over-long query, unknown scope): 400 with
+        # a safe message, never a stack trace.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    providers = {
+        name: ProviderReportOut(
+            status=report.status, timing_ms=report.timing_ms,
+            count=report.count, total=report.total,
+            error=report.error)
+        for name, report in outcome.providers.items()
+    }
+    logger.info(
+        "libraries search request_id=%s scope=%s results=%d "
+        "providers=%s cache_hit=%s",
+        request_id, body.source_scope, len(outcome.results),
+        {name: r.status for name, r in outcome.providers.items()},
+        outcome.cache_hit,
+        extra={"event": "libraries_search", "request_id": request_id})
+    return SearchResponse(
+        request_id=request_id, query=body.query.strip(),
+        source_scope=body.source_scope, results=outcome.results,
+        providers=providers,
+        pagination=outcome.pagination or None,
+        cache_hit=outcome.cache_hit)
+
+
+@router.post("/read", response_model=ReadResponse)
+async def read_passage(body: ReadRequest) -> ReadResponse:
+    request_id = _request_id()
+    if body.page_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="page_id (digital locator) is required; resolve a "
+                   "printed page via search first")
+    service = get_service()
+    try:
+        result = await service.read(
+            body.source_library, body.book_id, page_id=body.page_id,
+            volume=body.volume, page=body.page,
+            max_chars=body.max_chars)
+    except UnsupportedOperation as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (LibraryProviderError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if result is None:
+        return ReadResponse(request_id=request_id, found=False)
+    return ReadResponse(request_id=request_id, result=result, found=True)
+
+
+@router.get("/health")
+async def libraries_health() -> dict:
+    """Per-provider liveness. Overall is ok / degraded / down."""
+    request_id = _request_id()
+    reports = await get_service().health()
+    statuses = [r["status"] for r in reports.values()]
+    if statuses and all(s == "ok" for s in statuses):
+        overall = "ok"
+    elif any(s == "ok" for s in statuses):
+        overall = "degraded"
+    else:
+        overall = "down"
+    return {"request_id": request_id, "overall": overall,
+            "providers": reports}
+
+
+# -- phase 6: compare + research (spec §8–§9, §11) -----------------------
+
+class GroupPassageOut(BaseModel):
+    evidence_id: str
+    text: str
+    volume: int | None = None
+    volume_label: str | None = None
+    page: int | None = None
+    printed_page: int | None = None
+    source_url: str | None = None
+    # Cross-provider copies of this passage collapsed onto it
+    # by ranking._dedupe (same fatwa served by both libraries):
+    # each entry names the other library + its book id / URL.
+    merged_copies: list[dict] = []
+    citation_status: str = "partial"
+
+
+class SourceGroupOut(BaseModel):
+    source_library: str
+    # Every library that served a passage in this group —
+    # the primary library plus any merged cross-provider
+    # copies — so one fatwa carried by two libraries is
+    # never mistaken for two sources.
+    source_libraries: list[str] = []
+    book_id: str
+    book_title: str | None = None
+    author: str | None = None
+    edition: str | None = None
+    publisher: str | None = None
+    editor: str | None = None
+    edition_note: str
+    evidence_ids: list[str] = []
+    passages: list[GroupPassageOut] = []
+
+
+class CitationOut(BaseModel):
+    evidence_id: str
+    citation: str
+    book_title: str | None = None
+    author: str | None = None
+    volume: int | None = None
+    volume_label: str | None = None
+    page: int | None = None
+    printed_page: int | None = None
+    edition: str | None = None
+    publisher: str | None = None
+    source_url: str | None = None
+    source_library: str
+    citation_status: str
+
+
+class CompareRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    # Accepted for API compatibility, but Compare ALWAYS
+    # searches 20/provider (compare_from_libraries forces
+    # it): a comparison needs the wide pool, and the old
+    # "explicit limit respected" behaviour let the frontend's
+    # pinned limit: 10 silently defeat the 10 -> 20 widening
+    # (Stage A item 1, 2026-12-09).
+    limit: int | None = Field(default=None, ge=1, le=20)
+    deepthink: bool = False
+    deepthink_effort: str | None = None
+
+
+class CompareResponse(BaseModel):
+    request_id: str
+    question: str
+    source_scope: str
+    # What was actually searched (the extracted topic, not the
+    # raw question) — observability for the deferred topicality
+    # gate.
+    search_topic: str = ""
+    comparison: str | None = None
+    sections: dict[str, str] = {}
+    disagreement_found: bool | None = None
+    # True when the evidence holds a single distinct source:
+    # no two-opinion comparison was generated (the comparison
+    # text says so honestly instead).
+    single_source: bool = False
+    groups: list[SourceGroupOut] = []
+    citations: list[CitationOut] = []
+    retrieved: list[LibraryResult] = []
+    providers: dict[str, ProviderReportOut] = {}
+    partial_failure: bool = False
+    insufficient_evidence: bool = False
+    generation_failed: bool = False
+    citations_verified: bool = True
+    thinking: str | None = None
+    deepthink_status: str | None = None
+    deepthink_effort: str | None = None
+
+
+class ResearchRequest(BaseModel):
+    topic: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    # Request-controlled counts (env defaults apply when omitted);
+    # hard-capped in the workflow (10 searches / 50 candidates /
+    # 4000 tokens) so one request cannot multiply provider usage.
+    max_searches: int | None = Field(default=None, ge=1, le=10)
+    max_candidates: int | None = Field(default=None, ge=1, le=50)
+    max_tokens: int | None = Field(default=None, ge=256, le=4000)
+    deepthink: bool = False
+    deepthink_effort: str | None = None
+
+
+class ThemeOut(BaseModel):
+    title: str = ""
+    text: str = ""
+    evidence_ids: list[str] = []
+
+
+class ResearchResponse(BaseModel):
+    request_id: str
+    topic: str
+    source_scope: str
+    # What was actually searched (the extracted topic, not the
+    # raw question) — observability for the deferred topicality
+    # gate.
+    search_topic: str = ""
+    queries_used: list[str] = []
+    searches_run: int = 0
+    summary: str | None = None
+    themes: list[ThemeOut] = []
+    bibliography: list[CitationOut] = []
+    groups: list[SourceGroupOut] = []
+    citations: list[CitationOut] = []
+    retrieved: list[LibraryResult] = []
+    providers: dict[str, ProviderReportOut] = {}
+    partial_failure: bool = False
+    insufficient_evidence: bool = False
+    generation_failed: bool = False
+    citations_verified: bool = True
+    coverage_note: str = ""
+    thinking: str | None = None
+    deepthink_status: str | None = None
+    deepthink_effort: str | None = None
+
+
+def _providers_out(providers: dict) -> dict[str, ProviderReportOut]:
+    return {
+        name: ProviderReportOut(
+            status=rep.get("status", "error"),
+            timing_ms=rep.get("timing_ms", 0.0),
+            count=rep.get("count", 0), total=rep.get("total"),
+            error=rep.get("error"))
+        for name, rep in (providers or {}).items()
+    }
+
+
+def _llm_for_request():
+    """The existing LLM chain (lazy import — the router stays
+    importable without the LLM stack). Returns
+    ``(chat, chat_available)``."""
+    from .. import llm as _llm
+    return _llm.chat, _llm.available()
+
+
+def _validate_deepthink_effort(effort: str | None) -> None:
+    """Unknown effort is a 400, never a silent default
+    (mirrors problem3_agent/app.py)."""
+    if effort is None:
+        return
+    from .reasoning import DEEPTHINK_EFFORTS
+    if effort.strip().lower() not in DEEPTHINK_EFFORTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown deepthink_effort {effort!r}; "
+                   "use low, medium, high or ultra.")
+
+
+@router.post("/compare", response_model=CompareResponse)
+async def compare_libraries(body: CompareRequest) -> CompareResponse:
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    from .research import compare_from_libraries
+    chat, chat_available = _llm_for_request()
+    try:
+        out = await compare_from_libraries(
+            question=body.question.strip(),
+            source_scope=body.source_scope, book_id=body.book_id,
+            limit=body.limit, service=get_service(),
+            chat=chat, chat_available=chat_available,
+            deepthink=body.deepthink,
+            deepthink_effort=body.deepthink_effort)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(
+        "libraries compare request_id=%s scope=%s groups=%d "
+        "disagreement=%s providers=%s",
+        request_id, body.source_scope, len(out["groups"]),
+        out["disagreement_found"],
+        {n: r["status"] for n, r in out["providers"].items()},
+        extra={"event": "libraries_compare", "request_id": request_id})
+    return CompareResponse(
+        request_id=request_id, question=body.question.strip(),
+        source_scope=body.source_scope,
+        search_topic=out.get("search_topic", ""),
+        comparison=out["comparison"], sections=out["sections"],
+        disagreement_found=out["disagreement_found"],
+        single_source=out.get("single_source", False),
+        groups=out["groups"], citations=out["citations"],
+        retrieved=out["retrieved"],
+        providers=_providers_out(out["providers"]),
+        partial_failure=out["partial_failure"],
+        insufficient_evidence=out["insufficient_evidence"],
+        generation_failed=out["generation_failed"],
+        citations_verified=out["citations_verified"],
+        thinking=out.get("thinking"),
+        deepthink_status=out.get("deepthink_status"),
+        deepthink_effort=out.get("deepthink_effort"))
+
+
+@router.post("/research", response_model=ResearchResponse)
+async def research_libraries(body: ResearchRequest) -> ResearchResponse:
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    from .research import research_from_libraries
+    chat, chat_available = _llm_for_request()
+    try:
+        out = await research_from_libraries(
+            topic=body.topic.strip(),
+            source_scope=body.source_scope, book_id=body.book_id,
+            max_searches=body.max_searches,
+            max_candidates=body.max_candidates,
+            max_tokens=body.max_tokens, service=get_service(),
+            chat=chat, chat_available=chat_available,
+            deepthink=body.deepthink,
+            deepthink_effort=body.deepthink_effort)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(
+        "libraries research request_id=%s scope=%s searches=%d "
+        "themes=%d providers=%s",
+        request_id, body.source_scope, out["searches_run"],
+        len(out["themes"]),
+        {n: r["status"] for n, r in out["providers"].items()},
+        extra={"event": "libraries_research", "request_id": request_id})
+    return ResearchResponse(
+        request_id=request_id, topic=body.topic.strip(),
+        source_scope=body.source_scope,
+        search_topic=out.get("search_topic", ""),
+        queries_used=out["queries_used"],
+        searches_run=out["searches_run"],
+        summary=out["summary"], themes=out["themes"],
+        bibliography=out["bibliography"], groups=out["groups"],
+        citations=out["citations"], retrieved=out["retrieved"],
+        providers=_providers_out(out["providers"]),
+        partial_failure=out["partial_failure"],
+        insufficient_evidence=out["insufficient_evidence"],
+        generation_failed=out["generation_failed"],
+        citations_verified=out["citations_verified"],
+        coverage_note=out["coverage_note"],
+        thinking=out.get("thinking"),
+        deepthink_status=out.get("deepthink_status"),
+        deepthink_effort=out.get("deepthink_effort"))

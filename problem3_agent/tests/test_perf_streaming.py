@@ -58,22 +58,24 @@ def test_parse_sse_line_delta_done_and_noise():
     shape that must be skipped without raising."""
     assert shared_llm.parse_sse_line(
         'data: {"choices": [{"delta": {"content": "Hello "}}]}'
-    ) == ("delta", "Hello ")
+    ) == ("delta", "Hello ", None)
     assert shared_llm.parse_sse_line(
         'data: {"choices": [{"delta": {"content": "world"}}]}'
-    ) == ("delta", "world")
-    assert shared_llm.parse_sse_line("data: [DONE]") == ("done", None)
+    ) == ("delta", "world", None)
+    assert shared_llm.parse_sse_line("data: [DONE]") == (
+        "done", None, None)
     # Noise: blank, non-data, empty data, malformed JSON,
     # usage-only final chunk, content None — all skipped.
-    assert shared_llm.parse_sse_line("") == (None, None)
-    assert shared_llm.parse_sse_line(": ping") == (None, None)
-    assert shared_llm.parse_sse_line("data:") == (None, None)
-    assert shared_llm.parse_sse_line("data: {not json") == (None, None)
+    assert shared_llm.parse_sse_line("") == (None, None, None)
+    assert shared_llm.parse_sse_line(": ping") == (None, None, None)
+    assert shared_llm.parse_sse_line("data:") == (None, None, None)
+    assert shared_llm.parse_sse_line("data: {not json") == (
+        None, None, None)
     assert shared_llm.parse_sse_line(
-        'data: {"choices": [], "usage": {}}') == (None, None)
+        'data: {"choices": [], "usage": {}}') == (None, None, None)
     assert shared_llm.parse_sse_line(
         'data: {"choices": [{"delta": {"content": null}}]}'
-    ) == (None, None)
+    ) == (None, None, None)
 
 
 def test_parse_sse_line_reasoning_capture():
@@ -82,15 +84,20 @@ def test_parse_sse_line_reasoning_capture():
     assert shared_llm.parse_sse_line(
         'data: {"choices": [{"delta": '
         '{"reasoning_content": "let me think"}}]}'
-    ) == ("reasoning", "let me think")
+    ) == ("reasoning", None, "let me think")
     assert shared_llm.parse_sse_line(
         'data: {"choices": [{"delta": {"reasoning": "plan"}}]}'
-    ) == ("reasoning", "plan")
-    # Content wins when both are present in one delta.
+    ) == ("reasoning", None, "plan")
+    # Stage B: a delta carrying BOTH keeps both — the old
+    # shape returned ("delta", "hi") and silently dropped the
+    # reasoning, so a turn whose reasoning model interleaved
+    # thinking with its answer reported no_thinking with a
+    # real answer. The reasoning now rides along with the
+    # content instead of losing to it.
     assert shared_llm.parse_sse_line(
         'data: {"choices": [{"delta": {"content": "hi", '
         '"reasoning_content": "think"}}]}'
-    ) == ("delta", "hi")
+    ) == ("delta", "hi", "think")
 
 
 # --- stream_provider (fake httpx.stream) --------------------------------
@@ -180,6 +187,32 @@ def test_stream_provider_reasoning_captured_not_emitted(monkeypatch):
     assert content == "answer"
     assert reasoning == "thinking hard"
     assert got == ["answer"]
+
+
+def test_stream_provider_combined_deltas_keep_reasoning(monkeypatch):
+    """Stage B: a reasoning model interleaving thinking with
+    its answer puts BOTH in one delta — the reasoning must
+    survive alongside the content, not lose to it. Before the
+    fix the combined deltas returned their content only and
+    the turn reported no_thinking with a real answer."""
+    lines = [
+        'data: {"choices": [{"delta": {"content": "Here is ", '
+        '"reasoning_content": "first, explain the code"}}]}',
+        'data: {"choices": [{"delta": {"content": "the answer", '
+        '"reasoning_content": "then, name the function"}}]}',
+        "data: [DONE]",
+    ]
+    monkeypatch.setattr(httpx, "stream",
+                        _fake_stream_factory(lines))
+    got = []
+    content, reasoning = shared_llm.stream_provider(
+        PROVIDER_A, MESSAGES, 0.0, None, on_token=got.append,
+        capture_reasoning=True)
+    assert content == "Here is the answer"
+    assert reasoning == ("first, explain the code"
+                         "then, name the function")
+    # Only the content reaches on_token, in order.
+    assert got == ["Here is ", "the answer"]
 
 
 def test_stream_provider_otpm_raises_for_failover(monkeypatch):

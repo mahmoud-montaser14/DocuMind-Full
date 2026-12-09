@@ -56,7 +56,7 @@ from .library_meta import (
 from .links import (_clean_link_url, _fetch_link_content, _link_doc_id,
                     _transcript_header)
 from .logging_config import Timer, logger, new_trace_id
-from .pdf_loader import DocumentLoadError, extract_text
+from .pdf_loader import CODE_EXTENSIONS, DocumentLoadError, extract_text
 from .prompts import (FREE_FALLBACK_SYSTEM_PROMPT, SYSTEM_PROMPT,
                       build_user_prompt)
 from .retrieval import RELEVANCE_THRESHOLD, is_answerable, retrieve
@@ -212,7 +212,7 @@ def _loaded_files_for(p: Principal) -> set[str]:
 # save -> index. A rejected file is never saved and never indexed, and
 # if one file in a multi-file request is rejected, the whole request
 # is rejected and nothing is saved or indexed.
-ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt"}
+ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".txt"} | CODE_EXTENSIONS
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
 MAX_FILENAME_ATTEMPTS = 10
 # §98 (N-25): the library's soft per-user cap. Chats are
@@ -262,7 +262,8 @@ def _validate_extension(filename: str) -> None:
     if ext not in ALLOWED_UPLOAD_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type '{ext}'; only .pdf and .txt are accepted.",
+            detail=f"Unsupported file type '{ext}'; only .pdf, .txt "
+                   f"and source-code files are accepted.",
         )
 
 
@@ -553,7 +554,7 @@ def load_saved_uploads() -> dict:
             files_skipped.append({
                 "filename": path.name,
                 "reason": f"Unsupported file type '{path.suffix}'; "
-                          "only .pdf and .txt are auto-loaded."})
+                          "only .pdf, .txt and source-code files are auto-loaded."})
             logger.info("auto-load: skipped %s (unsupported type)", path.name)
             continue
         try:
@@ -1092,9 +1093,15 @@ class AskScope(BaseModel):
     "notebook" = one notebook's documents only. The legacy
     top-level notebook_id still works when no scope is given;
     an explicit scope wins over it (scope library + a legacy
-    notebook_id still asks the whole library)."""
+    notebook_id still asks the whole library).
+    Phases 4–5: "libraries" = live Shamela + Turath RAG
+    (``source_scope`` all|shamela|turath, optional ``book_id``)
+    — grounded only, never a free fallback; see
+    docs/libraries-phase4-5.md for the contract."""
     type: str = "library"
     notebook_id: str | None = None
+    source_scope: str = "all"
+    book_id: str | None = None
 
 
 class AskRequest(BaseModel):
@@ -1111,6 +1118,13 @@ class AskRequest(BaseModel):
     # default) the abstention is unchanged. Per-message, like
     # the pill that sends it.
     free_fallback: bool = False
+    # Libraries DeepThink: routed through the reasoning model
+    # for the libraries scope only; ignored for every other
+    # scope. `deepthink_effort` is one of low | medium | high |
+    # ultra (absent -> high); an unknown value is a 400 in the
+    # libraries branch. Effort `low` means DeepThink off.
+    deepthink: bool = False
+    deepthink_effort: str | None = None
 
 
 @router.post("/upload")
@@ -1441,10 +1455,11 @@ async def _ask_impl(req: AskRequest, user: Principal,
     # scope, exactly as before.
     if req.scope is not None:
         scope_type = (req.scope.type or "").strip().lower()
-        if scope_type not in {"library", "notebook"}:
+        if scope_type not in {"library", "notebook", "libraries"}:
             raise HTTPException(
                 status_code=400,
-                detail="scope.type must be 'library' or 'notebook'.")
+                detail="scope.type must be 'library', 'notebook' "
+                       "or 'libraries'.")
         if scope_type == "notebook":
             notebook_id = ((req.scope.notebook_id or req.notebook_id
                             or "").strip() or None)
@@ -1452,12 +1467,31 @@ async def _ask_impl(req: AskRequest, user: Principal,
                 raise HTTPException(
                     status_code=400,
                     detail="scope 'notebook' needs a notebook_id.")
+            source_scope = "all"
+            libraries_book_id = None
+        elif scope_type == "libraries":
+            # Phases 4–5: live Shamela/Turath scope. Validated
+            # here, answered by the libraries branch below (the
+            # document-library paths never run for it).
+            source_scope = (req.scope.source_scope or "all").strip().lower()
+            if source_scope not in {"all", "shamela", "turath"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail="scope.source_scope must be 'all', "
+                           "'shamela' or 'turath'.")
+            libraries_book_id = ((req.scope.book_id or "").strip()
+                                 or None)
+            notebook_id = None
         else:
             notebook_id = None
+            source_scope = "all"
+            libraries_book_id = None
     else:
         scope_type = ("notebook" if (req.notebook_id or "").strip()
                       else "library")
         notebook_id = (req.notebook_id or "").strip() or None
+        source_scope = "all"
+        libraries_book_id = None
     # Decision 69: pull any documents other instances uploaded or
     # deleted before answering — the sync is fail-open, so a
     # Supabase outage never turns an answer into a 500.
@@ -1531,6 +1565,64 @@ async def _ask_impl(req: AskRequest, user: Principal,
                     "stale_context": stale_context}
     except Exception:  # noqa: BLE001 - guard failure proceeds
         pass
+    # Phases 4–5 (libraries scope): live Shamela/Turath RAG.
+    # Runs here — after scope validation + the prompt guard,
+    # before the document-library paths (meta questions,
+    # empty-library 400, follow-up rewrite, document
+    # retrieval) — so none of those can pre-empt it, and the
+    # 45 s deadline still bounds the whole turn. The libraries
+    # scope is grounded-only: it never free-falls to general
+    # knowledge, and its turns are NOT appended to the
+    # document-library follow-up history (a libraries turn
+    # must never rewrite a later documents question).
+    # /ask/stream runs the same _ask_impl, so a libraries turn
+    # streams no tokens — the answer rides in the `done`
+    # payload, exactly like the free-fallback path.
+    if scope_type == "libraries":
+        from .libraries.rag import answer_from_libraries
+        from .libraries.reasoning import DEEPTHINK_EFFORTS
+        if (req.deepthink_effort is not None
+                and req.deepthink_effort.strip().lower()
+                not in DEEPTHINK_EFFORTS):
+            raise HTTPException(
+                status_code=400,
+                detail=f"unknown deepthink_effort "
+                       f"{req.deepthink_effort!r}; use low, medium, "
+                       "high or ultra.")
+        lib = await answer_from_libraries(
+            question=question, source_scope=source_scope,
+            book_id=libraries_book_id, deadline=deadline,
+            chat=llm.chat, chat_available=llm.available(),
+            deepthink=req.deepthink,
+            deepthink_effort=req.deepthink_effort)
+        return {"trace_id": trace_id,
+                "answer": lib["answer"],
+                "abstained": lib["abstained"],
+                "free_fallback": False,
+                "best_score": lib["best_score"],
+                "citations": lib["citations"],
+                "mode": "libraries",
+                "notebook_id": None,
+                "scope": {"type": "libraries",
+                          "source_scope": source_scope,
+                          "book_id": libraries_book_id},
+                "question": question,
+                "retrieved": lib["retrieved"],
+                "rewritten_question": None,
+                "translated_question": None,
+                "stale_context": stale_context,
+                "thinking": lib.get("thinking"),
+                "deepthink_status": lib.get("deepthink_status"),
+                "deepthink_effort": lib.get("deepthink_effort"),
+                "libraries": {
+                    "providers": lib["providers"],
+                    "partial_failure": lib["partial_failure"],
+                    "source_scope": source_scope,
+                    "search_topic": lib.get("search_topic", ""),
+                    "book_id": libraries_book_id},
+                "insufficient_evidence": lib["insufficient_evidence"],
+                "generation_failed": lib["generation_failed"],
+                "citations_verified": lib["citations_verified"]}
     # §97 (3a): a question about the library ITSELF is answered
     # from the real inventory BEFORE retrieval — retrieval must
     # never pre-empt it. Live, "ممكن تلخصلي مستنداتي؟" retrieved

@@ -3286,23 +3286,28 @@ def _sanitize_thinking(thinking: str | None,
     §102 note above). The echo reference is the INSTRUCTIONS
     the model was sent — `echo_ref` when the caller supplies
     one (it knows which half of its prompt is instruction and
-    which half is data), else the messages themselves. System
-    messages are instructions by definition and are always in
-    the reference, as is the think instruction passed to the
-    reasoning model. The question, the history and the source
-    notes are DATA, not instructions: thinking that restates
-    them is reasoning about the question, not an echo, so they
-    stay out of the reference whenever the caller can separate
-    them. Returns the surviving thinking, or None when nothing
-    real remains."""
+    which half is data), else the messages themselves. Stage B:
+    an explicit `echo_ref` IS the whole reference — the system
+    messages are NOT added on top of it. The old code always
+    added them, so in _node_free the reference was the entire
+    system message (mode instruction + code rules + search
+    results + document context), and thinking that reasoned
+    about the task ("explain the code") was eaten as an echo
+    of the mode instruction. With no `echo_ref` the old
+    behaviour stands (all messages are the reference). The
+    question, the history and the source notes are DATA, not
+    instructions: thinking that restates them is reasoning
+    about the question, not an echo, so they stay out of the
+    reference whenever the caller can separate them. Returns
+    the surviving thinking, or None when nothing real remains."""
     if not thinking or not thinking.strip():
         return None
     ref_parts: list[str] = []
     if echo_ref:
         ref_parts.append(echo_ref)
-    ref_parts += [(m.get("content") or "") for m in messages
-                  if m.get("role") == "system"]
-    if not echo_ref:
+    else:
+        ref_parts += [(m.get("content") or "") for m in messages
+                      if m.get("role") == "system"]
         ref_parts += [(m.get("content") or "") for m in messages
                       if m.get("role") != "system"]
     ref_parts.append(_THINK_INSTRUCTION)
@@ -4887,6 +4892,28 @@ def _normalize_deepthink_effort(value: object) -> str:
     return _DEEPTHINK_DEFAULT_EFFORT
 
 
+def _deepthink_not_attempted_fields(state: dict) -> dict:
+    """The deepthink trio for a turn that answered WITHOUT
+    attempting reasoning (Stage B): a reroute (the caller runs
+    the library search instead), a deterministic answer (the
+    library-meta reply, the learn-path reply, the grounded
+    answer), or a failure before the reasoning call (no LLM,
+    search forced but failed, turn deadline spent). The status
+    says reasoning was not attempted — never a fake "ok" — the
+    effort is the one the user asked for (None when DeepThink
+    was not requested for this mode), and verified is False.
+    The client shows no generic DeepThink note for a truthy
+    status, so a reroute the client continues elsewhere
+    (/qa/ask) never wears one — the live bug was exactly that
+    note, caused by these returns carrying no status at all."""
+    requested = bool(state.get("deepthink")) and deepthink_allowed(
+        state.get("chat_mode"))
+    effort = _normalize_deepthink_effort(state.get("deepthink_effort"))
+    return {"deepthink_status": ("not_attempted" if requested else None),
+            "deepthink_effort": effort if requested else None,
+            "deepthink_verified": False}
+
+
 # Arabic clitic prefixes: the definite article (with or
 # without the tatweel) and the single-letter conjunctions /
 # prepositions. They glue to the following word in normal
@@ -5390,6 +5417,25 @@ _MODE_SYSTEM_PROMPTS = {
         "they provide text, return an improved version in prose "
         "plus a short prose note on what changed and why. When "
         "they ask for a draft, write it as prose."),
+    "coding": (
+        "Coding mode: help the user with programming — explain "
+        "code, write or generate code, debug a pasted error "
+        "together with its code, review code, suggest a "
+        "refactor, or convert code between languages. Answer "
+        "in the language the user asked in. Put every code "
+        "sample in a fenced code block tagged with its "
+        "language (```python, ```javascript, …) and keep the "
+        "code complete and runnable — never a fragment that "
+        "cannot run on its own unless the user asked for a "
+        "snippet. Explain briefly what the code does and why, "
+        "in plain words before or after the block. When code "
+        "from the user's library is provided as context, use "
+        "it: refer to the real function and file names in it "
+        "instead of inventing names. When the user pastes an "
+        "error without the code that raised it, say what is "
+        "missing and what to paste. Never claim to have run "
+        "the code or to have edited any file — this mode only "
+        "answers in chat."),
     "summarize": (
         "Summarise mode: summarise the topic or the provided "
         "context — and ONLY that context, never add facts from "
@@ -6387,9 +6433,156 @@ def _library_meta_reply(state: dict, trace: "_Trace",
         "reply": answer,
         "router": "keyword",
         "thinking": None,
+        # Stage B: a deterministic inventory answer — no
+        # reasoning was attempted for this turn.
+        **_deepthink_not_attempted_fields(state),
         "trace": trace.steps,
         "skip_slip_repair": True,
     }
+
+
+# Coding mode (2026-12-08, option 1 — in-app chat mode).
+#
+# Long context WITHOUT dumping whole files into one prompt:
+# the library's code files are chunked at upload time exactly
+# like every other document, and _code_context_for retrieves
+# only the chunks relevant to this question (hybrid dense +
+# keyword, relevance-gated) — per-file chunking, relevance
+# selection, never the whole repo. Pasted code rides in the
+# message itself, which is the user's own selection. The
+# assembled context is capped so a turn stays inside Groq's
+# free-tier token budget; when the whole prompt is still too
+# big for that budget, _coding_prefers_gemini routes the turn
+# to Gemini (1M context) instead — Groq's 8K tokens/min cap
+# is per-account and shared, so a big code paste fails there
+# no matter which Groq model answers. The model routing
+# itself needs no new names: the chain already starts with
+# Groq's verified code flagship qwen/qwen3.8-27b (Preview,
+# 131K context, max output 16,384) and fails over to
+# openai/gpt-oss-120b (Production, 131K context, max output
+# 65,536) — both verified live on the Groq models page
+# 2026-12-08 — then NVIDIA, Gemini, OpenAI. DeepThink in
+# coding mode already works through the existing reasoning
+# path (NVIDIA reasoning model); only the plain path needs
+# the Gemini preference.
+_CODE_CONTEXT_MAX_CHARS = 12_000
+_CODE_CONTEXT_TOP_K = 5
+_CODING_GEMINI_PROMPT_TOKENS = 4_000
+_CODE_EXT_TO_LANG = {
+    ".py": "python", ".js": "javascript", ".jsx": "javascript",
+    ".ts": "typescript", ".tsx": "typescript", ".java": "java",
+    ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp",
+    ".cxx": "cpp", ".hpp": "cpp", ".go": "go", ".rs": "rust",
+    ".cs": "csharp", ".php": "php", ".rb": "ruby",
+    ".swift": "swift", ".kt": "kotlin", ".kts": "kotlin",
+    ".scala": "scala", ".sh": "bash", ".sql": "sql",
+    ".html": "html", ".css": "css", ".scss": "scss",
+    ".json": "json", ".yaml": "yaml", ".yml": "yaml",
+    ".toml": "toml",
+}
+
+
+def _coding_prompt_tokens(system: str, clean: str,
+                          history: list | None) -> int:
+    """Rough prompt size in tokens for a coding turn — chars/4
+    is the standard approximation and is all the routing
+    decision needs. The history rides in the prompt too, so it
+    counts."""
+    total = len(system or "") + len(clean or "")
+    for h in history or []:
+        total += len((h or {}).get("content") or "")
+    return total // 4
+
+
+def _coding_prefers_gemini(prompt_tokens: int) -> bool:
+    """True when a coding turn's prompt is too big for Groq's
+    free-tier 8K tokens/min budget to answer comfortably — the
+    prompt alone eats most of the minute's budget, leaving no
+    room for the reply (or for a concurrent turn). Gemini's 1M
+    context and separate quota take the turn instead. Pure
+    predicate, so it is unit-testable without an LLM."""
+    return prompt_tokens > _CODING_GEMINI_PROMPT_TOKENS
+
+
+def _code_context_for(state: dict, clean: str,
+                      trace: "_Trace") -> tuple | None:
+    """The relevant library code for a coding turn, or None.
+
+    Retrieves the top chunks of the user's CODE files only
+    (doc_id IS the filename, so the extension filter is exact)
+    for this question, relevance-gated like document RAG —
+    never the whole file, never the whole library. Returns
+    (context_text, [filenames]) with the text already fenced
+    per file, capped at _CODE_CONTEXT_MAX_CHARS. Fail-open by
+    design: anonymous turns, an empty code library, no
+    relevant chunk, or any retrieval error all return None
+    and the turn answers from the pasted code alone — a code
+    answer must never become a 500 because the context lookup
+    failed."""
+    user_id = state.get("library_user_id")
+    if not user_id:
+        return None
+    try:
+        from problem1_rag.app import _context_for, _sync_supabase
+        from problem1_rag.auth import Principal
+        from problem1_rag.pdf_loader import CODE_EXTENSIONS
+        from problem1_rag.retrieval import (
+            RELEVANCE_THRESHOLD, retrieve)
+        from pathlib import Path
+        user = Principal(user_id=user_id,
+                         token=state.get("library_token"))
+        _sync_supabase(user)
+        store = _context_for(user)[0]
+        code_ids = {
+            d["doc_id"] for d in store.documents()
+            if Path(d["doc_id"]).suffix.lower() in CODE_EXTENSIONS}
+        if not code_ids:
+            trace.add("code_context_none",
+                      "no code files in the library, so the turn "
+                      "answers from the pasted code alone")
+            return None
+        hits = [h for h in retrieve(
+            store, clean, top_k=_CODE_CONTEXT_TOP_K,
+            doc_ids=code_ids)
+            if h["combined_score"] >= RELEVANCE_THRESHOLD]
+        if not hits:
+            trace.add("code_context_none",
+                      "no library code chunk was relevant to this "
+                      "question, so the turn answers from the "
+                      "pasted code alone")
+            return None
+        parts = []
+        used = []
+        total = 0
+        for h in hits:
+            filename = h["doc_id"]
+            lang = _CODE_EXT_TO_LANG.get(
+                Path(filename).suffix.lower(), "")
+            text = h["text"]
+            block = (f"From {filename}:\n```{lang}\n{text}\n```")
+            if total + len(block) > _CODE_CONTEXT_MAX_CHARS:
+                room = _CODE_CONTEXT_MAX_CHARS - total
+                if room <= 0:
+                    break
+                block = block[:room]
+            parts.append(block)
+            if filename not in used:
+                used.append(filename)
+            total += len(block)
+            if total >= _CODE_CONTEXT_MAX_CHARS:
+                break
+        trace.add("code_context",
+                  f"retrieved {len(hits)} relevant code chunk(s) "
+                  f"from {len(used)} file(s): "
+                  f"{', '.join(used)}")
+        return "\n\n".join(parts), used
+    except Exception as exc:  # noqa: BLE001 - fail-open by design
+        logger.info("code context lookup failed (%s); answering "
+                    "from the pasted code alone", exc)
+        trace.add("code_context_failed",
+                  "the library code lookup failed, so the turn "
+                  "answers from the pasted code alone")
+        return None
 
 
 # §103: the progress line a free-chat learning-path reply ends
@@ -6550,6 +6743,9 @@ def _free_learn_path_reply(state: dict, trace: "_Trace", clean: str,
                                    "verified": False,
                                    "needs_documents": False}},
             "reply": reply, "router": "rule", "thinking": None,
+            # Stage B: the learn-path answer comes from the plain
+            # chain — no reasoning was attempted for this turn.
+            **_deepthink_not_attempted_fields(state),
             "trace": trace.steps}
 
 
@@ -6825,6 +7021,20 @@ def _node_free(state: dict) -> dict:
         trace.add("free_router",
                   f"intent={free_route['intent']}: "
                   f"{free_route['reason']} ({free_route['by']})")
+    # §86 / Stage B: the DeepThink gating for this message is
+    # computed HERE, before every early return below — the
+    # reroute returns carry the deepthink trio (status / effort
+    # / verified), and they need these values. (The pills block
+    # below still computes search_wins; it reuses
+    # deepthink_pills from here.) Low means the default model,
+    # minimal reasoning — effectively DeepThink off, so it takes
+    # the plain path below and no reasoning model is ever called
+    # for it.
+    deepthink_pills = deepthink_allowed(chat_mode)
+    deepthink_requested = bool(state.get("deepthink")) and deepthink_pills
+    effort = _normalize_deepthink_effort(
+        state.get("deepthink_effort"))
+    deepthink = deepthink_requested and effort != "low"
     # §97 (3a, live): a library-meta question is answered from
     # the real library HERE, before the documents early return
     # and before any search/free answer — Documents mode +
@@ -6865,6 +7075,10 @@ def _node_free(state: dict) -> dict:
                 "reply": "",
                 "router": free_route["by"],
                 "thinking": None,
+                # Stage B: reasoning was not attempted on this
+                # reroute — the status says so, so the client
+                # never shows its generic DeepThink note here.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     # Decision 74-memory-UI, item B: the Search pill forces a web
     # search for this message — it ADDS search, never removes the
@@ -6891,7 +7105,6 @@ def _node_free(state: dict) -> dict:
     # library instead. search_wins is the guard the two returns
     # check.
     search_pills = search_allowed(chat_mode)
-    deepthink_pills = deepthink_allowed(chat_mode)
     force_search = bool(state.get("force_search")) and search_pills
     search_wins = force_search and free_route["intent"] not in (
         "profile_lookup", "conversation_recall", "memory_update")
@@ -6923,6 +7136,9 @@ def _node_free(state: dict) -> dict:
                 "reply": "",
                 "router": free_route["by"],
                 "thinking": None,
+                # Stage B: reasoning was not attempted on this
+                # reroute — see the documents-mode return above.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     # §86 (Documents pill): the user turned the pill ON for this
     # message — documents-first, in every mode that reaches this
@@ -6958,15 +7174,10 @@ def _node_free(state: dict) -> dict:
                 "reply": "",
                 "router": free_route["by"],
                 "thinking": None,
+                # Stage B: reasoning was not attempted on this
+                # reroute — see the documents-mode return above.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
-    # §86: the DeepThink effort for this message (default
-    # high). Low means the default model, minimal reasoning —
-    # effectively DeepThink off, so it takes the plain path
-    # below and no reasoning model is ever called for it.
-    deepthink_requested = bool(state.get("deepthink")) and deepthink_pills
-    effort = _normalize_deepthink_effort(
-        state.get("deepthink_effort"))
-    deepthink = deepthink_requested and effort != "low"
     need_search = free_route["need_web_search"] or search_wins
     if chat_mode == "translate":
         # §91: a translation never needs a web search — the
@@ -7068,6 +7279,25 @@ def _node_free(state: dict) -> dict:
         system += "\n" + _MATH_RULE
     system += "\n" + _DISAMBIGUATION_RULE
     system += "\n" + _PERSONAL_MEMORY_RULES
+    # Coding mode: the relevant library code for this question
+    # (retrieved by relevance, capped — never whole files) rides
+    # in the system prompt like document context, so the model
+    # answers from the real files instead of invented names.
+    # None when there is no code library, nothing relevant, or
+    # the lookup failed — the turn then answers from the pasted
+    # code alone.
+    if chat_mode == "coding":
+        code_context = _code_context_for(state, clean, trace)
+        if code_context is not None:
+            code_text, _code_files = code_context
+            system += (
+                "\nCode context (relevant chunks from the user's "
+                f"uploaded code files):\n{code_text}\n"
+                "Use the code above when it answers the question "
+                "— refer to the real function and file names in "
+                "it. When it does not cover the question, ignore "
+                "it and answer from the code pasted in the "
+                "message.")
     if context is not None:
         system += (
             f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
@@ -7096,6 +7326,10 @@ def _node_free(state: dict) -> dict:
                     "verified": False}},
                 "reply": reply,
                 "router": free_route["by"],
+                "thinking": None,
+                # Stage B: no LLM at all, so no reasoning was
+                # attempted — the status says so.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     history = list(state.get("history") or [])[-6:]
     # §103: a zero-to-hero request in plain free chat gets a
@@ -7420,8 +7654,10 @@ def _node_free(state: dict) -> dict:
                 "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
-                "deepthink_status": None,
-                "deepthink_verified": False,
+                # Stage B: the search failed before any reasoning
+                # was attempted — the status says so, and the
+                # effort rides along for the client badge.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     if grounded is None and search_info is None:
         # The main model answers this one (no key, the gate said
@@ -7489,6 +7725,10 @@ def _node_free(state: dict) -> dict:
                        _split_thinking(grounded["text"])[0]),
                    "router": free_route["by"],
                    "thinking": None,
+                   # Stage B: the grounded answer came from the
+                   # search leg, not the reasoning model — no
+                   # reasoning was attempted for this turn.
+                   **_deepthink_not_attempted_fields(state),
                    "trace": trace.steps}
         if note is not None:
             updates["last_topic"] = canonical_topic(note["key"])
@@ -7511,7 +7751,8 @@ def _node_free(state: dict) -> dict:
     clean_message = clean
 
     def _generate(msgs: list[dict],
-                  allow_reasoning: bool = True) -> tuple[
+                  allow_reasoning: bool = True,
+                  prefer_gemini: bool = False) -> tuple[
             str, str | None, bool, str | None, bool]:
         # §88: the turn's DeepThink budget — the reasoning call,
         # the rewrite and the verification all draw on it, and a
@@ -7599,14 +7840,27 @@ def _node_free(state: dict) -> dict:
                 trace.add("deepthink_reasoning" if used
                           else "deepthink_fallback",
                           "reasoning model answered" if used else
-                          "reasoning model unavailable; default chain "
-                          "answered with the think instruction")
-            except Exception:  # noqa: BLE001 - plain default call
+                          "reasoning model unavailable"
+                          + (f" ({llm.last_reasoning_failure})"
+                             if llm.last_reasoning_failure else "")
+                          + "; default chain answered with the "
+                          "think instruction")
+            except Exception as exc:  # noqa: BLE001 - plain default call
                 # Last resort (even the internal fallback
                 # failed): the default chain answers with the
                 # think instruction, so the trace still fills.
                 # §88: bounded too — one short attempt per
-                # provider, never the unbounded chain.
+                # provider, never the unbounded chain. Stage B:
+                # the trace names BOTH causes — the reasoning
+                # failure and the fallback failure — so a turn
+                # that answers here leaves attributable evidence.
+                trace.add("deepthink_fallback",
+                          "reasoning model unavailable"
+                          + (f" ({llm.last_reasoning_failure})"
+                             if llm.last_reasoning_failure else "")
+                          + f" and its fallback walk failed ({exc}); "
+                          "last-resort default chain answering with "
+                          "the think instruction")
                 fallback_msgs = [dict(m) for m in msgs]
                 for m in fallback_msgs:
                     if m.get("role") == "system":
@@ -7652,20 +7906,25 @@ def _node_free(state: dict) -> dict:
             # echo-only block is no thinking at all, so a failed
             # reasoning attempt whose default-chain answer
             # carries a think-tag echo still reports
-            # reasoning_failed with NO thinking block. The echo
-            # reference is the system message (the instructions)
-            # — the question and the history are data, and
-            # thinking that restates them is reasoning, not an
-            # echo. (The search results ride inside the system
-            # message, so thinking that quotes one result line
-            # is measured against them too; the paragraph bar
-            # is 0.75 containment, so a quoted line inside real
-            # reasoning survives.)
-            system_text = next(
-                (m.get("content") or "" for m in msgs
-                 if m.get("role") == "system"), "")
+            # reasoning_failed with NO thinking block. Stage B:
+            # the echo reference is the DeepThink instruction
+            # ONLY (answer-directly, plus the medium-concise
+            # line when it rode along) — never the whole system
+            # message. The system message carries the mode
+            # instruction and the code rules, and thinking that
+            # reasons about the task ("explain the code") was
+            # eaten as an echo of them. The question, the
+            # history, the search results and the document /
+            # code context are data, not instructions, so they
+            # stay out of the reference too — thinking that
+            # quotes a result line is reasoning about it, not
+            # an echo of it.
+            deepthink_instructions = _ANSWER_DIRECTLY_INSTRUCTION
+            if effort == "medium":
+                deepthink_instructions += (
+                    "\n" + _MEDIUM_CONCISE_INSTRUCTION)
             thinking_here = _sanitize_thinking(
-                thinking_here, msgs, echo_ref=system_text)
+                thinking_here, msgs, echo_ref=deepthink_instructions)
             clean = _strip_citation_markers(clean)
             # Fix round 10: rewrite the answer with the clean
             # default model — but ONLY when the reasoning model
@@ -7746,12 +8005,30 @@ def _node_free(state: dict) -> dict:
         # reply-generation call — the streaming callback rides
         # here (and only here), so the SSE endpoint sees the
         # tokens as they are generated.
+        # Coding mode, long prompt: Groq's free-tier 8K
+        # tokens/min budget cannot carry a big code prompt plus
+        # its reply, so the Groq providers are excluded and the
+        # chain starts at Gemini (1M context). The exclusion
+        # unions with the §98 stickiness exclusion — both are
+        # "skip Groq for this call" sets, and passing two
+        # `exclude` kwargs would collide. The reasoning branch
+        # above is untouched: it reasons on NVIDIA, not Groq.
+        exclude = set(_sticky_exclude())
+        if prefer_gemini:
+            try:
+                from problem1_rag.quota_state import (
+                    groq_provider_names)
+                exclude |= groq_provider_names(
+                    llm.resolve_llm_chain())
+            except Exception:  # noqa: BLE001 - routing never breaks
+                pass
+        exclude_kwargs = ({"exclude": exclude} if exclude else {})
         clean, _extracted = _split_thinking(
             llm.chat(msgs, temperature=0.0,
                      timeout_s=min(25.0, max(
                          _FREE_TURN_MIN_TIMEOUT_S, _remaining_s())),
                      max_attempts=1, min_interval=0.0,
-                     **_sticky_kwargs(), **stream_kwargs))
+                     **exclude_kwargs, **stream_kwargs))
         return _strip_citation_markers(clean), None, False, None, False
 
     if deepthink:
@@ -7767,11 +8044,26 @@ def _node_free(state: dict) -> dict:
                     "content": h.get("content", "")}
                    for h in history]
                 + [{"role": "user", "content": clean}])
+    # Coding mode, long prompt: the whole prompt (system with
+    # its code context + history + question) is measured once
+    # it is fully built, and a prompt past the Groq token
+    # budget routes the reply generation to Gemini instead —
+    # the language retry below inherits the same routing.
+    prefer_gemini = (
+        chat_mode == "coding"
+        and _coding_prefers_gemini(
+            _coding_prompt_tokens(system, clean, history)))
+    if prefer_gemini:
+        trace.add("coding_gemini_route",
+                  "the coding prompt is too big for Groq's "
+                  "token budget, so this turn generates on "
+                  "Gemini instead")
     try:
         trace.add("free_chat",
                   "one direct LLM call, no verification")
         reply, thinking, rewritten, deepthink_status, \
-            deepthink_verified = _generate(messages)
+            deepthink_verified = _generate(
+                messages, prefer_gemini=prefer_gemini)
     except _TurnTimeoutError as exc:  # noqa: BLE001 - honest timeout
         # §96 (P1-2): the turn deadline ran out — say so
         # plainly instead of letting the platform kill the
@@ -7786,8 +8078,11 @@ def _node_free(state: dict) -> dict:
                 "data": {"free_chat": free_data}, "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
-                "deepthink_status": None,
-                "deepthink_verified": False,
+                # Stage B: the deadline ran out before the turn
+                # could finish — no reasoning result was ever
+                # delivered, so the status says not attempted
+                # rather than leaving the client to guess.
+                **_deepthink_not_attempted_fields(state),
                 "trace": trace.steps}
     except Exception as exc:  # noqa: BLE001 - honest failure, no fallback
         trace.add("free_failed",
@@ -7799,7 +8094,13 @@ def _node_free(state: dict) -> dict:
                 "data": {"free_chat": free_data}, "reply": reply,
                 "router": free_route["by"],
                 "thinking": None,
-                "deepthink_status": None,
+                # Stage B: the turn's LLM call failed, so
+                # DeepThink did not deliver — reasoning_failed
+                # when it was requested, None when it was not.
+                "deepthink_status": ("reasoning_failed"
+                                     if deepthink_requested else None),
+                "deepthink_effort": (effort if deepthink_requested
+                                     else None),
                 "deepthink_verified": False,
                 "trace": trace.steps}
     # Decision 68: the same one-retry rule as the Gemini branch,
@@ -7841,7 +8142,8 @@ def _node_free(state: dict) -> dict:
             try:
                 retry_reply, retry_thinking, retry_rewritten, \
                     retry_status, retry_verified = \
-                    _generate(retry_messages, allow_reasoning=False)
+                    _generate(retry_messages, allow_reasoning=False,
+                              prefer_gemini=prefer_gemini)
             except Exception as exc:  # noqa: BLE001 - keep first reply
                 trace.add("language_retry_failed",
                           f"free reply came back in the wrong language; "
