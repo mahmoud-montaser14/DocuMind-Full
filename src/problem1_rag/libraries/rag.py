@@ -86,6 +86,7 @@ LIBRARY_GROUNDING_SYSTEM_PROMPT = """أنت مساعد بحثي يجيب بال�
 - أجب فقط من الأدلة المرفقة. كل ادعاء واقعي يجب أن يحمل إشارة إلى الدليل الذي يدعمه، مثل [L1] أو [L2]، والإشارات المتاحة هي فقط ما ورد في الأدلة.
 - فرّق بين الاقتباس الحرفي والتلخيص: الاقتباس الحرفي يكون بين علامتي تنصيص مع إشارته، والتلخيص بصياغتك مع إشارته أيضًا.
 - لا تخترع مراجع ولا أرقام صفحات ولا مؤلفين ولا طبعات ولا روابط. لا تنسب قولًا إلى مؤلف إلا إذا نص الدليل عليه صراحة.
+- لا تكتب قسمًا للمصادر ولا قائمة بالمصادر في نص إجابتك: استشهد بالإشارات [L<n>] فقط داخل الإجابة، والتطبيق يعرض قائمة المصادر منفصلًا من البيانات المهيكلة.
 - إذا كانت الأدلة غير كافية للإجابة فقل ذلك صراحة ولا تخمّن ولا تكمل من معرفتك العامة.
 - إذا اختلف العلماء فاعرض الخلاف كما هو موثقًا؛ وإذا كان الفرق في الألفاظ أو الطبعات فقل ذلك، ولا تصنع خلافًا من اختلاف لفظ أو طبعة.
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
@@ -545,8 +546,12 @@ async def answer_from_libraries(
     # marking never runs on an echo.
     from .citations import (
         _reconcile_counts, strip_question_restatement,
+        strip_sources_section,
     )
     answer = strip_question_restatement(answer, question)
+    # Stage F11: a sources list is never answer content — the
+    # pill carries it from the structured citations.
+    answer = strip_sources_section(answer)
     answer = renumber_lists(answer)
     answer = _reconcile_counts(answer)
     answer = _mark_unsourced(answer, evidence_text + "\n" + context)

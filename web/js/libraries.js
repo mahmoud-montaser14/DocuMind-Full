@@ -177,6 +177,17 @@ function libCitationHtml(c, i, excerpt) {
   if (url) html += '<div><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(t("lib_open_source")) + '</a></div>';
   return html + '</div>';
 }
+// Stage F11: citation cards as pill-panel items, with the
+// passage excerpt — the shape the general branch already
+// builds inline. Shared by the compare fallback (no groups)
+// and the research uncovered-bibliography items.
+function libCitationItemsHtml(lib, citations) {
+  let items = "";
+  (Array.isArray(citations) ? citations : []).forEach((c, i) => {
+    items += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id));
+  });
+  return items;
+}
 function libPartialHtml(lib) {
   if (!lib.partial_failure) return "";
   const down = [];
@@ -191,14 +202,34 @@ function libPartialHtml(lib) {
   if (down.length >= 2) return '<div class="lib-warning">' + esc(t("lib_partial_all")) + '</div>';
   return '<div class="lib-warning">' + esc(t("lib_partial", { name: down.join("، ") })) + '</div>';
 }
+// Stage F11 (sources-only-in-pill): a sources-list heading
+// never renders as a section — the pill carries the sources.
+// The matcher is the client twin of citations.py
+// is_sources_heading: bare headings («المصادر الأصلية»,
+// «المصادر», «قائمة المصادر», «Sources») with markdown /
+// numbering / bold / trailing-colon decoration tolerated.
+const LIB_SOURCES_HEADINGS = ["المصادر الأصلية", "المصادر", "قائمة المصادر", "Sources"];
+function libIsSourcesHeading(h) {
+  const s = String(h == null ? "" : h).trim();
+  if (!s) return false;
+  const bare = s.replace(/^\s*#{1,3}\s*/, "").replace(/^\s*\d+[.\-\)]\s*/, "")
+    .replace(/^\*\*/, "").replace(/\*\*\s*$/, "").replace(/\s*[:：]\s*$/, "").trim();
+  if (!bare) return false;
+  if (bare.toLowerCase() === "sources") return true;
+  return LIB_SOURCES_HEADINGS.indexOf(bare) !== -1;
+}
 // Comparison sections render in the spec §8 canonical order;
 // a heading the server sent that is not in the list still
 // renders (never dropped silently), after the known ones.
-const LIB_COMPARE_HEADINGS = ["موضوع المسألة", "القول الأول ومصدره", "القول الثاني ومصدره", "القول الثالث ومصدره", "القول الرابع ومصدره", "القول الخامس ومصدره", "أوجه الاتفاق", "أوجه الاختلاف", "ملاحظات على اختلاف الطبعات أو النقل", "خلاصة مقارنة", "المصادر الأصلية"];
+// Stage F11: a sources-list heading never renders at all —
+// neither from the known list (it is no longer in it) nor
+// as an unknown heading from a stale payload.
+const LIB_COMPARE_HEADINGS = ["موضوع المسألة", "القول الأول ومصدره", "القول الثاني ومصدره", "القول الثالث ومصدره", "القول الرابع ومصدره", "القول الخامس ومصدره", "أوجه الاتفاق", "أوجه الاختلاف", "ملاحظات على اختلاف الطبعات أو النقل", "خلاصة مقارنة"];
 function libSectionsHtml(sections) {
   if (!sections || typeof sections !== "object") return "";
   let html = "";
   const render = (h) => {
+    if (libIsSourcesHeading(h)) return;
     const text = sections[h];
     if (typeof text !== "string" || !text.trim()) return;
     html += '<div class="lib-section"><h4>' + esc(h) + '</h4><div>' + md(text) + '</div></div>';
@@ -297,7 +328,19 @@ function libMessageHtml(lib, answerText) {
   html += libPartialHtml(lib);
   if (lib.kind === "compare") {
     html += libSectionsHtml(lib.sections);
-    html += libGroupsHtml(lib.groups);
+    // Stage F11 (sources-only-in-pill): the group cards move
+    // INTO the pill's panel — relocated, not deleted — and
+    // the branch builds no other sources rendering. The
+    // count is the number of groups; with no groups the
+    // citations pill (same as the general branch) is the
+    // fallback, so the sources are never lost.
+    const cmpGroups = Array.isArray(lib.groups) ? lib.groups : [];
+    if (cmpGroups.length) {
+      html += sourcesPillHtml(libGroupsHtml(cmpGroups), cmpGroups.length);
+    } else {
+      const cmpCites = Array.isArray(lib.citations) ? lib.citations : [];
+      if (cmpCites.length) html += sourcesPillHtml(libCitationItemsHtml(lib, cmpCites), cmpCites.length);
+    }
     // The disagreement badge only renders when the compare
     // actually produced sections or groups — never on an
     // error / empty reply.
@@ -327,16 +370,30 @@ function libMessageHtml(lib, answerText) {
       if (Array.isArray(th.evidence_ids) && th.evidence_ids.length) html += '<div class="lib-cite-meta">' + th.evidence_ids.map(esc).join(", ") + '</div>';
       html += '</div>';
     });
-    html += libGroupsHtml(lib.groups);
-    const bib = Array.isArray(lib.bibliography) ? lib.bibliography : [];
-    if (bib.length) {
-      // Stage F10 (sources pill): the bibliography opens
-      // from the same "المصادر (N)" pill as every other
-      // sources list — the citation cards ride inside the
-      // panel, unchanged.
-      let items = "";
-      bib.forEach((c, i) => { items += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
-      html += sourcesPillHtml(items, bib.length);
+    // Stage F11 (sources-only-in-pill): the group cards and
+    // the bibliography share ONE pill — never both inline and
+    // in the pill. The panel holds the groups plus any
+    // bibliography item no group covers (deduped by
+    // evidence_id); groups are built from the same evidence
+    // as the bibliography, so the uncovered set is normally
+    // empty — it is the guard, not the common path. The pill
+    // holds EVERYTHING the two old renderings showed; the
+    // count is the number of items in the panel.
+    const resGroups = Array.isArray(lib.groups) ? lib.groups : [];
+    const resCovered = {};
+    resGroups.forEach((g) => { (Array.isArray(g.evidence_ids) ? g.evidence_ids : []).forEach((id) => { resCovered[id] = true; }); });
+    const resBib = Array.isArray(lib.bibliography) ? lib.bibliography : [];
+    let resItems = libGroupsHtml(resGroups);
+    let resCount = resGroups.length;
+    resBib.forEach((c, i) => {
+      const evId = c.evidence_id || ("L" + (i + 1));
+      if (!resCovered[evId]) {
+        resItems += libCitationHtml(c, i, libExcerptFor(lib, evId));
+        resCount++;
+      }
+    });
+    if (resCount) {
+      html += sourcesPillHtml(resItems, resCount);
     } else if (!lib.error) {
       html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
     }

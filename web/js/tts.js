@@ -263,7 +263,8 @@ function playTinyVocaText(text, lang, onEngine) {
 // same {ok, via, engine, voice, partial} shape as
 // speakReplyAwait, resolving when playback ENDS (or when
 // nothing could play, with {ok:false} and no browser voice
-// touched — the loop then falls back to the server path).
+// touched — the loop then shows the honest step-naming note
+// and re-arms; it never falls back to the server path).
 function speakTinyVocaAwait(text, lang, onEngine) {
   return new Promise((resolve) => {
     tinyVocaSpeak(text, lang, {
@@ -276,19 +277,18 @@ function speakTinyVocaAwait(text, lang, onEngine) {
 }
 // §93: live two-way voice conversation (turn-based loop).
 // record → Groq whisper STT → askAgentChat (mode "voice",
-// noSpeak) → speak the excerpt via /tts → re-arm the mic.
-// The mic stream is opened once per session and kept open
-// between turns; the composer mic (#chat-mic-btn) is
-// untouched dictation and is never used here. The loop
-// NEVER calls speechSynthesis: a /tts failure is an honest
-// note, never a silent browser-voice swap. One /tts
-// request per turn (the 100/day Orpheus budget).
+// noSpeak) → speak the excerpt → re-arm the mic. The loop
+// NEVER calls speechSynthesis: a TTS failure is an honest
+// note, never a silent browser-voice swap. One /tts request
+// per server turn (the 100/day Orpheus budget); a tiny-voca
+// turn makes none.
 const voiceLive = { active: false, state: "idle", stream: null, recorder: null, busy: false };
 window.__voiceLive = voiceLive;
 // Website tiny-voca in the live loop: when on, an Arabic reply
-// excerpt speaks with the Egyptian voice instead of /tts; a
-// tiny-voca failure falls back to /tts for that turn. Opt-in
-// per session — every session starts on Orpheus.
+// excerpt speaks with the Egyptian voice instead of /tts —
+// tiny-voca ONLY (his instruction 2026-12-10: "شغل ال
+// tiny-voca بس"): a failure never falls back to /tts for that
+// turn. Opt-in per session — every session starts on Orpheus.
 let voiceLiveTinyVoca = false;
 function syncTinyVocaToggle() {
   const b = $("voice-tinyvoca-btn");
@@ -554,15 +554,17 @@ async function voiceLiveOnRecording(blob) {
   // fahad" default. The post-turn update below stays as the
   // backstop (same value); a failed turn still clears it.
   // Website tiny-voca: when the toggle is on and the excerpt
-  // is Arabic, the Egyptian voice speaks first; a failure
-  // BEFORE any audio falls back to the server /tts path for
-  // this turn, with the honest note (the label then names
-  // the server voice). A failure AFTER playback started
-  // (partial) keeps the queued audio and is noted like a
-  // truncation — the full reply text stays visible in the
-  // transcript.
+  // is Arabic, the Egyptian voice speaks — tiny-voca ONLY
+  // (his instruction 2026-12-10: "شغل ال tiny-voca بس"). A
+  // tiny-voca failure shows the honest step-naming note and
+  // re-arms — it NEVER falls back to the server /tts path for
+  // that turn. Toggle off (or a non-Arabic excerpt) speaks
+  // via the server /tts path exactly as before. A failure
+  // AFTER playback started (partial) keeps the queued audio
+  // and is noted like a truncation — the full reply text
+  // stays visible in the transcript.
   let spoken;
-  let tvFallback = false;
+  let serverAttempted = false;
   let tvFailStep = "";
   let tvFailMessage = "";
   if (voiceLiveTinyVoca && isArabicText(ex.excerpt)) {
@@ -573,16 +575,11 @@ async function voiceLiveOnRecording(blob) {
     });
     if (!voiceLive.active || session !== voiceLiveSession) return;
     if (!spoken.ok) {
-      tvFallback = true;
       tvFailStep = spoken.step || "unknown";
       tvFailMessage = spoken.message || "";
-      spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
-        if (!voiceLive.active || session !== voiceLiveSession) return;
-        const lbl = $("voice-voice-label");
-        if (lbl) lbl.textContent = audioVoiceLabel({ engine: (eng && eng.engine) || null, voice: (eng && eng.voice) || null });
-      });
     }
   } else {
+    serverAttempted = true;
     spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
       if (!voiceLive.active || session !== voiceLiveSession) return;
       const lbl = $("voice-voice-label");
@@ -595,30 +592,36 @@ async function voiceLiveOnRecording(blob) {
     if (lbl) lbl.textContent = spoken.via === "tiny-voca"
       ? tinyVocaLabel(TINY_VOCA_VOICE)
       : audioVoiceLabel({ engine: spoken.engine || null, voice: spoken.voice || null });
+    // A partial tiny-voca turn (playback started, a later
+    // chunk failed) is noted like a truncation — the full
+    // reply text stays visible in the transcript.
     const cutShort = ex.truncated || !!spoken.partial;
-    voiceLiveNote((tvFallback ? (t("audio_tinyvoca_fallback") + (tvFailStep ? " (" + tvFailStep + ")" : "")) : "") +
-      ((tvFallback && cutShort) ? " " : "") +
-      (cutShort ? t("voice_truncated") : ""));
+    voiceLiveNote(cutShort ? t("voice_truncated") : "");
   } else {
     // TTS failed: the text reply stays visible; no browser
     // voice, ever — note it honestly and re-arm.
     // §94 (item 9): clear the voice label too — the server
     // did not speak, so no voice name may stand (not even
     // the default: it would imply the default voice spoke).
-    // §107: the note NAMES the failing step(s) — tiny-voca's
-    // and the /tts fallback's — and the full {step, message}
-    // pair is kept on window.__voiceLiveLastError for the
-    // phone diagnostic, so the next failure is identified
-    // instead of guessed. The old generic note hid both.
+    // §107 + Stage F11: the note NAMES the failing step —
+    // only ONE engine is attempted per turn now (tiny-voca
+    // only with the toggle on, server only with it off), so
+    // the note names that engine's step only; the full
+    // {step, message} pair is kept on
+    // window.__voiceLiveLastError for the phone diagnostic,
+    // with the un-attempted engine recorded as null — never
+    // the other engine's step. The old generic note hid both.
     const lbl = $("voice-voice-label");
     if (lbl) lbl.textContent = "";
     try {
       window.__voiceLiveLastError = {
         tinyVoca: tvFailStep ? { step: tvFailStep, message: tvFailMessage || "" } : null,
-        tts: (spoken && spoken.step) ? { step: spoken.step, message: spoken.message || "" } : null,
+        tts: (serverAttempted && spoken && spoken.step) ? { step: spoken.step, message: spoken.message || "" } : null,
       };
     } catch (e) {}
-    voiceLiveNote(voiceFailureNote(tvFailStep, tvFailMessage, spoken && spoken.step, spoken && spoken.message));
+    voiceLiveNote(voiceFailureNote(tvFailStep, tvFailMessage,
+      serverAttempted ? (spoken && spoken.step) : "",
+      serverAttempted ? (spoken && spoken.message) : ""));
   }
   voiceLive.busy = false;
   voiceLiveRearm(session);

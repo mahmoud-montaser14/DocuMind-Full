@@ -72,7 +72,8 @@ from .citations import (
     llm_timeout as _shared_llm_timeout,
     normalize_nested_citations,
     provider_note as _shared_provider_note,
-    remaining as _shared_remaining, strip_unknown_citations,
+    remaining as _shared_remaining, strip_sources_section,
+    strip_unknown_citations,
     truncate_passage_text, verify_citations,
 )
 from .config import LibrarySettings, get_settings
@@ -93,6 +94,7 @@ COMPARE_SYSTEM_PROMPT = """أنت مساعد بحثي يقارن بين أقوا
 - لا تدمج قولَي عالمين مختلفين في عبارة واحدة بلا نسبة؛ لكل قول قسمه ومصدره الخاص.
 - فرّق بين النص الصريح من المصدر وبين تحليلك: أقسام «القول الأول/الثاني ومصدره» تنقل ما نصت عليه المصادر، أما «خلاصة مقارنة» فتحليلك أنت المبني عليها.
 - لا تخترع مراجع ولا أرقام صفحات ولا مؤلفين ولا طبعات ولا روابط. لا تنسب قولًا إلى مؤلف إلا إذا نص الدليل عليه صراحة.
+- لا تكتب قسم «المصادر الأصلية» ولا أي قائمة بالمصادر في نص إجابتك: استشهد داخل الأقسام بالإشارات [L<n>] فقط، والتطبيق يعرض قائمة المصادر منفصلًا من البيانات المهيكلة.
 - إذا لم تثبت الأدلة خلافًا حقيقيًا بين العلماء فقل ذلك صراحة في قسم «أوجه الاختلاف»: «لا يوجد خلاف حقيقي موثق في المصادر المسترجعة»، ولا تصنع خلافًا من اختلاف لفظ أو طبعة أو نقل.
 - إذا اختلفت الطبعات أو النقل فبيّن ذلك في قسم «ملاحظات على اختلاف الطبعات أو النقل»، ولا تستخدم صفحة طبعة للاستشهاد بطبعة أخرى.
 - كل قسم «القول ... ومصدره» يجب أن يستند إلى مجموعة مصادر مختلفة عن القسم الآخر: لا تكتب قولين من المصدر نفسه؛ إذا لم تحتو الأدلة إلا على موقف واحد موثق فاكتب قسم قول واحد فقط وقل صراحة «لا يوجد قول ثانٍ موثق في الأدلة المسترجعة».
@@ -114,7 +116,6 @@ COMPARE_SYSTEM_PROMPT = """أنت مساعد بحثي يقارن بين أقوا
 أوجه الاختلاف
 ملاحظات على اختلاف الطبعات أو النقل
 خلاصة مقارنة
-المصادر الأصلية
 - إذا وُجدت أقوال أكثر من قولين فأضف «القول الثالث ومصدره» وما بعده قبل «أوجه الاتفاق»، بنفس الصيغة.
 - اختم إجابتك بسطر مستقل حرفيًا: «الخلاف الحقيقي: نعم» إذا ثبت خلاف حقيقي موثق، أو «الخلاف الحقيقي: لا» إذا لم يثبت.
 """
@@ -126,6 +127,7 @@ RESEARCH_SYSTEM_PROMPT = """أنت مساعد بحثي يجمع ويرتب ال�
 - لخّص فقط من الأدلة المرفقة. كل ادعاء واقعي يجب أن يحمل إشارة إلى الدليل الذي يدعمه، مثل [L1] أو [L2]، والإشارات المتاحة هي فقط ما ورد في الأدلة.
 - صنّف النصوص في مواضيع فرعية؛ كل موضوع يبدأ بسطر مستقل بصيغة «الموضوع: <اسم الموضوع>» ثم ملخصه المستند إلى الأدلة.
 - لا تخترع مراجع ولا أرقام صفحات ولا مؤلفين ولا طبعات ولا روابط. لا تنسب قولًا إلى مؤلف إلا إذا نص الدليل عليه صراحة.
+- لا تكتب قسمًا للمصادر ولا قائمة بالمصادر في نص الملخص: استشهد داخل المواضيع بالإشارات [L<n>] فقط، والتطبيق يعرض قائمة المصادر منفصلًا من البيانات المهيكلة.
 - لا تدّعِ تغطية شاملة للموضوع: أنت تلخص فقط ما استُرجع في هذا الطلب.
 - رقّم قوائم كل موضوع فرعي من 1 من جديد؛ لا تواصل ترقيم موضوع سابق.
 - عنوان كل موضوع فرعي اسم مميز يصف محتواه (مثل «أركان الصلاة عند الشافعية»)، ولا تكرر عنوان الموضوع العام نفسه لكل مستوى.
@@ -312,7 +314,6 @@ COMPARE_HEADINGS = (
     "أوجه الاختلاف",
     "ملاحظات على اختلاف الطبعات أو النقل",
     "خلاصة مقارنة",
-    "المصادر الأصلية",
 )
 _DISAGREEMENT_RE = re.compile(r"الخلاف الحقيقي\s*:\s*(نعم|لا)")
 COMPARE_SINGLE_SOURCE_AR = (
@@ -740,13 +741,19 @@ def _compare_structure_ok(text: str, valid_ids: set[str]) -> bool:
     headings, no text under them, «لا يوجد خلاف حقيقي موثّق»
     despite the evidence holding conditions) is not a
     comparison — it must be repaired or replaced, never
-    shipped. «موضوع المسألة» and «المصادر الأصلية» do not
-    count as content: a restated question plus a bare source
-    list is still a skeleton. An answer that omits an opinion
-    section but fills the agreement/difference sections with
-    citations is usable — the verdict guards still apply to
-    it, and the repair instruction asks for the missing
-    sections without discarding what is there."""
+    shipped. A sources list is not content: «موضوع
+    المسألة» plus a bare source list is still a skeleton, so
+    the text is stripped of any sources section (Stage F11:
+    ``strip_sources_section``) before it is judged — a
+    skeleton whose only citations sat in its sources list
+    fails here and is repaired, never shipped. An answer
+    that omits an opinion section but fills the
+    agreement/difference sections with citations is usable —
+    the verdict guards still apply to it, and the repair
+    instruction asks for the missing sections without
+    discarding what is there."""
+    text = strip_sources_section(
+        text, boundary_headings=COMPARE_HEADINGS)
     sections = _parse_comparison_sections(text)
     has_content = any(
         (sections.get(heading) or "").strip()
@@ -1300,6 +1307,16 @@ async def compare_from_libraries(
 
     comparison, citations_verified, stripped = _verify_and_repair(
         comparison, valid_ids, chat, messages, deadline)
+    # Stage F11: a sources list is never answer content —
+    # the pill carries it from the structured citations, so
+    # the section is stripped here (before the structure
+    # check, so a skeleton plus a bare source list still
+    # fails it) and again after any repair retry below.
+    # `citation_dicts` were built from ALL retrieved
+    # evidence before generation, so stripping the section
+    # never drops an ID from the pill.
+    comparison = strip_sources_section(
+        comparison, boundary_headings=COMPARE_HEADINGS)
     # Structural validation (live failure 2026-12-10): a
     # skeleton of empty headings is not a comparison. ONE
     # repair retry with an explicit fill instruction; if the
@@ -1323,6 +1340,8 @@ async def compare_from_libraries(
             comparison, citations_verified, stripped = (
                 _verify_and_repair(
                     comparison, valid_ids, chat, messages, deadline))
+            comparison = strip_sources_section(
+                comparison, boundary_headings=COMPARE_HEADINGS)
         except Exception:  # noqa: BLE001 - keep the first answer
             pass
     if not _compare_structure_ok(comparison, valid_ids):
@@ -1330,8 +1349,12 @@ async def compare_from_libraries(
     # Each list restarts at 1; marking uses the passages PLUS
     # the grouped citation lines (volume/page the citation
     # itself states count as sourced).
-    from .citations import renumber_lists, strip_question_restatement
+    from .citations import (
+        renumber_lists, strip_question_restatement,
+    )
     comparison = strip_question_restatement(comparison, question)
+    comparison = strip_sources_section(
+        comparison, boundary_headings=COMPARE_HEADINGS)
     comparison = renumber_lists(comparison)
     comparison = _mark_unsourced(
         comparison, evidence_text + "\n" + grouped_context)
@@ -1350,6 +1373,11 @@ async def compare_from_libraries(
     if note:
         comparison += note
     sections = _parse_comparison_sections(comparison)
+    # Stage F11 (defense in depth): a sources section never
+    # reaches the payload — the strip above removes it, and
+    # the key is dropped here too, so a stale / prose-bodied
+    # one can never render as a section.
+    sections.pop("المصادر الأصلية", None)
     disagreement_found = _parse_disagreement(comparison)
     # Deterministic guards the prompt alone cannot give: two
     # «opinions» citing one source group are not a comparison,
@@ -1366,12 +1394,14 @@ async def compare_from_libraries(
         comparison = _rewrite_single_source_verdict(comparison)
         comparison += _SINGLE_SOURCE_WARNING
         sections = _parse_comparison_sections(comparison)
+        sections.pop("المصادر الأصلية", None)
         disagreement_found = None
     elif (disagreement_found is True
           and not _disagreement_has_two_sides(sections, groups)):
         comparison = _rewrite_single_source_verdict(comparison)
         comparison += _DISAGREEMENT_UNGROUNDED_NOTE
         sections = _parse_comparison_sections(comparison)
+        sections.pop("المصادر الأصلية", None)
         disagreement_found = None
     elif (disagreement_found is True
           and _conclusion_denies_disagreement(sections)):
@@ -1387,6 +1417,7 @@ async def compare_from_libraries(
         comparison = _rewrite_verdict_to_no(comparison)
         comparison += _COMPARE_VERDICT_CORRECTED_NOTE
         sections = _parse_comparison_sections(comparison)
+        sections.pop("المصادر الأصلية", None)
         disagreement_found = False
     # The DeepThink honesty note, if any, goes LAST — after
     # every guard and note — so it is never mistaken for
@@ -1700,6 +1731,11 @@ async def research_from_libraries(
     )
     summary = _dedupe_repeated_lists(summary)
     summary = strip_question_restatement(summary, topic)
+    # Stage F11: a sources section is never summary content
+    # — the pill carries it from the bibliography. The strip
+    # also drops a «الموضوع: المصادر» theme whose body is a
+    # reference list; a prose-bodied one survives, by design.
+    summary = strip_sources_section(summary)
     summary = renumber_lists(summary)
     summary = _reconcile_counts(summary)
     summary = _mark_unsourced(summary, evidence_text + "\n"
@@ -1735,6 +1771,7 @@ async def research_from_libraries(
                     summary, valid_ids, chat, messages, deadline))
             summary = _dedupe_repeated_lists(summary)
             summary = strip_question_restatement(summary, topic)
+            summary = strip_sources_section(summary)
             summary = renumber_lists(summary)
             summary = _reconcile_counts(summary)
             summary = _mark_unsourced(

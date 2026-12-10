@@ -606,6 +606,21 @@ function check(name, ok, extra) {
     logText().includes("بيانات الطبعة غير متاحة"));
   check("23 scholar card links only the verified source URL",
     [...document.querySelectorAll("#chat-log .lib-cite a")].every((a) => a.getAttribute("href") === "https://app.turath.io/book/842"));
+  // Stage F11 (sources-only-in-pill): the compare sources
+  // live ONLY in the pill — one pill with the group count,
+  // the scholar cards inside its panel, no inline card, and
+  // no "المصادر الأصلية" section anywhere in the message
+  // (the stale payload still carries it in `sections`).
+  const cmpMsg23b = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  const cmpPanel23b = cmpMsg23b && cmpMsg23b.querySelector(".sources-list");
+  const cmpPill23b = cmpMsg23b && cmpMsg23b.querySelector(".sources-pill");
+  check("23b Stage F11: compare sources live only in the pill — one pill with the group count, cards inside its panel, no inline card, no sources section",
+    !!cmpMsg23b && cmpMsg23b.querySelectorAll(".sources-pill").length === 1 &&
+    !!cmpPill23b && /\(2\)/.test(cmpPill23b.textContent) &&
+    !!cmpPanel23b && cmpPanel23b.querySelectorAll(".lib-cite").length >= 2 &&
+    cmpMsg23b.querySelectorAll(".lib-cite").length === cmpPanel23b.querySelectorAll(".lib-cite").length &&
+    !cmpMsg23b.textContent.includes("المصادر الأصلية"),
+    "pills=" + (cmpMsg23b && cmpMsg23b.querySelectorAll(".sources-pill").length) + " cardsInPanel=" + (cmpPanel23b && cmpPanel23b.querySelectorAll(".lib-cite").length));
 
   modeSegs[0].click();
   scopeSegs[0].click();
@@ -677,6 +692,19 @@ function check(name, ok, extra) {
     !!resMsg32b.querySelector('.sources-list a[href="https://app.turath.io/book/842"]') &&
     resMsg32b.textContent.includes("المغني"),
     "pill=" + JSON.stringify(pill32b && pill32b.textContent) + " panelHidden=" + (panel32b && panel32b.hidden));
+  // Stage F11 (sources-only-in-pill): the research groups
+  // live ONLY in the pill — one pill, the group cards inside
+  // its panel, no inline card, and no passage rendered twice
+  // (the old shape showed the group passage inline AND the
+  // bibliography excerpt — "نص المغني" twice).
+  const resMsg32c = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  const resPanel32c = resMsg32c && resMsg32c.querySelector(".sources-list");
+  check("32c Stage F11: research groups live only in the pill — one pill, cards inside its panel, no duplication",
+    !!resMsg32c && resMsg32c.querySelectorAll(".sources-pill").length === 1 &&
+    !!resPanel32c && resPanel32c.querySelectorAll(".lib-cite").length >= 2 &&
+    resMsg32c.querySelectorAll(".lib-cite").length === resPanel32c.querySelectorAll(".lib-cite").length &&
+    (resMsg32c.textContent.split("نص المغني").length - 1) === 1,
+    "pills=" + (resMsg32c && resMsg32c.querySelectorAll(".sources-pill").length) + " cardsInPanel=" + (resPanel32c && resPanel32c.querySelectorAll(".lib-cite").length));
 
   qaMode = "empty";
   modeSegs[0].click();

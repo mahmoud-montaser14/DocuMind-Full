@@ -743,3 +743,160 @@ def strip_question_restatement(answer: str, question: str) -> str:
         rest = rest[1:]
     stripped = "\n".join(rest).strip()
     return stripped if stripped else answer
+
+
+# -- sources-section strip (Stage F11) -------------------------------
+# His rule (phone report 2026-12-10): sources appear ONLY in
+# the "المصادر (N)" pill — never in the normal reply. The
+# prompts now say so, but a prompt alone does not hold for
+# every model: this deterministic backstop removes a
+# sources-list section from generated text. It strips ONLY
+# when the section body is a reference list (every non-empty
+# line carries an [L<n>] marker, is a list item, or is a bare
+# title); a "المصادر" section whose body is prose is left
+# alone — the strip is a backstop, never a content eater.
+# The verdict line («الخلاف الحقيقي: نعم/لا») always ends a
+# section, never belongs to it, and always survives.
+SOURCES_HEADINGS = (
+    "المصادر الأصلية", "المصادر", "قائمة المصادر", "Sources",
+)
+# A citation-list line in a report section («[1] Title —
+# url»): deep research numbers its sources [1], [2] … while
+# libraries use [L<n>] — both are reference lines.
+_BRACKET_NUMBER_RE = re.compile(r"^\s*\[\d+\]\s+\S")
+_BULLET_LINE_RE = re.compile(r"^\s*[-•*]\s+\S")
+# Sentence terminators: a line carrying one is prose, never a
+# bare book title. «،» / «؛» are allowed inside a title
+# («الشرح الكبير، على متن المقنع»); a TRAILING one means the
+# line continues, so it is not a bare title either.
+_SENTENCE_END_RE = re.compile(r"[.؟!]")
+_BARE_TITLE_MAX_CHARS = 120
+_VERDICT_WORDS = "الخلاف الحقيقي"
+_MARKDOWN_HEADING_RE = re.compile(r"^\s*#{1,3}\s+\S")
+
+
+def _heading_decor_stripped(line: str) -> str:
+    """A heading line with its markdown / numbering / bold /
+    trailing-colon decoration removed — the same tolerant
+    shape ``_parse_comparison_sections`` matches."""
+    s = (line or "").strip()
+    s = re.sub(r"^(?:#{1,3}\s*)?(?:\d+[.\-\)]\s*)?(?:\*\*)?", "", s)
+    s = re.sub(r"(?:\*\*)?\s*[:：]?\s*$", "", s)
+    return s.strip()
+
+
+def is_sources_heading(line: str) -> bool:
+    """True when `line` is a sources-list heading, in any
+    tolerated shape: a bare heading («المصادر الأصلية»,
+    «المصادر», «قائمة المصادر», «Sources» — markdown /
+    numbering / bold / trailing colon tolerated, alef
+    variants normalised) or a research theme marker whose
+    title is one («الموضوع: المصادر»). A heading with other
+    words attached («مصادر أخرى», «المصادر والمراجع») is
+    NOT one — the strip must never eat a section it was not
+    told about."""
+    s = (line or "").strip()
+    if not s:
+        return False
+    # Theme-marker form: «الموضوع: المصادر».
+    theme = _THEME_HEADING_RE.match(s)
+    candidate = s[theme.end():].strip() if theme else s
+    candidate = _heading_decor_stripped(candidate)
+    if not candidate:
+        return False
+    if candidate.lower() == "sources":
+        return True
+    norm = normalize_arabic(candidate)
+    return any(norm == normalize_arabic(h)
+               for h in SOURCES_HEADINGS)
+
+
+def _is_reference_line(line: str) -> bool:
+    """One line of a reference list: it cites an evidence ID,
+    is a numbered / bullet list item, is a bracket-numbered
+    citation («[1] Title»), or is a bare book title (short,
+    no sentence terminator, no trailing comma/semicolon)."""
+    s = (line or "").strip()
+    if not s:
+        return False
+    if _CITE_RE.search(s):
+        return True
+    if is_numbered_list_item(s) or _BULLET_LINE_RE.match(s):
+        return True
+    if _BRACKET_NUMBER_RE.match(s):
+        return True
+    return (len(s) <= _BARE_TITLE_MAX_CHARS
+            and not _SENTENCE_END_RE.search(s)
+            and not s.endswith(("،", "؛", ",", ";")))
+
+
+def is_reference_list(text: str) -> bool:
+    """True when `text` is a reference list: every non-empty
+    line is a reference line (see ``_is_reference_line``).
+    An empty text counts as one — a bare heading with no
+    body is nothing to keep. Any prose line makes the whole
+    text NOT a reference list, so the strip leaves it."""
+    lines = [ln for ln in (text or "").split("\n") if ln.strip()]
+    return all(_is_reference_line(ln) for ln in lines)
+
+
+def _is_section_boundary(line: str, boundary_headings=()) -> bool:
+    """True when `line` ends a sources section: the verdict
+    line, a research theme marker, a markdown heading, or one
+    of the caller's known section headings (compare headings
+    for a comparison). A bare prose line never ends a section
+    — it belongs to the section's body, and a body holding
+    prose is kept whole (see ``is_reference_list``)."""
+    s = (line or "").strip()
+    if not s:
+        return False
+    if _VERDICT_WORDS in normalize_arabic(s):
+        return True
+    if _THEME_HEADING_RE.match(s) or _MARKDOWN_HEADING_RE.match(s):
+        return True
+    for heading in boundary_headings or ():
+        pattern = re.compile(
+            r"^\s*(?:#{1,3}\s*)?(?:\d+[.\-\)]\s*)?(?:\*\*)?"
+            + re.escape(heading) + r"(?:\*\*)?\s*[:：]?\s*$")
+        if pattern.match(s):
+            return True
+    return False
+
+
+def strip_sources_section(text: str, *,
+                          boundary_headings=()) -> str:
+    """Remove a sources-list section from `text`.
+
+    A section starts at a sources heading (see
+    ``is_sources_heading``) and runs up to — but excluding —
+    the next section boundary (a known heading, a theme
+    marker, a markdown heading, or the verdict line) or the
+    end of the text. It is removed ONLY when its body is a
+    reference list (see ``is_reference_list``); a section
+    whose body holds prose survives whole, heading and all.
+    The verdict line, the answer body and any coverage note
+    survive — the strip never eats past a boundary. Pure
+    function: no sources section in, same text out."""
+    if not text:
+        return text
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if is_sources_heading(lines[i]):
+            j = i + 1
+            while (j < len(lines)
+                   and not _is_section_boundary(
+                       lines[j], boundary_headings)):
+                j += 1
+            if is_reference_list("\n".join(lines[i + 1:j])):
+                # Drop the heading + body; the boundary line
+                # (or end of text) stays.
+                i = j
+                continue
+            # Prose body: keep the whole section — fall
+            # through and copy the heading line; the body
+            # lines follow on later iterations.
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)

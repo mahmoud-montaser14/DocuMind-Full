@@ -592,8 +592,14 @@ function buildMessageNode(m, opts) {
     else if (showUngrounded) html += '<span class="g-badge ungrounded" data-g-kind="ungrounded" data-g-source="">' + esc(badgeText("ungrounded", "")) + '</span>';
     html += '</div>';
   }
-  if (m.citations && m.citations.length)
-    html += '<div class="cite">' + esc(t("rag_citations")) + ': ' + esc(m.citations.map(formatCitation).join(", ")) + '</div>';
+  // Stage F11 (sources-only-in-pill): the inline `.cite`
+  // line is gone — sources appear ONLY in the pill, never in
+  // the normal reply. A message with sources renders the
+  // pill from them; a message with citations but no sources
+  // (a documents answer, or a legacy stored one) keeps its
+  // citations inside the pill, built from formatCitation —
+  // when both exist the sources win and the citations are
+  // not rendered twice.
   if (m.sources && m.sources.length) {
     const libSrcs = m.sources.filter((s) => researchSourceKind(s) === "library");
     const webSrcs = m.sources.filter((s) => researchSourceKind(s) !== "library");
@@ -622,6 +628,9 @@ function buildMessageNode(m, opts) {
       items += '<ul>' + m.sources.map(srcItem).join("") + '</ul>';
     }
     html += sourcesPillHtml(items, m.sources.length);
+  } else if (m.citations && m.citations.length) {
+    const items = '<ul>' + m.citations.map((c) => '<li>' + esc(formatCitation(c)) + '</li>').join("") + '</ul>';
+    html += sourcesPillHtml(items, m.citations.length);
   }
   // Stage F10: a stream that failed and fell back is
   // visible — the note says the reply arrived in one go
