@@ -50,6 +50,7 @@ import time
 from .citations import (
     LIBRARY_PARTIAL_NOTE, LIBRARY_STRIPPED_NOTE, LIBRARY_UNCITED_NOTE,
     build_evidence_context, llm_timeout as _shared_llm_timeout,
+    normalize_nested_citations,
     provider_note as _shared_provider_note,
     remaining as _shared_remaining, renumber_lists,
     strip_unknown_citations, verify_citations,
@@ -82,6 +83,9 @@ LIBRARY_GROUNDING_SYSTEM_PROMPT = """أنت مساعد بحثي يجيب بال�
 - غياب بند من قائمة مصدر لا يعني أنه ليس ركنًا أو حكمًا عند صاحبها: لا تعرض الغياب على أنه فرق أو نفي إلا إذا نص الدليل صراحة على النفي.
 - إذا سأل السؤال عن كل المذاهب وغطت الأدلة بعضها فقط، فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه، ولا تقدم القائمة الجزئية على أنها كاملة.
 - الأدلة موسومة بالوجه/المذهب (سطر «الوجه/المذهب: ...» قبل الدليل): قدّم قسمًا مستقلًا لكل وجه كما هو موسوم، ولا تدمج قوائم وجهين مختلفين في قائمة واحدة، ولا تعرض قائمة موسومة لوجه على أنها لوجه آخر. وإذا كان دليل موسومًا بأنه ورد في سياق البحث عن مذهب ولم ينص عليه صراحة (نسبة مؤقتة) فقل ذلك صراحة ولا تقدمه على أنه نص صريح للمذهب.
+- لكل وجه عنوان مستقل في سطر وحده، وتحته قائمته المرقمة من 1 من جديد؛ لا تواصل ترقيم قائمة وجه سابق في قائمة وجه آخر.
+- إذا اختلفت المصادر في عدد بنود قائمة (أو في عدّ شيء ركنًا أو شرطًا) فاذكر كل عدد مع مصدره، ولا تدمجها في عدد واحد؛ وإذا نص الدليل على أن شيئًا شرط وليس ركنًا (أو العكس) فلا تدرجه في قائمة الأركان.
+- إذا سأل السؤال عن الشروط أو الأركان فاذكر الشروط/الأركان نفسها فقط، لا تصنيفاتها (مثل «أنواع الشروط») ولا كلامًا عامًا عنها.
 """
 
 # -- per-madhhab coverage (moved to facets.py) --------------------------
@@ -410,6 +414,11 @@ async def answer_from_libraries(
                      deepthink_effort=_effort_used)
 
     # -- citation verification: repair once, then strip ---------
+    # A model that merges a facet label into a citation
+    # ("[L1 [الوجه: ...]]") is normalised first, and again
+    # after a repair (the repair output can merge too) —
+    # otherwise a citing answer is wrongly marked UNCITED.
+    answer = normalize_nested_citations(answer)
     cited, unknown, missing = verify_citations(answer, valid_ids)
     retries = 0
     while unknown and retries < _MAX_CITATION_RETRIES:
@@ -426,6 +435,7 @@ async def answer_from_libraries(
                 max_attempts=1, min_interval=0.0)
         except Exception:  # noqa: BLE001 - keep the first answer
             break
+        answer = normalize_nested_citations(answer)
         cited, unknown, missing = verify_citations(answer, valid_ids)
     stripped = False
     if unknown:
@@ -440,9 +450,12 @@ async def answer_from_libraries(
     # A first line that merely restates the question (and with
     # it the user's spelling errors) is dropped first, so the
     # marking never runs on an echo.
-    from .citations import strip_question_restatement
+    from .citations import (
+        _reconcile_counts, strip_question_restatement,
+    )
     answer = strip_question_restatement(answer, question)
     answer = renumber_lists(answer)
+    answer = _reconcile_counts(answer)
     answer = _mark_unsourced(answer, evidence_text + "\n" + context)
     citations_verified = not missing and not unknown
     if stripped:

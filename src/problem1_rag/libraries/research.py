@@ -70,6 +70,7 @@ from .citations import (
     LIBRARY_UNCITED_NOTE, build_evidence_context, extract_cited_ids,
     fit_block_prefix, format_citation,
     llm_timeout as _shared_llm_timeout,
+    normalize_nested_citations,
     provider_note as _shared_provider_note,
     remaining as _shared_remaining, strip_unknown_citations,
     truncate_passage_text, verify_citations,
@@ -102,7 +103,7 @@ COMPARE_SYSTEM_PROMPT = """أنت مساعد بحثي يقارن بين أقوا
 - في «ملاحظات على اختلاف الطبعات أو النقل»: إذا كانت الأدلة من مصدر واحد فقل ذلك في سطر واحد ولا تسمها «المصدرين».
 - إذا اختلف إملاء مصطلح في المسألة عن إملائه في الأدلة، فاستخدم إملاء الأدلة فهي المرجع؛ لا تنسخ أخطاء المسألة الإملائية في العناوين أو في المتن. ولا تعيد صياغة المسألة حرفيًا في بداية المقارنة — ابدأ بأقسام المقارنة نفسها.
 - إذا سأل السؤال عن كل المذاهب وغطت الأدلة بعضها فقط فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه، ولا تقدم القائمة الجزئية على أنها كاملة.
-- الأدلة موسومة بالوجه/المذهب (سطر «الوجه/المذهب: ...» قبل الدليل أو وسم [الوجه: ...] بعد إشارته): قدّم قسمًا مستقلًا لكل وجه كما هو موسوم، ولا تدمج قوائم وجهين مختلفين في قائمة واحدة، ولا تعرض قائمة موسومة لوجه على أنها لوجه آخر. وإذا كان دليل موسومًا بأنه ورد في سياق البحث عن مذهب ولم ينص عليه صراحة (نسبة مؤقتة) فقل ذلك صراحة ولا تقدمه على أنه نص صريح للمذهب.
+- الأدلة موسومة بالوجه/المذهب (سطر «الوجه/المذهب: ...» قبل الدليل): قدّم قسمًا مستقلًا لكل وجه كما هو موسوم، ولا تدمج قوائم وجهين مختلفين في قائمة واحدة، ولا تعرض قائمة موسومة لوجه على أنها لوجه آخر. وإذا كان دليل موسومًا بأنه ورد في سياق البحث عن مذهب ولم ينص عليه صراحة (نسبة مؤقتة) فقل ذلك صراحة ولا تقدمه على أنه نص صريح للمذهب.
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
 - أجب بالعربية، واستخدم العناوين التالية حرفيًا وبنفس الترتيب، كل عنوان في سطر مستقل:
@@ -130,9 +131,10 @@ RESEARCH_SYSTEM_PROMPT = """أنت مساعد بحثي يجمع ويرتب ال�
 - عنوان كل موضوع فرعي اسم مميز يصف محتواه (مثل «أركان الصلاة عند الشافعية»)، ولا تكرر عنوان الموضوع العام نفسه لكل مستوى.
 - كل موضوع يلخص ما يضيفه هو فقط؛ لا تعيد سرد قائمة كاملة سبق سردها في موضوع آخر.
 - انقل قوائم المصدر كما هي: بنفس الترتيب والبنود؛ لا تحذف بندًا ولا تضف بندًا ولا تعيد ترتيبها، وضع إشارة [L<n>] بعد كل بند، واذكر عدد البنود كما ورد في المصدر نفسه.
+- إذا احتوى الدليل على قائمة كاملة مرقمة لمذهب أو وجه (أركان أو شروط أو فرائض) فاعرضها كاملة مرقمة تحت موضوع فرعي باسم ذلك المذهب، ولا تكتفِ بذكر عددها أو بتلخيص الفروق بين المذاهب.
 - غياب بند من قائمة مصدر لا يعني أنه ليس ركنًا أو حكمًا عند صاحبها: لا تعرض الغياب على أنه فرق أو نفي إلا إذا نص الدليل صراحة على النفي.
 - إذا سأل الموضوع عن كل المذاهب وغطت الأدلة بعضها فقط، فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه.
-- الأدلة موسومة بالوجه/المذهب (وسم [الوجه: ...] بعد إشارة الدليل): كل موضوع فرعي يعرض وجهًا واحدًا كما هو موسوم، ولا تدمج قوائم وجهين مختلفين في قائمة واحدة. وإذا كان دليل موسومًا بأنه ورد في سياق البحث عن مذهب ولم ينص عليه صراحة (نسبة مؤقتة) فقل ذلك صراحة.
+- الأدلة موسومة بالوجه/المذهب (سطر «الوجه/المذهب: ...» قبل الدليل): كل موضوع فرعي يعرض وجهًا واحدًا كما هو موسوم، ولا تدمج قوائم وجهين مختلفين في قائمة واحدة. وإذا كان دليل موسومًا بأنه ورد في سياق البحث عن مذهب ولم ينص عليه صراحة (نسبة مؤقتة) فقل ذلك صراحة.
 - إذا كانت الأدلة غير كافية لموضوع فرعي فقل ذلك صراحة ولا تخمّن.
 - المقاطع المرفقة مقتطفات من الصفحات وليست الصفحات الكاملة الموثقة؛ لا تعاملها كأنها النص الكامل.
 - في المسائل الدينية أو الشرعية: اعرض الآراء الموثقة بمصادرها كما هي، ولا تصدر فتوى ولا تحسم حكمًا شرعيًا بنفسك.
@@ -160,6 +162,14 @@ COMPARE_NO_LLM_AR = (
     "عُثر على مقاطع ذات صلة في المكتبتين (انظر المجموعات "
     "المرفقة أدناه)، لكن لا يمكن توليد المقارنة الآن لأن نموذج "
     "اللغة غير متاح في هذه اللحظة.")
+# The model returned a skeleton (headings, no content) and a
+# repair retry could not fill it: the honest fallback replaces
+# the empty headings — the groups and sources below still
+# carry the documented positions.
+COMPARE_STRUCTURE_FAILED_AR = (
+    "تعذّر توليد مقارنة منظمة من الأدلة المسترجعة في هذه "
+    "المسألة رغم توفر الأدلة (انظر المجموعات والمصادر المرفقة "
+    "أدناه، فهي تحمل الأقوال الموثقة).")
 RESEARCH_INSUFFICIENT_AR = (
     "الأدلة المتاحة من المكتبتين غير كافية لتلخيص هذا الموضوع "
     "اعتمادًا على المصادر، لذا لا أستطيع تقديم ملخص موثق.")
@@ -523,7 +533,11 @@ def _verify_and_repair(answer: str, valid_ids: set[str], chat,
                        messages: list[dict], deadline) -> tuple[str, bool]:
     """Phase 5 pattern: verify ``[L<n>]`` citations; one repair
     retry on unknown IDs, then strip them. Returns
-    ``(answer, citations_verified)``."""
+    ``(answer, citations_verified)``. A model that merges a
+    facet label into a citation ("[L1 [الوجه: ...]]") is
+    normalised first, and again after a repair, so a citing
+    answer is not wrongly marked UNCITED."""
+    answer = normalize_nested_citations(answer)
     cited, unknown, missing = verify_citations(answer, valid_ids)
     retries = 0
     while unknown and retries < _MAX_CITATION_RETRIES:
@@ -540,6 +554,7 @@ def _verify_and_repair(answer: str, valid_ids: set[str], chat,
                 max_attempts=1, min_interval=0.0)
         except Exception:  # noqa: BLE001 - keep the first answer
             break
+        answer = normalize_nested_citations(answer)
         cited, unknown, missing = verify_citations(answer, valid_ids)
     stripped = False
     if unknown:
@@ -559,8 +574,14 @@ def _grouped_evidence_context(groups: list[SourceGroup], *,
     can always see which passage belongs to which scholar and
     which edition — positions are never merged. When `evidence`
     (the assembled ranked list) is given, each passage line
-    also carries its facet tag (``[الوجه: <facet>]``), so the
-    LLM writes one section per facet instead of merging them."""
+    also carries its facet label on its OWN line (``الوجه/
+    المذهب: <facet>``) before the passage line, so the LLM
+    writes one section per facet instead of merging them.
+    The label is a line, never an inline tag after the ID:
+    models merge an inline ``[الوجه: ...]`` into the ID
+    (``[L1 [الوجه: ...]]``), which citation verification
+    cannot parse — and the answer is then wrongly marked
+    UNCITED even though it cites sources."""
     blocks: list[str] = []
     for gi, group in enumerate(groups, start=1):
         header_parts = [f"المجموعة {gi}: «{group.book_title or 'كتاب غير معروف العنوان'}»"]
@@ -584,15 +605,53 @@ def _grouped_evidence_context(groups: list[SourceGroup], *,
             citation = format_citation(
                 result, int(eid[1:]) - 1)
             text = truncate_passage_text((result.text or "").strip())
-            facet_tag = (f" [الوجه: {facet_by_id[eid]}]"
-                         if eid in facet_by_id else "")
-            lines.append(f"[{eid}]{facet_tag} {citation.text}\n{text}")
+            if eid in facet_by_id:
+                lines.append(
+                    f"الوجه/المذهب: {facet_by_id[eid]}")
+            lines.append(f"[{eid}] {citation.text}\n{text}")
         blocks.append("\n".join(lines))
     # Budget: the first group always survives; later groups are
     # dropped whole once the budget is spent (separators
     # uncounted — Phase 1: citations.fit_block_prefix).
     return "\n\n---\n\n".join(
         fit_block_prefix(blocks, max_chars, count_separators=False))
+
+
+_COMPARE_CONTENT_HEADINGS = (
+    "القول الأول ومصدره",
+    "القول الثاني ومصدره",
+    "القول الثالث ومصدره",
+    "القول الرابع ومصدره",
+    "القول الخامس ومصدره",
+    "أوجه الاتفاق",
+    "أوجه الاختلاف",
+    "خلاصة مقارنة",
+)
+
+
+def _compare_structure_ok(text: str, valid_ids: set[str]) -> bool:
+    """A comparison is structurally usable only when at least
+    one CONTENT section (an opinion, an agreement/difference
+    section, or the summary) carries real text AND the text
+    cites at least one retrieved evidence ID. A skeleton of
+    empty headings (the live failure 2026-12-10: seven
+    headings, no text under them, «لا يوجد خلاف حقيقي موثّق»
+    despite the evidence holding conditions) is not a
+    comparison — it must be repaired or replaced, never
+    shipped. «موضوع المسألة» and «المصادر الأصلية» do not
+    count as content: a restated question plus a bare source
+    list is still a skeleton. An answer that omits an opinion
+    section but fills the agreement/difference sections with
+    citations is usable — the verdict guards still apply to
+    it, and the repair instruction asks for the missing
+    sections without discarding what is there."""
+    sections = _parse_comparison_sections(text)
+    has_content = any(
+        (sections.get(heading) or "").strip()
+        for heading in _COMPARE_CONTENT_HEADINGS)
+    if not has_content:
+        return False
+    return bool(set(extract_cited_ids(text or "")) & set(valid_ids))
 
 
 def _parse_comparison_sections(text: str) -> dict[str, str]:
@@ -964,6 +1023,33 @@ async def compare_from_libraries(
 
     comparison, citations_verified, stripped = _verify_and_repair(
         comparison, valid_ids, chat, messages, deadline)
+    # Structural validation (live failure 2026-12-10): a
+    # skeleton of empty headings is not a comparison. ONE
+    # repair retry with an explicit fill instruction; if the
+    # model still returns a skeleton, the honest fallback
+    # replaces it — empty headings never reach the reader.
+    if not _compare_structure_ok(comparison, valid_ids):
+        try:
+            repair = (
+                "أعد المقارنة نفسها، لكن املأ كل قسم من الأدلة "
+                "المرفقة مع إشارة [L<n>] بعد كل ادعاء: القول الأول "
+                "ومصدره، والقول الثاني ومصدره إن وُجد قول ثانٍ "
+                "موثق، وأوجه الاتفاق، وأوجه الاختلاف، وخلاصة "
+                "مقارنة. لا تترك قسمًا فارغًا: إن لم يثبت محتوى "
+                "موثق لقسم فاكتب فيه صراحة أنه لا يوجد محتوى "
+                "موثق له في الأدلة المسترجعة.")
+            comparison = chat(
+                messages + [{"role": "user", "content": repair}],
+                temperature=0.0, timeout_s=_llm_timeout(deadline),
+                max_attempts=1, min_interval=0.0)
+            comparison = normalize_nested_citations(comparison)
+            comparison, citations_verified, stripped = (
+                _verify_and_repair(
+                    comparison, valid_ids, chat, messages, deadline))
+        except Exception:  # noqa: BLE001 - keep the first answer
+            pass
+    if not _compare_structure_ok(comparison, valid_ids):
+        comparison = COMPARE_STRUCTURE_FAILED_AR
     # Each list restarts at 1; marking uses the passages PLUS
     # the grouped citation lines (volume/page the citation
     # itself states count as sourced).

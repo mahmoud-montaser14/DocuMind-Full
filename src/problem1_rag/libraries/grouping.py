@@ -101,6 +101,25 @@ def covered_madhhabs_by_position(evidence_text: str) -> list[str]:
 # picking its most specific token).
 
 
+# Normalised spellings of the four schools, for facet-query
+# building: a school name in the topic is grouping scope, not
+# subject matter — the facet itself («عند المالكية») supplies
+# it, so it is stripped from the query core like the other
+# scaffold words. Built from the closed table, never listed
+# by hand.
+_MADHHAB_NORM_WORDS: frozenset[str] = frozenset(
+    normalize_arabic(v)
+    for _, variants in _MADHHAB_NAMES for v in variants)
+
+
+def _is_school_word(word: str) -> bool:
+    """True when `word` names one of the four schools — the
+    normalised variant, or the variant with the conjunction
+    attached («والمالكي»)."""
+    base = word[1:] if word.startswith("و") and len(word) > 1 else word
+    return base in _MADHHAB_NORM_WORDS
+
+
 def facet_search_query(question: str, missing: list[str]) -> str:
     """Supplementary search query for the missing facets: the
     TOPIC CORE (the search topic minus the universality
@@ -114,8 +133,20 @@ def facet_search_query(question: str, missing: list[str]) -> str:
     from the topic itself + the facets — no topic is hardcoded.
     A topic that is nothing but scaffolding falls back to the
     full topic."""
+    # School names in the topic are stripped from the core too
+    # (stage F8): the facet supplies the school scope, so a
+    # topic like «اركان الصلاه في الحنبلي والمالكي» must not
+    # become «... في الحنبلي والمالكي عند المالكيه» — the
+    # doubled scope returns comparative fatwas instead of the
+    # canonical lists (verified live 2026-12-10: the same
+    # «اركان الصلاه عند المالكيه» query surfaces المسبوك p.36
+    # with all four lists). «عند» itself is stripped as well:
+    # it is the facet marker the query appends, so a topic
+    # that already carries it («... عند المالكيه») would
+    # otherwise double it («عند عند الحنابله»).
     core = [w for w in normalize_words(question or "")
-            if w not in _FACET_CUE_WORDS]
+            if w not in _FACET_CUE_WORDS and w != "عند"
+            and not _is_school_word(w)]
     base = " ".join(core) if core else (question or "").strip()
     return f"{base} عند {' '.join(missing)}"
 
@@ -206,6 +237,24 @@ def _named_groups(question: str) -> list[str]:
 
 
 
+def _named_madhhabs(question: str) -> list[str]:
+    """Canonical schools the question itself names — in ANY
+    construction, not just «بين/عند»: «في المذهب الحنبلي
+    والمالكي»، «حسب المذهب المالكي»، «عند الحنابلة». The
+    closed four-school set, in canonical order, returned in
+    the NORMALISED form ``_named_groups`` uses (ة -> ه) so
+    the facet machinery sees one convention. Naming a school
+    is an explicit user signal, never an invention: the
+    per-facet searches then run for exactly those schools.
+    A question that names no school returns []."""
+    norm = normalize_arabic(question or "")
+    found = []
+    for name, variants in _MADHHAB_NAMES:
+        if any(normalize_arabic(v) in norm for v in variants):
+            found.append(normalize_arabic(name))
+    return found
+
+
 def detect_grouping(question: str, *, expand_queries_fn=None,
                     chat=None, chat_available: bool | None = None,
                     ) -> Decomposition:
@@ -215,6 +264,9 @@ def detect_grouping(question: str, *, expand_queries_fn=None,
     * Madhhab case — deterministic, no LLM: the universality
       cue (كل / جميع + مذهب / المذاهب, or "المذاهب الأربعة")
       gives exactly the four canonical schools.
+    * Named schools — from the question text itself, in ANY
+      construction («في المذهب الحنبلي والمالكي»، «عند
+      الحنابلة»): the closed four-school set.
     * Named groups — from the question text itself ("عند
       الشافعية والمالكية"، "بين ابن تيمية وابن القيم").
     * Implied groups ("قارن بين أقوال العلماء"، "ما هي أقوال
@@ -231,6 +283,10 @@ def detect_grouping(question: str, *, expand_queries_fn=None,
         return Decomposition(
             group_kind="madhhab",
             facets=[name for name, _ in _MADHHAB_NAMES])
+    named_schools = _named_madhhabs(question)
+    if named_schools:
+        return Decomposition(group_kind="named",
+                             facets=named_schools)
     named = _named_groups(question)
     if named:
         return Decomposition(group_kind="named", facets=named)

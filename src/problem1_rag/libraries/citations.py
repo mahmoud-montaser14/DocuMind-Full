@@ -34,6 +34,27 @@ EDITION_UNAVAILABLE = "بيانات الطبعة غير متاحة"
 
 _CITE_RE = re.compile(r"\[L(\d+)\]")
 
+# A model that sees a line-based facet label in the evidence
+# sometimes merges it INTO the citation — "[L1 [الوجه:
+# المذهب الحنبلي]]" — which _CITE_RE cannot parse, so the
+# answer is wrongly marked UNCITED even though it cites
+# sources (live failure, 2026-12-10). The ID is the only
+# load-bearing part; the merged label is dropped.
+_NESTED_CITE_RE = re.compile(r"\[L(\d+)\s+\[[^\]]*\]\]")
+_STRAY_CITE_RE = re.compile(r"\[L(\d+)\s+[^\]]*\]")
+
+
+def normalize_nested_citations(text: str) -> str:
+    """Rewrite merged citations («[L1 [الوجه: ...]]») back to
+    plain ``[L1]`` so citation verification sees them. A
+    well-formed ``[L<n>]`` is never touched; a separate
+    ``[L1] [الوجه: ...]`` pair is never touched either —
+    only junk INSIDE the same bracket as the ID is dropped."""
+    if not text:
+        return text
+    text = _NESTED_CITE_RE.sub(r"[L\1]", text)
+    return _STRAY_CITE_RE.sub(r"[L\1]", text)
+
 
 def evidence_id(index: int) -> str:
     """Stable per-request evidence ID: index 0 -> "L1"."""

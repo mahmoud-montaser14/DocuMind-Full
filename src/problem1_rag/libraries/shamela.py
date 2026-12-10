@@ -27,6 +27,7 @@ Rules honoured here:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -93,6 +94,23 @@ def parse_citation_markdown(markdown: str | None) -> dict:
     if page_only:
         out["page"] = int(page_only.group("page"))
     return out
+
+
+_BUSY_RETRY_RE = re.compile(r'"retry_after_seconds"\s*:\s*(\d+)')
+
+
+def _busy_retry_after(message: str) -> float:
+    """Delay the provider suggests for its transient «busy»
+    tool error (``{"ok": false, "error": "busy",
+    "retry_after_seconds": 5}``); 5s when absent, capped at
+    10s so a stuck worker never stalls a request."""
+    match = _BUSY_RETRY_RE.search(message or "")
+    if match:
+        try:
+            return min(10.0, max(0.0, float(match.group(1))))
+        except ValueError:
+            pass
+    return 5.0
 
 
 def _parse_mcp_text_block(payload: dict) -> dict:
@@ -183,10 +201,35 @@ class ShamelaProvider(LibraryProvider):
         return await self._call_with_retry("tools/call", _post)
 
     async def _tool_call(self, tool: str, arguments: dict) -> dict:
-        payload = await self._rpc(
-            "tools/call",
-            {"name": tool, "arguments": arguments})
-        return _parse_mcp_text_block(payload)
+        """One MCP tool call, with a bounded retry for the
+        provider's transient «busy» tool error (HTTP 200
+        carrying ``{"ok": false, "error": "busy",
+        "retry_after_seconds": 5}``): the transport-level
+        retry in ``_call_with_retry`` never sees it, so a busy
+        worker failed the whole search immediately (live
+        failure 2026-12-10 — a facet search dying on «busy»
+        left the facet with no rescue). Retries use the
+        provider's suggested delay and never exceed
+        ``settings.max_retries``."""
+        attempts = 1 + max(0, self.settings.max_retries)
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                payload = await self._rpc(
+                    "tools/call",
+                    {"name": tool, "arguments": arguments})
+                return _parse_mcp_text_block(payload)
+            except LibraryProviderUnavailable as exc:
+                last_error = exc
+                if ('"busy"' not in str(exc)
+                        or attempt == attempts - 1):
+                    raise
+                delay = _busy_retry_after(str(exc))
+                self._log.warning(
+                    "shamela busy attempt=%d/%d retry_after=%ss",
+                    attempt + 1, attempts, delay)
+                await asyncio.sleep(delay)
+        raise last_error  # pragma: no cover - loop always raises
 
     # -- mapping ---------------------------------------------------------
     @staticmethod
