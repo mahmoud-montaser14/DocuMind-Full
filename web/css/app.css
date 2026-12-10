@@ -392,6 +392,11 @@
      solid fill, not an emoji) — stroke-only elsewhere. */
   .msg-action[data-action="like"].active svg, .msg-action[data-action="dislike"].active svg { fill: currentColor; }
   .msg-action:disabled { opacity: .45; cursor: default; }
+  /* Stage F9: the interrupted notice's TEXT retry button — a
+     real button, not an icon, so the retry is visible and
+     tappable (the icon-only regenerate is easy to miss). */
+  .msg-retry-text { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; cursor: pointer; padding: 6px 12px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .msg-retry-text:hover { border-color: var(--accent); color: var(--accent); }
   .msg-edit-input { width: 100%; box-sizing: border-box; resize: none; font: inherit; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); padding: 8px 10px; margin-top: 6px; }
   .msg-edit-row { display: flex; gap: 6px; margin-top: 6px; }
   .msg[dir="rtl"] { text-align: right; }

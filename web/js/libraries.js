@@ -351,8 +351,12 @@ async function sendLibraries(text, opts) {
   opts = opts || {};
   const tid = opts.threadId || null;
   const threadMode = (typeof opts.mode === "string" && opts.mode.trim()) ? opts.mode.trim() : currentMode;
-  const scope = libScope;
-  const bookId = libBookId();
+  // Stage F9: a resumed send carries the sub-mode / scope /
+  // book it was sent with (from the pending record); a fresh
+  // send or a manual retry uses the bar as it stands now.
+  const lm = (typeof opts.libMode === "string" && opts.libMode.trim()) ? opts.libMode.trim() : libMode;
+  const scope = (typeof opts.libScope === "string" && opts.libScope.trim()) ? opts.libScope.trim() : libScope;
+  const bookId = (opts.libBookId !== undefined) ? opts.libBookId : libBookId();
   // DeepThink in libraries mode (2026-12-08): the flag rides
   // on libraries turns too, like /agent/chat turns — the
   // resumed-send mode (threadMode) gates it, not the mode
@@ -360,7 +364,7 @@ async function sendLibraries(text, opts) {
   const deepthinkSent = pillDeepthink && pillEnabled(threadMode, "deepthink");
   const typing = addChatTyping(tid);
   try {
-    if (libMode === "compare") {
+    if (lm === "compare") {
       // Stage C (item 1): no client-side limit — the server
       // (Stage A) forces the Compare pool to 20; the old
       // `limit: 10` pinned here silently defeated it.
@@ -393,7 +397,7 @@ async function sendLibraries(text, opts) {
       maybeExtractMemories(text);
       return;
     }
-    if (libMode === "research") {
+    if (lm === "research") {
       const body = { topic: text, source_scope: scope, max_searches: 5, max_candidates: 20 };
       if (bookId) body.book_id = bookId;
       if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }

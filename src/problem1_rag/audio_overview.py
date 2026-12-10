@@ -278,12 +278,16 @@ _SCRIPT_SYSTEM = (
 # real versions (that list rots), never the bare number alone
 # (_number_sourced in notebooks.py would call "5" sourced
 # when the context says "5.4", and it exempts multi-dot
-# versions outright).
+# versions outright). F9: the number must be SEPARATED from
+# the name (space, hyphen, or "v") — a number glued to the
+# name (CO2, H2O, C6H12O6, GPT4) is part of the token itself
+# (a chemical formula, a product code), not a version claim.
+# This copy must stay in sync with version_guard.py.
 _VERSION_RE = re.compile(
     r"(?<![A-Za-z0-9])"
     r"(?P<name>(?:[A-Z][A-Za-z0-9]*(?:[ -][A-Z][A-Za-z0-9]*)?)"
     r"|version|الإصدار)"
-    r"[ -]*v?"
+    r"(?:[ -]+v?|v)"
     r"(?P<num>\d+(?:\.\d+)+|[0-9]{1,3})"
     r"(?!\d)(?!\.\d)")
 

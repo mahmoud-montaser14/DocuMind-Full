@@ -426,7 +426,7 @@ def test_summary_plan_quiz_generate(llm_env):
     for kind, system_words in (
             ("summary", "Summarize the documents below in English"),
             ("plan", "Build a study plan from the documents below in English"),
-            ("quiz", "Write 5 quiz questions from the documents below in English")):
+            ("quiz", "Write 10 quiz questions from the documents below in English")):
         r = client.post(f"/notebooks/{nb_id}/{kind}", headers=A,
                         json={"lang": "en"})
         assert r.status_code == 200, (kind, r.text)

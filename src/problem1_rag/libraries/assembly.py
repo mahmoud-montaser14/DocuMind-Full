@@ -95,6 +95,29 @@ def _enum_info(item: RankedResult, topic: str, *,
 
 
 
+# Stage F9: the closed madhhab table, indexed by NORMALISED
+# spelling. The decomposition writes facet names with ه
+# (الحنابله) while the table keys use ة (الحنابلة): a raw
+# lookup misses, the generic derivation runs instead, and it
+# produces the wrong nisba — الحنابلي (alef kept) where the
+# texts write الحنبلي. Every downstream consumer of the
+# variants (attribution, coverage, the F9 Research list
+# check) then fails to see the school's own list: live, the
+# Research answer HAD a Hanbali numbered list and the
+# detector still reported it missing, wasting a repair
+# retry and emitting a false honest note.
+_MADHHAB_VARIANTS_BY_NORM = {
+    normalize_arabic(k): v for k, v in _MADHHAB_NORM_VARIANTS.items()
+}
+
+
+def _madhhab_variants(facet: str) -> tuple[str, ...] | None:
+    """Closed-table variants for a school facet, looked up by
+    normalised spelling (ة/ه and alef forms unified). None
+    for a non-school facet."""
+    return _MADHHAB_VARIANTS_BY_NORM.get(normalize_arabic(facet or ""))
+
+
 def _facet_variants_for(facets: list[str | None]) -> dict[str, tuple[str, ...]]:
     """Spelling variants per facet: the explicit madhhab table
     for schools, generic derivation for named groups. The
@@ -109,8 +132,9 @@ def _facet_variants_for(facets: list[str | None]) -> dict[str, tuple[str, ...]]:
     for facet in facets:
         if facet is None:
             continue
-        if facet in _MADHHAB_NORM_VARIANTS:
-            out[facet] = _MADHHAB_NORM_VARIANTS[facet]
+        table = _madhhab_variants(facet)
+        if table is not None:
+            out[facet] = table
         else:
             out[facet] = variants_for_facet(facet)
     return out
@@ -397,8 +421,8 @@ def facets_needing_lists(evidence_by_facet: dict[str, list[RankedResult]],
     variants.update(dict(facet_variants or {}))
     for facet in facets:
         variants.setdefault(
-            facet, _MADHHAB_NORM_VARIANTS.get(
-                facet, variants_for_facet(facet)))
+            facet, _madhhab_variants(facet)
+            or variants_for_facet(facet))
     needing: list[str] = []
     for facet in facets:
         covered = False
@@ -437,8 +461,8 @@ def facet_list_status(items: list[RankedResult], *, facet: str,
     variants = dict(_MADHHAB_NORM_VARIANTS)
     variants.update(dict(facet_variants or {}))
     variants.setdefault(
-        facet, _MADHHAB_NORM_VARIANTS.get(
-            facet, variants_for_facet(facet)))
+        facet, _madhhab_variants(facet)
+        or variants_for_facet(facet))
     best_partial = None
     # Stage F: a confirmed school list outranks a provisional
     # one as the facet's citation. The first complete in ranked

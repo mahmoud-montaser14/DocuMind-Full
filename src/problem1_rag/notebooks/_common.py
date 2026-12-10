@@ -92,9 +92,13 @@ _PLAN_SYSTEM = (
     "(a list of 3 strings), review (string)), tip (string). "
     "Only use facts from the documents.")
 _QUIZ_SYSTEM = (
-    "Write 5 quiz questions from the documents below in {lang}, "
+    "Write 10 quiz questions from the documents below in {lang}, "
     "each with 4 options (A–D) and the correct answer marked. "
-    "Only use facts from the documents. Return the questions "
+    "Only use facts from the documents. State a model, product "
+    "or software version number only when it appears verbatim "
+    "in the documents below; otherwise name the model or "
+    "product without any version number — never guess, complete "
+    "or update a version. Return the questions "
     "as a plain list, no extra commentary.")
 _TRUNCATED_NOTE = (
     "Note: the documents below are a truncated excerpt (the "
@@ -550,6 +554,16 @@ def _generate(user: Principal, notebook_id: str, kind: str,
         # not claims) and plan numbers are schedule
         # allocations, so neither kind is marked.
         reply = _mark_unsourced_numbers(reply, text)
+    if kind == "quiz":
+        # Stage F9: invented model/product versions — the live
+        # notebook quiz certified "Gemini 3.1 Pro" as the
+        # correct answer although no such version exists. A
+        # version the documents never state (as a name+number
+        # pair) loses its number; the bare name stays — the
+        # §106 rule, applied to the whole quiz text so options
+        # and answer markers stay consistent with each other.
+        from ..version_guard import drop_unsourced_versions
+        reply = drop_unsourced_versions(reply, text)
     return {"kind": kind, "text": reply}
 
 

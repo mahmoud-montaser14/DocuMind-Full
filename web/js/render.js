@@ -448,31 +448,47 @@ function buildMessageActions(m, div, displayText) {
   // Regenerate only exists when a user message precedes this
   // reply (a greeting has none to re-run). Share was removed
   // in the follow-up round (user request) — no share button.
-  const copy = mk("copy", "copy", t("msg_copy"));
-  copy.addEventListener("click", () => copyMessageText(copy, plainTextFromMarkdown(displayText || "")));
+  // Stage F9: the interrupted notice carries a TEXT retry
+  // button (not just the icon-only regenerate): it re-sends
+  // the user message the notice follows, with the same
+  // delete-and-restore defence as regenerate, and the bar is
+  // forced visible ("always") so the button is seen without
+  // hovering.
   const idx = chatMsgs.indexOf(m);
   let prevUser = null;
   for (let i = idx - 1; i >= 0; i--) { if (chatMsgs[i].who === "user") { prevUser = chatMsgs[i]; break; } }
+  const resendPrevUser = async () => {
+    if (busyThreads.has(chatId)) { addChatMsg("bot", t("msg_resend_busy"), {}); return; }
+    const j = chatMsgs.indexOf(m);
+    if (j < 0 || !prevUser) return;
+    const deleted = chatMsgs.splice(j, 1)[0];
+    saveCurrentChat();
+    renderChatLog();
+    const ok = await resendChatMessage(prevUser.text || "", { mode: prevUser.chat_mode || prevUser.mode || currentMode });
+    if (!ok) {
+      // Defense in depth: a failed resend restores the
+      // deleted reply and says so — never a vanished answer.
+      chatMsgs.splice(j, 0, deleted);
+      saveCurrentChat();
+      renderChatLog();
+      addChatMsg("bot", t("msg_resend_busy"), {});
+    }
+  };
+  if (m.interrupted && prevUser) {
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "msg-retry-text";
+    retryBtn.textContent = t("chat_interrupted_retry");
+    retryBtn.addEventListener("click", resendPrevUser);
+    bar.appendChild(retryBtn);
+    bar.classList.add("always");
+  }
+  const copy = mk("copy", "copy", t("msg_copy"));
+  copy.addEventListener("click", () => copyMessageText(copy, plainTextFromMarkdown(displayText || "")));
   let regen = null;
   if (prevUser) {
     regen = mk("regenerate", "regenerate", t("msg_regenerate"));
-    regen.addEventListener("click", async () => {
-      if (busyThreads.has(chatId)) { addChatMsg("bot", t("msg_resend_busy"), {}); return; }
-      const j = chatMsgs.indexOf(m);
-      if (j < 0) return;
-      const deleted = chatMsgs.splice(j, 1)[0];
-      saveCurrentChat();
-      renderChatLog();
-      const ok = await resendChatMessage(prevUser.text || "", { mode: prevUser.chat_mode || prevUser.mode || currentMode });
-      if (!ok) {
-        // Defense in depth: a failed resend restores the
-        // deleted reply and says so — never a vanished answer.
-        chatMsgs.splice(j, 0, deleted);
-        saveCurrentChat();
-        renderChatLog();
-        addChatMsg("bot", t("msg_resend_busy"), {});
-      }
-    });
+    regen.addEventListener("click", resendPrevUser);
   }
   const like = mk("like", "like", t("msg_like"));
   const dislike = mk("dislike", "dislike", t("msg_dislike"));
@@ -483,7 +499,10 @@ function buildMessageActions(m, div, displayText) {
   const paintVote = () => {
     like.classList.toggle("active", m.vote === "like");
     dislike.classList.toggle("active", m.vote === "dislike");
-    bar.classList.toggle("always", !!m.vote);
+    // Stage F9: an interrupted notice keeps its bar visible
+    // for its retry button even with no vote — paintVote
+    // must not strip the "always" the notice added.
+    bar.classList.toggle("always", !!m.vote || !!m.interrupted);
   };
   like.addEventListener("click", () => { m.vote = m.vote === "like" ? null : "like"; saveCurrentChat(); paintVote(); });
   dislike.addEventListener("click", () => { m.vote = m.vote === "dislike" ? null : "dislike"; saveCurrentChat(); paintVote(); });

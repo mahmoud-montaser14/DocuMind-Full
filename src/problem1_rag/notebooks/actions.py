@@ -215,7 +215,7 @@ def notebook_plan(notebook_id: str, req: ActionRequest,
 @router.post("/{notebook_id}/quiz")
 def notebook_quiz(notebook_id: str, req: ActionRequest,
                   user: Principal = Depends(require_account_user)):
-    """One LLM call: 5 quiz questions from the notebook's
+    """One LLM call: 10 quiz questions from the notebook's
     documents (plain text, not a structured quiz — v1)."""
     if not isinstance(user, Principal):
         user = Principal()

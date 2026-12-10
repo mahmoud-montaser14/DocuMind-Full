@@ -197,6 +197,25 @@ function renderUserText(text) {
   return out;
 }
 
+function olLiteralNum(s) {
+  // A list item's literal number as a JS number, Western or
+  // Arabic-Indic digits ("9" / "٩" -> 9). Anything else -> NaN.
+  // Used by md(): the literal is the model's own claim about
+  // where a list starts, and the server now renumbers
+  // libraries answers deterministically — so a run that starts
+  // at literal 1 IS a new list.
+  const ar = "٠١٢٣٤٥٦٧٨٩";
+  let n = 0;
+  let seen = false;
+  for (const ch of String(s || "")) {
+    const w = (ch >= "0" && ch <= "9") ? ch.charCodeAt(0) - 48 : ar.indexOf(ch);
+    if (w < 0) return NaN;
+    seen = true;
+    n = n * 10 + w;
+  }
+  return seen ? n : NaN;
+}
+
 function md(text) {
   // Fenced code is extracted FIRST, from the raw text, so a
   // fence is never listified, never linkified, and NEVER
@@ -363,7 +382,7 @@ function md(text) {
     // untouched; the emphasis pass above already ran, so a
     // `* ` line carrying `*emphasis*` still listifies.
     const ul = line.match(/^\s*[-*•]\s+(.*)$/);
-    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    const ol = line.match(/^\s*([0-9٠-٩]+)[.)]\s+(.*)$/);
     // Unified modes (md diagnosis, proven with a test — see the
     // harness checks 102-105/118): the model's literal numbers
     // are UNRELIABLE (it emits "1." for every item), so the
@@ -385,6 +404,21 @@ function md(text) {
     // 1, 2, 3 as the outline). Two genuinely separate lists in
     // one section still number continuously — the old
     // trade-off, kept where no heading separates them.
+    // Stage F9 (live failure 2026-12-10): the libraries
+    // answers separate their sections with PLAIN label lines
+    // ("الوجه/المذهب: ...") — neither a heading nor a
+    // bold-only line — so the counter never reset and a
+    // four-school answer rendered 1–54 even though the server
+    // had renumbered every list to start at 1. The literal
+    // number now decides it, under the same multi-item guard
+    // as headings: a new run whose first item is literally 1
+    // restarts the counter (the server's deterministic
+    // renumbering makes a literal 1 a reliable new-list
+    // signal); a run starting above 1 keeps the running count
+    // (a list split by a paragraph continues), and the guard
+    // keeps the single-item outline (105e) and the all-"1."
+    // output (103) exactly as before — each of those runs is
+    // single-item, so no reset fires.
     if (h) {
       closeList(); flushPara();
       if (lastOlLen > 1) olNum = 0;
@@ -395,7 +429,7 @@ function md(text) {
     // a literal ">" line.
     else if (bq) { closeList(); flushPara(); out += "<blockquote>" + bq[1] + "</blockquote>"; }
     else if (ul) { flushPara(); if (list !== "ul") { closeList(); out += "<ul>"; list = "ul"; } out += "<li>" + ul[1] + "</li>"; }
-    else if (ol) { flushPara(); if (list !== "ol") { closeList(); out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; curOlLen += 1; out += "<li>" + ol[1] + "</li>"; }
+    else if (ol) { flushPara(); if (list !== "ol") { closeList(); if (lastOlLen > 1 && olLiteralNum(ol[1]) === 1) olNum = 0; out += '<ol start="' + (olNum + 1) + '">'; list = "ol"; } olNum += 1; curOlLen += 1; out += "<li>" + ol[2] + "</li>"; }
     else if (line.trim() === "") { flushPara(); }
     else {
       closeList();

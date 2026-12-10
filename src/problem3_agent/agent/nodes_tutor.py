@@ -267,6 +267,25 @@ def _tutor_check_question(topic: str, note: dict | None,
     call is tried, rule-checked the same way (the old LLM
     verification pass is gone), and the bank is the fallback."""
     from . import _llm_quiz
+
+    def _version_ok(q: dict) -> bool:
+        # Stage F9: an invented model/product version in the
+        # check question drops it for the bank, like the quiz
+        # verification does — the merged explain call is not
+        # verified, so this is the only guard here. No note
+        # means no source to check against (§106 no-context
+        # rule).
+        if note is None:
+            return True
+        from problem1_rag.version_guard import (
+            unsourced_version_pairs)
+        q_text = "\n".join(
+            [q.get("question") or ""]
+            + list(q.get("options") or [])
+            + [q.get("explanation") or ""])
+        return not unsourced_version_pairs(
+            q_text, note.get("text") or "")
+
     try:
         if llm.available() and not bank_only:
             if candidate is not None:
@@ -285,16 +304,23 @@ def _tutor_check_question(topic: str, note: dict | None,
                 else:
                     question = _rule_check_check_question(
                         candidate, grounded)
-                    if question is not None:
+                    if question is not None and _version_ok(question):
                         return {"topic": topic,
                                 "questions": [question],
                                 "bank": "llm", "grounded": grounded,
                                 "source": note["key"]
                                 if note is not None else None}
-                    trace.add("tutor_quiz_candidate_dropped",
-                              "the merged check question failed the "
-                              "rule checks; using the deterministic "
-                              "bank instead")
+                    if question is not None:
+                        trace.add("tutor_quiz_version_dropped",
+                                  "the merged check question stated "
+                                  "a model/product version the "
+                                  "source note never states; using "
+                                  "the deterministic bank instead")
+                    else:
+                        trace.add("tutor_quiz_candidate_dropped",
+                                  "the merged check question failed "
+                                  "the rule checks; using the "
+                                  "deterministic bank instead")
             else:
                 # No merged candidate (template explanation): one
                 # quiz call, rule-checked, no LLM verification.
@@ -313,17 +339,25 @@ def _tutor_check_question(topic: str, note: dict | None,
                     else:
                         question = _rule_check_check_question(
                             first, grounded)
-                        if question is not None:
+                        if question is not None and _version_ok(question):
                             return {"topic": quiz["topic"],
                                     "questions": [question],
                                     "bank": "llm",
                                     "grounded": quiz.get(
                                         "grounded", grounded),
                                     "source": quiz.get("source")}
-                        trace.add("tutor_quiz_candidate_dropped",
-                                  "the quiz question failed the rule "
-                                  "checks; using the deterministic "
-                                  "bank instead")
+                        if question is not None:
+                            trace.add("tutor_quiz_version_dropped",
+                                      "the generated check question "
+                                      "stated a model/product version "
+                                      "the source note never states; "
+                                      "using the deterministic bank "
+                                      "instead")
+                        else:
+                            trace.add("tutor_quiz_candidate_dropped",
+                                      "the quiz question failed the "
+                                      "rule checks; using the "
+                                      "deterministic bank instead")
                 except Exception as exc:  # noqa: BLE001 - bank below
                     trace.add("tutor_quiz_llm_failed",
                               f"tutor check-question LLM call failed "
@@ -694,6 +728,25 @@ def _node_explain(state: dict) -> dict:
     trace = _new_trace(state)
     topic = state.get("topic") or ""
     clean = state["message"]
+    # Stage F9 (live failure 2026-12-10): the tutor answered
+    # an Arabic question in English — the reply language came
+    # from the message alone, and an English topic name
+    # ("Foundational Essentials: Linear Algebra") flipped it.
+    # The user's rule: the WHOLE SESSION decides, unless the
+    # current message explicitly names a language — an
+    # explicit instruction always wins. An explicit request
+    # for a language the tutor cannot answer in (French, ...)
+    # falls back to the session, not to English.
+    from .language import (
+        explicit_language_request, session_language)
+    explicit_lang = explicit_language_request(clean)
+    if explicit_lang is not None and explicit_lang not in (
+            "Arabic", "English"):
+        explicit_lang = None
+    session_lang = session_language(state.get("history") or [])
+    reply_lang = (explicit_lang or session_lang
+                  or ("Arabic" if is_arabic(clean or topic)
+                      else "English"))
     force_error = state.get("force_error", False)
     try:
         trace.add("explain_topic",
@@ -806,11 +859,9 @@ def _node_explain(state: dict) -> dict:
         # Arabic and in English gets two different explanations,
         # and the cache must never serve the Arabic one to an
         # English question (or the reverse). The language is the
-        # one _llm_explain uses for the reply (the message's
-        # language when a note exists, the topic's otherwise).
-        cache_lang = ("ar" if is_arabic(clean or topic) else "en"
-                      if note is not None else
-                      "ar" if is_arabic(topic) else "en")
+        # session-context reply language (Stage F9), never the
+        # message/topic alone.
+        cache_lang = "ar" if reply_lang == "Arabic" else "en"
         cache_key = (canonical_topic(topic),
                      note["key"] if note is not None else "",
                      note.get("doc_id", "") if note is not None else "",
@@ -876,6 +927,7 @@ def _node_explain(state: dict) -> dict:
                     # spends 1 (2 only when the merged call
                     # fails and the template needs a quiz call).
                     exp = _llm_explain(topic, note, message=clean,
+                                       lang=reply_lang,
                                        reasoning=deepthink,
                                        with_check=True,
                                        context_topic=state.get(

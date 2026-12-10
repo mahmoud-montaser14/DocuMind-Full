@@ -139,10 +139,28 @@ function refreshSendButton() {
 // both are stateless single askAgentChat calls (routeText's
 // generic prompt-mode branch), the same shape as free, so a
 // mid-stream reload re-runs the generation instead of
-// showing the "interrupted by a reload" notice. tutor /
-// libraries stay excluded (stateful: tutor learn-path
-// state, libraries multi-endpoint turns).
-const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview", "coding", "writing"];
+// showing the "interrupted by a reload" notice.
+// Stage F9: libraries resumes too — a libraries turn is
+// stateless on the server (one grounded call per send), and
+// the pending record now carries the libraries sub-mode /
+// scope / book (see sendLibraries), so the resumed turn
+// re-runs with exactly the scope the user sent. tutor stays
+// excluded (stateful: tutor learn-path state).
+const PENDING_RESUME_MODES = ["free", "documents", "simplify", "voice", "deep_research", "flashcards", "audio_overview", "coding", "writing", "libraries"];
+// Stage F9: a pending record only auto-resumes while it is
+// fresh — a record older than this (the tab was closed hours
+// ago, or a resume already failed once) shows the
+// interrupted notice with its retry button instead of
+// silently re-running an expensive turn. This is the loop
+// bound: a resume can only ever fire once per fresh record,
+// because the record is cleared when the resumed generation
+// settles (see resumePendingSend) and a stale record never
+// resumes.
+const _PENDING_RESUME_MAX_AGE_MS = 10 * 60 * 1000;
+function isPendingSendFresh(p) {
+  if (!p || typeof p.startedAt !== "number") return false;
+  return (Date.now() - p.startedAt) <= _PENDING_RESUME_MAX_AGE_MS;
+}
 const PENDING_KEY_BASE = "documind-pending";
 function pendingKey() { return PENDING_KEY_BASE + ":" + chatUserId(); }
 function savePendingSend(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) {} }

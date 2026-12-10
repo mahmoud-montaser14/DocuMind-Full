@@ -340,8 +340,24 @@ def test_compare_skeleton_twice_is_honest_fallback():
 # -- E: General prompt lines + count reconciliation -----------
 
 def test_general_prompt_has_per_section_numbering_lines():
-    assert "قائمته المرقمة من 1 من جديد" in \
+    # Stage F9: the v2 English general numbering rule (HARD
+    # RULE, first formatting rule, core line repeated at the
+    # end) replaced the old Arabic per-school line — the
+    # prompt must carry the rule in its new form, and the old
+    # line must be gone.
+    assert "NUMBERING — HARD RULE" in LIBRARY_GROUNDING_SYSTEM_PROMPT
+    assert "MUST start at 1" in LIBRARY_GROUNDING_SYSTEM_PROMPT
+    assert ("Each independent section restarts its numbering "
+            "at 1") in LIBRARY_GROUNDING_SYSTEM_PROMPT
+    assert "قائمته المرقمة من 1 من جديد" not in \
         LIBRARY_GROUNDING_SYSTEM_PROMPT
+    # The v2 rule is the FIRST rule (primacy) and its core
+    # line is repeated at the end (recency).
+    first_rule = LIBRARY_GROUNDING_SYSTEM_PROMPT.split(
+        "قواعد ملزمة:\n", 1)[1]
+    assert first_rule.startswith("- NUMBERING — HARD RULE")
+    assert LIBRARY_GROUNDING_SYSTEM_PROMPT.rstrip().endswith(
+        "never continue numbering from the previous section.")
     assert "لا تدمجها في عدد واحد" in LIBRARY_GROUNDING_SYSTEM_PROMPT
     assert "لا تصنيفاتها" in LIBRARY_GROUNDING_SYSTEM_PROMPT
     assert "فلا تدرجه في قائمة الأركان" in \

@@ -481,7 +481,7 @@ async function routeText(text, opts) {
   // rewritten. Branching on `mode` (not currentMode) keeps a
   // resumed libraries send on the libraries path even if the
   // user switched modes mid-flight.
-  if (mode === "libraries") { await sendLibraries(text, { threadId: tid, mode }); return; }
+  if (mode === "libraries") { await sendLibraries(text, { threadId: tid, mode, libMode: opts.libMode, libScope: opts.libScope, libBookId: opts.libBookId }); return; }
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
       const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -804,7 +804,11 @@ async function sendChat() {
   if (file) userText = (userText ? userText + "\n" : "") + t("chat_attached_file", { name: file.name });
   busyThreads.add(threadId);
   refreshSendButton();
-  if (!file) savePendingSend({ threadId, text, mode: currentMode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
+  if (!file) savePendingSend(Object.assign({ threadId, text, mode: currentMode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() },
+    // Stage F9: a libraries send records its sub-mode /
+    // scope / book, so a reload resumes the exact turn the
+    // user sent (not whatever the bar shows afterwards).
+    currentMode === "libraries" ? { libMode, libScope, libBookId: libBookId() } : {}));
   // Change 2: the mode is a property of the MESSAGE — stamp
   // the mode this message is sent in onto the stored message.
   addChatMsg("user", userText, { mode: currentMode, threadId });
@@ -945,7 +949,15 @@ async function resumePendingSend() {
   // so the fresh reply does not duplicate it).
   if (rec.msgs.slice(userIdx + 1).some((m) => m.who === "bot" && (m.text || "").trim() && !m.partial)) { clearPendingSend(p.threadId); return false; }
   if (!PENDING_RESUME_MODES.includes(p.mode)) {
-    addChatMsg("bot", t("chat_interrupted"), { threadId: p.threadId });
+    addChatMsg("bot", t("chat_interrupted"), { threadId: p.threadId, interrupted: true });
+    clearPendingSend(p.threadId);
+    return true;
+  }
+  // Stage F9: a stale record never auto-resumes — the user
+  // gets the notice (with its one-tap retry button) instead
+  // of a silent re-run of an old, possibly expensive turn.
+  if (!isPendingSendFresh(p)) {
+    addChatMsg("bot", t("chat_interrupted"), { threadId: p.threadId, interrupted: true });
     clearPendingSend(p.threadId);
     return true;
   }
@@ -957,7 +969,8 @@ async function resumePendingSend() {
     dropStreamPartial(p.threadId);
     await routeText(p.text, { threadId: p.threadId, mode: p.mode || "free",
       notebookId: p.scope && p.scope.type === "notebook" ? p.scope.notebookId : null,
-      forceLibrary: !(p.scope && p.scope.type === "notebook") });
+      forceLibrary: !(p.scope && p.scope.type === "notebook"),
+      libMode: p.libMode, libScope: p.libScope, libBookId: p.libBookId });
   } catch (e) {
     addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId: p.threadId });
   } finally {
@@ -987,7 +1000,10 @@ async function resendChatMessage(text, opts) {
   // Stage C (item 5b): a retry / edit-resend supersedes any
   // partial persisted from the interrupted attempt.
   dropStreamPartial(threadId);
-  savePendingSend({ threadId, text, mode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() });
+  savePendingSend(Object.assign({ threadId, text, mode, scope: { type: currentScope.type, notebookId: currentScope.notebookId || null }, startedAt: Date.now() },
+    // Stage F9: see sendChat — a libraries resend records
+    // its sub-mode / scope / book for the same resume.
+    mode === "libraries" ? { libMode, libScope, libBookId: libBookId() } : {}));
   const typing = addChatTyping(threadId);
   try {
     await routeText(text, { threadId, mode,

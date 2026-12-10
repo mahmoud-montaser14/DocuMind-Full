@@ -484,8 +484,36 @@ def _lang_instruction(lang: str, noun: str) -> str:
 
 
 
+def _echo_ref_for_prompt(prompt: str, note: dict | None) -> str:
+    """The instruction half of an explain prompt (the echo
+    reference for _llm_json_reasoning): the lines before the
+    source notes (plus the "Source notes (...):" header, which
+    is prompt scaffolding) or before the Topic line when there
+    is no note. The note body and the topic are data: thinking
+    that restates them is reasoning about the question, not an
+    echo, so they stay out of the reference."""
+    if note is not None:
+        return (prompt.split("Source notes (")[0]
+                + f"Source notes ({note['key']}):")
+    return prompt.split("\nTopic:")[0]
+
+
+def _explanation_matches_language(data: dict, lang: str) -> bool:
+    """True when the explanation's definition is in the target
+    language: an Arabic target needs Arabic script; any other
+    target needs NO Arabic script. The definition is the prose
+    core — key points may legitimately hold an English term or
+    two inside Arabic text (the mixed-input rule), so they are
+    not the check."""
+    definition = (data or {}).get("definition") or ""
+    if lang == "Arabic":
+        return bool(is_arabic(definition))
+    return not is_arabic(definition)
+
+
 def _llm_explain(topic: str, note: dict | None = None,
-                 message: str = "", reasoning: bool = False,
+                 message: str = "", lang: str | None = None,
+                 reasoning: bool = False,
                  with_check: bool = False,
                  context_topic: str | None = None) -> dict:
     """Explain a topic with the LLM. When a source note is given,
@@ -514,33 +542,26 @@ def _llm_explain(topic: str, note: dict | None = None,
     definition in this same answer, not a value passed in from
     a previous call."""
     from . import _llm_json
-    # Reply language: for a session document the question's
-    # language decides (the user asked in Arabic about an
-    # English CV, so the summary is Arabic); for a curated note
-    # the note's language decides, as before. The topic the
-    # model is asked about is the document itself (its file
-    # name) when the note is a document — "لخص الملف" as a
-    # topic makes the model explain the phrase instead of
-    # summarising the document.
+    # Reply language (Stage F9): `lang` is the session-context
+    # language resolved by the caller and wins when given; the
+    # per-message decision below is the fallback for callers
+    # that pass none. The topic the model is asked about is the
+    # document itself (its file name) when the note is a
+    # document — "لخص الملف" as a topic makes the model explain
+    # the phrase instead of summarising the document.
     if note is not None and note.get("doc_id"):
-        lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = note["key"]
-    elif note is not None:
-        # Reply language follows the student's message, not the
-        # note: an Arabic question about an English note is
-        # answered in Arabic (the note's language decided it
-        # before the per-message language rule).
-        lang = "Arabic" if is_arabic(message or topic) else "English"
-        prompt_topic = topic
     else:
-        # §103: the reply language follows the student's
-        # MESSAGE, not the topic — the live tutor answer came
-        # back in English to an Arabic question because the
-        # topic was the English subject name ("Foundational
-        # Essentials: Linear Algebra"). The topic is only the
-        # fallback when the message is empty.
-        lang = "Arabic" if is_arabic(message or topic) else "English"
         prompt_topic = topic
+    if lang is None:
+        # For a session document the question's language
+        # decides (the user asked in Arabic about an English
+        # CV, so the summary is Arabic); for a curated note
+        # the note's language decides, as before; otherwise
+        # the message decides, not the topic (§103: an
+        # English topic name must never flip an Arabic
+        # question into an English answer).
+        lang = "Arabic" if is_arabic(message or topic) else "English"
     # §103: the terminology lines for the technical terms this
     # topic and message actually mention (empty unless one is
     # named) — so the model copies the correct Arabic rendering
@@ -610,21 +631,42 @@ def _llm_explain(topic: str, note: dict | None = None,
     deepthink_used = False
     if reasoning:
         # §102: the echo reference is the instruction half of
-        # this prompt — the lines before the source notes (plus
-        # the "Source notes (...):" header, which is prompt
-        # scaffolding) or before the Topic line when there is no
-        # note. The note body and the topic are data: thinking
-        # that restates them is reasoning about the question,
-        # not an echo, so they stay out of the reference.
-        if note is not None:
-            echo_ref = (prompt.split("Source notes (")[0]
-                        + f"Source notes ({note['key']}):")
-        else:
-            echo_ref = prompt.split("\nTopic:")[0]
+        # this prompt — see _echo_ref_for_prompt.
+        echo_ref = _echo_ref_for_prompt(prompt, note)
         data, thinking, deepthink_used = _llm_json_reasoning(
             prompt, echo_ref=echo_ref)
     else:
         data = _llm_json(prompt)
+    # Stage F9: post-generation language check — the live
+    # failure was a full English answer to an Arabic question
+    # DESPITE the prompt naming Arabic. ONE rewrite retry
+    # (the same JSON, rewritten into the target language);
+    # the first version that passes is kept, else the original
+    # (a wrong-language answer beats no answer, and the caller
+    # still verifies the content).
+    if not _explanation_matches_language(data, lang):
+        retry_prompt = (
+            "Rewrite the explanation below in " + lang + ", "
+            "keeping the same JSON keys and the same content — "
+            "only the language changes. Return JSON only.\n\n"
+            + json.dumps(data, ensure_ascii=False))
+        try:
+            if reasoning:
+                (retry_data, retry_thinking,
+                 retry_used) = _llm_json_reasoning(
+                    retry_prompt,
+                    echo_ref=_echo_ref_for_prompt(
+                        retry_prompt, note))
+                if _explanation_matches_language(retry_data, lang):
+                    data = retry_data
+                    thinking = retry_thinking
+                    deepthink_used = retry_used
+            else:
+                retry_data = _llm_json(retry_prompt)
+                if _explanation_matches_language(retry_data, lang):
+                    data = retry_data
+        except Exception:  # noqa: BLE001 - keep the original
+            pass
     for key in ("definition", "key_points", "example", "common_mistake"):
         if key not in data:
             raise ValueError(f"LLM explanation is missing key '{key}'")
@@ -798,7 +840,11 @@ def _llm_quiz(topic: str, note: dict | None = None,
             f"Write {count} multiple-choice questions on the topic "
             "below for a student, using ONLY the information in "
             "the source notes. Do not ask about facts that are not "
-            "in the notes. Return JSON with key questions: a list "
+            "in the notes. State a model, product or software "
+            "version number only when it appears verbatim in the "
+            "source notes below; otherwise name the model or "
+            "product without any version number — never guess, "
+            "complete or update a version. Return JSON with key questions: a list "
             f"of exactly {count} objects, each with question "
             "(string), options (list of exactly 4 strings), "
             "correct (0-based index, 0-3), explanation (string). "
@@ -895,7 +941,43 @@ def _verify_quiz(quiz: dict, note: dict | None = None) -> dict:
         quiz["questions"] = []
         quiz["verified"] = 0
         quiz["dropped"] = stem_dropped
+        quiz["version_dropped"] = 0
         return quiz
+    # Stage F9: invented model/product versions — the live
+    # quiz certified "Gemini 3.1 Pro" as the correct answer
+    # although no such version exists. A question stating a
+    # version pair the grounding note never states (stem,
+    # options or explanation) is dropped before verification:
+    # it cannot be verified, because the same model checking
+    # itself believes the invented version. The whole question
+    # goes (not just the option): the version may sit in the
+    # stem, and dropping an option would change the option
+    # count and the correct index. Ungrounded quizzes (no
+    # note) have no source to check against, so the check is
+    # skipped there — the §106 no-context rule.
+    version_dropped = 0
+    if note is not None:
+        from problem1_rag.version_guard import (
+            unsourced_version_pairs)
+        note_text = note.get("text") or ""
+        kept_q = []
+        for q in questions:
+            q_text = "\n".join(
+                [q.get("question") or ""]
+                + list(q.get("options") or [])
+                + [q.get("explanation") or ""])
+            if unsourced_version_pairs(q_text, note_text):
+                version_dropped += 1
+            else:
+                kept_q.append(q)
+        questions = kept_q
+        if not questions:
+            quiz = dict(quiz)
+            quiz["questions"] = []
+            quiz["verified"] = 0
+            quiz["dropped"] = stem_dropped + version_dropped
+            quiz["version_dropped"] = version_dropped
+            return quiz
     lines = []
     for i, q in enumerate(questions):
         lines.append(f"Q{i + 1}: {q['question']}")
@@ -935,7 +1017,8 @@ def _verify_quiz(quiz: dict, note: dict | None = None) -> dict:
     quiz = dict(quiz)
     quiz["questions"] = kept
     quiz["verified"] = len(kept)
-    quiz["dropped"] = dropped + stem_dropped
+    quiz["dropped"] = dropped + stem_dropped + version_dropped
+    quiz["version_dropped"] = version_dropped
     return quiz
 
 

@@ -132,6 +132,7 @@ RESEARCH_SYSTEM_PROMPT = """أنت مساعد بحثي يجمع ويرتب ال�
 - كل موضوع يلخص ما يضيفه هو فقط؛ لا تعيد سرد قائمة كاملة سبق سردها في موضوع آخر.
 - انقل قوائم المصدر كما هي: بنفس الترتيب والبنود؛ لا تحذف بندًا ولا تضف بندًا ولا تعيد ترتيبها، وضع إشارة [L<n>] بعد كل بند، واذكر عدد البنود كما ورد في المصدر نفسه.
 - إذا احتوى الدليل على قائمة كاملة مرقمة لمذهب أو وجه (أركان أو شروط أو فرائض) فاعرضها كاملة مرقمة تحت موضوع فرعي باسم ذلك المذهب، ولا تكتفِ بذكر عددها أو بتلخيص الفروق بين المذاهب.
+- إذا سأل الموضوع عن مذاهب/أوجه محددة، فلكل منها موضوع فرعي باسمه وقائمته المرقمة الكاملة — عرض الفروق بين المذاهب لا يغني عن عرض قائمة كل مذهب.
 - غياب بند من قائمة مصدر لا يعني أنه ليس ركنًا أو حكمًا عند صاحبها: لا تعرض الغياب على أنه فرق أو نفي إلا إذا نص الدليل صراحة على النفي.
 - إذا سأل الموضوع عن كل المذاهب وغطت الأدلة بعضها فقط، فاذكر صراحة لكل مذهب ما غطته الأدلة وما لم تغطه.
 - الأدلة موسومة بالوجه/المذهب (سطر «الوجه/المذهب: ...» قبل الدليل): كل موضوع فرعي يعرض وجهًا واحدًا كما هو موسوم، ولا تدمج قوائم وجهين مختلفين في قائمة واحدة. وإذا كان دليل موسومًا بأنه ورد في سياق البحث عن مذهب ولم ينص عليه صراحة (نسبة مؤقتة) فقل ذلك صراحة.
@@ -195,6 +196,14 @@ _COVERAGE_NOTE = (
     "المكتبتين حول هذا الموضوع، واستُرجع {passages} مقطعًا. "
     "هذا التلخيص مقتصر على ما أعاده المزودان في هذا الطلب فقط، "
     "وهو ليس تغطية شاملة للموضوع.")
+# Stage F9: the honest note when a Research summary still
+# lacks a numbered list for a facet whose evidence holds a
+# complete one, even after the repair retry — the summary is
+# never presented as complete when it is not.
+_RESEARCH_MISSING_LISTS_NOTE = (
+    "\n\nملاحظة: لم يتضمن هذا الملخص القائمة الكاملة المرقمة "
+    "لـ {facets} رغم وجودها في الأدلة المسترجعة — انظر المصادر "
+    "المرفقة أدناه.")
 
 _EVIDENCE_START = "<library-evidence>"
 _EVIDENCE_END = "</library-evidence>"
@@ -235,6 +244,14 @@ _DISAGREEMENT_UNGROUNDED_NOTE = (
     "\n\nتنبيه: حكم «الخلاف الحقيقي: نعم» أعلاه لا يستند إلى "
     "دليلين مستقلين في الأدلة المسترجعة، فلا يُعتمد كخلاف "
     "موثق بين مصدرين.")
+# Stage F9: appended when the verdict is forced to «لا»
+# because the conclusion itself denies any disagreement —
+# the reader is told the verdict was corrected, not left to
+# wonder why the text changed.
+_COMPARE_VERDICT_CORRECTED_NOTE = (
+    "\n\nتنبيه: صُحِّح حكم «الخلاف الحقيقي» أعلاه إلى «لا» "
+    "لأن خلاصة المقارنة نفسها تنص على أن المصادر لم تثبت "
+    "وجود خلاف.")
 
 
 def _opinion_group_ids(sections: dict[str, str],
@@ -699,6 +716,18 @@ _CLEAR_DISAGREEMENT_RE = re.compile(
     r"ال?خلاف[ًٌٍَُِْـ]*\s+واضح")
 
 
+def _rewrite_verdict_to_no(text: str) -> str:
+    """Force the disagreement verdict to «لا»: the marker
+    becomes «الخلاف الحقيقي: لا» and any «خلاف واضح»
+    verdict language becomes «لا يوجد خلاف موثق». The
+    reader must never see a «نعم» the answer itself
+    contradicts."""
+    if not text:
+        return text
+    text = _DISAGREEMENT_RE.sub("الخلاف الحقيقي: لا", text)
+    return _CLEAR_DISAGREEMENT_RE.sub("لا يوجد خلاف موثق", text)
+
+
 def _rewrite_single_source_verdict(text: str) -> str:
     """Rewrite a comparison that cannot stand as a
     two-source disagreement: the marker becomes «الخلاف
@@ -710,10 +739,151 @@ def _rewrite_single_source_verdict(text: str) -> str:
     (appended by the caller) still names the single source;
     this rewrite only removes the verdict the evidence
     cannot support."""
-    if not text:
-        return text
-    text = _DISAGREEMENT_RE.sub("الخلاف الحقيقي: لا", text)
-    return _CLEAR_DISAGREEMENT_RE.sub("لا يوجد خلاف موثق", text)
+    return _rewrite_verdict_to_no(text)
+
+
+# Stage F9: tight denials of any disagreement, for the
+# conclusion-vs-verdict check. A denial must name the
+# disagreement explicitly («لم تثبت ... خلاف»، «لا يوجد
+# خلاف»، «عدم وجود خلاف»، «لا خلاف حقيقي/موثق») — a bare
+# «لا خلاف» is deliberately NOT an alternative, so «لا
+# خلاف في أن الرضا شرط» (no disagreement THAT consent is
+# a condition) never matches.
+_NO_DISAGREEMENT_RE = re.compile(
+    r"(?:لم\s+تثبت|لم\s+يثبت|لا\s+تثبت).{0,40}?خلاف"
+    r"|لا\s+يوجد\s+خلاف"
+    r"|لا\s+وجود\s+لخلاف"
+    r"|عدم\s+وجود\s+خلاف"
+    r"|لا\s+خلاف\s+(?:حقيقي|موثق)")
+
+
+def _conclusion_denies_disagreement(sections: dict[str, str]
+                                    ) -> bool:
+    """True when the comparison's own conclusion (خلاصة
+    مقارنة) says no disagreement is established. Only the
+    observed direction is checked: a «لا» verdict with an
+    affirming conclusion is left alone."""
+    from .normalize import normalize_arabic
+    conclusion = normalize_arabic(
+        sections.get("خلاصة مقارنة") or "")
+    return bool(_NO_DISAGREEMENT_RE.search(conclusion))
+
+
+def _theme_has_numbered_list(body: str) -> bool:
+    """True when `body` holds a numbered list of at least two
+    items (a run of numbered items, blank lines allowed). A
+    single numbered line is a label, not a list — and bullet
+    points are not a numbered list: the live Research failure
+    showed a school «covered» by bullet difference points,
+    not by a numbered list at all."""
+    from .citations import is_numbered_list_item
+    run = 0
+    for line in (body or "").split("\n"):
+        if is_numbered_list_item(line):
+            run += 1
+            if run >= 2:
+                return True
+        elif line.strip() == "":
+            continue
+        else:
+            run = 0
+    return False
+
+
+def _facet_list_near(body: str, names: list[str]) -> bool:
+    """True when `body` names one of `names` (normalised
+    variants) within 150 chars before a numbered-list run
+    (≥2 items). A name merely mentioned elsewhere in the
+    body does not claim the list — the live failure named
+    Hanbali in its difference points while the only numbered
+    list in the block belonged to Maliki. Run starts are
+    scanned on the RAW lines (normalisation collapses
+    newlines, so a normalised scan would see one line); only
+    the short window before each run is normalised, for the
+    name match."""
+    from .citations import is_numbered_list_item
+    from .normalize import normalize_arabic
+    names = [n for n in names if n]
+    if not names:
+        return False
+    run_starts: list[int] = []
+    run = 0
+    run_start = 0
+    offset = 0
+    for line in (body or "").split("\n"):
+        if is_numbered_list_item(line):
+            if run == 0:
+                run_start = offset
+            run += 1
+            if run == 2:
+                run_starts.append(run_start)
+        elif line.strip() == "":
+            pass
+        else:
+            run = 0
+        offset += len(line) + 1
+    for start in run_starts:
+        window = normalize_arabic(
+            (body or "")[max(0, start - 150):start])
+        if any(n in window for n in names):
+            return True
+    return False
+
+
+def _research_missing_lists(summary: str, complete_facets: list[str]
+                            ) -> list[str]:
+    """Facets whose evidence holds a complete list but whose
+    summary shows no numbered list for them. A facet counts
+    as shown when a theme whose title names it (any spelling
+    variant) holds a numbered list, when the lead (before the
+    first theme) names it near a numbered list, or — when the
+    summary has no theme headings at all — when the single
+    untitled body names it near a numbered list. The check is
+    structural: it never reads the list's content, so it
+    generalises to any topic, school or grouping the question
+    names. Facets with no complete list in evidence are never
+    required (a partial list cannot be demanded). One
+    exception to the title rule (live re-run, F9): a theme
+    titled with SEVERAL facets — the model merged both
+    schools into one theme — must not let one school's list
+    cover the other: the list counts for a facet only when
+    the title names that facet alone, or the facet's own
+    name stands near a list run in the body."""
+    if not complete_facets:
+        return []
+    from .assembly import _facet_variants_for
+    from .normalize import normalize_arabic
+    variants = _facet_variants_for(complete_facets)
+    names_by_facet = {
+        f: [normalize_arabic(v) for v in variants.get(f, (f,))]
+        for f in complete_facets}
+    themes = _parse_themes(summary)
+    lead, _ = _split_lead_and_themes(summary)
+    missing = []
+    for facet in complete_facets:
+        names = names_by_facet[facet]
+        shown = False
+        for theme in themes:
+            title = normalize_arabic(theme.get("title") or "")
+            body = theme.get("text") or ""
+            if title:
+                if not any(n and n in title for n in names):
+                    continue
+                if not _theme_has_numbered_list(body):
+                    continue
+                titled = [f for f, ns in names_by_facet.items()
+                          if any(n and n in title for n in ns)]
+                if len(titled) <= 1 or _facet_list_near(body, names):
+                    shown = True
+                    break
+            elif _facet_list_near(body, names):
+                shown = True
+                break
+        if not shown and _facet_list_near(lead, names):
+            shown = True
+        if not shown:
+            missing.append(facet)
+    return missing
 
 
 def _parse_themes(text: str) -> list[dict]:
@@ -1096,6 +1266,21 @@ async def compare_from_libraries(
         comparison += _DISAGREEMENT_UNGROUNDED_NOTE
         sections = _parse_comparison_sections(comparison)
         disagreement_found = None
+    elif (disagreement_found is True
+          and _conclusion_denies_disagreement(sections)):
+        # Stage F9 (live failure 2026-12-10): the verdict said
+        # «الخلاف الحقيقي: نعم» while the answer's own
+        # conclusion said «لم تثبت المصادر وجود خلاف من
+        # عدمه». When the conclusion denies any disagreement
+        # is established, the verdict is forced to «لا»
+        # deterministically — the answer must not contradict
+        # itself. The flag becomes False (not None): the
+        # conclusion establishes there is no disagreement, it
+        # does not leave it unknown.
+        comparison = _rewrite_verdict_to_no(comparison)
+        comparison += _COMPARE_VERDICT_CORRECTED_NOTE
+        sections = _parse_comparison_sections(comparison)
+        disagreement_found = False
     # The DeepThink honesty note, if any, goes LAST — after
     # every guard and note — so it is never mistaken for
     # comparison content and never passes through citation
@@ -1392,6 +1577,45 @@ async def research_from_libraries(
     summary = _reconcile_counts(summary)
     summary = _mark_unsourced(summary, evidence_text + "\n"
                               + grouped_context)
+    # Stage F9 (live failure 2026-12-10): the Research
+    # summary gave the Hanbali school difference points only,
+    # no numbered list — although the evidence holds a complete
+    # Hanbali list. Structural validation, like Compare's:
+    # every facet with a complete list in evidence must show
+    # a numbered list in the summary. ONE repair retry naming
+    # the missing facets; if it still lacks them, the summary
+    # stands with an honest note (never a differences-only
+    # answer presented as complete).
+    complete_facets = [f.get("name") for f in (retrieval.facets or [])
+                       if f.get("list_status") == "complete"]
+    missing_lists = _research_missing_lists(summary, complete_facets)
+    if missing_lists:
+        try:
+            repair = (
+                "أعد الملخص نفسه، لكن لكل مذهب/وجه من هذه: "
+                + "، ".join(missing_lists) +
+                " — اعرض قائمته الكاملة مرقمة من الأدلة المرفقة "
+                "تحت موضوع فرعي باسمه، مع إشارة [L<n>] بعد كل "
+                "بند؛ لا تكتفِ بذكر الفروق بين المذاهب بدل "
+                "القائمة.")
+            summary = chat(
+                messages + [{"role": "user", "content": repair}],
+                temperature=0.0, timeout_s=_llm_timeout(deadline),
+                max_attempts=1, min_interval=0.0)
+            summary = normalize_nested_citations(summary)
+            summary, citations_verified, stripped = (
+                _verify_and_repair(
+                    summary, valid_ids, chat, messages, deadline))
+            summary = _dedupe_repeated_lists(summary)
+            summary = strip_question_restatement(summary, topic)
+            summary = renumber_lists(summary)
+            summary = _reconcile_counts(summary)
+            summary = _mark_unsourced(
+                summary, evidence_text + "\n" + grouped_context)
+            missing_lists = _research_missing_lists(
+                summary, complete_facets)
+        except Exception:  # noqa: BLE001 - keep the first summary
+            pass
     # Notes (stripped / uncited / partial-failure) are
     # collected, not appended to the body: they belong to the
     # summary lead, never inside the last theme's text (where
@@ -1407,6 +1631,9 @@ async def research_from_libraries(
             notes += _UNCITED_NOTE
     if note:
         notes += note
+    if missing_lists:
+        notes += _RESEARCH_MISSING_LISTS_NOTE.format(
+            facets="، ".join(missing_lists))
     # The payload must not duplicate content (Stage A item 3):
     # every theme body used to be a substring of `summary`
     # and the client rendered both. Now `summary` carries

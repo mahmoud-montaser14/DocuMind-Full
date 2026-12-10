@@ -1252,11 +1252,14 @@ def test_tutor_explain_uses_message_language_not_note(monkeypatch):
     """Tutor explain: an Arabic question about an English note
     is explained in Arabic — the note's language no longer
     decides. (Fails on pre-change code, which wrote the
-    explanation in the note's language.)"""
-    seen = {}
+    explanation in the note's language.) F9: the fake reply
+    comes back in English, so the explanation is rewritten
+    into Arabic — the first prompt still carries the Arabic
+    instruction, and the retry is a second call."""
+    seen = {"prompts": []}
 
     def _fake_json(prompt, min_interval=None):
-        seen["prompt"] = prompt
+        seen["prompts"].append(prompt)
         return {"definition": "Photosynthesis is how plants "
                               "make food.",
                 "key_points": ["Plants use sunlight."],
@@ -1268,16 +1271,21 @@ def test_tutor_explain_uses_message_language_not_note(monkeypatch):
             "text": "Photosynthesis is how plants make food."}
     _llm_explain("photosynthesis", note,
                  message="اشرح التمثيل الضوئي")
-    assert "Write the explanation in Arabic" in seen["prompt"], seen
-    assert "Keep technical terms in English" in seen["prompt"], seen
+    assert seen["prompts"], seen
+    assert "Write the explanation in Arabic" in seen["prompts"][0], seen
+    assert "Keep technical terms in English" in seen["prompts"][0], seen
+    assert len(seen["prompts"]) == 2, seen
+    assert "Rewrite the explanation below in Arabic" in seen["prompts"][1], seen
     # And the mirror: an English question about an Arabic note
-    # is explained in English.
-    seen.clear()
+    # is explained in English — and the stubbed English reply
+    # already matches, so there is no retry.
+    seen["prompts"].clear()
     ar_note = {"key": "photo-ar.txt",
                "text": "التمثيل الضوئي هو كيف تصنع النباتات غذاءها."}
     _llm_explain("photosynthesis", ar_note,
                  message="explain photosynthesis")
-    assert "Write the explanation in English" in seen["prompt"], seen
+    assert len(seen["prompts"]) == 1, seen
+    assert "Write the explanation in English" in seen["prompts"][0], seen
 
 
 def test_tutor_quiz_uses_message_language_not_note(monkeypatch):
