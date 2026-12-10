@@ -177,7 +177,8 @@ class ShamelaProvider(LibraryProvider):
         return self.settings.shamela_mcp_url
 
     # -- JSON-RPC ------------------------------------------------------
-    async def _rpc(self, method: str, params: dict) -> dict:
+    async def _rpc(self, method: str, params: dict,
+                   deadline: float | None = None) -> dict:
         self._rpc_id += 1
         body = {"jsonrpc": "2.0", "id": self._rpc_id,
                 "method": method, "params": params}
@@ -198,9 +199,11 @@ class ShamelaProvider(LibraryProvider):
                     "shamela", "unexpected MCP envelope")
             return payload
 
-        return await self._call_with_retry("tools/call", _post)
+        return await self._call_with_retry(
+            "tools/call", _post, deadline=deadline)
 
-    async def _tool_call(self, tool: str, arguments: dict) -> dict:
+    async def _tool_call(self, tool: str, arguments: dict,
+                         deadline: float | None = None) -> dict:
         """One MCP tool call, with a bounded retry for the
         provider's transient «busy» tool error (HTTP 200
         carrying ``{"ok": false, "error": "busy",
@@ -217,13 +220,22 @@ class ShamelaProvider(LibraryProvider):
             try:
                 payload = await self._rpc(
                     "tools/call",
-                    {"name": tool, "arguments": arguments})
+                    {"name": tool, "arguments": arguments},
+                    deadline=deadline)
                 return _parse_mcp_text_block(payload)
             except LibraryProviderUnavailable as exc:
                 last_error = exc
                 if ('"busy"' not in str(exc)
                         or attempt == attempts - 1):
                     raise
+                # Stage F12: a busy retry must still fit the
+                # step deadline — skip it when under ~5 s
+                # remain (the suggested delay alone would eat
+                # the budget).
+                if deadline is not None:
+                    import time as _time
+                    if deadline - _time.monotonic() <= 5.0:
+                        raise
                 delay = _busy_retry_after(str(exc))
                 self._log.warning(
                     "shamela busy attempt=%d/%d retry_after=%ss",
@@ -291,7 +303,8 @@ class ShamelaProvider(LibraryProvider):
     async def search(self, query: str, *, limit: int = 10,
                      book_id: str | None = None,
                      cursor: str | None = None,
-                     page: int | None = None) -> ProviderSearchResult:
+                     page: int | None = None,
+                     deadline: float | None = None) -> ProviderSearchResult:
         if not query or not query.strip():
             raise LibraryProviderError("shamela", "empty query")
         arguments: dict = {
@@ -300,7 +313,8 @@ class ShamelaProvider(LibraryProvider):
         }
         if cursor:
             arguments["cursor"] = cursor
-        data = await self._tool_call("shamela_find", arguments)
+        data = await self._tool_call("shamela_find", arguments,
+                                 deadline=deadline)
         results = self._sources_to_results(data)
         if book_id is not None:
             # Client-side filter (see capabilities note): the MCP has
@@ -321,6 +335,7 @@ class ShamelaProvider(LibraryProvider):
                             limit: int = 10,
                             difficulty: str = "easy",
                             cursor: str | None = None,
+                            deadline: float | None = None,
                             ) -> ProviderSearchResult:
         """Server-side scoped follow-up search via
         ``shamela_find_scoped`` (verified live 2026-12-09, full
@@ -368,7 +383,8 @@ class ShamelaProvider(LibraryProvider):
                 int(cid) for cid in category_ids[:20]]
         if cursor:
             arguments["cursor"] = cursor
-        data = await self._tool_call("shamela_find_scoped", arguments)
+        data = await self._tool_call("shamela_find_scoped", arguments,
+                                 deadline=deadline)
         results = self._sources_to_results(data)
         limited = results[:max(1, min(20, limit))]
         return ProviderSearchResult(
@@ -381,7 +397,8 @@ class ShamelaProvider(LibraryProvider):
                        page_id: int | None = None,
                        volume: int | None = None,
                        page: int | None = None,
-                       max_chars: int = 10_000) -> LibraryResult | None:
+                       max_chars: int = 10_000,
+                       deadline: float | None = None) -> LibraryResult | None:
         if page_id is None:
             # shamela_open needs the digital page_id; a printed page
             # alone cannot be resolved without a search first.
@@ -392,7 +409,7 @@ class ShamelaProvider(LibraryProvider):
         max_chars = min(16_000, max(500, max_chars))
         data = await self._tool_call("shamela_open", {
             "book_id": int(book_id), "page_id": page_id,
-            "max_chars": max_chars})
+            "max_chars": max_chars}, deadline=deadline)
         text = data.get("text") or ""
         if not text.strip():
             return None

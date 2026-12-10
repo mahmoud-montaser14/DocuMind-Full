@@ -157,18 +157,53 @@ class UnifiedLibrarySearch:
                 return None, None
         return None, None
 
+    def _deadline_timeout(self, deadline: float | None) -> float | None:
+        """Per-call wait_for timeout bounded by the step
+        deadline (Stage F12): the provider's
+        ``request_timeout`` (20 s) capped at the time left on
+        the deadline, with a 2 s floor so a call started just
+        inside the budget can still finish — a step may
+        overrun its 45 s budget by at most ~2 s per call,
+        never by a full 20 s. ``None`` when no deadline is
+        set (the old fixed timeout)."""
+        if deadline is None:
+            return self.settings.request_timeout
+        remaining = deadline - self._clock()
+        return max(2.0, min(self.settings.request_timeout, remaining))
+
+    def _deadline_spent(self, deadline: float | None) -> bool:
+        """True when the budget is effectively spent — under
+        ~0.5 s remain, too short for even a floor-bounded
+        call to be useful (Stage F12 skip rule). A call
+        started with more than that still runs: its wait is
+        capped by _deadline_timeout (2 s floor), so it can
+        finish just past the deadline and the step degrades
+        to partial evidence instead of nothing."""
+        if deadline is None:
+            return False
+        return deadline - self._clock() <= 0.5
+
     async def _search_one(self, name: str, provider: LibraryProvider,
                           query: str, limit: int, book_id: str | None,
                           pagination: dict | None,
+                          deadline: float | None = None,
                           ) -> tuple[str, ProviderReport,
                                     ProviderSearchResult | None]:
         cursor, page = self._provider_cursor(pagination, name)
         started = self._clock()
+        if self._deadline_spent(deadline):
+            # Too short to be useful: report the provider as
+            # unavailable for this step instead of starting a
+            # call that cannot finish inside the budget.
+            return name, ProviderReport(
+                status="error", timing_ms=0.0,
+                error=f"{name} unavailable: step deadline spent"), None
         try:
             result = await asyncio.wait_for(
                 provider.search(query, limit=limit, book_id=book_id,
-                                cursor=cursor, page=page),
-                timeout=self.settings.request_timeout)
+                                cursor=cursor, page=page,
+                                deadline=deadline),
+                timeout=self._deadline_timeout(deadline))
         except (asyncio.TimeoutError, LibraryProviderError) as exc:
             elapsed_ms = (self._clock() - started) * 1000
             safe = ("timed out" if isinstance(exc, asyncio.TimeoutError)
@@ -194,7 +229,8 @@ class UnifiedLibrarySearch:
     async def search(self, query: str, source_scope: str = "all",
                      book_id: str | None = None,
                      limit: int | None = None,
-                     pagination: dict | None = None) -> SearchOutcome:
+                     pagination: dict | None = None,
+                     deadline: float | None = None) -> SearchOutcome:
         limit = self._validate(query, source_scope, limit)
         query = query.strip()
         wanted = (PROVIDER_ORDER if source_scope == "all"
@@ -215,7 +251,8 @@ class UnifiedLibrarySearch:
                     error=f"{name} is disabled by configuration")
                 continue
             tasks.append(self._search_one(
-                name, provider, query, limit, book_id, pagination))
+                name, provider, query, limit, book_id, pagination,
+                deadline=deadline))
         if tasks:
             for name, report, result in await asyncio.gather(*tasks):
                 outcome.providers[name] = report
@@ -247,6 +284,7 @@ class UnifiedLibrarySearch:
                              source_library: str, book_id: str,
                              limit: int | None = None,
                              book_ids: list[str] | None = None,
+                             deadline: float | None = None,
                              ) -> SearchOutcome:
         """Server-side scoped search inside one book (§2.4
         fallback ONLY — never the first call: the book IDs
@@ -270,12 +308,19 @@ class UnifiedLibrarySearch:
         limit = self._validate(query, "all", limit)
         query = query.strip()
         started = self._clock()
+        if self._deadline_spent(deadline):
+            return SearchOutcome(
+                results=[],
+                providers={source_library: ProviderReport(
+                    status="error", timing_ms=0.0,
+                    error=f"{source_library} unavailable: "
+                          "step deadline spent")})
         try:
             result = await asyncio.wait_for(
                 provider.search_scoped(
                     query, book_ids=book_ids or [book_id],
-                    limit=limit),
-                timeout=self.settings.request_timeout)
+                    limit=limit, deadline=deadline),
+                timeout=self._deadline_timeout(deadline))
         except (asyncio.TimeoutError, LibraryProviderError) as exc:
             elapsed_ms = (self._clock() - started) * 1000
             safe = ("timed out" if isinstance(exc, asyncio.TimeoutError)
@@ -299,7 +344,8 @@ class UnifiedLibrarySearch:
                    page_id: int | None = None,
                    volume: int | None = None,
                    page: int | None = None,
-                   max_chars: int = 10_000) -> LibraryResult | None:
+                   max_chars: int = 10_000,
+                   deadline: float | None = None) -> LibraryResult | None:
         provider = self._providers.get(source_library)
         if provider is None:
             raise ValueError(f"unknown source_library {source_library!r}")
@@ -309,12 +355,16 @@ class UnifiedLibrarySearch:
         if not provider.capabilities.get_page:
             raise UnsupportedOperation(
                 source_library, "get_page not supported")
+        if self._deadline_spent(deadline):
+            raise LibraryProviderError(
+                source_library, "step deadline spent")
         try:
             return await asyncio.wait_for(
                 provider.get_page(
                     book_id, page_id=page_id, volume=volume,
-                    page=page, max_chars=max_chars),
-                timeout=self.settings.request_timeout)
+                    page=page, max_chars=max_chars,
+                    deadline=deadline),
+                timeout=self._deadline_timeout(deadline))
         except asyncio.TimeoutError as exc:
             raise LibraryProviderError(
                 source_library, "timed out") from exc

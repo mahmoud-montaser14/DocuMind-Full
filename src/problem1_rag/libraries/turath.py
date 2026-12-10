@@ -203,7 +203,8 @@ class TurathProvider(LibraryProvider):
         return self.settings.turath_api_url
 
     # -- HTTP ----------------------------------------------------------
-    async def _get_json(self, path: str, params: dict) -> dict:
+    async def _get_json(self, path: str, params: dict,
+                        deadline: float | None = None) -> dict:
         params = {**params, "ver": 3}
         url = f"{self.settings.turath_api_url}{path}"
 
@@ -220,7 +221,8 @@ class TurathProvider(LibraryProvider):
                     "turath", "unexpected response shape")
             return payload
 
-        return await self._call_with_retry(f"GET {path}", _get)
+        return await self._call_with_retry(
+            f"GET {path}", _get, deadline=deadline)
 
     # -- mapping ---------------------------------------------------------
     def _row_to_result(self, row: dict) -> LibraryResult | None:
@@ -268,7 +270,8 @@ class TurathProvider(LibraryProvider):
     async def search(self, query: str, *, limit: int = 10,
                      book_id: str | None = None,
                      cursor: str | None = None,
-                     page: int | None = None) -> ProviderSearchResult:
+                     page: int | None = None,
+                     deadline: float | None = None) -> ProviderSearchResult:
         if not query or not query.strip():
             raise LibraryProviderError("turath", "empty query")
         params: dict = {"q": query.strip()}
@@ -280,7 +283,8 @@ class TurathProvider(LibraryProvider):
             except (TypeError, ValueError) as exc:
                 raise LibraryProviderError(
                     "turath", f"invalid book_id {book_id!r}") from exc
-        payload = await self._get_json("/search", params)
+        payload = await self._get_json("/search", params,
+                                   deadline=deadline)
         results: list[LibraryResult] = []
         for row in payload.get("data") or []:
             if isinstance(row, dict):
@@ -310,6 +314,7 @@ class TurathProvider(LibraryProvider):
                             limit: int = 10,
                             difficulty: str = "easy",
                             cursor: str | None = None,
+                            deadline: float | None = None,
                             ) -> ProviderSearchResult:
         """Thin alias for the shared scoped interface (§6.2):
         Turath's book-scoped search already exists and is
@@ -325,13 +330,15 @@ class TurathProvider(LibraryProvider):
                 "turath",
                 "search_scoped needs book_ids from a prior search")
         return await self.search(query, limit=limit,
-                                 book_id=book_ids[0])
+                                 book_id=book_ids[0],
+                                 deadline=deadline)
 
     async def get_page(self, book_id: str, *,
                        page_id: int | None = None,
                        volume: int | None = None,
                        page: int | None = None,
-                       max_chars: int = 10_000) -> LibraryResult | None:
+                       max_chars: int = 10_000,
+                       deadline: float | None = None) -> LibraryResult | None:
         if page_id is None:
             raise UnsupportedOperation(
                 "turath",
@@ -344,7 +351,8 @@ class TurathProvider(LibraryProvider):
             raise LibraryProviderError(
                 "turath", f"invalid book_id {book_id!r}") from exc
         payload = await self._get_json(
-            "/page", {"book_id": bid, "pg": page_id})
+            "/page", {"book_id": bid, "pg": page_id},
+            deadline=deadline)
         meta = payload.get("meta") or {}
         if isinstance(meta, str):
             meta = parse_meta(meta)

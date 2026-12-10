@@ -112,7 +112,20 @@ from __future__ import annotations
 import json
 import time
 
-__all__ = ["deadline_spent", "parse_json_list", "reasoning_setup"]
+__all__ = ["deadline_spent", "parse_json_list", "reasoning_setup",
+           "request_deadline"]
+
+
+def request_deadline(seconds: float = 45.0) -> float:
+    """An absolute ``time.monotonic()`` deadline ``seconds``
+    from now. Stage F12: every /libraries/* endpoint sets
+    one (45 s — the /qa/ask precedent, 15 s of headroom
+    under Vercel Hobby's 60 s function cap), so the
+    deadline gates in retrieval / generation actually engage
+    instead of running with ``deadline=None`` and never
+    firing. A step that hits its deadline degrades to a
+    partial / honest timeout note, never a bare 504."""
+    return time.monotonic() + float(seconds)
 
 
 def parse_json_list(reply: str | None, key: str,

@@ -171,16 +171,52 @@ class LibraryProvider:
         delay = 0.5 * (2 ** attempt) + random.uniform(0, 0.25)
         await asyncio.sleep(delay)
 
-    async def _call_with_retry(self, label: str, call):
+    async def _call_with_retry(self, label: str, call,
+                               deadline: float | None = None):
         """Run ``call(client)`` with bounded retries on transient
         failures. ``call`` is an async callable taking the client.
-        Raises LibraryProviderTimeout / LibraryProviderUnavailable."""
+        Raises LibraryProviderTimeout / LibraryProviderUnavailable.
+        Stage F12: when a ``deadline`` (absolute
+        ``time.monotonic()``) is passed, every attempt is
+        bounded by the time left on it — an attempt is skipped
+        outright when under ~2 s remain, a retry is skipped
+        when the backoff + a useful attempt no longer fit, and
+        a slow attempt is cut off at the remaining budget
+        (2 s floor) instead of running the full
+        ``request_timeout`` past the step's budget. A slow
+        provider therefore degrades this step instead of
+        blowing its 45 s deadline with 3 × 20 s attempts."""
+        import time as _time
+
+        def _remaining() -> float | None:
+            if deadline is None:
+                return None
+            return deadline - _time.monotonic()
+
         last_error: Exception | None = None
         attempts = 1 + max(0, self.settings.max_retries)
         for attempt in range(attempts):
+            remaining = _remaining()
+            if remaining is not None and remaining <= 2.0:
+                # No useful attempt fits any more: report a
+                # timeout instead of starting a call that
+                # cannot finish inside the budget.
+                raise LibraryProviderTimeout(
+                    self.name, f"timed out on {label}")
             try:
                 async with self._client() as client:
-                    return await call(client)
+                    if remaining is None:
+                        return await call(client)
+                    timeout = max(
+                        2.0, min(self.settings.request_timeout,
+                                 remaining))
+                    return await asyncio.wait_for(
+                        call(client), timeout=timeout)
+            except asyncio.TimeoutError as exc:
+                last_error = exc
+                self._log.warning(
+                    "provider timeout attempt=%d/%d label=%s",
+                    attempt + 1, attempts, label)
             except httpx.TimeoutException as exc:
                 last_error = exc
                 self._log.warning(
@@ -202,8 +238,14 @@ class LibraryProvider:
                     "provider HTTP %s attempt=%d/%d label=%s",
                     status, attempt + 1, attempts, label)
             if attempt < attempts - 1:
+                # A retry only when the backoff + a useful
+                # attempt still fit inside the deadline.
+                remaining = _remaining()
+                if remaining is not None and remaining <= 3.0:
+                    break
                 await self._sleep_backoff(attempt)
-        if isinstance(last_error, httpx.TimeoutException):
+        if isinstance(last_error, (httpx.TimeoutException,
+                                   asyncio.TimeoutError)):
             raise LibraryProviderTimeout(
                 self.name, f"timed out on {label}") from last_error
         raise LibraryProviderUnavailable(
@@ -213,7 +255,8 @@ class LibraryProvider:
     async def search(self, query: str, *, limit: int = 10,
                      book_id: str | None = None,
                      cursor: str | None = None,
-                     page: int | None = None) -> ProviderSearchResult:
+                     page: int | None = None,
+                     deadline: float | None = None) -> ProviderSearchResult:
         raise UnsupportedOperation(self.name, "search not supported")
 
     async def search_scoped(self, query: str, *,
@@ -223,6 +266,7 @@ class LibraryProvider:
                             limit: int = 10,
                             difficulty: str = "easy",
                             cursor: str | None = None,
+                            deadline: float | None = None,
                             ) -> ProviderSearchResult:
         """Follow-up search scoped to books / categories
         (radical redesign §0.3/§2.4). Default: unsupported —
@@ -238,7 +282,8 @@ class LibraryProvider:
                        page_id: int | None = None,
                        volume: int | None = None,
                        page: int | None = None,
-                       max_chars: int = 10_000) -> LibraryResult | None:
+                       max_chars: int = 10_000,
+                       deadline: float | None = None) -> LibraryResult | None:
         raise UnsupportedOperation(self.name, "get_page not supported")
 
     async def get_book_info(self, book_id: str) -> BookInfo | None:

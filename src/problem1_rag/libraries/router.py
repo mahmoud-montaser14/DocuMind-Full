@@ -31,6 +31,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..workflow import request_deadline
 from .config import get_settings
 from .providers import LibraryProviderError, UnsupportedOperation
 from .schema import LibraryResult
@@ -148,10 +149,15 @@ async def search_libraries(body: SearchRequest) -> SearchResponse:
     request_id = _request_id()
     service = get_service()
     try:
+        # Stage F12: every /libraries/* endpoint sets its own
+        # 45 s deadline, so the per-call timeouts inside the
+        # service are bounded by the step budget instead of
+        # running the fixed 20 s each past the 60 s cap.
         outcome = await service.search(
             body.query, source_scope=body.source_scope,
             book_id=body.book_id, limit=body.limit,
-            pagination=body.pagination)
+            pagination=body.pagination,
+            deadline=request_deadline())
     except ValueError as exc:
         # Bad input (empty/over-long query, unknown scope): 400 with
         # a safe message, never a stack trace.
@@ -191,7 +197,8 @@ async def read_passage(body: ReadRequest) -> ReadResponse:
         result = await service.read(
             body.source_library, body.book_id, page_id=body.page_id,
             volume=body.volume, page=body.page,
-            max_chars=body.max_chars)
+            max_chars=body.max_chars,
+            deadline=request_deadline())
     except UnsupportedOperation as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (LibraryProviderError, ValueError) as exc:
@@ -411,7 +418,8 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
             chat=chat, chat_available=chat_available,
             deepthink=body.deepthink,
             deepthink_effort=body.deepthink_effort,
-            session_messages=body.session_messages)
+            session_messages=body.session_messages,
+            deadline=request_deadline())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(
@@ -507,6 +515,10 @@ def compare_libraries_stream(body: CompareRequest):
     if not question:
         raise HTTPException(status_code=400,
                             detail="question must not be empty.")
+    # Stage F12: the stream twin gets the same 45 s deadline
+    # as the plain call — the deadline is set here, before
+    # the worker thread starts, so the whole turn is bounded.
+    deadline = request_deadline()
     events: queue.Queue = queue.Queue()
 
     def _run() -> None:
@@ -521,6 +533,7 @@ def compare_libraries_stream(body: CompareRequest):
                 deepthink=body.deepthink,
                 deepthink_effort=body.deepthink_effort,
                 session_messages=body.session_messages,
+                deadline=deadline,
                 on_token=lambda text: events.put(("token", text))))
             events.put(("done", _compare_response(
                 request_id, body, out).model_dump()))
@@ -549,7 +562,8 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
             chat=chat, chat_available=chat_available,
             deepthink=body.deepthink,
             deepthink_effort=body.deepthink_effort,
-            session_messages=body.session_messages)
+            session_messages=body.session_messages,
+            deadline=request_deadline())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(
@@ -602,6 +616,9 @@ def research_libraries_stream(body: ResearchRequest):
     if not topic:
         raise HTTPException(status_code=400,
                             detail="topic must not be empty.")
+    # Stage F12: same 45 s deadline as the plain call, set
+    # before the worker thread starts.
+    deadline = request_deadline()
     events: queue.Queue = queue.Queue()
 
     def _run() -> None:
@@ -618,6 +635,320 @@ def research_libraries_stream(body: ResearchRequest):
                 deepthink=body.deepthink,
                 deepthink_effort=body.deepthink_effort,
                 session_messages=body.session_messages,
+                deadline=deadline,
+                on_token=lambda text: events.put(("token", text))))
+            events.put(("done", _research_response(
+                request_id, body, out).model_dump()))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+    return _stream_response(events)
+
+
+# -- Stage F12: split chain (prepare + generate) ---------------------------
+# The 60 s Vercel Hobby cap cannot be raised, so no single
+# invocation may need more than 60 s: retrieval and generation
+# run as separately-invoked steps, each with its own 45 s
+# deadline, orchestrated by the client. The client carries the
+# retrieval payload between the calls (functions are stateless
+# — no server-side session storage). The single-call endpoints
+# above stay as thin wrappers over the same halves.
+
+class RetrievalPayloadOut(BaseModel):
+    """The prepare payload: the retrieval the generate step
+    needs, plus the honesty flags. Groups / citations /
+    ``retrieved`` are derived server-side from the evidence
+    here; the generate step re-derives them and never trusts
+    client-provided ones."""
+    search_topic: str = ""
+    evidence: list[dict] = []
+    evidence_by_facet: dict[str, list[str]] = {}
+    decomposition: dict | None = None
+    facets: list[dict] = []
+    providers: dict[str, ProviderReportOut] = {}
+    queries_used: list[str] = []
+    searches_run: int = 0
+    candidates: int = 0
+    facet_status: dict = {}
+    partial_failure: bool = False
+    # True when the prepare step hit its deadline WITH usable
+    # passages (the client proceeds to generate; the answer's
+    # coverage note says the evidence is partial).
+    partial: bool = False
+    timed_out: bool = False
+    # Honest reply text when there is nothing to generate
+    # from (timeout note, or the no-results note).
+    note: str = ""
+    groups: list[SourceGroupOut] = []
+    citations: list[CitationOut] = []
+    retrieved: list[LibraryResult] = []
+
+
+class ComparePrepareRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    limit: int | None = Field(default=None, ge=1, le=20)
+
+
+class ComparePrepareResponse(BaseModel):
+    request_id: str
+    question: str
+    source_scope: str
+    retrieval: RetrievalPayloadOut
+
+
+class CompareGenerateRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    retrieval: RetrievalPayloadOut
+    deepthink: bool = False
+    deepthink_effort: str | None = None
+    session_messages: list[str] | None = None
+
+
+class ResearchPrepareRequest(BaseModel):
+    topic: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    max_searches: int | None = Field(default=None, ge=1, le=10)
+    max_candidates: int | None = Field(default=None, ge=1, le=50)
+
+
+class ResearchPrepareResponse(BaseModel):
+    request_id: str
+    topic: str
+    source_scope: str
+    retrieval: RetrievalPayloadOut
+
+
+class ResearchGenerateRequest(BaseModel):
+    topic: str = Field(min_length=1, max_length=500)
+    source_scope: Literal["all", "shamela", "turath"] = "all"
+    book_id: str | None = None
+    retrieval: RetrievalPayloadOut
+    max_tokens: int | None = Field(default=None, ge=256, le=4000)
+    deepthink: bool = False
+    deepthink_effort: str | None = None
+    session_messages: list[str] | None = None
+
+
+def _retrieval_payload(prepared: dict, settings, *,
+                       compare: bool) -> dict:
+    """The prepare payload dict for one prepared retrieval
+    (compare uses the comparison evidence window, research
+    the research window)."""
+    from .research import retrieval_payload_for
+    max_chars = (settings.compare_max_evidence_chars if compare
+                 else settings.research_max_evidence_chars)
+    return retrieval_payload_for(
+        prepared["retrieval"], prepared["search_topic"],
+        timed_out=prepared["timed_out"],
+        partial=prepared["partial"], note=prepared["note"],
+        settings=settings, max_chars=max_chars)
+
+
+@router.post("/compare/prepare", response_model=ComparePrepareResponse)
+async def prepare_compare_libraries(
+        body: ComparePrepareRequest) -> ComparePrepareResponse:
+    """Retrieval ONLY for a comparison (own 45 s deadline):
+    decompose -> provider searches -> assembly, incl.
+    continuations + scoped fallback. Returns the retrieval
+    payload the client carries into /compare/generate."""
+    request_id = _request_id()
+    from .research import prepare_compare_evidence
+    settings = get_settings()
+    chat, chat_available = _llm_for_request()
+    prepared = await prepare_compare_evidence(
+        question=body.question.strip(),
+        source_scope=body.source_scope, book_id=body.book_id,
+        limit=body.limit, service=get_service(),
+        chat=chat, chat_available=chat_available,
+        settings=settings, deadline=request_deadline())
+    return ComparePrepareResponse(
+        request_id=request_id, question=body.question.strip(),
+        source_scope=body.source_scope,
+        retrieval=_retrieval_payload(prepared, settings,
+                                     compare=True))
+
+
+@router.post("/compare/generate", response_model=CompareResponse)
+async def generate_compare_libraries(
+        body: CompareGenerateRequest) -> CompareResponse:
+    """Generation ONLY for a comparison (own 45 s deadline):
+    accepts the question + the prepare payload, rebuilds the
+    retrieval server-side, and returns the exact
+    CompareResponse shape. Groups/citations are re-derived
+    from the evidence, never trusted from the client."""
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    from .research import generate_compare_from_retrieval
+    from .retrieval_payload import retrieval_from_payload
+    chat, chat_available = _llm_for_request()
+    retrieval = retrieval_from_payload(body.retrieval.model_dump())
+    try:
+        out = await generate_compare_from_retrieval(
+            question=body.question.strip(), retrieval=retrieval,
+            search_topic=body.retrieval.search_topic,
+            timed_out=body.retrieval.timed_out,
+            partial=body.retrieval.partial,
+            source_scope=body.source_scope, book_id=body.book_id,
+            service=get_service(), chat=chat,
+            chat_available=chat_available,
+            deepthink=body.deepthink,
+            deepthink_effort=body.deepthink_effort,
+            session_messages=body.session_messages,
+            deadline=request_deadline())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _compare_response(request_id, body, out)
+
+
+@router.post("/compare/generate/stream")
+def generate_compare_libraries_stream(body: CompareGenerateRequest):
+    """Streaming twin of POST /libraries/compare/generate:
+    same contract as /compare/stream — `token` deltas from
+    the comparison generation call, then `done` with the
+    FULL CompareResponse payload exactly as
+    /libraries/compare/generate returns it. The client's
+    fallback is the plain generate POST only — it never
+    re-runs the whole chain."""
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=400,
+                            detail="question must not be empty.")
+    deadline = request_deadline()
+    retrieval_payload = body.retrieval.model_dump()
+    search_topic = body.retrieval.search_topic
+    timed_out = body.retrieval.timed_out
+    partial = body.retrieval.partial
+    events: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        try:
+            from .research import generate_compare_from_retrieval
+            from .retrieval_payload import retrieval_from_payload
+            chat, chat_available = _llm_for_request()
+            retrieval = retrieval_from_payload(retrieval_payload)
+            out = asyncio.run(generate_compare_from_retrieval(
+                question=question, retrieval=retrieval,
+                search_topic=search_topic, timed_out=timed_out,
+                partial=partial, source_scope=body.source_scope,
+                book_id=body.book_id, service=get_service(),
+                chat=chat, chat_available=chat_available,
+                deepthink=body.deepthink,
+                deepthink_effort=body.deepthink_effort,
+                session_messages=body.session_messages,
+                deadline=deadline,
+                on_token=lambda text: events.put(("token", text))))
+            events.put(("done", _compare_response(
+                request_id, body, out).model_dump()))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+    return _stream_response(events)
+
+
+@router.post("/research/prepare", response_model=ResearchPrepareResponse)
+async def prepare_research_libraries(
+        body: ResearchPrepareRequest) -> ResearchPrepareResponse:
+    """Retrieval ONLY for a research turn (own 45 s
+    deadline): bounded expansion as the base batch -> the
+    shared facet flow. Returns the retrieval payload the
+    client carries into /research/generate."""
+    request_id = _request_id()
+    from .research import prepare_research_evidence
+    settings = get_settings()
+    chat, chat_available = _llm_for_request()
+    prepared = await prepare_research_evidence(
+        topic=body.topic.strip(),
+        source_scope=body.source_scope, book_id=body.book_id,
+        max_searches=body.max_searches,
+        max_candidates=body.max_candidates,
+        service=get_service(), chat=chat,
+        chat_available=chat_available, settings=settings,
+        deadline=request_deadline())
+    return ResearchPrepareResponse(
+        request_id=request_id, topic=body.topic.strip(),
+        source_scope=body.source_scope,
+        retrieval=_retrieval_payload(prepared, settings,
+                                     compare=False))
+
+
+@router.post("/research/generate", response_model=ResearchResponse)
+async def generate_research_libraries(
+        body: ResearchGenerateRequest) -> ResearchResponse:
+    """Generation ONLY for a research turn (own 45 s
+    deadline): accepts the topic + the prepare payload and
+    returns the exact ResearchResponse shape."""
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    from .research import generate_research_from_retrieval
+    from .retrieval_payload import retrieval_from_payload
+    chat, chat_available = _llm_for_request()
+    retrieval = retrieval_from_payload(body.retrieval.model_dump())
+    try:
+        out = await generate_research_from_retrieval(
+            topic=body.topic.strip(), retrieval=retrieval,
+            search_topic=body.retrieval.search_topic,
+            timed_out=body.retrieval.timed_out,
+            partial=body.retrieval.partial,
+            chat=chat, chat_available=chat_available,
+            max_tokens=body.max_tokens,
+            deepthink=body.deepthink,
+            deepthink_effort=body.deepthink_effort,
+            session_messages=body.session_messages,
+            deadline=request_deadline())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _research_response(request_id, body, out)
+
+
+@router.post("/research/generate/stream")
+def generate_research_libraries_stream(body: ResearchGenerateRequest):
+    """Streaming twin of POST /libraries/research/generate:
+    same contract as /research/stream — `token` deltas from
+    the summary generation call, then `done` with the FULL
+    ResearchResponse payload exactly as
+    /libraries/research/generate returns it."""
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    topic = body.topic.strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    deadline = request_deadline()
+    retrieval_payload = body.retrieval.model_dump()
+    search_topic = body.retrieval.search_topic
+    timed_out = body.retrieval.timed_out
+    partial = body.retrieval.partial
+    events: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        try:
+            from .research import generate_research_from_retrieval
+            from .retrieval_payload import retrieval_from_payload
+            chat, chat_available = _llm_for_request()
+            retrieval = retrieval_from_payload(retrieval_payload)
+            out = asyncio.run(generate_research_from_retrieval(
+                topic=topic, retrieval=retrieval,
+                search_topic=search_topic, timed_out=timed_out,
+                partial=partial, chat=chat,
+                chat_available=chat_available,
+                max_tokens=body.max_tokens,
+                deepthink=body.deepthink,
+                deepthink_effort=body.deepthink_effort,
+                session_messages=body.session_messages,
+                deadline=deadline,
                 on_token=lambda text: events.put(("token", text))))
             events.put(("done", _research_response(
                 request_id, body, out).model_dump()))

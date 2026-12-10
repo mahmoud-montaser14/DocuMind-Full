@@ -420,7 +420,7 @@ class _FlakyRpcProvider(ShamelaProvider):
         super().__init__(settings=settings)
         self.rpc_calls = 0
 
-    async def _rpc(self, method, params):
+    async def _rpc(self, method, params, deadline=None):
         self.rpc_calls += 1
         if self.rpc_calls <= 2:
             return _busy_payload()
@@ -432,7 +432,7 @@ class _AlwaysBusyProvider(ShamelaProvider):
         super().__init__(settings=settings)
         self.rpc_calls = 0
 
-    async def _rpc(self, method, params):
+    async def _rpc(self, method, params, deadline=None):
         self.rpc_calls += 1
         return _busy_payload()
 
@@ -442,7 +442,7 @@ class _HardErrorProvider(ShamelaProvider):
         super().__init__(settings=settings)
         self.rpc_calls = 0
 
-    async def _rpc(self, method, params):
+    async def _rpc(self, method, params, deadline=None):
         self.rpc_calls += 1
         return {"result": {"isError": True,
                            "content": [{"text": "boom"}]}}

@@ -131,16 +131,25 @@ def _facet_statuses(evidence_by_facet, *, facets, topic,
 
 
 async def _run_batch(service, queries, *, source_scope, book_id,
-                     limit):
+                     limit, deadline: float | None = None,
+                     required: bool = False):
     """One parallel search batch. Returns {query: outcome |
     exception} plus per-query facet labels. Fail-open: a
     failed search yields no pool for its query, never an
-    error."""
+    error. Stage F12: the deadline is threaded into every
+    provider call, and a follow-up batch (``required=False``)
+    is skipped outright when under ~2 s remain — the base
+    batch (``required=True``) always runs, bounded per call
+    by the service's deadline timeout instead."""
+    if not required and deadline is not None:
+        remaining = _remaining(deadline)
+        if remaining is not None and remaining <= 2.0:
+            return {}
     async def _one(query):
         try:
             outcome = await service.search(
                 query, source_scope=source_scope, book_id=book_id,
-                limit=limit)
+                limit=limit, deadline=deadline)
             return query, outcome
         except Exception as exc:  # noqa: BLE001 - fail-open
             logger.warning("library facet search failed %r: %r",
@@ -174,7 +183,18 @@ async def fetch_continuations(evidence: list[RankedResult], *,
     flagged as a deviation in the implementation report. If
     continuation fails, the unit stays partial and the answer
     says so; the list is never silently presented as complete.
-    Mutates the items' results in place."""
+    Mutates the items' results in place. Stage F12: the
+    deadline is USED now (it was accepted but ignored): the
+    whole fetch is skipped when under ~10 s remain, each
+    page fetch checks the budget first, and the per-page
+    wait is capped at the time left (2 s floor) — a
+    continuation can no longer eat the step's budget with
+    up to 3 pages × 5 s per item."""
+    if deadline is not None:
+        remaining = _remaining(deadline)
+        if remaining is not None and remaining < 10.0:
+            return
+
     async def _one(item: RankedResult):
         result = item.result
         if result.digital_page_id is None:
@@ -194,12 +214,20 @@ async def fetch_continuations(evidence: list[RankedResult], *,
         last_page = result.page
         next_dpid = result.digital_page_id + 1
         for _ in range(max_extra_pages):
+            if deadline is not None:
+                remaining = _remaining(deadline)
+                if remaining is None or remaining <= 2.0:
+                    break
+                page_timeout = max(2.0, min(5.0, remaining))
+            else:
+                page_timeout = 5.0
             try:
                 page = await asyncio.wait_for(
                     service.read(result.source_library,
                                  result.book_id,
-                                 page_id=next_dpid),
-                    timeout=5.0)
+                                 page_id=next_dpid,
+                                 deadline=deadline),
+                    timeout=page_timeout)
             except Exception:  # noqa: BLE001 - unit stays partial
                 break
             if page is None or not (page.text or "").strip():
@@ -260,7 +288,7 @@ async def _scoped_fallback(service, *, needing, ranked_by_facet,
                 outcome = await service.search_in_book(
                     scoped_q, source_library="shamela",
                     book_id=shamela_books[0], limit=limit,
-                    book_ids=shamela_books[:20])
+                    book_ids=shamela_books[:20], deadline=deadline)
                 new_results.extend(outcome.results)
             except Exception as exc:  # noqa: BLE001 - fail-open
                 logger.warning(
@@ -269,7 +297,8 @@ async def _scoped_fallback(service, *, needing, ranked_by_facet,
             try:
                 outcome = await service.search_in_book(
                     scoped_q, source_library="turath",
-                    book_id=turath_books[0], limit=limit)
+                    book_id=turath_books[0], limit=limit,
+                    deadline=deadline)
                 new_results.extend(outcome.results)
             except Exception as exc:  # noqa: BLE001 - fail-open
                 logger.warning(
@@ -347,7 +376,8 @@ async def collect_facet_evidence(
         if base_queries is not None else [search_topic])
     outcomes0 = await _run_batch(
         service, base_batch, source_scope=source_scope,
-        book_id=book_id, limit=limit)
+        book_id=book_id, limit=limit, deadline=deadline,
+        required=True)
     searches_run += len(base_batch)
     queries_used.extend(base_batch)
     base_results = []
@@ -417,6 +447,16 @@ async def collect_facet_evidence(
             facets = list(decomposition.facets)
     facet_queries = facet_search_queries(
         search_topic, [f for f in facets if f is not None])
+    # Stage F12 fan-out cap: when the budget is tight,
+    # fewer, better queries over more, slower ones — a
+    # broad question keeps its first two facets (canonical
+    # facet order, so the cap is deterministic) and drops
+    # the rest instead of starting a batch it cannot
+    # finish. With a full budget the cap never engages.
+    remaining = _remaining(deadline)
+    if (remaining is not None and remaining < 20.0
+            and len(facet_queries) > 2):
+        facet_queries = facet_queries[:2]
     # Budget (§2.5): total live searches <= 6 + scoped, absolute
     # cap 10. The <= 6 emerges naturally for General/Compare
     # (1 base + <= 1 expansion + <= 4 facets); Research's base
@@ -448,7 +488,7 @@ async def collect_facet_evidence(
         round1 = [q for q in round1 if q not in facet_by_query]
     outcomes = await _run_batch(
         service, round1, source_scope=source_scope,
-        book_id=book_id, limit=limit)
+        book_id=book_id, limit=limit, deadline=deadline)
     searches_run += len(round1)
     queries_used.extend(round1)
     for query, outcome in outcomes.items():
@@ -512,10 +552,18 @@ async def collect_facet_evidence(
                 facet_qs = facet_search_queries(
                     search_topic, needing_facets)
                 facet_qs = facet_qs[:max(0, max_searches - searches_run)]
+                # Stage F12: this second batch is follow-up
+                # work — it runs only when the facet reserve
+                # (25 s) still holds, never on a spent budget.
+                _trig_remaining = _remaining(deadline)
+                if (_trig_remaining is not None
+                        and _trig_remaining <= 25.0):
+                    facet_qs = []
                 if facet_qs:
                     outcomes2 = await _run_batch(
                         service, facet_qs, source_scope=source_scope,
-                        book_id=book_id, limit=limit)
+                        book_id=book_id, limit=limit,
+                        deadline=deadline)
                     searches_run += len(facet_qs)
                     queries_used.extend(facet_qs)
                     for query, outcome in outcomes2.items():

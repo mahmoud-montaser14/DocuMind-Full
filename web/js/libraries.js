@@ -450,20 +450,97 @@ async function sendLibraries(text, opts) {
       }
     }
   }
+  // Stage F12 (split chain): a 504 / timeout from either
+  // step is a timeout, never a raw "Request failed: 504" —
+  // the caller renders lib_timeout + the F9 retry button.
+  // The signal is the status in the error text: api()
+  // throws t("api_error", {status}) ("فشل الطلب: 504")
+  // and the stream path throws "stream failed (504)".
+  function libIsTimeoutError(e) {
+    const m = String((e && e.message) || e || "");
+    return /(^|\D)504(\D|$)/.test(m) || /timed? ?out/i.test(m);
+  }
+  // Stage F12 (split chain): prepare -> generate for one
+  // compare/research turn. The prepare POST runs the
+  // retrieval step (own 45 s deadline); the generate
+  // stream/POST runs generation ONLY (own 45 s deadline) —
+  // no single invocation needs more than 60 s, so the
+  // Vercel Hobby cap cannot 504 the turn. The bubble shows
+  // the search stage, then the generate stage. An empty
+  // prepare (no evidence) returns {empty, note} instead of
+  // generating from nothing; a 504/timeout throws and the
+  // caller renders the timeout message + retry. The last
+  // stage is recorded on window.__libLastSplit (the F10
+  // __lastStreamFailure pattern) so a check can see which
+  // stage the turn reached.
+  async function libSplitFetch(kind, preparePath, prepareBody, generateStreamPath, generatePlainPath, generateBody) {
+    window.__libLastSplit = { kind, stage: "search", at: Date.now() };
+    showStreamBubble(tid, t("stream_stage_lib_search"));
+    let prep;
+    try {
+      prep = await api(preparePath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(prepareBody) });
+    } catch (e) {
+      hideStreamBubble();
+      throw e;
+    }
+    const retrieval = prep && prep.retrieval;
+    const evidence = retrieval && Array.isArray(retrieval.evidence) ? retrieval.evidence : [];
+    if (!evidence.length) {
+      hideStreamBubble();
+      return { empty: true, timedOut: !!(retrieval && retrieval.timed_out), note: (retrieval && retrieval.note) || t("lib_empty"), providers: (retrieval && retrieval.providers) || {} };
+    }
+    window.__libLastSplit = { kind, stage: "generate", at: Date.now() };
+    updateStreamBubbleText(t("stream_stage_lib_generate"));
+    const genBody = Object.assign({}, generateBody, { retrieval });
+    const out = await streamOrFetch(generateStreamPath, genBody, generatePlainPath);
+    window.__libLastSplit = { kind, stage: "done", at: Date.now() };
+    return out;
+  }
   try {
     if (lm === "compare") {
       // Stage C (item 1): no client-side limit — the server
       // (Stage A) forces the Compare pool to 20; the old
       // `limit: 10` pinned here silently defeated it.
+      // Stage F12 (split chain): prepare runs retrieval,
+      // generate runs generation — the old whole-chain
+      // streamOrFetch (which re-ran the chain on fallback
+      // and could 504 twice) is gone for compare/research.
+      // A timeout from either step renders lib_timeout +
+      // the F9 retry button, and the retry re-runs from
+      // prepare (resendPrevUser re-sends the question
+      // through this same split flow).
       const body = { question: text, source_scope: scope };
       if (bookId) body.book_id = bookId;
-      if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
+      const genBody = { question: text, source_scope: scope };
+      if (bookId) genBody.book_id = bookId;
+      if (deepthinkSent) { genBody.deepthink = true; genBody.deepthink_effort = pillEffort; }
       // Stage F10 (session context): the thread's recent
       // user messages ride along so the answer follows the
       // session's language (F9's language.py), never the
       // question's script alone.
-      body.session_messages = sessionUserMessages();
-      const { d, streamFailed } = await streamOrFetch("/libraries/compare/stream", body, "/libraries/compare");
+      genBody.session_messages = sessionUserMessages();
+      let res;
+      try {
+        res = await libSplitFetch("compare", "/libraries/compare/prepare", body, "/libraries/compare/generate/stream", "/libraries/compare/generate", genBody);
+      } catch (e) {
+        typing.remove();
+        if (libIsTimeoutError(e)) {
+          addChatMsg("bot", t("lib_timeout"), { source: "libraries", mode: threadMode, threadId: tid, interrupted: true,
+            lib: { kind: "compare", error: true, citations: [], retrieved: [], providers: {}, partial_failure: false } });
+          maybeExtractMemories(text);
+          return;
+        }
+        throw e;
+      }
+      if (res.empty) {
+        typing.remove();
+        updateLibProvidersFromResponse(res.providers);
+        addChatMsg("bot", res.note, { source: "libraries", mode: threadMode, threadId: tid, interrupted: res.timedOut,
+          lib: { kind: "compare", sections: {}, groups: [], citations: [], retrieved: [], providers: res.providers, partial_failure: false, insufficient_evidence: true, disagreement_found: null, single_source: false, empty: true } });
+        maybeExtractMemories(text);
+        return;
+      }
+      const { d, streamFailed } = res;
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
       // Stage C (item 3): the flat comparison text carries
@@ -491,11 +568,39 @@ async function sendLibraries(text, opts) {
       return;
     }
     if (lm === "research") {
+      // Stage F12 (split chain): see the compare branch —
+      // prepare (retrieval, incl. the bounded expansion) then
+      // generate (synthesis only); a timeout from either
+      // step renders lib_timeout + the F9 retry button, and
+      // the retry re-runs from prepare.
       const body = { topic: text, source_scope: scope, max_searches: 5, max_candidates: 20 };
       if (bookId) body.book_id = bookId;
-      if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
-      body.session_messages = sessionUserMessages();
-      const { d, streamFailed } = await streamOrFetch("/libraries/research/stream", body, "/libraries/research");
+      const genBody = { topic: text, source_scope: scope };
+      if (bookId) genBody.book_id = bookId;
+      if (deepthinkSent) { genBody.deepthink = true; genBody.deepthink_effort = pillEffort; }
+      genBody.session_messages = sessionUserMessages();
+      let res;
+      try {
+        res = await libSplitFetch("research", "/libraries/research/prepare", body, "/libraries/research/generate/stream", "/libraries/research/generate", genBody);
+      } catch (e) {
+        typing.remove();
+        if (libIsTimeoutError(e)) {
+          addChatMsg("bot", t("lib_timeout"), { source: "libraries", mode: threadMode, threadId: tid, interrupted: true,
+            lib: { kind: "research", error: true, citations: [], retrieved: [], providers: {}, partial_failure: false } });
+          maybeExtractMemories(text);
+          return;
+        }
+        throw e;
+      }
+      if (res.empty) {
+        typing.remove();
+        updateLibProvidersFromResponse(res.providers);
+        addChatMsg("bot", res.note, { source: "libraries", mode: threadMode, threadId: tid, interrupted: res.timedOut,
+          lib: { kind: "research", themes: [], groups: [], bibliography: [], citations: [], retrieved: [], providers: res.providers, partial_failure: false, insufficient_evidence: true, coverage_note: "", empty: true } });
+        maybeExtractMemories(text);
+        return;
+      }
+      const { d, streamFailed } = res;
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
       // Stage C (item 3): render the summary as lead prose

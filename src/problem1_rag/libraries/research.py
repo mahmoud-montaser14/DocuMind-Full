@@ -271,6 +271,13 @@ RESEARCH_NO_LLM_AR = (
 _TIMEOUT_AR = (
     "انتهت مهلة الطلب قبل اكتمال البحث أو توليد الإجابة؛ "
     "أعد المحاولة بسؤال أضيق.")
+# Stage F12: appended to the coverage note when the
+# retrieval step hit its deadline but still returned usable
+# passages — the answer must say the evidence is partial,
+# never present a cut-short search as complete.
+_RETRIEVAL_TIMEOUT_PARTIAL_NOTE = (
+    "\n\nملاحظة: انتهت مهلة البحث قبل اكتماله، فالأدلة "
+    "المرفقة جزئية — قد توجد مواقف أخرى لم تُسترجع في هذا الطلب.")
 # Phase 1: the note constants, the deadline helpers and the
 # provider note live once in .citations; the names below are
 # the same objects / thin delegating wrappers, so every use
@@ -563,6 +570,18 @@ def expand_queries(topic: str, *, max_queries: int = 5,
         chat_available = True
     if not chat_available:
         return queries
+    # Stage F12: the deadline is USED now (it was accepted
+    # but ignored). The expansion LLM call is skipped when
+    # under ~8 s remain — the topic alone is the fallback —
+    # and its timeout shrinks with the budget, leaving
+    # headroom for the searches that must follow it.
+    timeout_s = float(timeout_s)
+    if deadline is not None:
+        remaining = _shared_remaining(deadline)
+        if remaining is not None:
+            if remaining < 8.0:
+                return queries
+            timeout_s = min(timeout_s, max(2.0, remaining - 5.0))
     try:
         # .replace, not .format: the system text carries JSON
         # braces ({"queries": [...]}) that .format would read as
@@ -644,6 +663,14 @@ def _verify_and_repair(answer: str, valid_ids: set[str], chat,
     cited, unknown, missing = verify_citations(answer, valid_ids)
     retries = 0
     while unknown and retries < _MAX_CITATION_RETRIES:
+        # Stage F12: a repair retry is skipped when the
+        # budget is short — the first answer stands with the
+        # strip below instead of spending a call the step
+        # cannot afford.
+        remaining = _shared_remaining(deadline)
+        if deadline_spent(deadline) or (
+                remaining is not None and remaining < 5.0):
+            break
         retries += 1
         allowed = "، ".join(f"[{vid}]" for vid in sorted(valid_ids))
         repair = (
@@ -1032,25 +1059,26 @@ def _resolve_chat(chat, chat_available):
 
 # -- compare -----------------------------------------------------------------
 
-async def compare_from_libraries(
+async def prepare_compare_evidence(
         *, question: str, source_scope: str = "all",
         book_id: str | None = None, limit: int | None = None,
         deadline: float | None = None, service=None,
         chat=None, chat_available: bool | None = None,
         settings: LibrarySettings | None = None,
-        embed_fn=None, deepthink: bool = False,
-        deepthink_effort: str | None = None,
-        reasoning_chat=None,
-        session_messages=None, on_token=None) -> dict:
-    """One structured cross-book comparison (spec §8).
-
-    Returns the compare payload: ``comparison`` (full Arabic
-    text or None), ``sections`` (parsed headings), ``groups``
-    (per book/author/edition, each with its own evidence IDs),
-    ``citations`` / ``retrieved`` (ranked evidence),
-    ``providers`` / ``partial_failure``, and the honesty flags
-    (``insufficient_evidence``, ``generation_failed``,
-    ``citations_verified``)."""
+        embed_fn=None) -> dict:
+    """Stage F12: the RETRIEVAL half of a comparison — the
+    part POST /libraries/compare/prepare runs on its own
+    45 s deadline. Decompose -> per-facet batch -> assemble
+    (the shared flow), nothing else. Returns
+    ``{"search_topic", "retrieval", "timed_out", "partial",
+    "note"}``: ``retrieval`` is the FacetRetrieval (None
+    when the deadline was already spent before any search);
+    ``timed_out`` says the step hit its deadline;
+    ``partial`` says it did so WITH usable passages (the
+    client proceeds to generate and the answer's coverage
+    note says the evidence is partial); ``note`` is the
+    honest reply text when there is nothing to generate
+    from (the timeout note, or the no-results note)."""
     settings = settings or get_settings()
     if service is None:
         from .router import get_service
@@ -1077,9 +1105,75 @@ async def compare_from_libraries(
     # module's. Research already searches 20 per provider.
     limit = 20
 
+    if deadline_spent(deadline):
+        return {"search_topic": search_topic, "retrieval": None,
+                "timed_out": True, "partial": False,
+                "note": _TIMEOUT_AR}
+
+    # Radical redesign (§2–§3): the shared decompose ->
+    # per-facet batch -> assemble flow (see rag.py) with the
+    # comparison window (15) and the forced 20/provider pool.
+    # The old mention-based facet expansion and injection are
+    # deleted; coverage is list-aware now.
+    from .facets import collect_facet_evidence
+    retrieval = await collect_facet_evidence(
+        service=service, question=question,
+        search_topic=search_topic, source_scope=source_scope,
+        book_id=book_id, limit=limit, deadline=deadline,
+        settings=settings, embed_fn=embed_fn,
+        chat=chat, chat_available=chat_available,
+        max_evidence=settings.compare_max_evidence)
+    timed_out = deadline_spent(deadline)
+    partial = bool(timed_out and retrieval.evidence)
+    note, _partial_failure = _provider_note(retrieval.providers)
+    if not retrieval.evidence:
+        # Nothing to generate from: the timeout note when the
+        # deadline cut the search short, the no-results note
+        # when the providers genuinely found nothing.
+        note = (_TIMEOUT_AR if timed_out
+                else COMPARE_NO_RESULTS_AR + (note or ""))
+    return {"search_topic": search_topic, "retrieval": retrieval,
+            "timed_out": timed_out, "partial": partial,
+            "note": note}
+
+
+async def generate_compare_from_retrieval(
+        *, question: str, retrieval,
+        search_topic: str, timed_out: bool = False,
+        partial: bool = False, source_scope: str = "all",
+        book_id: str | None = None,
+        deadline: float | None = None, service=None,
+        chat=None, chat_available: bool | None = None,
+        settings: LibrarySettings | None = None,
+        embed_fn=None, deepthink: bool = False,
+        deepthink_effort: str | None = None,
+        reasoning_chat=None,
+        session_messages=None, on_token=None) -> dict:
+    """Stage F12: the GENERATION half of a comparison — the
+    part POST /libraries/compare/generate runs on its own
+    45 s deadline. Takes a retrieval object (from
+    ``prepare_compare_evidence`` in-process, or rebuilt from
+    the prepare payload by ``retrieval_from_payload``) and
+    runs everything after retrieval: grouping, citations,
+    the single-source / no-LLM guards, generation, citation
+    verification + repair, and the disagreement guards.
+    Groups and citations are RE-DERIVED here from the
+    evidence — client-provided groups/citations are never
+    trusted. When the retrieval step hit its deadline with
+    usable passages (``partial``), the answer's coverage
+    note says the evidence is partial; when it hit its
+    deadline with nothing (``timed_out`` + no evidence),
+    the timeout note is returned with the evidence intact
+    and ``generation_failed=True`` — never a bare 504."""
+    settings = settings or get_settings()
+    if service is None:
+        from .router import get_service
+        service = get_service()
+    chat, chat_available = _resolve_chat(chat, chat_available)
+    from .facets import facet_coverage_note
+
     # Redesign payload fields, read at call time (the timeout
     # return below fires before any retrieval exists).
-    retrieval = None
     evidence_dropped = 0
     evidence_chars = 0
     coverage_note = ""
@@ -1128,25 +1222,16 @@ async def compare_from_libraries(
                 retrieval.searches_run if retrieval is not None else 0),
         }
 
-    if deadline_spent(deadline):
+    if retrieval is None or (timed_out and not retrieval.evidence):
+        # No usable evidence: the retrieval step hit its
+        # deadline (or never ran) — the honest timeout note
+        # with the evidence intact, never a bare 504 and
+        # never a no-results claim for a cut-short search.
         return _base(comparison=_TIMEOUT_AR, sections={},
                      disagreement_found=None, groups=[], citations=[],
                      retrieved=[], providers={}, partial_failure=False,
                      generation_failed=True)
 
-    # Radical redesign (§2–§3): the shared decompose ->
-    # per-facet batch -> assemble flow (see rag.py) with the
-    # comparison window (15) and the forced 20/provider pool.
-    # The old mention-based facet expansion and injection are
-    # deleted; coverage is list-aware now.
-    from .facets import collect_facet_evidence, facet_coverage_note
-    retrieval = await collect_facet_evidence(
-        service=service, question=question,
-        search_topic=search_topic, source_scope=source_scope,
-        book_id=book_id, limit=limit, deadline=deadline,
-        settings=settings, embed_fn=embed_fn,
-        chat=chat, chat_available=chat_available,
-        max_evidence=settings.compare_max_evidence)
     providers = retrieval.providers
     note, partial_failure = _provider_note(providers)
     evidence = retrieval.evidence
@@ -1154,6 +1239,12 @@ async def compare_from_libraries(
               or list(evidence))
     best_score = max(
         (it.fusion_score for it in evidence), default=0.0)
+
+    # Stage F12: the retrieval step hit its deadline but
+    # still returned usable passages — the answer says the
+    # evidence is partial, never silently complete.
+    timeout_note = (_RETRIEVAL_TIMEOUT_PARTIAL_NOTE
+                    if partial else "")
 
     if not ranked:
         return _base(comparison=COMPARE_NO_RESULTS_AR + (note or ""),
@@ -1176,7 +1267,7 @@ async def compare_from_libraries(
         evidence=evidence))
 
     if not is_answerable(ranked):
-        return _base(comparison=COMPARE_INSUFFICIENT_AR + (note or ""),
+        return _base(comparison=COMPARE_INSUFFICIENT_AR + (note or "") + timeout_note,
                      sections={}, disagreement_found=None,
                      groups=groups, citations=[], retrieved=retrieved,
                      providers=providers,
@@ -1226,6 +1317,8 @@ async def compare_from_libraries(
             topic=search_topic, all_evidence=evidence)
         if coverage_note:
             single_text += coverage_note
+        if timeout_note:
+            single_text += timeout_note
         if note:
             single_text += note
         return _base(comparison=single_text, sections={},
@@ -1236,11 +1329,23 @@ async def compare_from_libraries(
                      single_source=True)
 
     if not chat_available:
-        return _base(comparison=COMPARE_NO_LLM_AR + (note or ""),
+        return _base(comparison=COMPARE_NO_LLM_AR + (note or "") + timeout_note,
                      sections={}, disagreement_found=None,
                      groups=groups, citations=citation_dicts,
                      retrieved=retrieved, providers=providers,
                      partial_failure=partial_failure)
+
+    if deadline_spent(deadline):
+        # Stage F12: the generate step's own budget is gone
+        # before generation starts — the timeout note with
+        # the evidence intact, never a generation call the
+        # step cannot afford.
+        return _base(comparison=_TIMEOUT_AR + (note or "") + timeout_note,
+                     sections={}, disagreement_found=None,
+                     groups=groups, citations=citation_dicts,
+                     retrieved=retrieved, providers=providers,
+                     partial_failure=partial_failure,
+                     generation_failed=True)
 
     # Stage F10: the comparison's language follows the whole
     # session — the prompt's hard Arabic line never forces an
@@ -1295,7 +1400,7 @@ async def compare_from_libraries(
                 reasoning_chat=reasoning_chat, on_token=on_token))
     except Exception as exc:  # noqa: BLE001 - generation failure
         logger.warning("library comparison generation failed: %r", exc)
-        return _base(comparison=COMPARE_NO_LLM_AR + (note or ""),
+        return _base(comparison=COMPARE_NO_LLM_AR + (note or "") + timeout_note,
                      sections={}, disagreement_found=None,
                      groups=groups, citations=citation_dicts,
                      retrieved=retrieved, providers=providers,
@@ -1322,7 +1427,13 @@ async def compare_from_libraries(
     # repair retry with an explicit fill instruction; if the
     # model still returns a skeleton, the honest fallback
     # replaces it — empty headings never reach the reader.
-    if not _compare_structure_ok(comparison, valid_ids):
+    # Stage F12: the repair retry is skipped when under ~8 s
+    # remain — the fallback replaces the skeleton instead of
+    # spending a call the step cannot afford.
+    _struct_remaining = _remaining(deadline)
+    if (not _compare_structure_ok(comparison, valid_ids)
+            and (_struct_remaining is None
+                 or _struct_remaining > 8.0)):
         try:
             repair = (
                 "أعد المقارنة نفسها، لكن املأ كل قسم من الأدلة "
@@ -1370,6 +1481,8 @@ async def compare_from_libraries(
         topic=search_topic, all_evidence=evidence)
     if coverage_note:
         comparison += coverage_note
+    if timeout_note:
+        comparison += timeout_note
     if note:
         comparison += note
     sections = _parse_comparison_sections(comparison)
@@ -1437,13 +1550,9 @@ async def compare_from_libraries(
                  deepthink_effort=_effort_used)
 
 
-# -- research ----------------------------------------------------------------
-
-async def research_from_libraries(
-        *, topic: str, source_scope: str = "all",
-        book_id: str | None = None, max_searches: int | None = None,
-        max_candidates: int | None = None,
-        max_tokens: int | None = None,
+async def compare_from_libraries(
+        *, question: str, source_scope: str = "all",
+        book_id: str | None = None, limit: int | None = None,
         deadline: float | None = None, service=None,
         chat=None, chat_available: bool | None = None,
         settings: LibrarySettings | None = None,
@@ -1451,17 +1560,56 @@ async def research_from_libraries(
         deepthink_effort: str | None = None,
         reasoning_chat=None,
         session_messages=None, on_token=None) -> dict:
-    """One research-assistant turn (spec §9).
+    """One structured cross-book comparison (spec §8).
+    Stage F12: a thin wrapper — retrieve via
+    ``prepare_compare_evidence`` (own deadline) then
+    generate via ``generate_compare_from_retrieval`` (own
+    deadline). The response shape is byte-identical to the
+    old single-call flow.
 
-    Bounded expansion -> parallel searches -> merged ranking ->
-    grouping -> thematic synthesis -> bibliography. Returns the
-    research payload: ``queries_used`` / ``searches_run``,
-    ``summary`` (generated text or None), ``themes``
-    (classified sections, each with its cited evidence IDs),
-    ``bibliography`` (built from retrieved evidence ONLY —
-    never from the LLM), ``groups``, ``retrieved``,
-    ``providers`` / ``partial_failure``, honesty flags, and
-    ``coverage_note`` (explicitly NOT comprehensive)."""
+    Returns the compare payload: ``comparison`` (full Arabic
+    text or None), ``sections`` (parsed headings), ``groups``
+    (per book/author/edition, each with its own evidence IDs),
+    ``citations`` / ``retrieved`` (ranked evidence),
+    ``providers`` / ``partial_failure``, and the honesty flags
+    (``insufficient_evidence``, ``generation_failed``,
+    ``citations_verified``)."""
+    prepared = await prepare_compare_evidence(
+        question=question, source_scope=source_scope,
+        book_id=book_id, limit=limit, deadline=deadline,
+        service=service, chat=chat, chat_available=chat_available,
+        settings=settings, embed_fn=embed_fn)
+    return await generate_compare_from_retrieval(
+        question=question, retrieval=prepared["retrieval"],
+        search_topic=prepared["search_topic"],
+        timed_out=prepared["timed_out"],
+        partial=prepared["partial"],
+        source_scope=source_scope, book_id=book_id,
+        deadline=deadline, service=service, chat=chat,
+        chat_available=chat_available, settings=settings,
+        embed_fn=embed_fn, deepthink=deepthink,
+        deepthink_effort=deepthink_effort,
+        reasoning_chat=reasoning_chat,
+        session_messages=session_messages, on_token=on_token)
+
+
+# -- research ----------------------------------------------------------------
+
+async def prepare_research_evidence(
+        *, topic: str, source_scope: str = "all",
+        book_id: str | None = None, max_searches: int | None = None,
+        max_candidates: int | None = None,
+        deadline: float | None = None, service=None,
+        chat=None, chat_available: bool | None = None,
+        settings: LibrarySettings | None = None,
+        embed_fn=None) -> dict:
+    """Stage F12: the RETRIEVAL half of a research turn —
+    the part POST /libraries/research/prepare runs on its
+    own 45 s deadline. Bounded expansion (the base batch)
+    -> the shared facet flow, nothing else. Returns
+    ``{"search_topic", "retrieval", "timed_out", "partial",
+    "queries", "note"}`` (see ``prepare_compare_evidence``
+    for the flag meanings)."""
     settings = settings or get_settings()
     if service is None:
         from .router import get_service
@@ -1476,10 +1624,6 @@ async def research_from_libraries(
         max(1, max_candidates if max_candidates is not None
             else settings.research_max_candidates),
         _MAX_CANDIDATES_HARD)
-    max_tokens = min(
-        max(256, max_tokens if max_tokens is not None
-            else settings.research_max_tokens),
-        _MAX_TOKENS_HARD)
 
     # Retrieval fix (2026-12-08): the expansion seed is the
     # search topic, not the raw question — the old seed was the
@@ -1488,9 +1632,93 @@ async def research_from_libraries(
     # coverage notes and the payload's "topic" field.
     search_topic = extract_search_topic(topic)
 
+    if deadline_spent(deadline):
+        return {"search_topic": search_topic, "retrieval": None,
+                "timed_out": True, "partial": False, "queries": [],
+                "note": _TIMEOUT_AR}
+
+    # Radical redesign (§2–§3): the bounded expansion list is
+    # the base batch, and the shared flow adds the per-facet
+    # batch in the same round, ranks each pool separately, and
+    # assembles with reserved slots in the 15-window. The old
+    # mention-based second-phase facet search and the
+    # below-cut extension (`_extend_evidence_for_missing_
+    # schools`) are deleted; coverage is list-aware now. For a
+    # bare topic the evidence-derived facet trigger still
+    # applies (research_mode): partial school structure in the
+    # base evidence — a complete enumeration for >=1 school
+    # while another is still needing — spends facet searches;
+    # a topic with no school structure at all spends none.
+    # Stage F12: when the budget is already tight, the
+    # expansion is capped at 3 queries — fewer, better
+    # queries over more, slower ones.
+    _exp_remaining = _remaining(deadline)
+    _exp_max = (max_searches
+                if _exp_remaining is None or _exp_remaining >= 20.0
+                else min(max_searches, 3))
+    queries = expand_queries(
+        search_topic, max_queries=_exp_max, chat=chat,
+        chat_available=chat_available, deadline=deadline)
+    from .facets import collect_facet_evidence
+    retrieval = await collect_facet_evidence(
+        service=service, question=topic,
+        search_topic=search_topic, source_scope=source_scope,
+        book_id=book_id,
+        limit=max(1, min(20, max_candidates)),
+        deadline=deadline, settings=settings, embed_fn=embed_fn,
+        chat=chat, chat_available=chat_available,
+        max_evidence=settings.research_max_evidence,
+        research_mode=True, max_searches=max_searches,
+        base_queries=queries)
+    timed_out = deadline_spent(deadline)
+    partial = bool(timed_out and retrieval.evidence)
+    note, _partial_failure = _provider_note(retrieval.providers)
+    if not retrieval.evidence:
+        note = (_TIMEOUT_AR if timed_out
+                else RESEARCH_NO_RESULTS_AR + (note or ""))
+    return {"search_topic": search_topic, "retrieval": retrieval,
+            "timed_out": timed_out, "partial": partial,
+            "queries": retrieval.queries_used, "note": note}
+
+
+async def generate_research_from_retrieval(
+        *, topic: str, retrieval, search_topic: str,
+        timed_out: bool = False, partial: bool = False,
+        deadline: float | None = None,
+        chat=None, chat_available: bool | None = None,
+        settings: LibrarySettings | None = None,
+        embed_fn=None, max_tokens: int | None = None,
+        deepthink: bool = False,
+        deepthink_effort: str | None = None,
+        reasoning_chat=None,
+        session_messages=None, on_token=None) -> dict:
+    """Stage F12: the GENERATION half of a research turn —
+    the part POST /libraries/research/generate runs on its
+    own 45 s deadline. Takes a retrieval object (from
+    ``prepare_research_evidence`` in-process, or rebuilt
+    from the prepare payload by ``retrieval_from_payload``)
+    and runs everything after retrieval: grouping, the
+    bibliography (built from retrieved evidence ONLY),
+    synthesis, citation verification + repair, and the
+    missing-lists guard. Groups and citations are
+    RE-DERIVED here from the evidence — client-provided
+    groups/citations are never trusted. Deadline semantics
+    are the same as
+    ``generate_compare_from_retrieval``: partial evidence
+    carries a partial coverage note; no evidence after a
+    deadline hit returns the timeout note with
+    ``generation_failed=True``."""
+    settings = settings or get_settings()
+    chat, chat_available = _resolve_chat(chat, chat_available)
+    from .facets import facet_coverage_note
+
+    max_tokens = min(
+        max(256, max_tokens if max_tokens is not None
+            else settings.research_max_tokens),
+        _MAX_TOKENS_HARD)
+
     # Redesign payload fields, read at call time (the timeout
     # return below fires before any retrieval exists).
-    retrieval = None
     evidence_dropped = 0
     evidence_chars = 0
 
@@ -1531,39 +1759,17 @@ async def research_from_libraries(
             "evidence_chars": evidence_chars,
         }
 
-    if deadline_spent(deadline):
+    if retrieval is None or (timed_out and not retrieval.evidence):
+        # No usable evidence: the retrieval step hit its
+        # deadline (or never ran) — the honest timeout note
+        # with the evidence intact, never a bare 504 and
+        # never a no-results claim for a cut-short search.
         return _base(summary=_TIMEOUT_AR, themes=[], bibliography=[],
                      groups=[], citations=[], retrieved=[],
                      providers={}, partial_failure=False,
                      queries_used=[], searches_run=0,
                      coverage_note="", generation_failed=True)
 
-    # Radical redesign (§2–§3): the bounded expansion list is
-    # the base batch, and the shared flow adds the per-facet
-    # batch in the same round, ranks each pool separately, and
-    # assembles with reserved slots in the 15-window. The old
-    # mention-based second-phase facet search and the
-    # below-cut extension (`_extend_evidence_for_missing_
-    # schools`) are deleted; coverage is list-aware now. For a
-    # bare topic the evidence-derived facet trigger still
-    # applies (research_mode): partial school structure in the
-    # base evidence — a complete enumeration for >=1 school
-    # while another is still needing — spends facet searches;
-    # a topic with no school structure at all spends none.
-    queries = expand_queries(
-        search_topic, max_queries=max_searches, chat=chat,
-        chat_available=chat_available, deadline=deadline)
-    from .facets import collect_facet_evidence, facet_coverage_note
-    retrieval = await collect_facet_evidence(
-        service=service, question=topic,
-        search_topic=search_topic, source_scope=source_scope,
-        book_id=book_id,
-        limit=max(1, min(20, max_candidates)),
-        deadline=deadline, settings=settings, embed_fn=embed_fn,
-        chat=chat, chat_available=chat_available,
-        max_evidence=settings.research_max_evidence,
-        research_mode=True, max_searches=max_searches,
-        base_queries=queries)
     providers = retrieval.providers
     note, partial_failure = _provider_note(providers)
     queries = retrieval.queries_used
@@ -1582,6 +1788,14 @@ async def research_from_libraries(
             # just the search counts — a partial result must
             # say so.
             coverage_note += " " + _cov.strip()
+
+    if partial:
+        # Stage F12: the retrieval step hit its deadline but
+        # still returned usable passages — the coverage note
+        # says the evidence is partial, never silently
+        # complete. It is a payload field here, so it reaches
+        # every early return through _base.
+        coverage_note += " " + _RETRIEVAL_TIMEOUT_PARTIAL_NOTE.strip()
 
     if not ranked:
         return _base(summary=RESEARCH_NO_RESULTS_AR + (note or ""),
@@ -1647,6 +1861,24 @@ async def research_from_libraries(
                      partial_failure=partial_failure,
                      queries_used=queries, searches_run=searches_run,
                      coverage_note=coverage_note)
+
+    if deadline_spent(deadline):
+        # Stage F12: the generate step's own budget is gone
+        # before synthesis starts — the timeout note with
+        # the evidence intact, never a generation call the
+        # step cannot afford.
+        fallback_themes = [{
+            "title": g.book_title or "", "text": "",
+            "evidence_ids": list(g.evidence_ids)} for g in groups]
+        return _base(summary=_TIMEOUT_AR + (note or ""),
+                     themes=fallback_themes,
+                     bibliography=bibliography, groups=groups,
+                     citations=citation_dicts, retrieved=retrieved,
+                     providers=providers,
+                     partial_failure=partial_failure,
+                     queries_used=queries, searches_run=searches_run,
+                     coverage_note=coverage_note,
+                     generation_failed=True)
 
     # `grouped_context` / `evidence_chars` were computed above,
     # before the early returns, so the stub path reports them.
@@ -1752,7 +1984,12 @@ async def research_from_libraries(
     complete_facets = [f.get("name") for f in (retrieval.facets or [])
                        if f.get("list_status") == "complete"]
     missing_lists = _research_missing_lists(summary, complete_facets)
-    if missing_lists:
+    # Stage F12: the repair retry is skipped when under ~8 s
+    # remain — the summary stands with the honest note
+    # instead of spending a call the step cannot afford.
+    _lists_remaining = _remaining(deadline)
+    if missing_lists and (_lists_remaining is None
+                         or _lists_remaining > 8.0):
         try:
             repair = (
                 "أعد الملخص نفسه، لكن لكل مذهب/وجه من هذه: "
@@ -1824,3 +2061,111 @@ async def research_from_libraries(
                  citations_verified=citations_verified,
                  thinking=thinking, deepthink_status=deepthink_status,
                  deepthink_effort=_effort_used)
+
+
+async def research_from_libraries(
+        *, topic: str, source_scope: str = "all",
+        book_id: str | None = None, max_searches: int | None = None,
+        max_candidates: int | None = None,
+        max_tokens: int | None = None,
+        deadline: float | None = None, service=None,
+        chat=None, chat_available: bool | None = None,
+        settings: LibrarySettings | None = None,
+        embed_fn=None, deepthink: bool = False,
+        deepthink_effort: str | None = None,
+        reasoning_chat=None,
+        session_messages=None, on_token=None) -> dict:
+    """One research-assistant turn (spec §9). Stage F12: a
+    thin wrapper — retrieve via ``prepare_research_evidence``
+    (own deadline) then generate via
+    ``generate_research_from_retrieval`` (own deadline). The
+    response shape is byte-identical to the old single-call
+    flow.
+
+    Bounded expansion -> parallel searches -> merged ranking ->
+    grouping -> thematic synthesis -> bibliography. Returns the
+    research payload: ``queries_used`` / ``searches_run``,
+    ``summary`` (generated text or None), ``themes``
+    (classified sections, each with its cited evidence IDs),
+    ``bibliography`` (built from retrieved evidence ONLY —
+    never from the LLM), ``groups``, ``retrieved``,
+    ``providers`` / ``partial_failure``, honesty flags, and
+    ``coverage_note`` (explicitly NOT comprehensive)."""
+    prepared = await prepare_research_evidence(
+        topic=topic, source_scope=source_scope, book_id=book_id,
+        max_searches=max_searches, max_candidates=max_candidates,
+        deadline=deadline, service=service, chat=chat,
+        chat_available=chat_available, settings=settings,
+        embed_fn=embed_fn)
+    return await generate_research_from_retrieval(
+        topic=topic, retrieval=prepared["retrieval"],
+        search_topic=prepared["search_topic"],
+        timed_out=prepared["timed_out"],
+        partial=prepared["partial"],
+        deadline=deadline, chat=chat,
+        chat_available=chat_available, settings=settings,
+        embed_fn=embed_fn, max_tokens=max_tokens,
+        deepthink=deepthink, deepthink_effort=deepthink_effort,
+        reasoning_chat=reasoning_chat,
+        session_messages=session_messages, on_token=on_token)
+
+
+def retrieval_payload_for(retrieval, search_topic: str, *,
+                          timed_out: bool, partial: bool,
+                          note: str, settings,
+                          max_chars: int) -> dict:
+    """Stage F12: the JSON-able retrieval payload the prepare
+    endpoints return and the generate endpoints accept back.
+    The client carries it between the two calls (Vercel
+    functions are stateless across invocations — no
+    server-side session storage). Evidence items are
+    ``RankedResult.to_dict()`` records (~15 passages,
+    ~20–30 KB); groups / citations / ``retrieved`` are
+    derived here from the same evidence, exactly as the
+    generate half re-derives them — the generate endpoint
+    never trusts client-provided groups or citations."""
+    evidence = list(retrieval.evidence) if retrieval is not None else []
+    groups = group_by_book_author(evidence)
+    if evidence:
+        _, citations, _dropped = build_evidence_context(
+            evidence, max_chars=max_chars, topic=search_topic)
+        citation_dicts = [c.to_dict() for c in citations]
+    else:
+        citation_dicts = []
+    return {
+        "search_topic": search_topic,
+        "evidence": [item.to_dict() for item in evidence],
+        "evidence_by_facet": {
+            (facet or ""): [it.evidence_id for it in items
+                            if it.evidence_id]
+            for facet, items
+            in (retrieval.evidence_by_facet or {}).items()
+        } if retrieval is not None else {},
+        "decomposition": (
+            retrieval.decomposition.to_dict()
+            if retrieval is not None
+            and retrieval.decomposition is not None else None),
+        "facets": list(retrieval.facets) if retrieval is not None else [],
+        "providers": {
+            name: {"status": rep.get("status", "error"),
+                   "timing_ms": rep.get("timing_ms", 0.0),
+                   "count": rep.get("count", 0),
+                   "total": rep.get("total"),
+                   "error": rep.get("error")}
+            for name, rep in (retrieval.providers or {}).items()
+        } if retrieval is not None else {},
+        "queries_used": (list(retrieval.queries_used)
+                         if retrieval is not None else []),
+        "searches_run": retrieval.searches_run if retrieval is not None else 0,
+        "candidates": retrieval.candidates if retrieval is not None else 0,
+        "facet_status": (dict(retrieval.facet_status)
+                         if retrieval is not None else {}),
+        "partial_failure": (retrieval.partial_failure
+                            if retrieval is not None else False),
+        "partial": bool(partial),
+        "timed_out": bool(timed_out),
+        "note": note,
+        "groups": [g.to_dict() for g in groups],
+        "citations": citation_dicts,
+        "retrieved": [item.to_dict() for item in evidence],
+    }

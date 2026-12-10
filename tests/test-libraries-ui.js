@@ -300,6 +300,30 @@ const researchAnswer = (body) => {
   };
 };
 
+// Stage F12 (split chain): the prepare step's fake
+// payload — the retrieval the generate step consumes.
+// libPrepareMode "timeout" = a 504 from prepare;
+// "empty" = prepare succeeds with no evidence (the note
+// is the reply); libGenerateMode "timeout" = a 504 from
+// generate.
+let libPrepareMode = "ok"; // "ok" | "timeout" | "empty"
+let libGenerateMode = "ok"; // "ok" | "timeout"
+const RETRIEVAL = {
+  search_topic: "شروط صحة البيع",
+  evidence: RETRIEVED, evidence_by_facet: {}, decomposition: null, facets: [],
+  providers: PROVIDERS_OK, queries_used: ["شروط صحة البيع"], searches_run: 2,
+  candidates: 2, facet_status: {}, partial_failure: false, partial: false,
+  timed_out: false, note: "", groups: GROUPS, citations: CITATIONS, retrieved: RETRIEVED,
+};
+const prepareAnswer = (body) => ({
+  request_id: "r-p", question: body.question || body.topic,
+  source_scope: body.source_scope,
+  retrieval: libPrepareMode === "empty"
+    ? { ...RETRIEVAL, evidence: [], groups: [], citations: [], retrieved: [],
+        note: "لم يُعثر على نصوص في المكتبات المحددة لهذا السؤال." }
+    : RETRIEVAL,
+});
+
 const fakeFetch = async (path, opts = {}) => {
   const method = (opts.method || "GET").toUpperCase();
   let body = null;
@@ -333,11 +357,26 @@ const fakeFetch = async (path, opts = {}) => {
     if (qaMode === "empty") return mkResponse(qaEmpty(body));
     return mkResponse(qaAnswer(body));
   }
-  if (path === "/libraries/compare" && method === "POST") {
+  // Stage F12 (split chain): prepare -> generate. The
+  // old whole-chain POSTs are gone — the client never calls
+  // them, and the mock must not answer them (a call there
+  // would fall through to the empty default and fail
+  // visibly instead of passing quietly).
+  if (path === "/libraries/compare/prepare" && method === "POST") {
+    if (libPrepareMode === "timeout") return mkResponse({ detail: "Request failed: 504" }, false, 504);
+    return mkResponse(prepareAnswer(body));
+  }
+  if (path === "/libraries/compare/generate" && method === "POST") {
+    if (libGenerateMode === "timeout") return mkResponse({ detail: "Request failed: 504" }, false, 504);
     if (compareMode === "error") return mkResponse({ detail: "compare failed" }, false, 500);
     return mkResponse(compareAnswer(body));
   }
-  if (path === "/libraries/research" && method === "POST") {
+  if (path === "/libraries/research/prepare" && method === "POST") {
+    if (libPrepareMode === "timeout") return mkResponse({ detail: "Request failed: 504" }, false, 504);
+    return mkResponse(prepareAnswer(body));
+  }
+  if (path === "/libraries/research/generate" && method === "POST") {
+    if (libGenerateMode === "timeout") return mkResponse({ detail: "Request failed: 504" }, false, 504);
     if (researchMode === "error") return mkResponse({ detail: "research failed" }, false, 500);
     return mkResponse(researchAnswer(body));
   }
@@ -586,11 +625,18 @@ function check(name, ok, extra) {
 
   $("lib-book-id").value = "842";
   await send("قارن بين أقوال العلماء في شروط صحة البيع");
-  const cmp = lastCall("POST", "/libraries/compare");
-  check("17 compare mode POSTs /libraries/compare", !!cmp);
-  check("18 compare body carries scope + book filter + question",
-    !!cmp && cmp.body.source_scope === "turath" && cmp.body.book_id === "842" &&
-    typeof cmp.body.question === "string" && cmp.body.question.includes("شروط صحة البيع"));
+  const cmpPrep = lastCall("POST", "/libraries/compare/prepare");
+  const cmpGen = lastCall("POST", "/libraries/compare/generate");
+  check("17 compare mode POSTs prepare then generate (Stage F12 split chain)", !!cmpPrep && !!cmpGen);
+  check("18 compare prepare body carries scope + book filter + question, generate carries the retrieval evidence",
+    !!cmpPrep && cmpPrep.body.source_scope === "turath" && cmpPrep.body.book_id === "842" &&
+    typeof cmpPrep.body.question === "string" && cmpPrep.body.question.includes("شروط صحة البيع") &&
+    !!cmpGen && Array.isArray(cmpGen.body.retrieval && cmpGen.body.retrieval.evidence) &&
+    cmpGen.body.retrieval.evidence.length === 2);
+  check("17b Stage F12: the split turn records its stages (search -> generate -> done)",
+    window.__libLastSplit && window.__libLastSplit.kind === "compare" && window.__libLastSplit.stage === "done");
+  check("17c Stage F12: the old whole-chain compare endpoints are never called",
+    !hasCall("POST", "/libraries/compare") && !hasCall("POST", "/libraries/compare/stream"));
   check("19 compare renders one card per scholar", document.querySelectorAll("#chat-log .lib-cite").length >= 2 &&
     logText().includes("المغني") && logText().includes("التحبير شرح التحرير"));
   check("20 compare renders agreement + disagreement sections",
@@ -671,9 +717,16 @@ function check(name, ok, extra) {
 
   modeSegs[2].click();
   await send("اجمع أهم النصوص عن شروط صحة البيع");
-  const res = lastCall("POST", "/libraries/research");
-  check("30 research mode POSTs /libraries/research with the topic",
-    !!res && res.body.topic && res.body.topic.includes("شروط صحة البيع") && res.body.source_scope === "all");
+  const resPrep = lastCall("POST", "/libraries/research/prepare");
+  const resGen = lastCall("POST", "/libraries/research/generate");
+  check("30 research mode POSTs prepare then generate with the topic (Stage F12 split chain)",
+    !!resPrep && resPrep.body.topic && resPrep.body.topic.includes("شروط صحة البيع") && resPrep.body.source_scope === "all" &&
+    !!resGen && Array.isArray(resGen.body.retrieval && resGen.body.retrieval.evidence) &&
+    resGen.body.retrieval.evidence.length === 2);
+  check("30b Stage F12: the research split turn records its stages (search -> generate -> done)",
+    window.__libLastSplit && window.__libLastSplit.kind === "research" && window.__libLastSplit.stage === "done");
+  check("30c Stage F12: the old whole-chain research endpoints are never called",
+    !hasCall("POST", "/libraries/research") && !hasCall("POST", "/libraries/research/stream"));
   check("31 research renders themes", logText().includes("شروط الصحة") && logText().includes("أركان البيع"));
   // Stage F10: the old "Bibliography" subhead is gone — the
   // bibliography opens from the sources pill (count 2).
@@ -716,6 +769,57 @@ function check(name, ok, extra) {
   await send("سؤال يفشل");
   check("35 error state renders an honest failure message",
     logText().includes("The library search failed"));
+
+  // Stage F12 (split chain): a 504 from EITHER step shows
+  // the timeout message (never a raw "Request failed: 504")
+  // plus a one-tap retry (the F9 msg-retry-text button),
+  // and the retry re-runs from prepare. The harness UI is
+  // English, so the rendered text is the English lib_timeout;
+  // the Arabic string is pinned from I18N.ar directly.
+  await enterLibraries();
+  modeSegs[1].click();
+  libPrepareMode = "timeout";
+  const prepCallsBefore = calls.filter((c) => c.method === "POST" && c.path === "/libraries/compare/prepare").length;
+  await send("قارن بين أقوال العلماء في شروط صحة البيع");
+  const timeoutMsg = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  check("48a Stage F12: a 504 from prepare shows the timeout message + a retry button",
+    !!timeoutMsg && timeoutMsg.textContent.includes("The library search took too long") &&
+    !timeoutMsg.textContent.includes("504") &&
+    !!timeoutMsg.querySelector(".msg-retry-text") &&
+    window.eval("I18N.ar.lib_timeout").includes("انتهت مهلة البحث في المكتبتين"));
+  libPrepareMode = "ok";
+  timeoutMsg.querySelector(".msg-retry-text").click();
+  await waitFor(() => logText().includes("أوجه الاتفاق"));
+  check("48b Stage F12: the timeout retry re-runs from prepare and the answer renders",
+    calls.filter((c) => c.method === "POST" && c.path === "/libraries/compare/prepare").length > prepCallsBefore &&
+    logText().includes("أوجه الاتفاق"));
+  libGenerateMode = "timeout";
+  await send("قارن بين أقوال العلماء في شروط صحة البيع");
+  const timeoutMsgGen = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  check("48c Stage F12: a 504 from generate shows the timeout message + a retry button",
+    !!timeoutMsgGen && timeoutMsgGen.textContent.includes("The library search took too long") &&
+    !timeoutMsgGen.textContent.includes("504") &&
+    !!timeoutMsgGen.querySelector(".msg-retry-text"));
+  libGenerateMode = "ok";
+  // Research prepare 504: same message + retry.
+  modeSegs[2].click();
+  libPrepareMode = "timeout";
+  await send("اجمع أهم النصوص عن شروط صحة البيع");
+  const timeoutMsgRes = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  check("48d Stage F12: a 504 from research prepare shows the timeout message + a retry button",
+    !!timeoutMsgRes && timeoutMsgRes.textContent.includes("The library search took too long") &&
+    !!timeoutMsgRes.querySelector(".msg-retry-text"));
+  libPrepareMode = "ok";
+  // Empty prepare (no evidence): the prepare note is the
+  // reply — no generation, no retry button (nothing timed
+  // out; the question genuinely found nothing).
+  libPrepareMode = "empty";
+  await send("اجمع أهم النصوص عن شروط صحة البيع");
+  const emptyMsg = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  check("48e Stage F12: an empty prepare renders its note with no retry button and no generate call",
+    !!emptyMsg && emptyMsg.textContent.includes("لم يُعثر على نصوص في المكتبات المحددة لهذا السؤال") &&
+    !emptyMsg.querySelector(".msg-retry-text"));
+  libPrepareMode = "ok";
 
   qaMode = "answer";
   await enterFree();
@@ -1424,10 +1528,10 @@ function check(name, ok, extra) {
     dtOn() &&
     lastCall("POST", "/qa/ask").body.deepthink === true &&
     lastCall("POST", "/qa/ask").body.deepthink_effort === "high" &&
-    lastCall("POST", "/libraries/compare").body.deepthink === true &&
-    lastCall("POST", "/libraries/compare").body.deepthink_effort === "high" &&
-    lastCall("POST", "/libraries/research").body.deepthink === true &&
-    lastCall("POST", "/libraries/research").body.deepthink_effort === "high");
+    lastCall("POST", "/libraries/compare/generate").body.deepthink === true &&
+    lastCall("POST", "/libraries/compare/generate").body.deepthink_effort === "high" &&
+    lastCall("POST", "/libraries/research/generate").body.deepthink === true &&
+    lastCall("POST", "/libraries/research/generate").body.deepthink_effort === "high");
   await setDt(false);
   modeSegs[0].click();
   await send("ما هي أركان الصلاة؟");
@@ -1439,10 +1543,10 @@ function check(name, ok, extra) {
     !dtOn() &&
     lastCall("POST", "/qa/ask").body.deepthink === undefined &&
     lastCall("POST", "/qa/ask").body.deepthink_effort === undefined &&
-    lastCall("POST", "/libraries/compare").body.deepthink === undefined &&
-    lastCall("POST", "/libraries/compare").body.deepthink_effort === undefined &&
-    lastCall("POST", "/libraries/research").body.deepthink === undefined &&
-    lastCall("POST", "/libraries/research").body.deepthink_effort === undefined);
+    lastCall("POST", "/libraries/compare/generate").body.deepthink === undefined &&
+    lastCall("POST", "/libraries/compare/generate").body.deepthink_effort === undefined &&
+    lastCall("POST", "/libraries/research/generate").body.deepthink === undefined &&
+    lastCall("POST", "/libraries/research/generate").body.deepthink_effort === undefined);
 
   // Rendering: a thinking trace renders the shared
   // <details class="thinking"> with the effort label
@@ -1575,8 +1679,8 @@ function check(name, ok, extra) {
   modeSegs[1].click();
   await send("قارن بين أقوال العلماء في شروط صحة البيع");
   check("113 compare request body carries no limit field",
-    !!lastCall("POST", "/libraries/compare") &&
-    !("limit" in lastCall("POST", "/libraries/compare").body));
+    !!lastCall("POST", "/libraries/compare/prepare") &&
+    !("limit" in lastCall("POST", "/libraries/compare/prepare").body));
 
   // Item 2: single-source compare renders the admission in
   // the answer's language, never an English "unknown" line.

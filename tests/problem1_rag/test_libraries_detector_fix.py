@@ -573,7 +573,8 @@ class _ScopedFakeProvider(QueryFakeProvider):
 
     async def search_scoped(self, query, *, book_ids=None,
                             book_names=None, category_ids=None,
-                            limit=10, difficulty="easy", cursor=None):
+                            limit=10, difficulty="easy", cursor=None,
+                            deadline=None):
         self.calls.append({"scoped": True, "query": query,
                            "book_ids": book_ids})
         if "الاول الثاني" in query:

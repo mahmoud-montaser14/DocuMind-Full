@@ -70,7 +70,7 @@ class FakeProvider(LibraryProvider):
         return f"https://{self.name}.example"
 
     async def search(self, query, *, limit=10, book_id=None,
-                     cursor=None, page=None):
+                     cursor=None, page=None, deadline=None):
         self.calls.append({"query": query, "limit": limit,
                            "book_id": book_id, "cursor": cursor,
                            "page": page})
@@ -86,7 +86,7 @@ class FakeProvider(LibraryProvider):
             next_cursor=self._next_cursor, total=self._total)
 
     async def get_page(self, book_id, *, page_id=None, volume=None,
-                       page=None, max_chars=10_000):
+                       page=None, max_chars=10_000, deadline=None):
         self.calls.append({"read": True, "book_id": book_id,
                            "page_id": page_id})
         if self._error is not None:

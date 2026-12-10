@@ -83,7 +83,7 @@ class QueryFakeProvider(FakeProvider):
         self.by_query = by_query
 
     async def search(self, query, *, limit=10, book_id=None,
-                     cursor=None, page=None):
+                     cursor=None, page=None, deadline=None):
         self.calls.append({"query": query, "limit": limit,
                            "book_id": book_id, "cursor": cursor,
                            "page": page})
@@ -336,7 +336,7 @@ def test_general_facet_success_clears_base_provider_note():
 
     class _FlakyTurath(QueryFakeProvider):
         async def search(self, query, *, limit=10, book_id=None,
-                         cursor=None, page=None):
+                         cursor=None, page=None, deadline=None):
             self.calls.append({"query": query, "limit": limit,
                                "book_id": book_id, "cursor": cursor,
                                "page": page})

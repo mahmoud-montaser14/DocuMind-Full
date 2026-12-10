@@ -407,6 +407,11 @@ const I18N = {
     stream_stage_plan: "Building the plan…",
     stream_stage_reason: "Thinking deeply…",
     stream_stage_grade: "Grading…",
+    // Stage F12 (split chain): the prepare step searches the
+    // libraries and the generate step writes the answer —
+    // each shows its own stage label in the stream bubble.
+    stream_stage_lib_search: "Searching the libraries…",
+    stream_stage_lib_generate: "Writing the answer…",
     // Stage F10: a stream that failed and fell back to the
     // non-stream call is NOT invisible — the reply carries
     // this honest note (the answer itself is complete).
@@ -549,6 +554,10 @@ const I18N = {
     lib_partial_all: "Both libraries are unavailable — no live results could be retrieved.",
     lib_empty: "No passages were found in the selected libraries for this question.",
     lib_error: "The library search failed — {err}",
+    // Stage F12: a step that timed out (504 / deadline) is
+    // never shown as a raw "Request failed: 504" — the user
+    // gets this plain message plus a one-tap retry.
+    lib_timeout: "The library search took too long — try a narrower question.",
     lib_cite_verified: "Verified",
     lib_cite_partial: "Incomplete citation",
     lib_cite_unavailable: "Citation unavailable",
@@ -974,6 +983,9 @@ const I18N = {
     stream_stage_plan: "أبني الخطة…",
     stream_stage_reason: "أفكّر بعمق…",
     stream_stage_grade: "أصحّح…",
+    // Stage F12 (split chain): see the English twin above.
+    stream_stage_lib_search: "جاري البحث في المكتبتين…",
+    stream_stage_lib_generate: "جاري توليد الإجابة…",
     // Stage F10: a stream that failed and fell back to the
     // non-stream call is NOT invisible — the reply carries
     // this honest note (the answer itself is complete).
@@ -1113,6 +1125,8 @@ const I18N = {
     lib_partial_all: "المكتبتان غير متاحتين — تعذّر استرجاع أي نتائج حية.",
     lib_empty: "لم يُعثر على نصوص في المكتبات المحددة لهذا السؤال.",
     lib_error: "فشل البحث في المكتبات — {err}",
+    // Stage F12: see the English twin above.
+    lib_timeout: "انتهت مهلة البحث في المكتبتين — أعد المحاولة بسؤال أضيق.",
     lib_cite_verified: "استشهاد موثّق",
     lib_cite_partial: "استشهاد ناقص",
     lib_cite_unavailable: "الاستشهاد غير متاح",
