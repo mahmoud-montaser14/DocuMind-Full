@@ -488,8 +488,10 @@ def test_topic_overview_library_meta_generates(llm_env, monkeypatch):
 
 
 def _script_stub(monkeypatch):
+    # §107: _script takes length as a 4th argument now — the
+    # stub mirrors its signature.
     monkeypatch.setattr(ao, "_script",
-                        lambda text, lang, topic=None: SCRIPT_EN)
+                        lambda text, lang, topic=None, length="standard": SCRIPT_EN)
 
 
 def test_overview_orpheus_failure_names_gtts_and_the_cause(monkeypatch):

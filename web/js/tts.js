@@ -313,6 +313,32 @@ function voiceLiveNote(text) {
   const n = $("voice-note");
   if (n) n.textContent = text || "";
 }
+// §107: the live-voice failure note names the failing step.
+// The tiny-voca pipeline tags every failure (ort-script,
+// diacritize, ort-session, ...) and /tts returns its own
+// cause (audio_error); the old note showed only the generic
+// "couldn't play" and both steps were lost — that is why the
+// phone failure stayed undiagnosed. Each known step has a
+// short label (voice_step_<step> in i18n); an unknown step
+// rides raw in parentheses so it is never hidden. Pure: the
+// harness asserts the note text for known and unknown steps.
+function voiceStepLabel(step) {
+  if (!step) return "";
+  // Step tags use hyphens (ort-session, tts-failed); the i18n
+  // keys use underscores (voice_step_ort_session) — normalise
+  // before lookup, or every hyphenated step rides raw.
+  const key = "voice_step_" + String(step).replace(/-/g, "_");
+  const s = t(key);
+  return s === key ? String(step) : s;
+}
+function voiceFailureNote(tvStep, tvMessage, ttsStep, ttsMessage) {
+  let note = t("voice_tts_failed");
+  const bits = [];
+  if (tvStep) bits.push("tiny-voca: " + voiceStepLabel(tvStep));
+  if (ttsStep) bits.push(t("audio_server_voice") + ": " + voiceStepLabel(ttsStep));
+  if (bits.length) note += " (" + bits.join("؛ ") + ")";
+  return note;
+}
 function voiceLiveSetState(s) {
   voiceLive.state = s;
   const view = $("voice-view");
@@ -538,6 +564,7 @@ async function voiceLiveOnRecording(blob) {
   let spoken;
   let tvFallback = false;
   let tvFailStep = "";
+  let tvFailMessage = "";
   if (voiceLiveTinyVoca && isArabicText(ex.excerpt)) {
     spoken = await speakTinyVocaAwait(ex.excerpt, lang, () => {
       if (!voiceLive.active || session !== voiceLiveSession) return;
@@ -548,6 +575,7 @@ async function voiceLiveOnRecording(blob) {
     if (!spoken.ok) {
       tvFallback = true;
       tvFailStep = spoken.step || "unknown";
+      tvFailMessage = spoken.message || "";
       spoken = await speakReplyAwait(ex.excerpt, lang, (eng) => {
         if (!voiceLive.active || session !== voiceLiveSession) return;
         const lbl = $("voice-voice-label");
@@ -577,9 +605,20 @@ async function voiceLiveOnRecording(blob) {
     // §94 (item 9): clear the voice label too — the server
     // did not speak, so no voice name may stand (not even
     // the default: it would imply the default voice spoke).
+    // §107: the note NAMES the failing step(s) — tiny-voca's
+    // and the /tts fallback's — and the full {step, message}
+    // pair is kept on window.__voiceLiveLastError for the
+    // phone diagnostic, so the next failure is identified
+    // instead of guessed. The old generic note hid both.
     const lbl = $("voice-voice-label");
     if (lbl) lbl.textContent = "";
-    voiceLiveNote(t("voice_tts_failed"));
+    try {
+      window.__voiceLiveLastError = {
+        tinyVoca: tvFailStep ? { step: tvFailStep, message: tvFailMessage || "" } : null,
+        tts: (spoken && spoken.step) ? { step: spoken.step, message: spoken.message || "" } : null,
+      };
+    } catch (e) {}
+    voiceLiveNote(voiceFailureNote(tvFailStep, tvFailMessage, spoken && spoken.step, spoken && spoken.message));
   }
   voiceLive.busy = false;
   voiceLiveRearm(session);
@@ -636,11 +675,21 @@ function voiceSpeakableExcerpt(text) {
 function speakReplyAwait(text, lang, onEngine) {
   stopShortSpeech();
   pauseLogAudio();
+  // §107: a failure carries its step, like the tiny-voca
+  // path does — the caller shows WHICH stage failed instead
+  // of a bare {ok:false}. Steps: "tts-request" (the /tts
+  // call itself threw: network / HTTP / signed-out),
+  // "tts-failed" (the server answered audio_status failed —
+  // audio_error carries its honest cause: Orpheus budget,
+  // gTTS failure, timeout), "tts-no-audio" (status ok but
+  // no audio extracted), "tts-playback" (Audio failed to
+  // play). The old code dropped all of it.
+  const fail = (step, message) => ({ ok: false, via: null, engine: null, voice: null, partial: false, step, message: message || "" });
   return api("/tts", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, lang: lang || null }) }).then((d) => {
-    if (!d || d.audio_status === "failed") return { ok: false, via: null, engine: null, voice: null, partial: false };
+    if (!d || d.audio_status === "failed") return fail("tts-failed", (d && d.audio_error) || "");
     const audio = extractServerAudio(d);
-    if (!audio) return { ok: false, via: null, engine: null, voice: null, partial: false };
+    if (!audio) return fail("tts-no-audio");
     return new Promise((resolve) => {
       let done = false;
       const finish = (result) => {
@@ -657,11 +706,11 @@ function speakReplyAwait(text, lang, onEngine) {
       const hasEvents = typeof a.addEventListener === "function";
       if (hasEvents) {
         a.addEventListener("ended", () => finish(okResult));
-        a.addEventListener("error", () => finish({ ok: false, via: "server", engine: audio.engine || null, voice: audio.voice || null, partial: true }));
+        a.addEventListener("error", () => finish({ ok: false, via: "server", engine: audio.engine || null, voice: audio.voice || null, partial: true, step: "tts-playback", message: "" }));
       }
       let playResult;
       try { playResult = a.play(); } catch (e) {
-        finish({ ok: false, via: null, engine: null, voice: null, partial: false });
+        finish(fail("tts-playback", e && e.message));
         return;
       }
       if (playResult && typeof playResult.then === "function") {
@@ -669,18 +718,39 @@ function speakReplyAwait(text, lang, onEngine) {
           // No `ended` event exists (e.g. the jsdom test stub):
           // resolve once playback has started.
           if (!hasEvents) finish(okResult);
-        }).catch(() => finish({ ok: false, via: null, engine: null, voice: null, partial: false }));
+        }).catch((e) => finish(fail("tts-playback", e && e.message)));
       } else if (!hasEvents) {
         finish(okResult);
       }
     });
-  }).catch(() => ({ ok: false, via: null, engine: null, voice: null, partial: false }));
+  }).catch((e) => fail("tts-request", (e && e.message) || ""));
 }
 $("voice-end-btn").addEventListener("click", () => closeVoiceLive());
 $("voice-tinyvoca-btn").addEventListener("click", () => {
   if (!voiceLive.active) return;
   voiceLiveTinyVoca = !voiceLiveTinyVoca;
   syncTinyVocaToggle();
+  // §107: turning the Egyptian voice on warms the ONNX
+  // session in the background (the 23 MB model download) so
+  // the first spoken turn does not pay it mid-turn — the
+  // support check only loads scripts, never the model, so a
+  // first turn used to download model + espeak data + run
+  // diacritize all at once on mobile data. A warm-up failure
+  // is noted with its step right away, so the user sees the
+  // cause before speaking instead of after a silent turn.
+  // Warming only on opt-in: users who never turn it on never
+  // pay the download.
+  if (voiceLiveTinyVoca && window.TinyVoca && typeof window.TinyVoca.init === "function") {
+    try {
+      const r = window.TinyVoca.init();
+      if (r && typeof r.then === "function") r.then((ok) => {
+        if (!ok && voiceLive.active) {
+          const last = (window.TinyVoca && window.TinyVoca.lastError) || null;
+          voiceLiveNote(voiceFailureNote((last && last.step) || "unknown", (last && last.message) || "", "", ""));
+        }
+      }).catch(() => {});
+    } catch (e) {}
+  }
 });
 $("voice-close-btn").addEventListener("click", () => closeVoiceLive());
 $("voice-rec-btn").addEventListener("click", () => {
@@ -700,9 +770,11 @@ async function runNotebookAudio() {
     // Live fix (§100): the Studio button posted no topic and the
     // server answered "topic must not be empty" — the notebook
     // title is the topic when the user did not give one (same
-    // fix as runNotebookFlashcards).
+    // fix as runNotebookFlashcards). §107: the title is an
+    // auto-fill, not the user's words — topic_source "title",
+    // so it never votes on the overview's language.
     const nb = notebooks.find((n) => n.id === currentNotebook);
-    const d = await getAudioOverview(currentNotebook, (nb && nb.title) || null);
+    const d = await getAudioOverview(currentNotebook, (nb && nb.title) || null, { topic_source: "title" });
     typing.remove();
     addNotebookMsg("bot", d.script || t("tut_no_reply"), audioMsgOpts(d));
   } catch (e) {

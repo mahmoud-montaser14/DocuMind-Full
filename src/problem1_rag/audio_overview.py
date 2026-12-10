@@ -165,20 +165,80 @@ def _has_arabic(text: str | None) -> bool:
 _LATIN_RE = re.compile(r"[A-Za-z]")
 
 
-def _request_language(topic: str | None, docs_text: str) -> str:
-    """The overview's language follows the USER's request,
-    never the documents: an Arabic topic gets an Arabic script
-    (and Arabic TTS) even when every document is English —
-    the reported bug was exactly this (an Arabic "اريد machine
-    learning" answered with a fully English script, because
-    the language came from the English documents). A topic
-    with no Arabic script is English; a topic with no letters
-    of either script (digits alone) falls back to the
-    documents' language."""
-    if _has_arabic(topic):
+# Language names as an instruction ("in Arabic", "بالإنجليزي"):
+# the value domain of the language feature itself (ar/en),
+# not a topic pattern — the words that NAME a language.
+_ARABIC_LANG_WORDS = ("بالعربي", "بالعربية", "عربي", "العربية",
+                      "in arabic", "arabic")
+_ENGLISH_LANG_WORDS = ("بالإنجليزي", "بالإنجليزية", "إنجليزي",
+                       "الإنجليزية", "in english", "english")
+
+
+def _explicit_language(text: str | None) -> str | None:
+    """The language the text EXPLICITLY asks for ("عايزة
+    بالعربي", "in English"), or None. Word-boundary match on
+    the language names above, case-insensitive for Latin; when
+    both languages are named (e.g. "قارن بين العربي
+    والإنجليزي") there is no single instruction — None."""
+    if not text:
+        return None
+    low = " " + re.sub(r"[^\w\s]", " ", text.lower()) + " "
+    low = re.sub(r"\s+", " ", low)
+    ar = any((" " + w + " ") in low for w in _ARABIC_LANG_WORDS)
+    en = any((" " + w + " ") in low for w in _ENGLISH_LANG_WORDS)
+    if ar and en:
+        return None
+    if ar:
         return "ar"
-    if topic and _LATIN_RE.search(topic):
+    if en:
         return "en"
+    return None
+
+
+def _request_language(topic: str | None, docs_text: str,
+                      session_text: str | None = None,
+                      topic_is_user_request: bool = True,
+                      ui_lang: str | None = None) -> str:
+    """The overview's language follows the USER, never the
+    documents — in this precedence (the user's binding rule,
+    2026-12-10: the model determines the answer language
+    from the WHOLE SESSION context, unless the user explicitly
+    specifies a language — an explicit instruction always
+    wins):
+      1. An explicit language instruction in the session or
+         the topic ("عايزة بالعربي", "in English").
+      2. The session's language: the user's messages in this
+         thread — Arabic wins on any Arabic letter, else Latin
+         means English. The session beats the topic, because
+         the topic may be an auto-filled notebook title
+         ("LLMs") — the title is content, not a language
+         instruction from the user.
+      3. The topic's language, when the topic IS the user's
+         own request (an Arabic topic gets an Arabic script
+         even when every document is English — the reported
+         bug was exactly this).
+      4. The UI language, when given (the user's interface
+         language is the last user signal before the docs).
+      5. The documents' language (last fallback only).
+    Called with two args exactly as before when no session
+    context is passed, so existing callers keep their
+    behaviour."""
+    explicit = (_explicit_language(session_text)
+                or _explicit_language(topic))
+    if explicit:
+        return explicit
+    if session_text:
+        if _has_arabic(session_text):
+            return "ar"
+        if _LATIN_RE.search(session_text):
+            return "en"
+    if topic_is_user_request:
+        if _has_arabic(topic):
+            return "ar"
+        if topic and _LATIN_RE.search(topic):
+            return "en"
+    if (ui_lang or "").strip().lower() in ("ar", "en"):
+        return (ui_lang or "").strip().lower()
     return "ar" if _is_arabic(docs_text) else "en"
 
 
@@ -278,11 +338,36 @@ def _drop_unsourced_versions(script: str,
 SCRIPT_MAX_TOKENS = 800
 
 
-def _script(text: str, lang: str, topic: str | None = None) -> str:
+# Overview lengths: the word range the script prompt asks
+# for, and the output-token cap that fits it. "standard" is
+# the original 300-450 words / 800 tokens; "short" and "long"
+# exist so a follow-up ("اختصر", "أطول") can re-run the SAME
+# overview with a new length constraint instead of being
+# refused as a new document question.
+_OVERVIEW_LENGTHS = {
+    "short": ("about 120-180 words (about 1 minute spoken)",
+              400),
+    "standard": ("about 300-450 words (2-4 minutes spoken)",
+                 SCRIPT_MAX_TOKENS),
+    "long": ("about 500-650 words (4-5 minutes spoken)", 1400),
+}
+
+
+def _script(text: str, lang: str, topic: str | None = None,
+            length: str = "standard") -> str:
     """One LLM call for the spoken script. `topic` narrows
     the overview to that topic ("" when the whole context is
     the subject) — the grounding rule is unchanged: only the
-    documents below, never outside facts."""
+    documents below, never outside facts. `length` is one of
+    _OVERVIEW_LENGTHS (unknown values fall back to standard).
+    """
+    words, max_tokens = _OVERVIEW_LENGTHS.get(
+        (length or "").strip().lower(), _OVERVIEW_LENGTHS["standard"])
+    system = _SCRIPT_SYSTEM.format(
+        lang=_LANG_NAMES[lang],
+        terms=_AR_TERMS_RULE if lang == "ar" else "")
+    system = system.replace(
+        "about 300-450 words (2-4 minutes spoken)", words)
     user_content = "Documents:\n\n" + text
     if (topic or "").strip():
         user_content = (f"Focus on the topic: {topic.strip()}.\n\n"
@@ -295,12 +380,9 @@ def _script(text: str, lang: str, topic: str | None = None) -> str:
     # instead of eating the whole function timeout).
     reply = bounded_llm_call(
         llm,
-        [{"role": "system",
-          "content": _SCRIPT_SYSTEM.format(
-              lang=_LANG_NAMES[lang],
-              terms=_AR_TERMS_RULE if lang == "ar" else "")},
+        [{"role": "system", "content": system},
          {"role": "user", "content": user_content}],
-        budget_s=15.0, temperature=0.3, max_tokens=SCRIPT_MAX_TOKENS)
+        budget_s=15.0, temperature=0.3, max_tokens=max_tokens)
     script = (reply or "").strip()
     # §106 (worker E): ground it or drop it — a version the
     # documents never state (as a name+number pair) loses its
@@ -330,7 +412,8 @@ def _log_audio_timers(endpoint: str, *, cached: bool = False,
 def _overview_response(text: str, lang: str,
                        topic: str | None = None,
                        timers: dict | None = None,
-                       log_endpoint: str = "audio-overview") -> dict:
+                       log_endpoint: str = "audio-overview",
+                       length: str = "standard") -> dict:
     """Script + best-effort audio for one context text — the
     shared core of both overview endpoints. 502 when the
     script comes back empty. §91: audio failure never fails
@@ -347,7 +430,7 @@ def _overview_response(text: str, lang: str,
     the script/synthesis/transfer timings are added here."""
     timers = dict(timers or {})
     t0 = time.monotonic()
-    script = _script(text, lang, topic)
+    script = _script(text, lang, topic, length)
     timers["script_ms"] = (time.monotonic() - t0) * 1000.0
     if not script:
         raise HTTPException(
@@ -420,23 +503,26 @@ def _preferred_voice(lang: str) -> str:
 
 
 def _audio_fingerprint(user: Principal, scope: str,
-                       context_text: str, lang: str) -> str:
+                       context_text: str, lang: str,
+                       length: str = "standard") -> str:
     """SHA-256 over user + scope + context hash + language +
-    preferred voice. The lookup key is computed BEFORE the
-    script is generated: the script is LLM output (temp 0.3,
-    non-deterministic), so a script hash in the lookup key
-    would miss on every repeat press and the cache would
-    never hit. The script hash is stored IN the cached entry
-    instead (manifest "script_sha"), so a cached entry is
+    length + preferred voice. The lookup key is computed
+    BEFORE the script is generated: the script is LLM output
+    (temp 0.3, non-deterministic), so a script hash in the
+    lookup key would miss on every repeat press and the cache
+    would never hit. The script hash is stored IN the cached
+    entry instead (manifest "script_sha"), so a cached entry is
     still identifiable. A repeat press of an unchanged
     notebook — same docs, same language, same voice — hits.
     `scope` is "notebook:<id>", "topic:<topic>" or
     "library:whole", so the two endpoints share one key
-    space without colliding."""
+    space without colliding. Length is part of the key, so a
+    "short" re-run never returns the cached standard audio."""
     context_sha = hashlib.sha256(
         (context_text or "").encode("utf-8")).hexdigest()
     raw = "|".join([user.user_id or "anon", scope, context_sha,
-                    lang, _preferred_voice(lang)])
+                    lang, (length or "standard").strip().lower(),
+                    _preferred_voice(lang)])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -573,12 +659,57 @@ def _topic_context(user: Principal, topic: str,
 
 
 class TopicOverviewRequest(BaseModel):
-    """{"topic": ..., "notebook_id"?: ...} — decision 84:
+    """{"topic": ..., "notebook_id"?: ..., "lang"?: "ar"|"en",
+    "length"?: "short"|"standard"|"long",
+    "session_text"?: ..., "topic_source"?: "user"|"title",
+    "ui_lang"?: "ar"|"en"} — decision 84:
     an overview about a topic, optionally from one
     notebook. Without a notebook the script is grounded in
-    the library documents that cover the topic."""
+    the library documents that cover the topic.
+    `lang` is an explicit language instruction (a follow-up
+    "عايزة بالعربي", the Studio tab's pick) and wins over
+    everything. `session_text` is the thread's recent user
+    messages, so the language follows the whole session (the
+    user's binding rule, 2026-12-10). `topic_source` says
+    whether the topic is the user's own words ("user") or an
+    auto-filled notebook title ("title") — a title is
+    content, not a language instruction, so it never votes
+    on the language. `ui_lang` is the interface language,
+    the last user signal before the documents."""
     topic: str = ""
     notebook_id: str | None = None
+    lang: str | None = None
+    length: str | None = None
+    session_text: str | None = None
+    topic_source: str | None = None
+    ui_lang: str | None = None
+
+
+def _resolve_overview_request(req, topic: str | None,
+                              docs_text: str) -> tuple[str, str]:
+    """(lang, length) for an overview request. An explicit
+    `lang` wins; otherwise the session-context rule in
+    _request_language decides (session > user-typed topic >
+    UI language > documents). `length` defaults to standard;
+    unknown values fall back to standard."""
+    length = ((getattr(req, "length", None) or "standard")
+              .strip().lower() if req is not None else "standard")
+    if length not in _OVERVIEW_LENGTHS:
+        length = "standard"
+    lang = ((getattr(req, "lang", None) or "").strip().lower()
+            if req is not None else "")
+    if lang in _LANG_NAMES:
+        return lang, length
+    session_text = (getattr(req, "session_text", None)
+                    if req is not None else None)
+    topic_source = ((getattr(req, "topic_source", None) or "user")
+                    .strip().lower() if req is not None else "user")
+    ui_lang = (getattr(req, "ui_lang", None)
+               if req is not None else None)
+    return _request_language(
+        topic, docs_text, session_text=session_text,
+        topic_is_user_request=(topic_source != "title"),
+        ui_lang=ui_lang), length
 
 
 @router.get("/audio-overview/coverage")
@@ -644,12 +775,12 @@ def audio_overview_topic(req: TopicOverviewRequest,
     t0 = time.monotonic()
     text, scope = _topic_context(user, topic, notebook_id)
     context_ms = (time.monotonic() - t0) * 1000.0
-    # The script's language follows the request (the topic),
+    # The script's language follows the user (the session),
     # not the documents — see _request_language.
-    lang = _request_language(topic, text)
+    lang, length = _resolve_overview_request(req, topic, text)
     # §perf (§3.6b): a repeat press of an unchanged notebook
     # returns the cached audio — no LLM call, no synthesis.
-    fingerprint = _audio_fingerprint(user, scope, text, lang)
+    fingerprint = _audio_fingerprint(user, scope, text, lang, length)
     cached = _cache_lookup(fingerprint, user)
     if cached is not None:
         _log_audio_timers("topic-audio-overview", cached=True,
@@ -660,7 +791,7 @@ def audio_overview_topic(req: TopicOverviewRequest,
         body = _overview_response(
             text, lang, topic,
             timers={"context_ms": context_ms},
-            log_endpoint="topic-audio-overview")
+            log_endpoint="topic-audio-overview", length=length)
         if body["audio_available"]:
             _cache_store(fingerprint, user,
                          _cache_entry_from_body(body))
@@ -686,13 +817,20 @@ def _cache_entry_from_body(body: dict) -> dict:
 
 
 class NotebookOverviewRequest(BaseModel):
-    """{"lang"?: "ar" | "en"} — the Studio tab may pass the
+    """{"lang"?: "ar" | "en", "length"?: "short"|"standard"|"long",
+    "session_text"?: ..., "topic_source"?: "user"|"title",
+    "ui_lang"?: "ar"|"en"} — the Studio tab may pass the
     language the user asked in; without it (or with an
-    invalid value) the script uses the documents' language,
-    as before. The unified chat never calls this endpoint —
-    it uses the topic endpoint, where the topic itself carries
-    the language."""
+    invalid value) the script uses the session-context rule
+    (_request_language), and the documents' language only as
+    the last fallback. The unified chat never calls this
+    endpoint — it uses the topic endpoint, where the topic
+    itself carries the language."""
     lang: str | None = None
+    length: str | None = None
+    session_text: str | None = None
+    topic_source: str | None = None
+    ui_lang: str | None = None
 
 
 @router.post("/{notebook_id}/audio-overview")
@@ -708,16 +846,11 @@ def audio_overview(notebook_id: str,
     t0 = time.monotonic()
     text, _truncated = _notebook_context(user, notebook_id)
     context_ms = (time.monotonic() - t0) * 1000.0
-    lang = (req.lang or "").strip().lower() \
-        if req is not None else ""
-    if lang not in _LANG_NAMES:
-        # No (valid) request language: the documents decide,
-        # as before.
-        lang = "ar" if _is_arabic(text) else "en"
+    lang, length = _resolve_overview_request(req, None, text)
     # §perf (§3.6b): a repeat press of an unchanged notebook
     # returns the cached audio — no LLM call, no synthesis.
     fingerprint = _audio_fingerprint(
-        user, f"notebook:{notebook_id}", text, lang)
+        user, f"notebook:{notebook_id}", text, lang, length)
     cached = _cache_lookup(fingerprint, user)
     if cached is not None:
         _log_audio_timers("notebook-audio-overview", cached=True,
@@ -726,7 +859,7 @@ def audio_overview(notebook_id: str,
         return _cached_response_body(cached)
     body = _overview_response(
         text, lang, timers={"context_ms": context_ms},
-        log_endpoint="notebook-audio-overview")
+        log_endpoint="notebook-audio-overview", length=length)
     if body["audio_available"]:
         _cache_store(fingerprint, user,
                      _cache_entry_from_body(body))
@@ -984,8 +1117,8 @@ def audio_overview_stream(req: TopicOverviewRequest,
     t0 = time.monotonic()
     text, scope = _topic_context(user, topic, notebook_id)
     context_ms = (time.monotonic() - t0) * 1000.0
-    lang = _request_language(topic, text)
-    fingerprint = _audio_fingerprint(user, scope, text, lang)
+    lang, length = _resolve_overview_request(req, topic, text)
+    fingerprint = _audio_fingerprint(user, scope, text, lang, length)
     cached = _cache_lookup(fingerprint, user)
     if cached is not None:
         _log_audio_timers("audio-overview-stream", cached=True,
@@ -994,7 +1127,7 @@ def audio_overview_stream(req: TopicOverviewRequest,
         return StreamingResponse(_cached_stream_events(cached),
                                  media_type="text/event-stream")
     t0 = time.monotonic()
-    script = _script(text, lang, topic)
+    script = _script(text, lang, topic, length)
     script_ms = (time.monotonic() - t0) * 1000.0
     if not script:
         raise HTTPException(

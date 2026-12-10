@@ -451,10 +451,17 @@ function buildFlashcardDeck(m) {
   render();
   return wrap;
 }
-async function postNotebookAudio(notebookId, topic) {
+async function postNotebookAudio(notebookId, topic, opts) {
   const body = {};
   if (topic) body.topic = topic;
   if (notebookId) body.notebook_id = notebookId;
+  if (opts) {
+    if (opts.lang) body.lang = opts.lang;
+    if (opts.length) body.length = opts.length;
+    if (opts.session_text) body.session_text = opts.session_text;
+    if (opts.topic_source) body.topic_source = opts.topic_source;
+    if (opts.ui_lang) body.ui_lang = opts.ui_lang;
+  }
   return api("/notebooks/audio-overview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 // Perf §3.6a: streamed audio overview. Contract (audio
@@ -515,11 +522,18 @@ function combineBase64Chunks(chunks) {
   }
   return btoa(out);
 }
-async function streamAudioOverview(nbId, topic) {
+async function streamAudioOverview(nbId, topic, opts) {
   stopStreamAudio();
   const body = {};
   if (topic) body.topic = topic;
   if (nbId) body.notebook_id = nbId;
+  if (opts) {
+    if (opts.lang) body.lang = opts.lang;
+    if (opts.length) body.length = opts.length;
+    if (opts.session_text) body.session_text = opts.session_text;
+    if (opts.topic_source) body.topic_source = opts.topic_source;
+    if (opts.ui_lang) body.ui_lang = opts.ui_lang;
+  }
   const chunks = [];
   let doneInfo = null;
   let streamError = null;
@@ -583,11 +597,39 @@ function audioOverviewFromChunks(chunks, done, cutoff, nbId, topic) {
   }
   return out;
 }
-async function getAudioOverview(nbId, topic) {
-  const s = await streamAudioOverview(nbId, topic);
-  if (!s.chunks.length) return postNotebookAudio(nbId, topic); // empty stream, or failed before any audio — clean fallback
+async function getAudioOverview(nbId, topic, opts) {
+  // §107: the session context rides on every overview
+  // request — the thread's recent user messages (the language
+  // follows the whole session, not the auto-filled title) and
+  // the interface language. An explicit opts.lang/length
+  // (a follow-up constraint) wins over the context.
+  const ctx = overviewRequestContext(opts && opts.topic_source);
+  const merged = Object.assign({}, ctx, opts || {});
+  const s = await streamAudioOverview(nbId, topic, merged);
+  if (!s.chunks.length) return postNotebookAudio(nbId, topic, merged); // empty stream, or failed before any audio — clean fallback
   if (s.error) return audioOverviewFromChunks(s.chunks, s.done, true, nbId, topic); // partial: keep what played, note the cutoff
   return audioOverviewFromChunks(s.chunks, s.done, false, nbId, topic);
+}
+// §107: the session context for an audio-overview request.
+// session_text is the thread's recent user messages (capped);
+// topic_source says whether the topic is the user's own
+// words ("user") or an auto-filled title ("title") — a title
+// is content, not a language instruction. ui_lang comes from
+// the document element (the i18n module keeps it in sync).
+function overviewRequestContext(topicSource) {
+  let session = "";
+  try {
+    session = (Array.isArray(chatMsgs) ? chatMsgs : [])
+      .filter((m) => m && m.who === "user" && typeof m.text === "string" && m.text.trim())
+      .slice(-5).map((m) => m.text.trim()).join("\n");
+  } catch (e) { session = ""; }
+  let ui = null;
+  try { ui = (document && document.documentElement && document.documentElement.lang) || null; } catch (e) { ui = null; }
+  return {
+    session_text: session ? session.slice(0, 1000) : null,
+    topic_source: topicSource || "user",
+    ui_lang: ui || null,
+  };
 }
 // §88 item 5: the audio overview is document-grounded — ask
 // the server whether any document covers the topic BEFORE
@@ -653,7 +695,7 @@ function audioMsgOpts(d) {
   // Only when the server says nothing do we fall back to
   // detecting it from the script text — never a hardcoded
   // "en", or an Arabic overview would play in an English voice.
-  const opts = { kind: "audio", lang: d.language || (isArabicText(d.script) ? "ar" : "en"), mode: "audio_overview", chat_mode: "audio_overview" };
+  const opts = { kind: "audio", lang: d.language || (isArabicText(d.script) ? "ar" : "en"), mode: "audio_overview", chat_mode: "audio_overview", topic: d.topic || null, notebookId: d.notebook_id || null };
   const audio = extractServerAudio(d);
   if (audio) {
     opts.audio = audio;
@@ -715,17 +757,22 @@ async function runUnifiedFlashcards(topic, threadId, notebookId) {
   const exp = $("nb-flashcards-export-btn");
   if (exp) exp.hidden = !(currentScope.type === "notebook" && d.cards && d.cards.length);
 }
-async function runUnifiedAudio(topic, threadId, notebookId) {
+async function runUnifiedAudio(topic, threadId, notebookId, opts) {
   const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
+  opts = opts || {};
   // §100 (live fix, same class as the Studio audio card): the
   // topic may be empty — a fresh chat has no title yet — and
   // the server 400s "topic must not be empty". Fall back to
   // the notebook title when one is scoped, else to the
   // whole-library meta question, which the server grounds in
   // the library (the coverage pre-check mirrors this exactly).
+  // §107: a title fallback is NOT the user's words, so it
+  // rides as topic_source "title" — the title is content,
+  // never a language instruction.
   if (!topic || !String(topic).trim()) {
     const nb = nbId ? notebooks.find((n) => n.id === nbId) : null;
     topic = (nb && nb.title) || t("audio_whole_library_topic");
+    if (!opts.topic_source) opts.topic_source = "title";
   }
   // §88 item 5: an uncovered topic is told up front — no
   // generation starts, so the user never waits minutes for a
@@ -735,7 +782,7 @@ async function runUnifiedAudio(topic, threadId, notebookId) {
     addChatMsg("bot", t("audio_no_cover"), { threadId });
     return;
   }
-  const d = await getAudioOverview(nbId, topic);
+  const d = await getAudioOverview(nbId, topic, opts);
   addChatMsg("bot", d.script || t("tut_no_reply"), Object.assign(audioMsgOpts(d), { threadId }));
 }
 // Decision 78: Flashcards — one LLM call generates the deck,

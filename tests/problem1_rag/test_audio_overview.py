@@ -901,3 +901,207 @@ def test_orpheus_request_chunk_raises_on_http_400(monkeypatch):
             "alloy", "مرحبا", timeout=5.0)
     assert "HTTP 400" in str(excinfo.value)
     assert "invalid_voice" in str(excinfo.value)
+
+
+# --- 9. Session-context language (§107) -------------------------------
+#
+# The reported bug: the Studio button passed the notebook TITLE
+# ("LLMs", Latin) as the topic, and the language followed the
+# topic — so an Arabic session about English documents got an
+# English overview. The binding language rule: the language
+# follows the WHOLE SESSION context unless the user explicitly
+# specifies a language; the documents' language is the LAST
+# fallback only. Tests use UNLISTED phrasings (not the ones in
+# the fix's docstring) where the behaviour is asserted.
+
+
+def test_request_language_session_arabic_beats_latin_title():
+    """An Arabic session beats a Latin auto-title — the exact
+    reported case: notebook 'LLMs', English docs, Arabic user."""
+    assert ao._request_language(
+        "LLMs", LEAVE_TEXT,
+        session_text="ممكن تشرح لي الموضوع ده باختصار") == "ar"
+    assert ao._request_language(
+        "LLMs", LEAVE_TEXT,
+        session_text="لو سمحت اشرح لي الدرس") == "ar"
+
+
+def test_request_language_session_latin_beats_arabic_topic():
+    """The mirror: a Latin session beats an Arabic topic — the
+    session, not the topic, is the authority."""
+    assert ao._request_language(
+        "اريد machine learning", LEAVE_TEXT,
+        session_text="could you walk me through this") == "en"
+
+
+def test_request_language_explicit_session_instruction_wins():
+    """An explicit language instruction in the session wins
+    over BOTH the topic and the session's own script."""
+    assert ao._request_language(
+        "اريد machine learning", LEAVE_TEXT,
+        session_text="لو سمحت عايزة بالعربي") == "ar"
+    assert ao._request_language(
+        "اريد machine learning", AR_TEXT,
+        session_text="in English please") == "en"
+
+
+def test_request_language_title_never_votes_but_ui_does():
+    """A title topic is content, never a language instruction:
+    with no session it does not vote; the UI language does."""
+    assert ao._request_language(
+        "LLMs", LEAVE_TEXT, session_text=None,
+        topic_is_user_request=False, ui_lang="ar") == "ar"
+    assert ao._request_language(
+        "LLMs", LEAVE_TEXT, session_text=None,
+        topic_is_user_request=False, ui_lang="en") == "en"
+
+
+def test_request_language_documents_are_last_fallback():
+    """No session, no UI, title topic: only the documents
+    decide (the old behaviour, unchanged)."""
+    assert ao._request_language(
+        "LLMs", AR_TEXT, session_text=None,
+        topic_is_user_request=False) == "ar"
+    assert ao._request_language(
+        "LLMs", LEAVE_TEXT, session_text=None,
+        topic_is_user_request=False) == "en"
+
+
+def test_request_language_two_arg_calls_unchanged():
+    """Backward compatibility: a bare two-arg call behaves
+    exactly as before the session parameter existed."""
+    assert ao._request_language("اريد machine learning", LEAVE_TEXT) == "ar"
+    assert ao._request_language("machine learning", AR_TEXT) == "en"
+    assert ao._request_language("123", AR_TEXT) == "ar"
+    assert ao._request_language("123", LEAVE_TEXT) == "en"
+
+
+def test_resolve_overview_request_explicit_lang_wins(monkeypatch):
+    """An explicit lang field wins over session, topic and UI."""
+    from types import SimpleNamespace
+
+    lang, length = ao._resolve_overview_request(
+        SimpleNamespace(lang="en", length="short",
+                        session_text="عايزة بالعربي",
+                        topic_source="title", ui_lang="ar"),
+        "LLMs", LEAVE_TEXT)
+    assert (lang, length) == ("en", "short")
+
+
+def test_resolve_overview_request_invalid_length_falls_back():
+    """An unknown length is 'standard'; a bare request (no
+    fields) keeps the old topic-only behaviour."""
+    from types import SimpleNamespace
+
+    lang, length = ao._resolve_overview_request(
+        SimpleNamespace(lang=None, length="xx", session_text=None,
+                        topic_source="user", ui_lang=None),
+        "اريد machine learning", LEAVE_TEXT)
+    assert (lang, length) == ("ar", "standard")
+    assert ao._resolve_overview_request(None, "machine learning",
+                                        AR_TEXT) == ("en", "standard")
+
+
+def test_topic_overview_session_arabic_gives_arabic(llm_env, monkeypatch):
+    """Endpoint: the reported bug end-to-end — topic 'LLMs'
+    (Latin title), English notebook docs, Arabic session
+    context → Arabic script AND Arabic TTS."""
+    _fake, _sb, calls = llm_env
+    seen = _fake_audio(monkeypatch)
+    nb_id = _seed_notebook(A, title="LLMs")
+    r = client.post("/notebooks/audio-overview", headers=A, json={
+        "topic": "LLMs", "notebook_id": nb_id,
+        "session_text": "ممكن تشرح لي الموضوع ده",
+        "topic_source": "title"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["language"] == "ar", body
+    assert seen["lang"] == "ar", seen
+    assert "Write in Arabic" in calls[0][0][0]["content"]
+
+
+def test_topic_overview_title_plus_arabic_ui_gives_arabic(
+        llm_env, monkeypatch):
+    """Endpoint: no session at all, title topic, Arabic UI →
+    Arabic (the UI is the session's language when there is no
+    session text); without the UI the documents decide."""
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A, title="LLMs")
+    r = client.post("/notebooks/audio-overview", headers=A, json={
+        "topic": "LLMs", "notebook_id": nb_id,
+        "topic_source": "title", "ui_lang": "ar"})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "ar", r.text
+    r = client.post("/notebooks/audio-overview", headers=A, json={
+        "topic": "LLMs", "notebook_id": nb_id,
+        "topic_source": "title"})
+    assert r.status_code == 200, r.text
+    assert r.json()["language"] == "en", r.text
+
+
+def test_topic_overview_length_short_changes_prompt_and_tokens(
+        llm_env, monkeypatch):
+    """Endpoint: length='short' asks for ~1 minute in the
+    system prompt and caps the call at 400 tokens (standard
+    stays 300-450 words / 800)."""
+    _fake, _sb, calls = llm_env
+    _no_audio(monkeypatch)
+    nb_id = _seed_notebook(A)
+    r = client.post("/notebooks/audio-overview", headers=A, json={
+        "topic": "annual leave", "notebook_id": nb_id,
+        "length": "short"})
+    assert r.status_code == 200, r.text
+    system = calls[0][0][0]["content"]
+    assert "120-180 words" in system, system
+    assert calls[0][1]["max_tokens"] == 400, calls[0][1]
+    calls.clear()
+    r = client.post("/notebooks/audio-overview", headers=A, json={
+        "topic": "annual leave", "notebook_id": nb_id,
+        "length": "long"})
+    assert r.status_code == 200, r.text
+    system = calls[0][0][0]["content"]
+    assert "500-650 words" in system, system
+    assert calls[0][1]["max_tokens"] == 1400, calls[0][1]
+
+
+def test_script_length_variants(monkeypatch):
+    """_script per length: the word range in the prompt and
+    the token cap move together; an unknown length is the
+    standard (300-450 words / 800 tokens)."""
+    seen = {}
+
+    def fake_bounded(llm_module, messages, budget_s, **kw):
+        seen["system"] = messages[0]["content"]
+        seen["max_tokens"] = kw.get("max_tokens")
+        return SCRIPT_EN
+
+    monkeypatch.setattr(ao, "bounded_llm_call", fake_bounded)
+    assert ao._script(LEAVE_TEXT, "en", "annual leave", "short") == SCRIPT_EN
+    assert "120-180 words" in seen["system"]
+    assert seen["max_tokens"] == 400
+    assert ao._script(LEAVE_TEXT, "en", "annual leave", "long") == SCRIPT_EN
+    assert "500-650 words" in seen["system"]
+    assert seen["max_tokens"] == 1400
+    assert ao._script(LEAVE_TEXT, "en", "annual leave", "xx") == SCRIPT_EN
+    assert "300-450 words" in seen["system"]
+    assert seen["max_tokens"] == 800
+    # The technical-terms rule stays for Arabic scripts.
+    assert ao._script(AR_TEXT, "ar", None, "standard") == SCRIPT_EN
+    assert "keep technical terms in English" in seen["system"]
+
+
+def test_audio_fingerprint_separates_lengths():
+    """A 'short' re-run never returns cached standard audio:
+    the fingerprint differs by length, and is stable for the
+    same length."""
+    from problem1_rag.auth import Principal
+
+    user = Principal(user_id="user-a")
+    base = ao._audio_fingerprint(user, "nb:1", "hash-x", "ar")
+    short = ao._audio_fingerprint(user, "nb:1", "hash-x", "ar",
+                                  length="short")
+    assert short != base
+    assert ao._audio_fingerprint(user, "nb:1", "hash-x", "ar",
+                                 length="short") == short
+    assert ao._audio_fingerprint(user, "nb:1", "hash-x", "ar") == base

@@ -322,6 +322,130 @@ async function askAgentChat(text, opts) {
 async function askTutorChat(text, context, opts) {
   return askAgentChat(text, Object.assign({}, opts || {}, { mode: currentMode, context: context || null }));
 }
+// §107: notebook follow-up intents — a short message that
+// modifies the previous Studio action instead of asking a
+// new document question. "عايزة بالعربي" after an audio
+// overview regenerates that overview in Arabic; it is NOT a
+// new RAG question (the old path sent it to /qa/ask, which
+// refused it as an ungrounded question).
+//
+// Intent-based, not a topic pattern list: the decision is
+// structural — (1) the thread's latest bot message is an
+// action output, (2) the message is terse, (3) it asks
+// nothing (no question mark), (4) after stripping the
+// modification's own words (the dimension it names +
+// request scaffolding + words of the action's own topic)
+// nothing of substance remains. The vocabularies below are
+// the feature's own value domain — the dimensions a
+// modification can name (language × length × redo) and the
+// grammatical scaffolding of a request (want-verbs,
+// politeness, pronouns, degree words, references to the
+// output itself) — not topic keywords. Pure functions: the
+// harness asserts them on listed AND unlisted phrasings.
+const FOLLOWUP_LANG_AR = ["بالعربي", "بالعربية", "عربي", "العربية", "arabic", "in arabic"];
+const FOLLOWUP_LANG_EN = ["بالإنجليزي", "بالإنجليزية", "إنجليزي", "الإنجليزية", "english", "in english"];
+const FOLLOWUP_LEN_SHORT = ["اختصر", "مختصر", "أقصر", "أصغر", "shorter", "brief", "short"];
+const FOLLOWUP_LEN_LONG = ["أطول", "أكثر تفصيلا", "longer", "more detail", "long"];
+const FOLLOWUP_REDO = ["تاني", "مرة تانية", "أعد", "أعيد", "عيد", "again", "repeat", "redo"];
+const FOLLOWUP_SCAFFOLD = [
+  "عايز", "عايزة", "عاوز", "عاوزة", "عايزه", "عايزها", "عايزاه", "عايزين", "عاوزاه",
+  "خلي", "خليه", "خليها", "ممكن", "please", "would you",
+  "ده", "دي", "دا", "هذا", "هذه", "ذلك", "this", "that", "it", "ه", "ها",
+  "أكتر", "أكثر", "أقل", "شوية", "more", "less",
+  "الملخص", "ملخص", "الشرح", "شرح", "الصوت", "الملف", "التسجيل", "الصوتي",
+  "overview", "audio", "summary", "recording",
+  // A lone "و" joins two dimensions ("بالعربي و مختصر") —
+  // it is a conjunction, never substance. A "و" prefixed to
+  // a word is stripped by _followUpWords below.
+  "و",
+];
+function _followUpNormalize(text) {
+  return String(text || "").toLowerCase()
+    .replace(/[ً-ْٰ]/g, "") // Arabic diacritics
+    .replace(/[^a-z0-9\u0600-\u06ff\u0750-\u077f\s]/g, " ")
+    .replace(/\s+/g, " ").trim();
+}
+function _followUpWords(text) {
+  const n = _followUpNormalize(text);
+  if (!n) return [];
+  // Arabic clitic "و" (and) glued to a word — "وإنجليزي",
+  // "وعايزة" — is stripped so the word matches the
+  // vocabularies; a lone "و" is scaffolding (see above).
+  // The same normalisation runs on the action's topic, so
+  // both sides compare stripped.
+  return n.split(" ").map((w) => (w.length > 1 && w.charAt(0) === "و") ? w.slice(1) : w);
+}
+function _followUpHasPhrase(normSpaced, phrase) {
+  return (" " + normSpaced + " ").indexOf(" " + phrase + " ") !== -1;
+}
+function lastNotebookAction(msgs) {
+  if (!Array.isArray(msgs)) return null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (!m || m.who !== "bot") continue;
+    // The latest bot message decides: an action output is a
+    // follow-up target; any other reply means the user has
+    // moved on (do NOT scan further back).
+    if (m.kind === "audio" || m.mode === "audio_overview" || m.chat_mode === "audio_overview") {
+      return { kind: "audio_overview", topic: (m.topic || null), notebookId: (m.notebookId || null), lang: (m.lang || null) };
+    }
+    return null;
+  }
+  return null;
+}
+function classifyNotebookFollowUp(text, lastAction) {
+  if (!lastAction || lastAction.kind !== "audio_overview") return null;
+  const clean = String(text || "").trim();
+  if (!clean || clean.length > 80) return null;
+  if (/[؟?]/.test(clean)) return null;
+  const words = _followUpWords(clean);
+  if (!words.length || words.length > 8) return null;
+  const norm = words.join(" ");
+  // Multi-word dimensions first ("in arabic", "مرة تانية",
+  // "more detail") so their words are consumed as one unit.
+  const consumed = new Set();
+  const takePhrase = (phrase) => {
+    if (_followUpHasPhrase(norm, phrase)) {
+      phrase.split(" ").forEach((w) => consumed.add(w));
+      return true;
+    }
+    return false;
+  };
+  let langAr = false, langEn = false, shortHit = false, longHit = false, redoHit = false;
+  if (takePhrase("in arabic")) langAr = true;
+  if (takePhrase("in english")) langEn = true;
+  if (takePhrase("مرة تانية")) redoHit = true;
+  if (takePhrase("أكثر تفصيلا")) longHit = true;
+  if (takePhrase("more detail")) longHit = true;
+  // Multi-word scaffolding ("can you", "a bit") is consumed
+  // the same way, so its words do not count as substance.
+  takePhrase("can you");
+  takePhrase("could you");
+  takePhrase("would you");
+  takePhrase("a bit");
+  const has = (list) => words.some((w) => list.indexOf(w) !== -1);
+  if (has(FOLLOWUP_LANG_AR)) langAr = true;
+  if (has(FOLLOWUP_LANG_EN)) langEn = true;
+  if (has(FOLLOWUP_LEN_SHORT)) shortHit = true;
+  if (has(FOLLOWUP_LEN_LONG)) longHit = true;
+  if (has(FOLLOWUP_REDO)) redoHit = true;
+  if (langAr && langEn) return null; // both languages named — ambiguous
+  if (shortHit && longHit) return null; // both lengths named — ambiguous
+  const lang = langAr ? "ar" : (langEn ? "en" : null);
+  const length = shortHit ? "short" : (longHit ? "long" : null);
+  if (!lang && !length && !redoHit) return null; // no modification dimension
+  // Strip the dimension's words, the request scaffolding,
+  // and the action's own topic words; anything left is
+  // substance (a new request about something else).
+  const topicWords = new Set(_followUpWords(lastAction.topic || ""));
+  const dimWords = new Set([...FOLLOWUP_LANG_AR, ...FOLLOWUP_LANG_EN, ...FOLLOWUP_LEN_SHORT, ...FOLLOWUP_LEN_LONG, ...FOLLOWUP_REDO]);
+  const scaffold = new Set(FOLLOWUP_SCAFFOLD);
+  for (const w of words) {
+    if (consumed.has(w) || dimWords.has(w) || scaffold.has(w) || topicWords.has(w)) continue;
+    return null;
+  }
+  return { kind: "audio_overview", lang, length, redo: redoHit, topic: lastAction.topic || null, notebookId: lastAction.notebookId || null };
+}
 async function routeText(text, opts) {
   opts = opts || {};
   // §88 (item 5): a resumed / in-flight send carries its
@@ -332,6 +456,23 @@ async function routeText(text, opts) {
   // (id or null) = the resumed send's recorded scope.
   const nbId = opts.notebookId;
   const mode = opts.mode || currentMode;
+  // §107: notebook follow-up — a short message that modifies
+  // the previous Studio action (audio overview) re-runs that
+  // action with the new constraint instead of going to /qa/ask
+  // (which would refuse it as an ungrounded question).
+  // Notebook scope only, before the mode dispatch so it
+  // works whatever mode the thread is in. The topic is the
+  // action's own topic (an auto-fill, never a language
+  // instruction), and the classifier's lang/length ride as
+  // explicit constraints.
+  if (currentScope.type === "notebook" || nbId) {
+    const act = lastNotebookAction(chatMsgs);
+    const follow = act ? classifyNotebookFollowUp(text, act) : null;
+    if (follow) {
+      await runUnifiedAudio(follow.topic || chatTitle(chatMsgs) || null, tid, follow.notebookId || nbId, { lang: follow.lang || undefined, length: follow.length || undefined, topic_source: "title" });
+      return;
+    }
+  }
   // Libraries mode (2026-12-08): the mode IS the toggle — a
   // message sent while the current mode is "libraries" goes
   // to the live Shamela / Turath endpoints instead of the

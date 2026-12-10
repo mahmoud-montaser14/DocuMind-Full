@@ -1580,11 +1580,15 @@ function check(name, ok, extra) {
 
   // Item 5a: coding + writing resume like free; tutor /
   // libraries stay excluded (stateful).
-  check("117 PENDING_RESUME_MODES includes coding + writing and still excludes tutor + libraries",
+  // Stage F9: libraries now resumes too (a libraries turn is
+  // stateless on the server and the pending record carries
+  // its sub-mode / scope / book) — the check follows the
+  // code; tutor stays excluded (stateful learn-path state).
+  check("117 PENDING_RESUME_MODES includes coding + writing + libraries and still excludes tutor",
     (() => {
       const modes = window.eval("PENDING_RESUME_MODES");
       return modes.includes("coding") && modes.includes("writing") &&
-        !modes.includes("tutor") && !modes.includes("libraries");
+        modes.includes("libraries") && !modes.includes("tutor");
     })());
 
   // Item 5d: the attach gate accepts code files and still
@@ -1663,6 +1667,183 @@ function check(name, ok, extra) {
     !logHtml().includes("deepthink-note"));
   agentDtMode = "off";
   await setDt(false);
+
+  // §107: notebook follow-up intents + live-voice step surfacing.
+  // classifyNotebookFollowUp is intent-based: the decision is
+  // structural (the latest bot message is an audio action, the
+  // message is terse, asks nothing, and leaves no substance
+  // after stripping the modification's own words) — the listed
+  // phrasings are the reported cases; the unlisted ones prove
+  // it generalises instead of matching a pattern list.
+  const actAudio = { kind: "audio_overview", topic: "LLMs", notebookId: "nb-1", lang: "en" };
+  const classify = window.classifyNotebookFollowUp;
+  check("123 follow-up: reported phrasings regenerate the overview (ar / short / redo)",
+    typeof classify === "function" &&
+    classify("عايزة بالعربي", actAudio) && classify("عايزة بالعربي", actAudio).lang === "ar" &&
+    classify("بالعربي", actAudio) && classify("بالعربي", actAudio).lang === "ar" &&
+    classify("in Arabic", actAudio) && classify("in Arabic", actAudio).lang === "ar" &&
+    classify("اختصر", actAudio) && classify("اختصر", actAudio).length === "short" &&
+    classify("again", actAudio) && classify("again", actAudio).redo === true &&
+    classify("أطول", actAudio) && classify("أطول", actAudio).length === "long");
+  check("124 follow-up: UNLISTED phrasings generalise (want-verbs, politeness, deictics, conjunction)",
+    classify("خليه عربي", actAudio) && classify("خليه عربي", actAudio).lang === "ar" &&
+    classify("English please", actAudio) && classify("English please", actAudio).lang === "en" &&
+    classify("مرة تانية", actAudio) && classify("مرة تانية", actAudio).redo === true &&
+    classify("مختصر أكتر", actAudio) && classify("مختصر أكتر", actAudio).length === "short" &&
+    classify("repeat it", actAudio) && classify("repeat it", actAudio).redo === true &&
+    classify("أعد الملخص", actAudio) && classify("أعد الملخص", actAudio).redo === true &&
+    classify("بالإنجليزية", actAudio) && classify("بالإنجليزية", actAudio).lang === "en" &&
+    classify("عايزاه أطول", actAudio) && classify("عايزاه أطول", actAudio).length === "long" &&
+    classify("خليها بالإنجليزي", actAudio) && classify("خليها بالإنجليزي", actAudio).lang === "en" &&
+    classify("بالعربي و مختصر", actAudio) && classify("بالعربي و مختصر", actAudio).lang === "ar" &&
+    classify("بالعربي و مختصر", actAudio).length === "short");
+  check("125 follow-up: new questions and substance are NOT follow-ups",
+    classify("اشرح LLM", actAudio) === null &&
+    classify("ما هي أنواع الشبكات؟", actAudio) === null &&
+    classify("ما هو LLM؟", actAudio) === null &&
+    classify("شكرا", actAudio) === null &&
+    classify("ترجم هذا للإنجليزي", actAudio) === null &&
+    classify("عايز شرح الشبكات بالعربي", actAudio) === null &&
+    classify("عايزة بالعربي وعايزة كمان شرح الشبكات بالتفصيل", actAudio) === null &&
+    classify("عايزة بالعربي وإنجليزي", actAudio) === null &&
+    classify("أطول وأقصر", actAudio) === null &&
+    classify("عايزة بالعربي هذا نص طويل جدا يتجاوز الحد المسموح به للرسائل القصيرة المختصرة", actAudio) === null &&
+    classify("عايزة بالعربي", null) === null &&
+    classify("عايزة بالعربي", { kind: "chat" }) === null);
+  check("126 lastNotebookAction: the latest bot message decides",
+    typeof window.lastNotebookAction === "function" &&
+    (window.lastNotebookAction([{ who: "user", text: "hi" }, { who: "bot", kind: "audio", topic: "LLMs", notebookId: "nb-1", lang: "ar" }]) || {}).kind === "audio_overview" &&
+    (window.lastNotebookAction([{ who: "user", text: "hi" }, { who: "bot", kind: "audio", topic: "LLMs", notebookId: "nb-1", lang: "ar" }]) || {}).topic === "LLMs" &&
+    window.lastNotebookAction([{ who: "bot", kind: "audio", topic: "LLMs" }, { who: "bot", text: "plain reply" }]) === null &&
+    window.lastNotebookAction([{ who: "user", text: "hi" }]) === null &&
+    window.lastNotebookAction([]) === null);
+  check("127 voiceFailureNote names the failing step; an unknown step rides raw",
+    typeof window.voiceFailureNote === "function" &&
+    window.voiceFailureNote("ort-session", "", "", "").includes("tiny-voca: voice model failed to load") &&
+    window.voiceFailureNote("", "", "tts-failed", "quota").includes("Server voice: server speech failed") &&
+    window.voiceFailureNote("diacritize", "", "tts-playback", "").includes("diacritization (tashkeel) failed") &&
+    window.voiceFailureNote("diacritize", "", "tts-playback", "").includes("audio playback failed") &&
+    window.voiceFailureNote("some-new-step", "", "", "").includes("some-new-step") &&
+    window.voiceFailureNote("", "", "", "") === window.t("voice_tts_failed"));
+  window.applyLang("ar");
+  check("128 voice step labels are Arabic in the Arabic UI",
+    window.voiceStepLabel("ort-session") === "تعذّر تحميل نموذج الصوت" &&
+    window.voiceStepLabel("diacritize") === "تعذّر التشكيل" &&
+    window.voiceFailureNote("ort-session", "", "", "").includes("تعذّر تحميل نموذج الصوت"));
+  window.applyLang("en");
+  // speakReplyAwait steps: stub the /tts call and the Audio
+  // element, then restore both — the harness's real api and
+  // Audio stub are used by the earlier send tests.
+  const realApi = window.api;
+  const RealAudio = window.Audio;
+  window.api = async () => { throw new Error("network down"); };
+  const rReq = await window.speakReplyAwait("hello", "en");
+  check("129a speakReplyAwait: a throwing /tts call reports step tts-request",
+    rReq.ok === false && rReq.step === "tts-request" && rReq.message === "network down");
+  window.api = async () => ({ audio_status: "failed", audio_error: "Orpheus budget exhausted" });
+  const rFail = await window.speakReplyAwait("hello", "en");
+  check("129b speakReplyAwait: audio_status failed reports step tts-failed with the server cause",
+    rFail.ok === false && rFail.step === "tts-failed" && rFail.message === "Orpheus budget exhausted");
+  window.api = async () => ({ audio_status: "ok" });
+  const rNo = await window.speakReplyAwait("hello", "en");
+  check("129c speakReplyAwait: status ok but no audio reports step tts-no-audio",
+    rNo.ok === false && rNo.step === "tts-no-audio");
+  window.Audio = class { constructor() { this._l = {}; } addEventListener(t, fn) { (this._l[t] = this._l[t] || []).push(fn); } removeEventListener() {} play() { return Promise.reject(new Error("NotAllowedError")); } pause() {} };
+  window.api = async () => ({ audio_status: "ok", audio_available: true, audio_base64: "AAAA", audio_mime: "audio/mpeg" });
+  const rPlay = await window.speakReplyAwait("hello", "en");
+  check("129d speakReplyAwait: a play() rejection reports step tts-playback",
+    rPlay.ok === false && rPlay.step === "tts-playback" && rPlay.message === "NotAllowedError");
+  let lastAudio = null;
+  window.Audio = class { constructor() { lastAudio = this; this._l = {}; } addEventListener(t, fn) { (this._l[t] = this._l[t] || []).push(fn); } removeEventListener() {} play() { return Promise.resolve(); } pause() {} };
+  const pOk = window.speakReplyAwait("hello", "en");
+  await flush(20);
+  (lastAudio && lastAudio._l.ended || []).forEach((f) => f());
+  const rOk = await pOk;
+  check("129e speakReplyAwait: playback ending resolves ok:true via server",
+    rOk.ok === true && rOk.via === "server");
+  window.api = realApi;
+  window.Audio = RealAudio;
+  // Toggle warming: turning the Egyptian voice on calls
+  // TinyVoca.init (the model warm-up); turning it off does
+  // not; a failed warm-up names its step in the voice note.
+  window.__voiceLive.active = true;
+  let initCalls = 0;
+  window.TinyVoca = { init: async () => { initCalls++; return true; }, lastError: null };
+  $("voice-tinyvoca-btn").click();
+  await flush(20);
+  check("130a turning the Egyptian voice on warms the model (TinyVoca.init called once)",
+    initCalls === 1);
+  $("voice-tinyvoca-btn").click();
+  await flush(20);
+  check("130b turning it off does not warm again", initCalls === 1);
+  window.TinyVoca = { init: async () => false, lastError: { step: "ort-session", message: "timeout" } };
+  $("voice-tinyvoca-btn").click();
+  await flush(20);
+  check("130c a failed warm-up names its step in the voice note",
+    ($("voice-note") ? $("voice-note").textContent : "").includes("voice model failed to load"));
+  $("voice-tinyvoca-btn").click();
+  delete window.TinyVoca;
+  window.__voiceLive.active = false;
+  if ($("voice-note")) $("voice-note").textContent = "";
+
+  // Stage F9 (Fix 1b): the renderer used to ignore the
+  // model's literal numbers and count continuously, so a
+  // correctly renumbered server answer (each section 1..N)
+  // still rendered 1-54. The exact live shape: four schools,
+  // 8/14/18/14 items, each section restarted at 1 by the
+  // server — the renderer must restart each <ol> at 1 too.
+  const liveRenumbered = (() => {
+    const sections = [
+      ["الوجه/المذهب: أركان الصلاة عند الحنفية", 8, "L1"],
+      ["الوجه/المذهب: أركان الصلاة عند المالكية", 14, "L2"],
+      ["الوجه/المذهب: أركان الصلاة عند الشافعية", 18, "L3"],
+      ["الوجه/المذهب: أركان الصلاة عند الحنابلة", 14, "L4"],
+    ];
+    return sections.map(([label, n, cite]) =>
+      label + "\n" + Array.from({ length: n }, (_, i) =>
+        `${i + 1}. بند ${i + 1} [${cite}]`).join("\n")).join("\n");
+  })();
+  const olStarts = (html) =>
+    [...html.matchAll(/<ol start="(\d+)">/g)].map((m) => +m[1]);
+  check("131a md() restarts numbering at 1 per section on the live four-school answer (server-renumbered 8/14/18/14)",
+    JSON.stringify(olStarts(window.md(liveRenumbered))) === JSON.stringify([1, 1, 1, 1]));
+  // UNLISTED: English section labels restart too, and
+  // Arabic-Indic literal 1 restarts too.
+  check("131b md() restarts numbering at 1 per section for English labels",
+    JSON.stringify(olStarts(window.md(
+      "School: Hanafi pillars\n1. Intention [L1]\n2. Opening takbir [L1]\n3. Standing [L1]\n" +
+      "School: Maliki pillars\n1. Intention [L2]\n2. Opening takbir [L2]\n3. Standing [L2]"))) === JSON.stringify([1, 1]));
+  check("131c md() restarts numbering at 1 per section for Arabic-Indic digits",
+    JSON.stringify(olStarts(window.md(
+      "المذهب: أركان الصلاة عند الحنفية\n١. النية [L1]\n٢. تكبيرة الإحرام [L1]\n" +
+      "المذهب: أركان الصلاة عند المالكية\n١. النية [L2]\n٢. تكبيرة الإحرام [L2]"))) === JSON.stringify([1, 1]));
+  // The model's RAW continuous numbering (a run starting
+  // above 1, after a prose line that closes the first list)
+  // keeps the running count — the renderer must not invent a
+  // reset the server did not make; the server renumberer
+  // owns that case. (A blank line alone does NOT split a
+  // list — it continues the same <ol>.)
+  check("131d md() does NOT reset a run starting above 1 (continuation keeps counting)",
+    JSON.stringify(olStarts(window.md(
+      "1. النية [L1]\n2. تكبيرة الإحرام [L1]\nبعض الشرح.\n9. النية [L2]\n10. تكبيرة الإحرام [L2]"))) === JSON.stringify([1, 3]));
+
+  // Stage F9 (Fix 5b): the interrupted notice carries a TEXT
+  // retry button (not just the icon-only regenerate), forced
+  // visible, labelled by the i18n key.
+  window.addChatMsg("bot", window.t("chat_interrupted"), { interrupted: true });
+  const retryBtn = document.querySelector("#chat-log .msg-retry-text");
+  check("131e the interrupted notice renders a visible text retry button",
+    !!retryBtn && retryBtn.textContent === window.t("chat_interrupted_retry") &&
+    retryBtn.closest(".msg-actions").classList.contains("always"));
+
+  // Stage F9 (Fix 5a): a pending record only auto-resumes
+  // while fresh — this is the loop bound (a stale record
+  // shows the notice instead of re-running).
+  check("131f isPendingSendFresh: fresh true, 11-min-old false, missing startedAt false",
+    window.eval("isPendingSendFresh({startedAt: Date.now()})") === true &&
+    window.eval("isPendingSendFresh({startedAt: Date.now() - 11 * 60 * 1000})") === false &&
+    window.eval("isPendingSendFresh({})") === false &&
+    window.eval("isPendingSendFresh(null)") === false);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
