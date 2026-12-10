@@ -19,9 +19,17 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import sys
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# src/ layout (restructure 2026-12-09): the five problem packages,
+# shared_llm and tools live under src/. Import names are unchanged
+# (``import problem1_rag``), so src/ must be on sys.path before
+# the problem imports below. Vercel runs main.py from the repo
+# root, where src/ is NOT on sys.path by default.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 # Load .env (repo root) if python-dotenv is installed. Real
 # environment variables always win (override=False). No-op if

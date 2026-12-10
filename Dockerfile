@@ -23,10 +23,10 @@ WORKDIR /app
 # harmless — pip installs each once. SepFormer (torch +
 # speechbrain) is deliberately NOT installed: it is optional, the
 # app works without it, and the default PyPI torch wheel is a
-# multi-GB CUDA build. See problem2_audio/requirements.txt.
+# multi-GB CUDA build. See src/problem2_audio/requirements.txt.
 COPY requirements.txt .
-COPY problem2_audio/requirements.txt problem2_audio-requirements.txt
-COPY problem3_agent/requirements.txt problem3_agent-requirements.txt
+COPY src/problem2_audio/requirements.txt problem2_audio-requirements.txt
+COPY src/problem3_agent/requirements.txt problem3_agent-requirements.txt
 RUN pip install --upgrade pip \
     && pip install -r requirements.txt \
     && pip install -r problem2_audio-requirements.txt \

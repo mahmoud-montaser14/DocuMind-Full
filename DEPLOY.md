@@ -83,7 +83,7 @@ A Vercel instance is stateless and multi-instance: **any file
 an instance writes can vanish, and another instance never sees
 it.** Concretely:
 
-- Tutor/quiz checkpoints (`problem3_agent/sessions`, `/tmp`
+- Tutor/quiz checkpoints (`src/problem3_agent/sessions`, `/tmp`
   SQLite): two instances each hold their own copy, so turns
   bouncing between instances can rewind state. The code defends
   with newer-wins restore by `updated_at` (§95) and
@@ -95,7 +95,7 @@ it.** Concretely:
   saved uploads on startup where it can.
 - The Orpheus per-day counter is in-memory per instance
   (§96, P1-9): each instance counts its own 80/day. The
-  durable counter table (`problem1_rag/supabase_schema_96_orpheus_budget.sql`)
+  durable counter table (`migrations/supabase_schema_96_orpheus_budget.sql`)
   is written but NOT run — it is the follow-up.
 - The faster-whisper `small` model (~500 MB) has no volume
   to persist in: on Vercel it downloads into the cache
@@ -105,7 +105,7 @@ it.** Concretely:
 
 ### 5. Supabase migrations — run by hand, in order
 
-Vercel never runs SQL. Every `problem1_rag/supabase_schema_*.sql`
+Vercel never runs SQL. Every `migrations/supabase_schema_*.sql`
 is applied by hand in the Supabase dashboard → SQL Editor, in
 filename order, one file at a time — the editor does NOT roll
 back the whole script on one error, and an RPC's body errors
@@ -170,8 +170,8 @@ container honours it. Differences from Vercel:
   downloads once on first transcription and then persists
   instead of re-downloading on every deploy.
 - Uploads, voiceprints, audio jobs and tutor sessions live on
-  disk (`uploads/`, `problem2_audio/job_store`,
-  `problem2_audio/voiceprints`, `problem3_agent/sessions`) and
+  disk (`uploads/`, `src/problem2_audio/job_store`,
+  `src/problem2_audio/voiceprints`, `src/problem3_agent/sessions`) and
   persist only on an attached volume — without one they are
   lost on redeploy.
 - The same environment variables as §2 above apply.
