@@ -22,7 +22,7 @@ Requires Python 3.10 or newer.
 Standard GitHub project layout (restructure 2026-12-09; see
 `docs/refactor-20261209.md`). Python lives under `src/`; import names
 are unchanged (`import problem1_rag`), with `src/` on `sys.path` via
-`main.py` and via `pythonpath` in `pyproject.toml`.
+`main.py` and via `pythonpath` in `pytest.ini`.
 
 src/                     # Python packages
   problem1_rag/          # standalone RAG / Document QA
@@ -65,7 +65,7 @@ web/                     # single-page frontend (index.html + tts/ assets)
                          # vercel.json, both jsdom harnesses and the docs all
                          # reference it, and the served /tts/* URLs must not move
 main.py                  # thin launcher mounting all routers (demo only)
-pyproject.toml           # project metadata + pytest config (testpaths, pythonpath)
+pytest.ini               # pytest config (testpaths, pythonpath, markers)
 .github/workflows/ci.yml # CI: full pytest suite + jsdom harnesses
 CONTRIBUTING.md          # how to run the suite and contribute
 requirements.txt         # Vercel runtime deps (also copied into each problem folder)

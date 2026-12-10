@@ -6,7 +6,7 @@ Standard GitHub project layout (restructure 2026-12-09):
 
 - `src/` — Python packages. Import names are unchanged (`import
   problem1_rag`); `src/` is on `sys.path` via `main.py` and via
-  `pythonpath` in `pyproject.toml`. The five problem packages
+  `pythonpath` in `pytest.ini`. The five problem packages
   (`problem1_rag`, `problem2_audio`, `problem3_agent`,
   `problem4_inclusive`, `problem5_extraction`) plus `shared_llm.py`
   and `tools/` live here.
