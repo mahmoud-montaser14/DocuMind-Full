@@ -98,7 +98,12 @@ def _node_clarify(state: dict) -> dict:
     trace.add("clarify",
               "intent or topic is missing, so I ask what is "
               "needed instead of guessing")
-    ar = is_arabic(clean)
+    # Stage F10: the clarify question follows the session
+    # language too, like the explanation — a one-word topic
+    # ("photosynthesis") in an Arabic session is asked about
+    # in Arabic.
+    from .language import reply_language
+    ar = reply_language(clean, state.get("history") or []) == "Arabic"
     if topic:
         reply = (f"ذكرت {topic} — تحب أعمل معاه إيه؟ أقدر أعمل "
                  "خطة دراسة أو أشرحه أو أختبرك فيه.") if ar else \
@@ -212,7 +217,16 @@ def _retrieve_grounding(state: dict, topic: str) -> dict | None:
     source notes. A question about the document itself (no topic,
     or the topic is a document word) is grounded in its opening
     chunk; a real topic is grounded in the document only when a
-    chunk actually matches it, otherwise the notes decide."""
+    chunk actually matches it, otherwise the notes decide.
+    Stage F10: an EXPLICIT document context on the turn (an
+    attached file the client sent as working material) outranks
+    even the session note — the user attached that file for
+    THIS turn, so the explanation grounds in it directly."""
+    context = (state.get("context") or "").strip() or None
+    if context is not None:
+        return {"key": (state.get("context_source") or "").strip()
+                or "attached document",
+                "text": context}
     from . import retrieve_note
     session_id = state.get("session_id") or ""
     doc_word = _is_doc_word(topic)
@@ -505,7 +519,8 @@ def _search_evidence_supports(topic: str, results: list,
 
 
 def _tutor_search_no_results_reply(topic: str, message: str,
-                                   irrelevant: bool = False) -> str:
+                                   irrelevant: bool = False,
+                                   reply_lang: str | None = None) -> str:
     """§102 (Item 4): the honest answer when a forced tutor
     search found nothing and no note grounds the turn — an
     explicit admission in the message's language, never the
@@ -513,8 +528,13 @@ def _tutor_search_no_results_reply(topic: str, message: str,
     and never a model-memory explanation of a concept the
     search could not find. The subject is the topic as asked;
     a trailing "باختصار" is a request modifier, not part of
-    the subject, so it is trimmed from the display name."""
-    ar = is_arabic(message or topic)
+    the subject, so it is trimmed from the display name.
+    Stage F10: `reply_lang` (the session language, when the
+    caller resolved it) wins over the message's script — an
+    English topic name in an Arabic session admits in Arabic.
+    Without it the message's language decides, as before."""
+    ar = (reply_lang == "Arabic" if reply_lang is not None
+          else is_arabic(message or topic))
     subject = re.sub(r"\s+باختصار\s*$", "",
                      (topic or "").strip()) \
         or ("هذا الموضوع" if ar else "this topic")
@@ -734,19 +754,11 @@ def _node_explain(state: dict) -> dict:
     # ("Foundational Essentials: Linear Algebra") flipped it.
     # The user's rule: the WHOLE SESSION decides, unless the
     # current message explicitly names a language — an
-    # explicit instruction always wins. An explicit request
-    # for a language the tutor cannot answer in (French, ...)
-    # falls back to the session, not to English.
-    from .language import (
-        explicit_language_request, session_language)
-    explicit_lang = explicit_language_request(clean)
-    if explicit_lang is not None and explicit_lang not in (
-            "Arabic", "English"):
-        explicit_lang = None
-    session_lang = session_language(state.get("history") or [])
-    reply_lang = (explicit_lang or session_lang
-                  or ("Arabic" if is_arabic(clean or topic)
-                      else "English"))
+    # explicit instruction always wins. Stage F10: the same
+    # rule lives in language.reply_language now, shared by
+    # every mode.
+    from .language import reply_language
+    reply_lang = reply_language(clean, state.get("history") or [])
     force_error = state.get("force_error", False)
     try:
         trace.add("explain_topic",
@@ -845,7 +857,8 @@ def _node_explain(state: dict) -> dict:
             exp = {"topic": topic,
                    "definition": _tutor_search_no_results_reply(
                        topic, clean,
-                       irrelevant=search_irrelevant),
+                       irrelevant=search_irrelevant,
+                       reply_lang=reply_lang),
                    "key_points": [], "example": "",
                    "common_mistake": "", "grounded": False,
                    "source": None, "verified": False}

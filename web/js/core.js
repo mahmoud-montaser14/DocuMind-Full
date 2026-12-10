@@ -176,6 +176,21 @@ document.addEventListener("click", (e) => {
   copyCodeText(btn, code);
 });
 
+// Stage F10 (sources pill): one delegated handler for every
+// pill — chat, deep research, libraries — toggles the panel
+// the button owns (paired by data-sources-index) and keeps
+// aria-expanded honest. The panel starts hidden.
+document.addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest(".sources-pill") : null;
+  if (!btn) return;
+  const idx = btn.getAttribute("data-sources-index");
+  const panel = idx === null ? null : document.querySelector('[data-sources-panel="' + idx + '"]');
+  if (!panel) return;
+  const open = panel.hidden;
+  panel.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+});
+
 // Coding mode: a user message that pastes code — the fence
 // renders as the same highlighted code block bot replies
 // get, everything else as plain escaped text. Without a

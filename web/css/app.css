@@ -744,6 +744,21 @@
   .msg .sources { font-size: .8rem; color: var(--muted); margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
   .msg .sources ul { margin: 4px 0 0; padding-inline-start: 18px; }
   .msg .sources a { color: var(--accent); }
+  /* Stage F10 (sources pill): a DeepSeek-style rounded
+     button under the answer; the list opens below it when
+     tapped. The old <details class="sources"> rules above
+     stay for any legacy markup, but nothing renders them
+     any more. */
+  .sources-pill-wrap { margin-top: 8px; }
+  .sources-pill { font-size: .85rem; font-weight: 600; color: var(--accent); background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 4px 14px; cursor: pointer; }
+  .sources-pill:hover { border-color: var(--accent); }
+  .sources-list { font-size: .8rem; color: var(--muted); margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
+  .sources-list ul { margin: 4px 0 0; padding-inline-start: 18px; }
+  .sources-list a { color: var(--accent); }
+  .sources-list[hidden] { display: none; }
+  /* Stage F10: the honest note on a reply whose stream
+     failed and fell back to the non-stream call. */
+  .stream-note { font-size: .85rem; color: var(--muted); border-inline-start: 3px solid var(--border); padding: 2px 8px; margin-top: 6px; }
   button.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
   .auth-initial { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: .9rem; flex-shrink: 0; }
   .account-sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: flex; justify-content: flex-start; overflow: hidden; }

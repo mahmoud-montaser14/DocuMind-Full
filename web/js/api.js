@@ -395,6 +395,22 @@ function hideStreamBubble() {
   // it on the next token.
   dropStreamPartial(_streamBubbleThread);
 }
+// Stage F10: a stream failure must be VISIBLE, not a silent
+// fallback that looks exactly like "no streaming". Record
+// it durably on window (a live phone check can read
+// window.__lastStreamFailure) and keep the console trace —
+// the callers still fall back to the non-stream call, but
+// they now also stamp streamFallback: true on the reply, so
+// the bubble carries an honest note. The fallback still
+// delivers a complete answer; the failure is no longer
+// invisible.
+function noteStreamFailure(endpoint, error) {
+  const record = { endpoint, error: String((error && error.message) || error || "stream error"), at: Date.now() };
+  window.__lastStreamFailure = record;
+  console.warn("[stream] " + endpoint + " failed, falling back to non-stream: " + record.error);
+  return record;
+}
+window.noteStreamFailure = noteStreamFailure;
 let _streamBubbleThread = null;
 // Stage C (item 5b): throttled persistence of the streamed
 // partial reply. The bubble is DOM-only until `done`, so a

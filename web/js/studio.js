@@ -35,30 +35,107 @@ function renderResearchText(d) {
   const r = d.report || {};
   let text = (r.title ? "# " + r.title + "\n\n" : "");
   (r.sections || []).forEach((s) => { text += "## " + s.title + "\n" + s.text + "\n\n"; });
-  // The endpoint returns `sources` at the TOP level of the
-  // response ({"report", "sources", "doc_id"}), not inside
-  // `report` — reading r.sources rendered no sources list
-  // at all (live, 2026-12-06).
-  // §96 (P1-3): sources stay grouped — library first, then
-  // web — instead of one flat list that hides provenance.
-  const sources = normalizeResearchSources(d.sources);
-  const libSrcs = sources.filter((s) => s.kind === "library");
-  const webSrcs = sources.filter((s) => s.kind !== "library");
-  const srcLine = (s) => "- " + ((s.title || s.doc_id || s.url) || "") + (s.url ? " — " + s.url : "");
-  if (libSrcs.length) text += t("research_lib") + "\n" + libSrcs.map(srcLine).join("\n") + "\n\n";
-  if (webSrcs.length) text += t("research_web") + "\n" + webSrcs.map(srcLine).join("\n") + "\n";
-  return text || t("tut_no_reply");
+  // Stage F10: the sources list is NOT appended to the
+  // answer text any more — the structured sources ride on
+  // the message (m.sources) and render as the "المصادر (N)"
+  // pill (titled links, no raw URLs). Appending them here
+  // as "title — raw URL" lines was the live complaint:
+  // a percent-encoded URL wrapping over many lines.
+  // The endpoint still returns `sources` at the TOP level
+  // ({"report", "sources", "doc_id"}) — the callers read
+  // them into m.sources.
+  return text.trim() || t("tut_no_reply");
 }
 async function postNotebookResearch(topic, notebookId) {
-  const body = { topic };
+  const body = { topic, session_messages: sessionUserMessages() };
   if (notebookId) body.notebook_id = notebookId;
   return api("/notebooks/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
+// Stage F10 (streaming everywhere): the streaming twin of
+// postNotebookResearch — the synthesis tokens paint the
+// bubble as they arrive (progress events name the phase:
+// plan / search / explain); the `done` payload is the FULL
+// /research response, exactly as the plain call returns it.
+// The caller renders the report from `done`, never from the
+// token stream (the raw synthesis deltas are progressive
+// display only).
+async function postNotebookResearchStream(topic, notebookId, onEvent) {
+  const body = { topic, session_messages: sessionUserMessages() };
+  if (notebookId) body.notebook_id = notebookId;
+  return streamJsonEvents("/notebooks/research/stream", body, onEvent);
+}
 async function postNotebookFlashcards(topic, notebookId) {
-  const body = { count: 10 };
+  const body = { count: 10, session_messages: sessionUserMessages() };
   if (topic) body.topic = topic;
   if (notebookId) body.notebook_id = notebookId;
   return api("/notebooks/flashcards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+// Stage F10 (streaming everywhere): the streaming twin of
+// postNotebookFlashcards — a `progress` event names the
+// stage ("quiz") while the deck generates, and `done`
+// carries the FULL payload exactly as the plain call
+// returns it. The client renders the deck from `done`,
+// never from tokens (a deck is JSON, not prose).
+async function postNotebookFlashcardsStream(topic, notebookId, onEvent) {
+  const body = { count: 10, session_messages: sessionUserMessages() };
+  if (topic) body.topic = topic;
+  if (notebookId) body.notebook_id = notebookId;
+  return streamJsonEvents("/notebooks/flashcards/stream", body, onEvent);
+}
+// Stage F10: the notebook-bound flashcards endpoints —
+// the Studio button generates from the WHOLE notebook, so
+// it uses the notebook-bound endpoint (no title-as-topic
+// workaround) and its stream twin, not the topic endpoint.
+async function postNotebookBoundFlashcards(notebookId) {
+  const body = { count: 10, session_messages: sessionUserMessages() };
+  return api("/notebooks/" + encodeURIComponent(notebookId) + "/flashcards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+async function postNotebookBoundFlashcardsStream(notebookId, onEvent) {
+  const body = { count: 10, session_messages: sessionUserMessages() };
+  return streamJsonEvents("/notebooks/" + encodeURIComponent(notebookId) + "/flashcards/stream", body, onEvent);
+}
+// Stage F10: one flashcards run, streamed with a visible
+// fallback — ANY stream failure falls back to the plain
+// POST and stamps streamFallback so the reply carries an
+// honest note. `threadId` is the log the progress bubble
+// paints in (null = the open logs); `accThreadId` is the
+// thread the streamed partial persists into — the notebook
+// path passes its notebook id so no partial leaks into the
+// chat thread (see researchWithStream).
+async function flashcardsWithStream(topic, nbId, threadId, accThreadId) {
+  const acc = { text: "", threadId: accThreadId, mode: "flashcards" };
+  try {
+    const d = await postNotebookFlashcardsStream(topic, nbId, (type, data) => { if (type === "progress") sseChatProgress(acc, threadId, type, data); else sseChatToken(acc, threadId, type, data); });
+    hideStreamBubble();
+    return { d, streamFailed: false };
+  } catch (e) {
+    noteStreamFailure("/notebooks/flashcards/stream", e);
+    try {
+      const d = await postNotebookFlashcards(topic, nbId);
+      return { d, streamFailed: true };
+    } finally {
+      hideStreamBubble();
+    }
+  }
+}
+// Stage F10: the notebook-bound twin of flashcardsWithStream
+// — the Studio button's whole-notebook deck, streamed the
+// same way (progress, then done; fallback on any failure).
+async function flashcardsBoundWithStream(nbId, accThreadId) {
+  const acc = { text: "", threadId: accThreadId, mode: "flashcards" };
+  try {
+    const d = await postNotebookBoundFlashcardsStream(nbId, (type, data) => { if (type === "progress") sseChatProgress(acc, null, type, data); else sseChatToken(acc, null, type, data); });
+    hideStreamBubble();
+    return { d, streamFailed: false };
+  } catch (e) {
+    noteStreamFailure("/notebooks/" + nbId + "/flashcards/stream", e);
+    try {
+      const d = await postNotebookBoundFlashcards(nbId);
+      return { d, streamFailed: true };
+    } finally {
+      hideStreamBubble();
+    }
+  }
 }
 function flashcardsText(d) {
   const cards = (d.cards || []);
@@ -757,23 +834,46 @@ function audioMsgOpts(d) {
 }
 // Unified-mode runners (notebook scope): the mode's message IS
 // the topic — no dialog, unlike the Studio buttons.
+// Stage F10: stream the research (synthesis tokens paint
+// the bubble; progress names the phase); ANY stream failure
+// falls back to the plain POST and stamps streamFallback.
+// `threadId` is the log the bubble paints in (null = the
+// open logs); `accThreadId` is the thread the streamed
+// partial persists into — the notebook path passes its
+// notebook id so no partial leaks into the chat thread.
+async function researchWithStream(topic, nbId, threadId, accThreadId) {
+  const acc = { text: "", threadId: accThreadId, mode: "deep_research" };
+  try {
+    const d = await postNotebookResearchStream(topic, nbId, (type, data) => { if (type === "progress") sseChatProgress(acc, threadId, type, data); else sseChatToken(acc, threadId, type, data); });
+    hideStreamBubble();
+    return { d, streamFailed: false };
+  } catch (e) {
+    noteStreamFailure("/notebooks/research/stream", e);
+    try {
+      const d = await postNotebookResearch(topic, nbId);
+      return { d, streamFailed: true };
+    } finally {
+      hideStreamBubble();
+    }
+  }
+}
 async function runUnifiedResearch(topic, threadId, notebookId) {
   const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
-  const d = await postNotebookResearch(topic, nbId);
+  const { d, streamFailed } = await researchWithStream(topic, nbId, threadId, threadId);
   // §91 (problem 4): stamp the mode on the message — these
   // runners used to leave it off, so the thread's badge and
   // filter fell back to whatever mode happened to be current.
   // §96 (P1-3): both research paths stamp identically, and
   // the sources ride structured (library|web) on the message.
   const srcs = normalizeResearchSources(d.sources);
-  addChatMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research", threadId });
+  addChatMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research", threadId, streamFallback: streamFailed });
   await loadDocs();
   await renderNotebookDocs();
   await loadNotebooks(); // §98 (F-13): the report saved a document — refresh sidebar counts
 }
 async function runUnifiedFlashcards(topic, threadId, notebookId) {
   const nbId = notebookId === undefined ? currentScope.notebookId : notebookId;
-  const d = await postNotebookFlashcards(topic, nbId);
+  const { d, streamFailed } = await flashcardsWithStream(topic, nbId, threadId, threadId);
   // §90: a library deck the library does not cover is
   // generated from general knowledge (grounded: false) —
   // mark it honestly with the "Free chat" source and the
@@ -785,7 +885,7 @@ async function runUnifiedFlashcards(topic, threadId, notebookId) {
     source: general ? "free" : "rag",
     grounding: general ? { grounded: false, source: "" }
                        : { grounded: true, source: "" },
-    cards: d.cards || [], notebookId: nbId || null, mode: "flashcards", chat_mode: "flashcards", threadId });
+    cards: d.cards || [], notebookId: nbId || null, mode: "flashcards", chat_mode: "flashcards", threadId, streamFallback: streamFailed });
   // Anki export needs a notebook (unstored library cards carry
   // no id); only offer it for a notebook scope.
   const exp = $("nb-flashcards-export-btn");
@@ -831,13 +931,14 @@ async function runNotebookFlashcards() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    // Live fix: the Studio button posted no topic and the
-    // server answered "topic must not be empty" — the notebook
-    // title is the topic when the user did not give one.
-    const nb = notebooks.find((n) => n.id === currentNotebook);
-    const d = await postNotebookFlashcards((nb && nb.title) || null, currentNotebook);
+    // Stage F10: the Studio button generates from the whole
+    // notebook — the notebook-bound endpoint (and its stream
+    // twin), not the topic endpoint with the title as a
+    // topic. The old call passed the title only because the
+    // topic endpoint used to 400 without one.
+    const { d, streamFailed } = await flashcardsBoundWithStream(currentNotebook, currentNotebook);
     typing.remove();
-    addNotebookMsg("bot", flashcardsText(d), { kind: "flashcards", cards: d.cards || [], notebookId: currentNotebook, mode: "flashcards", chat_mode: "flashcards" });
+    addNotebookMsg("bot", flashcardsText(d), { kind: "flashcards", cards: d.cards || [], notebookId: currentNotebook, mode: "flashcards", chat_mode: "flashcards", streamFallback: streamFailed });
     const exp = $("nb-flashcards-export-btn");
     if (exp) exp.hidden = !(d.cards && d.cards.length);
   } catch (e) {
@@ -868,11 +969,11 @@ async function runNotebookResearch() {
   label.textContent = t("nb_generating");
   const typing = addNotebookTyping();
   try {
-    const d = await postNotebookResearch(clean, currentNotebook);
+    const { d, streamFailed } = await researchWithStream(clean, currentNotebook, null, currentNotebook);
     typing.remove();
     // §96 (P1-3): stamped identically to runUnifiedResearch.
     const srcs = normalizeResearchSources(d.sources);
-    addNotebookMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research" });
+    addNotebookMsg("bot", renderResearchText(d), { kind: "research", source: researchSourceOf(srcs), sources: srcs, mode: "deep_research", chat_mode: "deep_research", streamFallback: streamFailed });
     // The report is a new library document: refresh the
     // library snapshot first (75-add-fix pattern), or the
     // picker would not list it.

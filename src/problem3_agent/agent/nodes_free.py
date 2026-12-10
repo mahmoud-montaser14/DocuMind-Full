@@ -59,12 +59,13 @@ from .deepthink import (
     _PERSONAL_MEMORY_RULES,
     _deepthink_not_attempted_fields,
     _is_access_refusal,
-    _language_mismatch,
+    _language_mismatch_expected,
     _language_retry_note,
     _normalize_deepthink_effort,
     _verify_deepthink_answer,
     _with_memories,
 )
+from .language import reply_language
 from .llm_calls import (
     MODEL_KNOWLEDGE_CUTOFF,
     _Trace,
@@ -79,7 +80,6 @@ from .nodes_tutor import _node_study_plan
 from .repair import (
     _ANSWER_DIRECTLY_INSTRUCTION,
     _CYRILLIC_RE,
-    _GROUNDED_FORMAT,
     _HEBREW_RE,
     _LANGUAGE_RULE,
     _THINK_INSTRUCTION,
@@ -91,6 +91,8 @@ from .repair import (
     _strip_leading_foreign_paragraph,
     _strip_planning_preamble,
     _strip_reasoning_overlap,
+    grounded_format,
+    session_language_rule,
 )
 from .router import (
     _is_learn_path_continuation,
@@ -1561,7 +1563,16 @@ def _node_free(state: dict) -> dict:
     )
     trace = _new_trace(state)
     clean = state["message"]
-    ar = is_arabic(clean)
+    # Stage F10: the reply language comes from the WHOLE
+    # SESSION (the checkpointer history), not the current
+    # message alone — an Arabic session whose latest message
+    # is English words still gets an Arabic reply; an explicit
+    # language instruction in this message always wins. The
+    # same rule the tutor got in F9, now shared by every mode
+    # that runs through this node (free, writing, coding,
+    # voice, ...).
+    reply_lang = reply_language(clean, state.get("history") or [])
+    ar = reply_lang == "Arabic"
     chat_mode = state.get("chat_mode") or "free"
     # §96 (P1-2): one total-turn deadline (~50 s) for this node:
     # the search phase, the reasoning call, the rewrite /
@@ -1872,7 +1883,7 @@ def _node_free(state: dict) -> dict:
                   "not limited to it")
     system = (
         "You are a friendly, helpful general assistant chatting "
-        "with the user. " + _LANGUAGE_RULE + " "
+        "with the user. " + session_language_rule(reply_lang) + " "
         f"Today is {today_str()}. "
         f"Your training data ends on {MODEL_KNOWLEDGE_CUTOFF}. Do not "
         "answer from memory about anything after that date, or "
@@ -1936,15 +1947,38 @@ def _node_free(state: dict) -> dict:
                 "it and answer from the code pasted in the "
                 "message.")
     if context is not None:
-        system += (
-            f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
-            "Use the document context above when it answers the "
-            "question — for example to summarise it or give your "
-            "honest opinion of what it actually says. When it does "
-            "not cover the question, ignore it and answer normally: "
-            "today's date is given above, and for current or live "
-            "facts use a web search when one is available, or say "
-            "you do not have live data instead of guessing.")
+        if chat_mode != "documents":
+            # Stage F10 (attachments as working material): an
+            # attached file in a generative mode is the user's
+            # own material for the task, not a document to ask
+            # questions about — the model uses its facts
+            # directly in the output and never writes a
+            # placeholder for a value the document provides.
+            # Documents mode keeps the Q&A framing below.
+            system += (
+                f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
+                "The document above is the user's own material "
+                "for this task — use its facts directly (names, "
+                "dates, experience, skills, numbers) in your "
+                "output. Never write a placeholder such as "
+                "[Your Name] for a value the document provides; "
+                "use the real value from the document. Ask only "
+                "for information that is genuinely missing. When "
+                "it does not cover the question, ignore it and "
+                "answer normally: today's date is given above, "
+                "and for current or live facts use a web search "
+                "when one is available, or say you do not have "
+                "live data instead of guessing.")
+        else:
+            system += (
+                f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
+                "Use the document context above when it answers the "
+                "question — for example to summarise it or give your "
+                "honest opinion of what it actually says. When it does "
+                "not cover the question, ignore it and answer normally: "
+                "today's date is given above, and for current or live "
+                "facts use a web search when one is available, or say "
+                "you do not have live data instead of guessing.")
     elif note is not None:
         system += (f"\nBackground note ({note['key']}):\n{note['text']}")
     system = _with_memories(system, prompt_memories)
@@ -2033,7 +2067,8 @@ def _node_free(state: dict) -> dict:
     if gemini_eligible:
         grounded_system = (
             "You are a friendly, helpful general assistant "
-            "chatting with the user. " + _LANGUAGE_RULE + " "
+            "chatting with the user. "
+            + session_language_rule(reply_lang) + " "
             f"Today is {today_str()}. "
             "You have a web search tool. Use it whenever the "
             "question concerns current events or anything that "
@@ -2046,19 +2081,35 @@ def _node_free(state: dict) -> dict:
             "understand what the user means, ask them briefly "
             "what they meant; do not guess at an answer you "
             "are unsure of. Keep the answer clear and "
-            "reasonably short. " + _GROUNDED_FORMAT)
+            "reasonably short. " + grounded_format(reply_lang))
         grounded_system += "\n" + _PERSONAL_MEMORY_RULES
         grounded_system += "\n" + _MATH_RULE
         grounded_system += "\n" + _DISAMBIGUATION_RULE
         if _free_glossary:
             grounded_system += "\n" + _free_glossary
         if context is not None:
-            grounded_system += (
-                f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
-                "Use the document context above when it answers "
-                "the question. When it does not cover the "
-                "question, ignore it and answer from the web "
-                "search instead.")
+            # Stage F10: same working-material framing as the
+            # main system prompt — free mode treats an attached
+            # document as material for the task; documents mode
+            # keeps the Q&A framing.
+            if chat_mode != "documents":
+                grounded_system += (
+                    f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
+                    "The document above is the user's own "
+                    "material for this task — use its facts "
+                    "directly (names, dates, experience, skills, "
+                    "numbers) in your output. Never write a "
+                    "placeholder such as [Your Name] for a value "
+                    "the document provides; use the real value. "
+                    "When it does not cover the question, ignore "
+                    "it and answer from the web search instead.")
+            else:
+                grounded_system += (
+                    f"\nDocument context ({context_source or 'uploaded document'}):\n{context}\n"
+                    "Use the document context above when it answers "
+                    "the question. When it does not cover the "
+                    "question, ignore it and answer from the web "
+                    "search instead.")
         if note is not None:
             grounded_system += (
                 f"\nBackground note ({note['key']}):\n{note['text']}")
@@ -2123,7 +2174,7 @@ def _node_free(state: dict) -> dict:
         # the fallback path is already five steps deep when
         # a retry happens, so a separate "mismatch" step
         # would push the outcome out.
-        if _language_mismatch(clean, grounded["text"]):
+        if _language_mismatch_expected(ar, grounded["text"]):
             # §96 (P1-2): the retry reuses the same turn
             # deadline — it only runs while the turn still
             # has time for it, and its timeout shrinks to
@@ -2147,8 +2198,8 @@ def _node_free(state: dict) -> dict:
                               f"wrong language; retry failed ({exc}); "
                               "keeping the first reply")
                 if (retry is not None and retry["text"]
-                        and not _language_mismatch(clean,
-                                                   retry["text"])):
+                        and not _language_mismatch_expected(ar,
+                                                            retry["text"])):
                     grounded = retry
                     trace.add("language_retry_used",
                               "grounded reply came back in the wrong "
@@ -2238,7 +2289,7 @@ def _node_free(state: dict) -> dict:
                 "asks for live information (prices, news, results) "
                 "that the results do not contain, say you do not "
                 "have live data instead of estimating a value. "
-                f"{_GROUNDED_FORMAT}")
+                f"{grounded_format(reply_lang)}")
     # §91: the Search pill was explicitly ON and the search phase
     # produced nothing — no grounded answer, no fallback results
     # (every provider failed, none is configured, or the search
@@ -2458,7 +2509,7 @@ def _node_free(state: dict) -> dict:
     # it retries the kept draft with the default chain only
     # (allow_reasoning=False); past the deadline it is skipped
     # and the first reply is kept.
-    if _language_mismatch(clean, reply):
+    if _language_mismatch_expected(ar, reply):
         # §96 (P1-2): past the turn deadline the retry is
         # skipped outright — the first reply is kept and the
         # skip is recorded, instead of starting a call the turn
@@ -2491,7 +2542,7 @@ def _node_free(state: dict) -> dict:
                 trace.add("language_retry_failed",
                           f"free reply came back in the wrong language; "
                           f"retry failed ({exc}); keeping the first reply")
-            if retry_reply and not _language_mismatch(clean,
+            if retry_reply and not _language_mismatch_expected(ar,
                                                       retry_reply):
                 reply = retry_reply
                 thinking = retry_thinking

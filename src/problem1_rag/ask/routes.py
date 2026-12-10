@@ -133,8 +133,17 @@ async def upload(files: list[UploadFile] = File(...),
         saved_files.append(doc["saved_as"])
         docs.append(doc)
     logger.info("trace=%s uploaded=%s chunks=%d", trace_id, docs, indexed)
+    # Stage F10 (attachments as working material): the client
+    # needs the EXTRACTED text to hand the file to the agent
+    # as material for a generative task — /qa/ask only returns
+    # retrieved chunks, and a writing task scores too low
+    # against them to ever see the file. The first file's
+    # text, capped: a CV fits, a whole book does not ride in
+    # the response (its chunks stay searchable through /qa/ask
+    # as before). Additive — existing callers ignore it.
     return {"trace_id": trace_id, "documents": docs, "chunks_indexed": indexed,
-            "total_chunks": len(user_store), "saved_files": saved_files}
+            "total_chunks": len(user_store), "saved_files": saved_files,
+            "text": (texts[0][:12000] if texts else "")}
 
 
 
@@ -424,10 +433,16 @@ def ask_stream(req: AskRequest,
         raise HTTPException(status_code=400, detail="Question is empty.")
     if req.scope is not None:
         scope_type = (req.scope.type or "").strip().lower()
-        if scope_type not in {"library", "notebook"}:
+        # Stage F10: "libraries" was missing here — a
+        # libraries-scope stream 400d at this pre-validation
+        # even though /ask itself answers it (the question
+        # branch in sendLibraries only ever used the
+        # non-stream call, so nothing ever hit it).
+        if scope_type not in {"library", "notebook", "libraries"}:
             raise HTTPException(
                 status_code=400,
-                detail="scope.type must be 'library' or 'notebook'.")
+                detail="scope.type must be 'library', 'notebook' "
+                       "or 'libraries'.")
         if scope_type == "notebook":
             notebook_id = ((req.scope.notebook_id or req.notebook_id
                             or "").strip() or None)
@@ -435,6 +450,13 @@ def ask_stream(req: AskRequest,
                 raise HTTPException(
                     status_code=400,
                     detail="scope 'notebook' needs a notebook_id.")
+        elif scope_type == "libraries":
+            source_scope = (req.scope.source_scope or "all").strip().lower()
+            if source_scope not in {"all", "shamela", "turath"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail="scope.source_scope must be 'all', "
+                           "'shamela' or 'turath'.")
     events: queue.Queue = queue.Queue()
 
     def _run() -> None:

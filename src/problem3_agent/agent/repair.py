@@ -136,6 +136,41 @@ _LANGUAGE_RULE = (
     "translate a technical term or an acronym into Arabic.")
 
 
+def session_language_rule(lang: str) -> str:
+    """Stage F10: the session-context version of
+    _LANGUAGE_RULE — the language is NAMED explicitly
+    ("Arabic" / "English"), because it comes from the whole
+    session, not from the current message: a session that has
+    been Arabic throughout still wants an Arabic reply when
+    the latest message happens to be English words. Same
+    guards as _LANGUAGE_RULE (no third language, technical
+    terms stay English in Arabic prose)."""
+    name = "Arabic" if lang == "Arabic" else "English"
+    if name == "Arabic":
+        return (
+            "Language rule: answer in the SAME language as the "
+            "conversation — the conversation has been in Arabic, "
+            "so answer fully in Arabic, even if the latest "
+            "message is in English words. If the message is "
+            "Arabic, answer fully in Arabic. Do not switch "
+            "languages. Write ONLY in Arabic and English — no "
+            "Chinese, Japanese, Russian, or any other language "
+            "anywhere in the answer, not even a single word. "
+            "When the message mixes Arabic with English technical "
+            "terms, answer in Arabic prose and keep the technical "
+            "terms in English in their standard form — never "
+            "translate a technical term or an acronym into Arabic.")
+    return (
+        "Language rule: answer in the SAME language as the "
+        "conversation — the conversation has been in English, "
+        "so answer fully in English, even if the latest message "
+        "is in Arabic words. If the message is English, answer "
+        "fully in English. Do not switch languages. Write ONLY "
+        "in Arabic and English — no Chinese, Japanese, Russian, "
+        "or any other language anywhere in the answer, not even "
+        "a single word.")
+
+
 
 # Decision 63: how a web-grounded answer is shaped — like
 # ChatGPT: one short sentence answering the question directly,
@@ -150,8 +185,7 @@ _LANGUAGE_RULE = (
 # English about which source was newest when results conflicted)
 # and "today" is the date given in the prompt, never a date
 # from an article title or snippet.
-_GROUNDED_FORMAT = (
-    _LANGUAGE_RULE + " "
+_GROUNDED_FORMAT_BODY = (
     "When you answer from web search results, shape the answer "
     "like this: first one short sentence "
     "that answers the question directly, then a bullet list of "
@@ -168,6 +202,16 @@ _GROUNDED_FORMAT = (
     "answer in the format above, in the user's language. Today "
     "is the date given in this prompt — never treat a date from "
     "an article title or a search snippet as today.")
+_GROUNDED_FORMAT = _LANGUAGE_RULE + " " + _GROUNDED_FORMAT_BODY
+
+
+def grounded_format(lang: str) -> str:
+    """Stage F10: _GROUNDED_FORMAT with the session language
+    rule in place of the message language rule — a grounded
+    reply in an Arabic session must not carry both "answer in
+    Arabic (session)" and "answer in the language of the
+    message" when the message itself is English words."""
+    return session_language_rule(lang) + " " + _GROUNDED_FORMAT_BODY
 
 
 

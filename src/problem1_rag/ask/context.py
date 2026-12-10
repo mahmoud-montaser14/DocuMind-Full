@@ -281,3 +281,11 @@ class AskRequest(BaseModel):
     # libraries branch. Effort `low` means DeepThink off.
     deepthink: bool = False
     deepthink_effort: str | None = None
+    # Stage F10 (session context): the thread's recent user
+    # messages, sent by the client — this endpoint keeps no
+    # server-side history, so the reply language (and any
+    # follow-up resolution) is decided from these, never from
+    # the current question alone. Plain strings, newest last;
+    # capped by the client. Absent = the question alone
+    # decides, as before.
+    session_messages: list[str] | None = None

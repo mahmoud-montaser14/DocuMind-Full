@@ -767,7 +767,8 @@ def generate_with_reasoning(messages: list[dict], *, chat,
                             deadline: float | None = None,
                             system_prompt: str | None = None,
                             gen_max_tokens: int | None = None,
-                            reasoning_chat=None
+                            reasoning_chat=None,
+                            on_token=None
                             ) -> tuple[str, str | None, str | None]:
     """One generation call, routed through reasoning when
     DeepThink is requested. Returns ``(content, thinking,
@@ -791,15 +792,26 @@ def generate_with_reasoning(messages: list[dict], *, chat,
     Raises when both the reasoning attempt and the fallback
     generation fail — the caller takes its honest no-LLM path
     (``generation_failed=True``, status ``reasoning_failed``).
+
+    Stage F10 (streaming): ``on_token``, when set, is passed
+    to the PLAIN generation calls (the non-DeepThink path and
+    the skip path), so the caller sees the answer's deltas in
+    order as the model generates them. The reasoning path
+    (``chat_with_reasoning``) takes no token callback — a
+    DeepThink answer streams no tokens and rides in the
+    caller's `done` payload instead.
     """
     effort = (normalize_deepthink_effort(deepthink_effort)
               if deepthink else None)
     want_reasoning = bool(deepthink) and effort != "low"
+    _token_kwargs = ({"on_token": on_token}
+                     if on_token is not None else {})
     if not want_reasoning:
         content = chat(messages, temperature=0.0,
                        timeout_s=_generation_timeout(deadline),
                        max_tokens=gen_max_tokens,
-                       max_attempts=1, min_interval=0.0)
+                       max_attempts=1, min_interval=0.0,
+                       **_token_kwargs)
         return content, None, None
     timeout_s, skip = reasoning_timeout_for(deadline)
     if skip:
@@ -809,7 +821,8 @@ def generate_with_reasoning(messages: list[dict], *, chat,
         content = chat(messages, temperature=0.0,
                        timeout_s=_generation_timeout(deadline),
                        max_tokens=gen_max_tokens,
-                       max_attempts=1, min_interval=0.0)
+                       max_attempts=1, min_interval=0.0,
+                       **_token_kwargs)
         return content, None, "reasoning_failed"
     fn = reasoning_chat or chat_with_reasoning
     content, reasoning, used = fn(

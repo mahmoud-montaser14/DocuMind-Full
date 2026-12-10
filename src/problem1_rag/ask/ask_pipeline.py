@@ -19,6 +19,7 @@ from ..library_meta import (
     library_inventory as _library_inventory,
     library_meta_answer as _library_meta_answer,
     question_language as _question_language,
+    resolve_session_language as _resolve_session_language,
 )
 from ..logging_config import (
     Timer,
@@ -85,6 +86,9 @@ class AskContext:
     req: AskRequest
     user: Principal
     on_token: object = None
+    # Stage F10: the reply language ("ar" / "en") for this
+    # turn, resolved from the whole session in the prologue.
+    reply_lang: str = "en"
     stream_kwargs: dict = field(default_factory=dict)
     trace_id: str = ""
     deadline: float | None = None
@@ -148,6 +152,14 @@ def _ask_prologue(ctx):
     ctx.question = ctx.req.question.strip()
     if not ctx.question:
         raise HTTPException(status_code=400, detail="Question is empty.")
+    # Stage F10: the reply language from the WHOLE SESSION
+    # (the client's session_messages + this question) — an
+    # explicit instruction wins, else the session vote, else
+    # the question's own script. Every localised text and
+    # generation prompt below uses this, never the question
+    # alone.
+    ctx.reply_lang = _resolve_session_language(
+        ctx.question, ctx.req.session_messages)
 
 
 async def _stage_scope(ctx):
@@ -249,7 +261,7 @@ async def _stage_scope(ctx):
             logger.info("trace=%s prompt-guard refused /qa/ask "
                         "(score %.3f)", ctx.trace_id, _guard)
             refusal = ("عذراً، مش قادر أساعد في الطلب ده."
-                       if _question_language(ctx.question) == "ar" else
+                       if ctx.reply_lang == "ar" else
                        "Sorry, I can't help with that request.")
             return {"trace_id": ctx.trace_id, "answer": refusal,
                     "abstained": False, "free_fallback": False,
@@ -293,7 +305,9 @@ async def _stage_scope(ctx):
             book_id=ctx.libraries_book_id, deadline=ctx.deadline,
             chat=llm.chat, chat_available=llm.available(),
             deepthink=ctx.req.deepthink,
-            deepthink_effort=ctx.req.deepthink_effort)
+            deepthink_effort=ctx.req.deepthink_effort,
+            session_messages=ctx.req.session_messages,
+            on_token=ctx.on_token)
         return {"trace_id": ctx.trace_id,
                 "answer": lib["answer"],
                 "abstained": lib["abstained"],
@@ -390,11 +404,12 @@ def _stage_prepare(ctx):
                 status_code=400,
                 detail="No documents uploaded yet.")
         free_answer = _free_fallback_answer(ctx.retrieval_question, "",
-                                            deadline=ctx.deadline)
+                                            deadline=ctx.deadline,
+                lang=ctx.reply_lang)
         if free_answer is None:
-            free_answer = _free_fallback_no_model_text(ctx.question)
+            free_answer = _free_fallback_no_model_text(ctx.question, lang=ctx.reply_lang)
         return {"trace_id": ctx.trace_id,
-                "answer": _free_fallback_marker(ctx.question)
+                "answer": _free_fallback_marker(ctx.question, lang=ctx.reply_lang)
                           + "\n\n" + free_answer,
                 "abstained": False, "free_fallback": True,
                 "best_score": 0.0,
@@ -492,10 +507,11 @@ def _stage_retrieve(ctx):
                     "stale_context": ctx.stale_context}
         if ctx.req.free_fallback:
             free_answer = _free_fallback_answer(
-                ctx.retrieval_question, ctx.free_inventory, deadline=ctx.deadline)
+                ctx.retrieval_question, ctx.free_inventory, deadline=ctx.deadline,
+                lang=ctx.reply_lang)
             if free_answer is None:
-                free_answer = _free_fallback_no_model_text(ctx.question)
-            marker = _free_fallback_marker(ctx.question)
+                free_answer = _free_fallback_no_model_text(ctx.question, lang=ctx.reply_lang)
+            marker = _free_fallback_marker(ctx.question, lang=ctx.reply_lang)
             return {"trace_id": ctx.trace_id,
                     "answer": marker + "\n\n" + free_answer,
                     "abstained": False, "free_fallback": True,
@@ -517,7 +533,7 @@ def _stage_retrieve(ctx):
         # same dead end. The RAG section itself still shows only
         # the honest abstention — in the question's language
         # (change 5), not always English.
-        return {"trace_id": ctx.trace_id, "answer": _abstention_text(ctx.question),
+        return {"trace_id": ctx.trace_id, "answer": _abstention_text(ctx.question, lang=ctx.reply_lang),
                 "abstained": True, "free_fallback": False,
                 "best_score": round(ctx.best, 3),
                 "citations": [], "mode": "abstention",
@@ -565,6 +581,23 @@ def _stage_generate(ctx):
             try:
                 with Timer("generate", ctx.trace_id):
                     _gen_system = SYSTEM_PROMPT + DATA_ONLY_INSTRUCTION
+                    # Stage F10: the generation prompt says
+                    # "same language as the question" — when
+                    # the SESSION language differs from the
+                    # question's wording, the session wins
+                    # (an Arabic session whose latest question
+                    # is English words still gets an Arabic
+                    # grounded answer).
+                    if (ctx.reply_lang
+                            != _question_language(ctx.question)):
+                        _gen_system += (
+                            "\nAnswer in "
+                            + ("Arabic" if ctx.reply_lang == "ar"
+                               else "English")
+                            + " — the conversation has been in "
+                            "that language, even though this "
+                            "question may be worded in the other "
+                            "language.")
                     _gen_user = _gen_prompt(ctx, ctx.retrieval_question)
                     answer = llm.chat(
                         [{"role": "system", "content": _gen_system},
@@ -598,7 +631,7 @@ def _stage_generate(ctx):
                             _retry_user = _gen_prompt(ctx, 
                                 _generation_retry_question(
                                     ctx.translated_question, ctx.question,
-                                    _question_language(ctx.question)))
+                                    ctx.reply_lang))
                             retry_answer = llm.chat(
                                 [{"role": "system",
                                   "content": _gen_system},
@@ -660,7 +693,7 @@ def _stage_generate(ctx):
             if retry_answer and not _is_access_refusal(retry_answer):
                 answer = retry_answer
             else:
-                answer = _free_fallback_declined_text(ctx.question)
+                answer = _free_fallback_declined_text(ctx.question, lang=ctx.reply_lang)
                 failed_answer = answer
                 generation_failed = True
         mode = "llm-grounded"
@@ -676,11 +709,12 @@ def _stage_generate(ctx):
         # says the generation failed (or timed out).
         if ctx.req.free_fallback:
             free_answer = _free_fallback_answer(
-                ctx.retrieval_question, ctx.free_inventory, deadline=ctx.deadline)
+                ctx.retrieval_question, ctx.free_inventory, deadline=ctx.deadline,
+                lang=ctx.reply_lang)
             if free_answer is None:
-                free_answer = _free_fallback_no_model_text(ctx.question)
+                free_answer = _free_fallback_no_model_text(ctx.question, lang=ctx.reply_lang)
             return {"trace_id": ctx.trace_id,
-                    "answer": _free_fallback_marker(ctx.question)
+                    "answer": _free_fallback_marker(ctx.question, lang=ctx.reply_lang)
                               + "\n\n" + free_answer,
                     "abstained": False, "free_fallback": True,
                     "best_score": round(ctx.best, 3),
@@ -699,7 +733,8 @@ def _stage_generate(ctx):
                            if failed_answer is not None
                            else _generation_failed_text(
                                ctx.question,
-                               timed_out=generation_timed_out)),
+                               timed_out=generation_timed_out,
+                               lang=ctx.reply_lang)),
                 "abstained": False, "free_fallback": False,
                 "best_score": round(ctx.best, 3),
                 "citations": citations, "mode": "generation-failed",
@@ -726,16 +761,17 @@ def _stage_generate(ctx):
     free_fallback_used = False
     if model_abstained and ctx.req.free_fallback:
         free_answer = _free_fallback_answer(
-            ctx.retrieval_question, ctx.free_inventory, deadline=ctx.deadline)
+            ctx.retrieval_question, ctx.free_inventory, deadline=ctx.deadline,
+                lang=ctx.reply_lang)
         if free_answer is None:
-            free_answer = _free_fallback_no_model_text(ctx.question)
-        answer = _free_fallback_marker(ctx.question) + "\n\n" + free_answer
+            free_answer = _free_fallback_no_model_text(ctx.question, lang=ctx.reply_lang)
+        answer = _free_fallback_marker(ctx.question, lang=ctx.reply_lang) + "\n\n" + free_answer
         model_abstained = False
         free_fallback_used = True
         mode = "free-fallback"
         citations = []
     if model_abstained:
-        answer = _abstention_text(ctx.question)
+        answer = _abstention_text(ctx.question, lang=ctx.reply_lang)
     return {"trace_id": ctx.trace_id, "answer": answer,
             "abstained": model_abstained,
             "free_fallback": free_fallback_used,

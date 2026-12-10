@@ -660,8 +660,23 @@ function check(name, ok, extra) {
   check("30 research mode POSTs /libraries/research with the topic",
     !!res && res.body.topic && res.body.topic.includes("شروط صحة البيع") && res.body.source_scope === "all");
   check("31 research renders themes", logText().includes("شروط الصحة") && logText().includes("أركان البيع"));
-  check("32 research renders bibliography", logText().includes("Bibliography"));
+  // Stage F10: the old "Bibliography" subhead is gone — the
+  // bibliography opens from the sources pill (count 2).
+  check("32 research renders bibliography as a sources pill", logText().includes("Sources (2)") && !logText().includes("Bibliography"));
   check("33 research renders the coverage note", logText().includes("ليس تغطية شاملة"));
+  // Stage F10: the bibliography is a sources pill — a
+  // button with the count — tapping it opens the citation
+  // cards (verified link included); the panel starts hidden.
+  const resMsg32b = [...document.querySelectorAll("#chat-log .msg.bot")].pop();
+  const pill32b = resMsg32b && resMsg32b.querySelector(".sources-pill");
+  const panel32b = resMsg32b && resMsg32b.querySelector(".sources-list");
+  check("32b Stage F10: the research bibliography renders as a sources pill; tapping it opens the citation cards with the verified source link",
+    !!resMsg32b && !!pill32b && /\(2\)/.test(pill32b.textContent) &&
+    !!panel32b && panel32b.hidden === true &&
+    (pill32b.click(), panel32b.hidden === false) &&
+    !!resMsg32b.querySelector('.sources-list a[href="https://app.turath.io/book/842"]') &&
+    resMsg32b.textContent.includes("المغني"),
+    "pill=" + JSON.stringify(pill32b && pill32b.textContent) + " panelHidden=" + (panel32b && panel32b.hidden));
 
   qaMode = "empty";
   modeSegs[0].click();

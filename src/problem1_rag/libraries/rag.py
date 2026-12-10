@@ -102,6 +102,51 @@ LIBRARY_GROUNDING_SYSTEM_PROMPT = """أنت مساعد بحثي يجيب بال�
 - Each independent section restarts its numbering at 1 — never continue numbering from the previous section.
 """
 
+
+def library_grounding_system_prompt(lang: str = "ar") -> str:
+    """Stage F10: the grounding prompt in the session's
+    language. ``"ar"`` returns the constant verbatim (every
+    pinned test keeps passing); ``"en"`` swaps the two
+    language instructions to English — the opening line and
+    the answer-language line — while the rules stay as
+    written (they are instructions to the model, and the
+    numbering rule is already English). An English session
+    is therefore never forced into Arabic; the answer comes
+    back in English, cited with the same [L<n>] markers."""
+    if lang != "en":
+        return LIBRARY_GROUNDING_SYSTEM_PROMPT
+    # Stage F10 fix (live E2E 2026-12-10): the two swapped
+    # lines alone did NOT hold — the prompt is ~50% Arabic
+    # rules over Arabic evidence, and the model answered in
+    # Arabic anyway. The language block is explicit about
+    # TRANSLATION (the Arabic rules say "transfer the lists
+    # as they are" / "use the evidence's wording", which the
+    # model read as "write Arabic"), and it rides FIRST and
+    # LAST so primacy + recency both point at English.
+    _block = (
+        "LANGUAGE — READ FIRST AND LAST: Answer entirely in "
+        "English. The evidence is in Arabic — translate it "
+        "into English; do not write the answer in Arabic. "
+        "Where a list from the evidence must be reproduced, "
+        "translate each item into English (same order, same "
+        "items, translated — never copy the Arabic wording as "
+        "the answer). An Arabic term may appear only in "
+        "parentheses right after its English translation. The "
+        "[L<n>] citation markers stay exactly as they are.")
+    return (_block + "\n\n" + LIBRARY_GROUNDING_SYSTEM_PROMPT
+            .replace(
+                "أنت مساعد بحثي يجيب بالعربية اعتمادًا على "
+                "الأدلة المرفقة فقط.",
+                "You are a research assistant answering in "
+                "English, based only on the attached evidence.")
+            .replace(
+                "أجب بالعربية، بإيجاز، وبالألفاظ الواردة في "
+                "الأدلة قدر الإمكان.",
+                "Answer in English, concisely, using the wording "
+                "of the evidence as much as possible.")
+            + "\n\n" + _block)
+
+
 # -- per-madhhab coverage (moved to facets.py) --------------------------
 # The closed school set, the universality cue, position
 # attribution, the «عند» facet query and the list-aware
@@ -211,14 +256,21 @@ async def answer_from_libraries(
         settings: LibrarySettings | None = None,
         embed_fn=None, deepthink: bool = False,
         deepthink_effort: str | None = None,
-        reasoning_chat=None) -> dict:
+        reasoning_chat=None,
+        session_messages=None, on_token=None) -> dict:
     """One grounded libraries turn. Returns the /qa/ask-shaped
     payload for the libraries scope (see docs/libraries-phase4-5.md
     for the contract). `chat` is the LLM call
     (``problem1_rag.llm.chat`` by default); `chat_available`
     says whether any LLM is configured — when False, the
     retrieved evidence is returned with an honest note and no
-    generated answer. `embed_fn` is a test seam for ranking."""
+    generated answer. `embed_fn` is a test seam for ranking.
+    Stage F10: `session_messages` is the thread's recent user
+    messages (the reply language follows the whole session,
+    never the hard Arabic rule alone); `on_token`, when set,
+    streams the generation's deltas to the caller (plain
+    generation only — a DeepThink answer rides in the
+    payload)."""
     settings = settings or get_settings()
     if service is None:
         from .router import get_service
@@ -378,13 +430,40 @@ async def answer_from_libraries(
                      queries_used=retrieval.queries_used,
                      searches_run=retrieval.searches_run)
 
-    user_prompt = (
-        f"السؤال: {question}\n\n"
-        f"{_EVIDENCE_START}\n{context}\n{_EVIDENCE_END}\n\n"
-        "أجب عن السؤال اعتمادًا على الأدلة أعلاه فقط، مع الإشارة "
-        "إلى كل دليل بصيغة [L1] أو [L2] حسب ترقيمه أعلاه.")
+    # Stage F10: the answer language comes from the WHOLE
+    # SESSION (the client's session_messages + this question)
+    # — an English session is never forced into Arabic by the
+    # grounding prompt's old hard "أجب بالعربية" line. The
+    # language is resolved once here and rides into the
+    # prompt; retrieval and ranking are language-neutral.
+    from ..library_meta import resolve_session_language
+    reply_lang = resolve_session_language(
+        question, session_messages)
+
+    # Stage F10 fix (live E2E 2026-12-10): the USER prompt
+    # must switch language too — the system line alone does
+    # not hold: an Arabic user message ("السؤال: … أجب عن
+    # السؤال…") over Arabic evidence made the model answer in
+    # Arabic even with the English system line. The evidence
+    # itself stays as quoted (Arabic) text; only the framing
+    # and the answer instruction switch.
+    if reply_lang == "en":
+        user_prompt = (
+            f"Question: {question}\n\n"
+            f"{_EVIDENCE_START}\n{context}\n{_EVIDENCE_END}\n\n"
+            "Answer the question entirely in English, translating "
+            "the Arabic evidence into English, based only on the "
+            "evidence above, citing each piece as [L1] or [L2] "
+            "according to its number above.")
+    else:
+        user_prompt = (
+            f"السؤال: {question}\n\n"
+            f"{_EVIDENCE_START}\n{context}\n{_EVIDENCE_END}\n\n"
+            "أجب عن السؤال اعتمادًا على الأدلة أعلاه فقط، مع الإشارة "
+            "إلى كل دليل بصيغة [L1] أو [L2] حسب ترقيمه أعلاه.")
+    system_prompt = library_grounding_system_prompt(reply_lang)
     messages = [
-        {"role": "system", "content": LIBRARY_GROUNDING_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
     # DeepThink routing (single-call-through-reasoning): the
@@ -406,8 +485,8 @@ async def answer_from_libraries(
         answer, thinking, deepthink_status = generate_with_reasoning(
             messages, chat=chat, deepthink=deepthink,
             deepthink_effort=deepthink_effort, deadline=deadline,
-            system_prompt=LIBRARY_GROUNDING_SYSTEM_PROMPT,
-            reasoning_chat=reasoning_chat)
+            system_prompt=system_prompt,
+            reasoning_chat=reasoning_chat, on_token=on_token)
     except Exception as exc:  # noqa: BLE001 - generation failure
         # is an honest note, never a 500 and never a guess
         logger.warning("library generation failed: %r", exc)

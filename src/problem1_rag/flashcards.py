@@ -39,11 +39,15 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import queue
 import re
+import threading
 import uuid
+from collections.abc import Iterator
 
 import genanki
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import llm
@@ -132,6 +136,8 @@ _TOPIC_RULE_GENERAL = (
 
 class GenerateRequest(BaseModel):
     count: int = 10
+    # Stage F10 (session context): see TopicGenerateRequest.
+    session_messages: list[str] | None = None
 
 
 class TopicGenerateRequest(BaseModel):
@@ -144,15 +150,72 @@ class TopicGenerateRequest(BaseModel):
     else to ground the cards in); WITH a notebook it is
     optional — the Studio tab generates from the whole
     notebook without asking for one, and must never fail
-    with "topic must not be empty."""
+    with "topic must not be empty.
+    Stage F10: `session_messages` is the thread's recent user
+    messages, sent by the client — the cards' language
+    follows the whole session, never the topic alone."""
     topic: str = ""
     notebook_id: str | None = None
     count: int = 10
+    session_messages: list[str] | None = None
+
+
+def _sse_event(event: str, data: str) -> str:
+    """One SSE frame (same contract as /qa/ask/stream):
+    `event: <name>` + a single-line JSON `data:` + a blank
+    line. json.dumps never emits a literal newline, so one
+    frame is always exactly three lines."""
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+def _stream_payload(run) -> StreamingResponse:
+    """Run `run(queue_put)` in a worker thread and stream its
+    events: `progress` {"stage": ...}, then `done` with the
+    full payload, or `error` {"message": ...}. The shared
+    shape of the flashcards stream endpoints (Stage F10):
+    a deck is JSON, not prose — its tokens cannot paint a
+    bubble honestly (raw {"cards": [...]} is not a reply),
+    so the stream carries progress instead of tokens, and
+    the client renders the deck from `done`."""
+    events: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        try:
+            payload = run(events.put)
+            events.put(("done", payload))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    def _generate() -> Iterator[str]:
+        while True:
+            kind, payload = events.get()
+            if kind == "progress":
+                yield _sse_event(
+                    "progress",
+                    json.dumps(payload, ensure_ascii=False))
+            elif kind == "done":
+                yield _sse_event(
+                    "done", json.dumps(payload, ensure_ascii=False))
+                return
+            else:  # error
+                yield _sse_event(
+                    "error", json.dumps(payload, ensure_ascii=False))
+                return
+
+    return StreamingResponse(
+        _generate(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache",
+                 "X-Accel-Buffering": "no"})
 
 
 def _generate_cards_from_text(text: str, truncated: bool,
                               count: int, topic: str | None = None,
-                              source: str = "the notebook") \
+                              source: str = "the notebook",
+                              session_messages=None) \
         -> list[dict]:
     """One LLM call -> [{question, answer}], grounded only
     in `text`. The shared core of both generation endpoints:
@@ -163,10 +226,12 @@ def _generate_cards_from_text(text: str, truncated: bool,
     cards' language follows the TOPIC when one is given (an
     Arabic request gets Arabic cards even from English
     documents) and the documents otherwise — the notebook
-    endpoint has no request. 502 when the model returns
-    nothing usable; 503 (RuntimeError) when the LLM call
-    itself fails."""
-    lang = _request_language(topic, text)
+    endpoint has no request. Stage F10: `session_messages`
+    (the thread's recent user messages) outranks both — the
+    whole session's language, never the topic alone. 502 when
+    the model returns nothing usable; 503 (RuntimeError) when
+    the LLM call itself fails."""
+    lang = _request_language(topic, text, session_messages)
     lang_name = "Arabic" if lang == "ar" else "English"
     topic = (topic or "").strip()
     topic_clause = (f" about {topic}" if topic else "")
@@ -200,7 +265,8 @@ def _generate_cards_from_text(text: str, truncated: bool,
     return cards[:count]
 
 
-def _generate_cards_general_knowledge(topic: str, count: int) \
+def _generate_cards_general_knowledge(topic: str, count: int,
+                                      session_messages=None) \
         -> list[dict]:
     """One LLM call -> [{question, answer}] from the model's own
     general knowledge — no documents at all. The §90 fallback
@@ -209,11 +275,13 @@ def _generate_cards_general_knowledge(topic: str, count: int) \
     asking for cards about a normal topic expects cards, not
     a 400/502. The topic rule still binds every card to the
     topic, and the language still follows the request (an
-    Arabic topic gets Arabic cards). 502 when the model
+    Arabic topic gets Arabic cards). Stage F10:
+    `session_messages` outranks the topic (see
+    _generate_cards_from_text). 502 when the model
     returns nothing usable; 503 (RuntimeError) when the LLM
     call itself fails — same contract as the grounded call."""
     topic = (topic or "").strip()
-    lang = _request_language(topic, "")
+    lang = _request_language(topic, "", session_messages)
     lang_name = "Arabic" if lang == "ar" else "English"
     system = _GENERATE_GENERAL_SYSTEM.format(
         lang=lang_name,
@@ -240,10 +308,17 @@ def _generate_cards_general_knowledge(topic: str, count: int) \
     return cards[:count]
 
 
-@router.post("/notebooks/flashcards")
-def generate_topic_flashcards(req: TopicGenerateRequest,
-                              user: Principal = Depends(
-                                  require_account_user)):
+def _topic_flashcards_payload(req: TopicGenerateRequest,
+                            user: Principal,
+                            on_progress=None) -> dict:
+    """The /notebooks/flashcards core, shared by the plain
+    endpoint and the /stream twin (Stage F10): the same
+    request, the same validation, the same payload. The
+    stream wrapper calls this in a worker thread; `on_progress`
+    fires once ("quiz") before the generation starts so the
+    client can show the stage instead of a dead wait."""
+    if not isinstance(user, Principal):
+        user = Principal()
     """Generate cards about a topic: from one notebook's
     documents when notebook_id is given (stored, like the
     notebook-bound endpoint), otherwise from the library
@@ -297,10 +372,13 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
     if notebook_id is not None:
+        if on_progress is not None:
+            on_progress("quiz")
         text, truncated = _notebook_context(user, notebook_id)
-        cards = _generate_cards_from_text(text, truncated, req.count,
-                                          topic=topic,
-                                          source="the notebook")
+        cards = _generate_cards_from_text(
+            text, truncated, req.count, topic=topic,
+            source="the notebook",
+            session_messages=req.session_messages)
         try:
             rows = _sb.add_flashcards(cards, notebook_id,
                                       user.user_id, user.token)
@@ -311,11 +389,14 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
         return {"cards": [_card_shape(r) for r in rows], "stored": True,
                 "notebook_id": notebook_id, "grounded": True}
     grounded = True
+    if on_progress is not None:
+        on_progress("quiz")
     try:
         text, truncated = _library_context_for_topic(user, topic)
-        cards = _generate_cards_from_text(text, truncated, req.count,
-                                          topic=topic,
-                                          source="the library")
+        cards = _generate_cards_from_text(
+            text, truncated, req.count, topic=topic,
+            source="the library",
+            session_messages=req.session_messages)
     except HTTPException as exc:
         # §90 fallback (library scope only): no covering
         # documents, or the grounded call returned nothing
@@ -325,11 +406,13 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
         # error and propagates untouched.
         if (exc.status_code == 400
                 and "cover this topic" in (exc.detail or "")):
-            cards = _generate_cards_general_knowledge(topic, req.count)
+            cards = _generate_cards_general_knowledge(
+                topic, req.count, req.session_messages)
             grounded = False
         elif (exc.status_code == 502
                 and "usable flashcards" in (exc.detail or "")):
-            cards = _generate_cards_general_knowledge(topic, req.count)
+            cards = _generate_cards_general_knowledge(
+                topic, req.count, req.session_messages)
             grounded = False
         else:
             raise
@@ -337,14 +420,60 @@ def generate_topic_flashcards(req: TopicGenerateRequest,
             "notebook_id": None, "grounded": grounded}
 
 
-@router.post("/notebooks/{notebook_id}/flashcards")
-def generate_flashcards(notebook_id: str, req: GenerateRequest,
-                        user: Principal = Depends(require_account_user)):
-    """Generate cards from the notebook's documents: one LLM
-    call, grounded only in those documents, then saved. 400
-    when count is not 1–20 or the notebook is empty; 404 when
-    the notebook is not the caller's; 503 with no LLM; 502
-    when the model returns nothing usable or Supabase fails."""
+@router.post("/notebooks/flashcards")
+def generate_topic_flashcards(req: TopicGenerateRequest,
+                              user: Principal = Depends(
+                                  require_account_user)):
+    """Generate cards about a topic — see
+    _topic_flashcards_payload (the shared core)."""
+    return _topic_flashcards_payload(req, user)
+
+
+@router.post("/notebooks/flashcards/stream")
+def generate_topic_flashcards_stream(req: TopicGenerateRequest,
+                                     user: Principal = Depends(
+                                         require_account_user)):
+    """Streaming twin of POST /notebooks/flashcards (Stage
+    F10): the same request body, the same run — but the
+    generation arrives as Server-Sent Events with the same
+    contract as /qa/ask/stream:
+
+    - `progress` — data {"stage": "quiz"}: generation started.
+    - `done` — data = the FULL payload exactly as
+      /notebooks/flashcards returns it (cards, stored,
+      notebook_id, grounded). The client renders the deck
+      from THIS, never from tokens — a deck is JSON, not
+      prose, and its raw tokens would show the user
+      {"cards": [...]} instead of cards.
+    - `error` — data {"message": "..."}: the run failed
+      (no `done` follows).
+
+    /notebooks/flashcards stays the untouched fallback (its
+    body is shared via _topic_flashcards_payload, not
+    duplicated)."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    return _stream_payload(
+        lambda put: _topic_flashcards_payload(
+            req, user,
+            on_progress=lambda stage: put(
+                ("progress", {"stage": stage}))))
+
+
+def _notebook_flashcards_payload(notebook_id: str,
+                               req: GenerateRequest,
+                               user: Principal,
+                               on_progress=None) -> dict:
+    """The /notebooks/{id}/flashcards core, shared by the plain
+    endpoint and the /stream twin (Stage F10) — see
+    _topic_flashcards_payload. One LLM call, grounded only in
+    the notebook's documents, then saved. 400 when count is
+    not 1–20 or the notebook is empty; 404 when the notebook
+    is not the caller's; 503 with no LLM; 502 when the model
+    returns nothing usable or Supabase fails."""
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
@@ -356,8 +485,12 @@ def generate_flashcards(notebook_id: str, req: GenerateRequest,
             detail=f"count must be 1–{MAX_COUNT}.")
     if not llm.available():
         raise HTTPException(status_code=503, detail=NO_LLM_DETAIL)
+    if on_progress is not None:
+        on_progress("quiz")
     text, truncated = _notebook_context(user, notebook_id)
-    cards = _generate_cards_from_text(text, truncated, req.count)
+    cards = _generate_cards_from_text(
+        text, truncated, req.count,
+        session_messages=req.session_messages)
     try:
         rows = _sb.add_flashcards(cards, notebook_id,
                                   user.user_id, user.token)
@@ -366,6 +499,37 @@ def generate_flashcards(notebook_id: str, req: GenerateRequest,
             status_code=502,
             detail=f"Supabase unavailable: {exc}") from exc
     return {"cards": [_card_shape(r) for r in rows]}
+
+
+@router.post("/notebooks/{notebook_id}/flashcards")
+def generate_flashcards(notebook_id: str, req: GenerateRequest,
+                        user: Principal = Depends(require_account_user)):
+    """Generate cards from the notebook's documents — see
+    _notebook_flashcards_payload (the shared core)."""
+    return _notebook_flashcards_payload(notebook_id, req, user)
+
+
+@router.post("/notebooks/{notebook_id}/flashcards/stream")
+def generate_flashcards_stream(notebook_id: str,
+                               req: GenerateRequest,
+                               user: Principal = Depends(
+                                   require_account_user)):
+    """Streaming twin of POST /notebooks/{id}/flashcards
+    (Stage F10): the same request body, the same run — the
+    `progress` {"stage": "quiz"} event, then `done` with the
+    FULL payload exactly as the plain endpoint returns it.
+    A deck is JSON, not prose: no tokens stream (see
+    _stream_payload)."""
+    if not isinstance(user, Principal):
+        user = Principal()
+    if user.anonymous:
+        raise HTTPException(status_code=503,
+                            detail="Flashcards are not configured.")
+    return _stream_payload(
+        lambda put: _notebook_flashcards_payload(
+            notebook_id, req, user,
+            on_progress=lambda stage: put(
+                ("progress", {"stage": stage}))))
 
 
 def _is_arabic(text: str) -> bool:
@@ -377,13 +541,29 @@ def _is_arabic(text: str) -> bool:
 _LATIN_RE = re.compile(r"[A-Za-z]")
 
 
-def _request_language(topic: str | None, docs_text: str) -> str:
+def _request_language(topic: str | None, docs_text: str,
+                      session_messages=None) -> str:
     """The cards' language follows the USER's request, never
     the documents: an Arabic topic gets Arabic cards even
     when every document is English. A topic with no Arabic
     script is English; a language-neutral topic (an acronym
     alone) or no topic at all falls back to the documents'
-    language."""
+    language. Stage F10: `session_messages` (the thread's
+    recent user messages) outranks the topic — an explicit
+    language instruction anywhere in the session wins, else
+    the session's majority language; the topic/documents
+    rule below is only the fallback when the session says
+    nothing."""
+    if session_messages:
+        from .library_meta import resolve_session_language
+        base = ("ar" if _is_arabic(topic) else
+                "en" if (topic and _LATIN_RE.search(topic)) else
+                "ar" if _is_arabic(docs_text) else "en")
+        # resolve_session_language returns the CODE ("ar" /
+        # "en"), never the name — the default is a code too.
+        resolved = resolve_session_language(
+            topic or "", session_messages, base)
+        return "ar" if resolved == "ar" else "en"
     if _is_arabic(topic):
         return "ar"
     if topic and _LATIN_RE.search(topic):

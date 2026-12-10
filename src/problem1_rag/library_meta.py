@@ -80,6 +80,31 @@ def question_language(question: str) -> str:
     return "ar" if _ARABIC_LETTER.search(question or "") else "en"
 
 
+def resolve_session_language(question: str,
+                             session_messages=None,
+                             default: str | None = None) -> str:
+    """Stage F10: the reply language ("ar" / "en") for a
+    STATELESS endpoint from the whole session context. The
+    endpoint keeps no server-side history, so the client
+    sends the thread's recent user messages as
+    `session_messages`; the language rule is the user's
+    (explicit instruction wins, else the session vote, else
+    the current question's script) — reusing
+    problem3_agent's language.py, never a second detector.
+    The import is lazy (this module must not import the
+    agent at module level, and the agent imports this
+    module's normalize at ITS module level) and fail-open:
+    any import failure returns the question's language (or
+    `default` when given), never a crash."""
+    try:
+        from problem3_agent.agent.language import reply_language
+        name = reply_language(
+            question or "", list(session_messages or []))
+        return "ar" if name == "Arabic" else "en"
+    except Exception:  # noqa: BLE001 - fail-open to the question
+        return default or question_language(question)
+
+
 def doc_names(user: Principal) -> dict[str, str]:
     """doc_id -> original_name from Supabase (§95 inventory
     naming). Fail-open like list_documents: a Supabase failure

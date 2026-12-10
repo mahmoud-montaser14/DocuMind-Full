@@ -581,7 +581,14 @@ _MODE_SYSTEM_PROMPTS = {
         "formulas, no code blocks, no explainer sections. When "
         "they provide text, return an improved version in prose "
         "plus a short prose note on what changed and why. When "
-        "they ask for a draft, write it as prose."),
+        "they ask for a draft, write it as prose. When document "
+        "context is supplied, it is the user's own material for "
+        "the draft: use its facts (name, experience, skills, "
+        "dates) in the prose — never write a placeholder such "
+        "as [Your Name] for a value the context provides, and "
+        "never ask the user to paste details the context "
+        "already carries; ask only for what is genuinely "
+        "missing."),
     "coding": (
         "Coding mode: help the user with programming — explain "
         "code, write or generate code, debug a pasted error "

@@ -156,6 +156,91 @@ _EXPANSION_SYSTEM_PROMPT = """أنت مساعد يولّد صيغ بحث بدي�
 COMPARE_INSUFFICIENT_AR = (
     "الأدلة المتاحة من المكتبتين غير كافية لإجراء مقارنة موثقة "
     "في هذه المسألة، لذا لا أستطيع المقارنة من الأدلة المتاحة.")
+
+
+def compare_system_prompt(lang: str = "ar") -> str:
+    """Stage F10: the compare prompt in the session's
+    language. ``"ar"`` returns the constant verbatim (every
+    pinned test keeps passing); ``"en"`` swaps the two
+    language instructions to English — the opening line and
+    the answer-language line. The section HEADINGS stay
+    Arabic in both: they are structural markers the
+    section parser reads (``_parse_comparison_sections``),
+    not prose — the comparison's content is English, its
+    headings stay the parser's Arabic labels. An English
+    session is therefore never forced into Arabic."""
+    if lang != "en":
+        return COMPARE_SYSTEM_PROMPT
+    # Stage F10 fix (live E2E 2026-12-10): see rag.py's
+    # library_grounding_system_prompt — the two swapped lines
+    # alone did not hold against Arabic rules + Arabic
+    # evidence. The headings stay Arabic (the parser reads
+    # them); the CONTENT under them is English, translated
+    # from the evidence.
+    _block = (
+        "LANGUAGE — READ FIRST AND LAST: Write the comparison "
+        "entirely in English. The evidence is in Arabic — "
+        "translate it into English; do not write the comparison "
+        "in Arabic. The section headings stay Arabic exactly as "
+        "listed (they are structural labels), but every word "
+        "under a heading is English. An Arabic term may appear "
+        "only in parentheses right after its English "
+        "translation. The [L<n>] citation markers stay exactly "
+        "as they are.")
+    return (_block + "\n\n" + COMPARE_SYSTEM_PROMPT
+            .replace(
+                "أنت مساعد بحثي يقارن بين أقوال العلماء "
+                "بالعربية اعتمادًا على الأدلة المرفقة فقط.",
+                "You are a research assistant comparing the "
+                "scholars' positions in English, based only on "
+                "the attached evidence.")
+            .replace(
+                "أجب بالعربية، واستخدم العناوين التالية حرفيًا "
+                "وبنفس الترتيب، كل عنوان في سطر مستقل:",
+                "Answer in English, and use the following "
+                "headings literally and in the same order, each "
+                "heading on its own line:")
+            + "\n\n" + _block)
+
+
+def research_system_prompt(lang: str = "ar") -> str:
+    """Stage F10: the research prompt in the session's
+    language — same shape as compare_system_prompt: ``"ar"``
+    returns the constant verbatim; ``"en"`` swaps the
+    opening line and the answer-language line to English.
+    The «الموضوع: ...» theme markers stay Arabic in both:
+    the theme parser reads them, and the themes' content is
+    English."""
+    if lang != "en":
+        return RESEARCH_SYSTEM_PROMPT
+    # Stage F10 fix (live E2E 2026-12-10): see
+    # compare_system_prompt above. The «الموضوع:» markers
+    # stay Arabic (the parser reads them); the content under
+    # them is English, translated from the evidence.
+    _block = (
+        "LANGUAGE — READ FIRST AND LAST: Write the summary "
+        "entirely in English. The evidence is in Arabic — "
+        "translate it into English; do not write the summary "
+        "in Arabic. The «الموضوع:» theme markers stay Arabic "
+        "exactly as specified (they are structural labels), "
+        "but every word under a marker is English. An Arabic "
+        "term may appear only in parentheses right after its "
+        "English translation. The [L<n>] citation markers stay "
+        "exactly as they are.")
+    return (_block + "\n\n" + RESEARCH_SYSTEM_PROMPT
+            .replace(
+                "أنت مساعد بحثي يجمع ويرتب النصوص المتعلقة "
+                "بموضوع بالعربية اعتمادًا على الأدلة المرفقة "
+                "فقط.",
+                "You are a research assistant gathering and "
+                "organising the texts about a topic in English, "
+                "based only on the attached evidence.")
+            .replace(
+                "أجب بالعربية، بإيجاز، وبالألفاظ الواردة في "
+                "الأدلة قدر الإمكان.",
+                "Answer in English, concisely, using the wording "
+                "of the evidence as much as possible.")
+            + "\n\n" + _block)
 COMPARE_NO_RESULTS_AR = (
     "لم يعثر البحث الحي في المكتبتين على مقاطع ذات صلة بهذه "
     "المسألة للمقارنة بينها.")
@@ -948,7 +1033,8 @@ async def compare_from_libraries(
         settings: LibrarySettings | None = None,
         embed_fn=None, deepthink: bool = False,
         deepthink_effort: str | None = None,
-        reasoning_chat=None) -> dict:
+        reasoning_chat=None,
+        session_messages=None, on_token=None) -> dict:
     """One structured cross-book comparison (spec §8).
 
     Returns the compare payload: ``comparison`` (full Arabic
@@ -1149,14 +1235,35 @@ async def compare_from_libraries(
                      retrieved=retrieved, providers=providers,
                      partial_failure=partial_failure)
 
-    user_prompt = (
-        f"المسألة: {question}\n\n"
-        f"{_EVIDENCE_START}\n{grouped_context}\n{_EVIDENCE_END}\n\n"
-        "قارن بين أقوال العلماء في هذه المسألة اعتمادًا على "
-        "الأدلة أعلاه فقط، بالعناوين المطلوبة، مع الإشارة إلى "
-        "كل دليل بصيغة [L1] أو [L2] حسب ترقيمه أعلاه.")
+    # Stage F10: the comparison's language follows the whole
+    # session — the prompt's hard Arabic line never forces an
+    # English session into Arabic. The user prompt switches
+    # language with the system prompt (an Arabic user message
+    # over Arabic evidence overrode the English system line
+    # in the live E2E — same fix as rag.py). The required
+    # section headings stay Arabic: the parsers read them.
+    from ..library_meta import resolve_session_language
+    _compare_lang = resolve_session_language(
+        question, session_messages)
+    if _compare_lang == "en":
+        user_prompt = (
+            f"Issue: {question}\n\n"
+            f"{_EVIDENCE_START}\n{grouped_context}\n{_EVIDENCE_END}\n\n"
+            "Compare the scholars' views on this issue entirely in "
+            "English, translating the Arabic evidence into English, "
+            "based only on the evidence above, under the required "
+            "headings, citing each piece as [L1] or [L2] according "
+            "to its number above.")
+    else:
+        user_prompt = (
+            f"المسألة: {question}\n\n"
+            f"{_EVIDENCE_START}\n{grouped_context}\n{_EVIDENCE_END}\n\n"
+            "قارن بين أقوال العلماء في هذه المسألة اعتمادًا على "
+            "الأدلة أعلاه فقط، بالعناوين المطلوبة، مع الإشارة إلى "
+            "كل دليل بصيغة [L1] أو [L2] حسب ترقيمه أعلاه.")
+    _compare_system = compare_system_prompt(_compare_lang)
     messages = [
-        {"role": "system", "content": COMPARE_SYSTEM_PROMPT},
+        {"role": "system", "content": _compare_system},
         {"role": "user", "content": user_prompt},
     ]
     # DeepThink routing (single-call-through-reasoning — see
@@ -1177,8 +1284,8 @@ async def compare_from_libraries(
             generate_with_reasoning(
                 messages, chat=chat, deepthink=deepthink,
                 deepthink_effort=deepthink_effort, deadline=deadline,
-                system_prompt=COMPARE_SYSTEM_PROMPT,
-                reasoning_chat=reasoning_chat))
+                system_prompt=_compare_system,
+                reasoning_chat=reasoning_chat, on_token=on_token))
     except Exception as exc:  # noqa: BLE001 - generation failure
         logger.warning("library comparison generation failed: %r", exc)
         return _base(comparison=COMPARE_NO_LLM_AR + (note or ""),
@@ -1311,7 +1418,8 @@ async def research_from_libraries(
         settings: LibrarySettings | None = None,
         embed_fn=None, deepthink: bool = False,
         deepthink_effort: str | None = None,
-        reasoning_chat=None) -> dict:
+        reasoning_chat=None,
+        session_messages=None, on_token=None) -> dict:
     """One research-assistant turn (spec §9).
 
     Bounded expansion -> parallel searches -> merged ranking ->
@@ -1511,14 +1619,33 @@ async def research_from_libraries(
 
     # `grouped_context` / `evidence_chars` were computed above,
     # before the early returns, so the stub path reports them.
-    user_prompt = (
-        f"الموضوع: {topic}\n\n"
-        f"{_EVIDENCE_START}\n{grouped_context}\n{_EVIDENCE_END}\n\n"
-        "اجمع أهم النصوص المتعلقة بهذا الموضوع من الأدلة أعلاه "
-        "فقط، ورتبها وصنفها في مواضيع فرعية، مع الإشارة إلى كل "
-        "دليل بصيغة [L1] أو [L2] حسب ترقيمه أعلاه.")
+    # Stage F10: same session-language rule as Compare —
+    # the summary's language follows the session. The user
+    # prompt switches language with the system prompt (see
+    # the Compare fix above). The «الموضوع:» markers stay
+    # Arabic: the parsers read them.
+    from ..library_meta import resolve_session_language
+    _research_lang = resolve_session_language(
+        topic, session_messages)
+    if _research_lang == "en":
+        user_prompt = (
+            f"Topic: {topic}\n\n"
+            f"{_EVIDENCE_START}\n{grouped_context}\n{_EVIDENCE_END}\n\n"
+            "Collect the most important passages on this topic "
+            "entirely in English, translating the Arabic evidence "
+            "into English, based only on the evidence above, "
+            "organising them into sub-topics, citing each piece "
+            "as [L1] or [L2] according to its number above.")
+    else:
+        user_prompt = (
+            f"الموضوع: {topic}\n\n"
+            f"{_EVIDENCE_START}\n{grouped_context}\n{_EVIDENCE_END}\n\n"
+            "اجمع أهم النصوص المتعلقة بهذا الموضوع من الأدلة أعلاه "
+            "فقط، ورتبها وصنفها في مواضيع فرعية، مع الإشارة إلى كل "
+            "دليل بصيغة [L1] أو [L2] حسب ترقيمه أعلاه.")
+    _research_system = research_system_prompt(_research_lang)
     messages = [
-        {"role": "system", "content": RESEARCH_SYSTEM_PROMPT},
+        {"role": "system", "content": _research_system},
         {"role": "user", "content": user_prompt},
     ]
     # DeepThink routing (single-call-through-reasoning — see
@@ -1540,9 +1667,9 @@ async def research_from_libraries(
             generate_with_reasoning(
                 messages, chat=chat, deepthink=deepthink,
                 deepthink_effort=deepthink_effort, deadline=deadline,
-                system_prompt=RESEARCH_SYSTEM_PROMPT,
+                system_prompt=_research_system,
                 gen_max_tokens=max_tokens,
-                reasoning_chat=reasoning_chat))
+                reasoning_chat=reasoning_chat, on_token=on_token))
     except Exception as exc:  # noqa: BLE001 - generation failure
         logger.warning("library research generation failed: %r", exc)
         fallback_themes = [{

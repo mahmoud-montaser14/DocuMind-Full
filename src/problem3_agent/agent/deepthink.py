@@ -529,9 +529,25 @@ def _language_mismatch(question: str, reply: str) -> bool:
     dominant script: Arabic prose with English technical terms
     still dominates Arabic, as it should."""
     question_script = _question_script(question)
+    if question_script is None:
+        return False
+    return _language_mismatch_expected(
+        question_script == "arabic", reply)
+
+
+def _language_mismatch_expected(expected_ar: bool,
+                               reply: str) -> bool:
+    """Stage F10: the same whole-reply mismatch test, but the
+    expected language is given directly (the session language)
+    instead of derived from the current question — an Arabic
+    session whose latest question happens to be English words
+    ("What is photosynthesis?") still expects an Arabic reply,
+    and an English reply to it IS a mismatch. `expected_ar`
+    True means Arabic is expected, False means English."""
     reply_script = _dominant_script(reply)
-    return (question_script is not None and reply_script is not None
-            and question_script != reply_script)
+    if reply_script is None:
+        return False
+    return reply_script != ("arabic" if expected_ar else "latin")
 
 
 

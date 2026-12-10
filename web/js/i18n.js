@@ -407,6 +407,10 @@ const I18N = {
     stream_stage_plan: "Building the plan…",
     stream_stage_reason: "Thinking deeply…",
     stream_stage_grade: "Grading…",
+    // Stage F10: a stream that failed and fell back to the
+    // non-stream call is NOT invisible — the reply carries
+    // this honest note (the answer itself is complete).
+    stream_fallback_note: "Live streaming was unavailable for this reply, so it arrived in one go instead of word by word.",
     tut_badge_grounded: "✓ Grounded",
     tut_badge_ungrounded: "⚠ Not verified — from the model's knowledge",
     tut_meta_intent: "intent",
@@ -970,6 +974,10 @@ const I18N = {
     stream_stage_plan: "أبني الخطة…",
     stream_stage_reason: "أفكّر بعمق…",
     stream_stage_grade: "أصحّح…",
+    // Stage F10: a stream that failed and fell back to the
+    // non-stream call is NOT invisible — the reply carries
+    // this honest note (the answer itself is complete).
+    stream_fallback_note: "البث المباشر لم يكن متاحاً لهذا الرد، فوصلك دفعة واحدة بدلاً من كلمة بكلمة.",
     tut_badge_grounded: "✓ موثّق",
     tut_badge_ungrounded: "⚠ غير موثّق — من معرفة النموذج",
     tut_meta_intent: "الهدف",

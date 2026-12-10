@@ -1,4 +1,5 @@
-"""Session-context language for the tutor (Stage F9).
+"""Session-context language (Stage F9 tutor, shared by every
+mode since Stage F10).
 
 The user's rule: the answer language comes from the WHOLE
 SESSION context (all prior user messages in the thread),
@@ -174,6 +175,9 @@ def _display_name(code: str) -> str:
     return _LANGUAGE_NAMES.get(code, code)
 
 
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]+")
+
+
 def session_language(messages) -> str | None:
     """The session's language from its user messages:
     majority vote over determinable messages, recency
@@ -183,8 +187,21 @@ def session_language(messages) -> str | None:
     reinforce itself). Returns "Arabic" / "English" / None
     (no determinable user message). Only Arabic/English
     vote: the tutor answers in those two, and any other
-    language is neither."""
-    from .nodes_free import _detect_language
+    language is neither.
+
+    Stage F10: the vote is SCRIPT-based, not stopword-based.
+    The old detector (_detect_language) returned "unknown"
+    for short English messages with no stopwords ("Explain
+    photosynthesis", "make flashcards") — so a whole English
+    session of imperatives voted nothing and the session
+    rule silently did nothing. A message votes Arabic when
+    it carries any Arabic letter; else it votes English
+    when it carries at least two Latin words (a sentence in
+    a Latin-script language — English, in this two-language
+    system). A BARE Latin word ("fractions", "LLMs") votes
+    nothing: a single word is usually a topic or a name,
+    language-neutral in either session. Numbers, symbols
+    and other scripts abstain."""
     votes = {"Arabic": 0, "English": 0}
     last: str | None = None
     for m in messages or []:
@@ -194,14 +211,41 @@ def session_language(messages) -> str | None:
             text = m.get("content") or ""
         else:
             text = str(m or "")
-        code, _name = _detect_language(text)
-        if code == "ar":
+        if _ARABIC_LETTER_RE.search(text):
             votes["Arabic"] += 1
             last = "Arabic"
-        elif code == "en":
+        elif len(_LATIN_WORD_RE.findall(text)) >= 2:
             votes["English"] += 1
             last = "English"
     if votes["Arabic"] == votes["English"]:
         return last if votes["Arabic"] else None
     return ("Arabic" if votes["Arabic"] > votes["English"]
+            else "English")
+
+
+_ARABIC_LETTER_RE = re.compile(r"[\u0600-\u06ff]")
+
+
+def reply_language(message: str, history=None) -> str:
+    """The reply language for one turn, from the WHOLE
+    SESSION context (Stage F10 — the user's rule, now shared
+    by every mode, not only the tutor): an explicit language
+    instruction in the current message always wins; else the
+    session's language (majority vote over the history's user
+    messages, recency breaking ties); else the current
+    message's own script (any Arabic letter → Arabic).
+    `history` is the graph history ({"role", "content"}) or
+    plain user-message strings, as session_language takes
+    them. An explicit request for a language the system does
+    not answer in (French, ...) falls back to the session,
+    not to English — same rule as the tutor's F9 wiring.
+    Returns "Arabic" or "English", never None."""
+    explicit = explicit_language_request(message or "")
+    if explicit is not None and explicit in ("Arabic", "English"):
+        return explicit
+    session = session_language(history or [])
+    if session is not None:
+        return session
+    return ("Arabic"
+            if _ARABIC_LETTER_RE.search(message or "")
             else "English")

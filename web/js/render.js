@@ -598,17 +598,37 @@ function buildMessageNode(m, opts) {
     const libSrcs = m.sources.filter((s) => researchSourceKind(s) === "library");
     const webSrcs = m.sources.filter((s) => researchSourceKind(s) !== "library");
     const srcItem = (s) => {
-      const title = ((s.title || "").trim()) || domainOf(s.link) || (s.link || "") || (s.doc_id || "");
-      return '<li>' + (s.link ? '<a href="' + esc(s.link) + '" target="_blank" rel="noopener">' + esc(title) + '</a>' : esc(title)) + '</li>';
+      // Stage F10 fix: research sources carry `url`, chat
+      // search sources carry `link` — the pill must link
+      // either (the old appended-markdown text used to carry
+      // the research link; the pill is now the only link).
+      const href = (s.link || s.url || "").trim();
+      const title = ((s.title || "").trim()) || domainOf(href) || href || (s.doc_id || "");
+      return '<li>' + (href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(title) + '</a>' : esc(title)) + '</li>';
     };
-    html += '<details class="sources"><summary>' + esc(t("chat_sources")) + ' (' + m.sources.length + ')</summary>';
+    // Stage F10 (sources pill): the sources list is a
+    // DeepSeek-style pill — a rounded button under the answer
+    // with the count ("المصادر (40)") — tapping it opens the
+    // titled-link list. The old plain <details> summary is
+    // gone everywhere; the pill changes the container, not
+    // the links (title visible, URL as href, exactly as
+    // before). Library and web sources keep their groups
+    // inside the panel.
+    let items = "";
     if (libSrcs.length && webSrcs.length) {
-      html += '<div class="src-group"><strong>' + esc(t("research_lib")) + '</strong><ul>' + libSrcs.map(srcItem).join("") + '</ul></div>';
-      html += '<div class="src-group"><strong>' + esc(t("research_web")) + '</strong><ul>' + webSrcs.map(srcItem).join("") + '</ul></div>';
+      items += '<div class="src-group"><strong>' + esc(t("research_lib")) + '</strong><ul>' + libSrcs.map(srcItem).join("") + '</ul></div>';
+      items += '<div class="src-group"><strong>' + esc(t("research_web")) + '</strong><ul>' + webSrcs.map(srcItem).join("") + '</ul></div>';
     } else {
-      html += '<ul>' + m.sources.map(srcItem).join("") + '</ul>';
+      items += '<ul>' + m.sources.map(srcItem).join("") + '</ul>';
     }
-    html += '</details>';
+    html += sourcesPillHtml(items, m.sources.length);
+  }
+  // Stage F10: a stream that failed and fell back is
+  // visible — the note says the reply arrived in one go
+  // instead of word by word (the answer itself is
+  // complete). Set by the caller that did the fallback.
+  if (m.who === "bot" && m.streamFallback) {
+    html += '<div class="stream-note">' + esc(t("stream_fallback_note")) + '</div>';
   }
   // Phase 7 (libraries): a libraries answer carries its
   // structured payload in m.lib (citations, groups, themes,
@@ -953,3 +973,20 @@ function releaseChatTypingRec(rec) {
     if (rec.el.isConnected) rec.el.remove();
   }
 }
+// Stage F10 (sources pill, shared): `itemsHtml` is the
+// rendered list items (srcItem / citation HTML); `count` is
+// the number of sources. The pill button and the hidden
+// panel are paired by data-sources-index — the delegated
+// click handler in core.js toggles the panel the button
+// owns. Returns "" for an empty list. Used by render.js
+// (chat sources) and libraries.js (library citations /
+// research bibliography), so the pill is identical
+// everywhere sources appear.
+let _sourcesPillIndex = 0;
+function sourcesPillHtml(itemsHtml, count) {
+  if (!itemsHtml || !count) return "";
+  const idx = _sourcesPillIndex++;
+  return '<div class="sources-pill-wrap"><button class="sources-pill" data-sources-index="' + idx + '" type="button" aria-expanded="false">' + esc(t("chat_sources")) + " (" + count + ")</button>" +
+    '<div class="sources-list" data-sources-panel="' + idx + '" hidden>' + itemsHtml + '</div></div>';
+}
+window.sourcesPillHtml = sourcesPillHtml;

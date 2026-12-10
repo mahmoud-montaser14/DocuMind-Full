@@ -21,6 +21,40 @@ function formatQuizQuestion(q, i) {
   }
   return out;
 }
+// Stage F10 (session context): the thread's recent user
+// messages, newest last, each capped at 500 chars — the
+// server resolves the session language from these (F9's
+// language.py), so a stateless endpoint (libraries, deep
+// research, /qa/ask) answers in the language the whole
+// session speaks, not the current message alone. Ten
+// messages is enough for a majority vote without bloating
+// the request.
+function sessionUserMessages() {
+  const out = [];
+  for (const m of (chatMsgs || [])) {
+    if (m && m.who === "user" && (m.text || "").trim()) out.push(String(m.text).slice(0, 500));
+  }
+  return out.slice(-10);
+}
+window.sessionUserMessages = sessionUserMessages;
+// Stage F10 (attachments as working material): an attached
+// file's extracted text, cached per thread — the send that
+// carries the attachment stores it, and FOLLOW-UP turns in
+// the same thread send it again, so "write the letter now"
+// after attaching a CV still sees the CV. The cache is
+// client-side only (the file is already in the library);
+// replacing it with a newer attachment is the user's
+// signal that the material changed.
+const _attachedMaterial = new Map(); // threadId -> {text, source}
+function rememberAttachedMaterial(threadId, text, source) {
+  if (!threadId || !(text || "").trim()) return;
+  _attachedMaterial.set(threadId, { text: String(text), source: source || "" });
+}
+function attachedMaterialFor(threadId) {
+  return (threadId && _attachedMaterial.get(threadId)) || null;
+}
+window.rememberAttachedMaterial = rememberAttachedMaterial;
+window.attachedMaterialFor = attachedMaterialFor;
 // Unified send pipeline: every mode goes through here with
 // `mode` as the primary signal (the old pill flags ride along
 // only as aliases where the mode allows them). askTutorChat is
@@ -105,6 +139,18 @@ async function askAgentChat(text, opts) {
     const ctx = await notebookContext(currentScope.notebookId);
     if (ctx) body.context = ctx;
   }
+  // Stage F10 (attachments as working material): when the
+  // caller sent no explicit context, the thread's cached
+  // attached material rides along — an attached file is
+  // working material for the turn AND its follow-ups, with
+  // no relevance gate (the attachment itself is the
+  // relevance signal). An explicit context wins over the
+  // cache; the notebook-context branch above already set
+  // body.context when it applied.
+  if (!body.context) {
+    const material = attachedMaterialFor(opts.threadId || chatId);
+    if (material) { body.context = material.text; body.context_source = material.source; }
+  }
   // Perf §3.2a: stream the reply when the server offers it —
   // token deltas render into the pending bubble as they arrive
   // and the `done` payload is processed EXACTLY like the
@@ -115,14 +161,19 @@ async function askAgentChat(text, opts) {
   // user still sees what arrived instead of a dead gap.
   let d = null;
   const acc = { text: "", threadId: opts.threadId || chatId, mode: storedMode };
+  let streamFailed = false;
   try {
     d = await streamJsonEvents("/agent/chat/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, opts.threadId || null, type, data); else sseChatToken(acc, opts.threadId || null, type, data); });
   } catch (e) {
-    // Perf §106 (F-106-4): the fallback must leave a trace — a
-    // silently failing stream looks exactly like "no streaming"
-    // in a live-verify. The warn carries the reason; the user
-    // still gets exactly one reply.
-    try { console.warn("[stream] /agent/chat/stream failed, falling back to /agent/chat:", e && e.message ? e.message : e); } catch (warnErr) {}
+    // Perf §106 (F-106-4) + Stage F10: the fallback must
+    // leave a trace — a silently failing stream looks
+    // exactly like "no streaming" in a live-verify.
+    // noteStreamFailure records it on
+    // window.__lastStreamFailure and warns; the reply is
+    // stamped streamFallback so the bubble carries an
+    // honest note. The user still gets exactly one reply.
+    streamFailed = true;
+    noteStreamFailure("/agent/chat/stream", e);
     try {
       d = await api("/agent/chat", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body) });
@@ -234,6 +285,10 @@ async function askAgentChat(text, opts) {
     // §98 (C3): stale_context rides on the message so the
     // renderer can note it; absent/false = no note.
     staleContext: d.stale_context === true || (d.data && d.data.stale_context) === true,
+    // Stage F10: the stream failed and the answer arrived
+    // via the non-stream fallback — the renderer notes it
+    // honestly instead of pretending it streamed.
+    streamFallback: streamFailed,
     meta: null,
     kind: KIND_FOR_MODE[storedMode] || null,
   };
@@ -267,6 +322,11 @@ async function askAgentChat(text, opts) {
   // badges it by its own mode (the in-chat badge), with no
   // sources list and no grounded badge.
   if (isComposerTool) { msgOpts.source = null; msgOpts.grounding = null; msgOpts.sources = null; }
+  // Stage F10: a caller may stamp the reply's source
+  // explicitly — the free-mode simplify shortcut rides as a
+  // simplify tool send (streamed) but keeps its "المبسّط"
+  // badge instead of the composer's null source.
+  if (opts.source) msgOpts.source = opts.source;
   if (d.scope) msgOpts.scope = d.scope;
   if (mode === "voice" && !opts.noSpeak) msgOpts.speak = true;
   let replyText = d.reply || t("tut_no_reply");
@@ -484,9 +544,16 @@ async function routeText(text, opts) {
   if (mode === "libraries") { await sendLibraries(text, { threadId: tid, mode, libMode: opts.libMode, libScope: opts.libScope, libBookId: opts.libBookId }); return; }
   if (mode === "free") {
     if (isSimplifyAsk(text)) {
-      const d = await api("/learn/simplify", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, age_group: simplifyAgeGroup(simplifyLevel), highlight_keywords: false }) });
-      addChatMsg("bot", d.simplified_text || t("tut_no_reply"), { source: "simplify", meta: d.mode || null, threadId: tid });
+      // Stage F10: the shortcut used to call /learn/simplify
+      // directly — one non-streamed call whose validated
+      // output cannot stream token-by-token (its per-sentence
+      // validation runs after generation, so raw tokens would
+      // show text the validator then discards). It now rides
+      // the agent's simplify node, which streams through
+      // /agent/chat/stream — the same simplify behaviour as
+      // the simplify mode, stamped "simplify" in a free
+      // thread (toolMode keeps the thread's mode).
+      await askAgentChat(text, { mode: "free", toolMode: "simplify", threadId: tid, source: "simplify" });
       return;
     }
     if (supabaseCfg && supabaseCfg.supabase_configured && !isSignedIn()) {
@@ -645,6 +712,11 @@ async function routeText(text, opts) {
 // instead of abstaining. opts.forceLibrary scopes the search
 // to the whole library even when a notebook is picked (the
 // scope rule: only Documents mode uses the scope picker).
+// Stage F10: opts.materialContext is an attached file's
+// extracted text — working material that rides UNGATED into
+// the free fallback (the attachment itself is the relevance
+// signal); the relevance gate only decides about retrieved
+// chunks when there is no material.
 // Returns the rendered answer text (or null when the answer
 // came from a free-chat fallback that rendered itself), so
 // voice mode can speak it.
@@ -687,18 +759,26 @@ async function routeDocuments(text, opts) {
       if (nbId) { body.notebook_id = nbId; body.scope = { type: "notebook", notebook_id: nbId }; }
       else body.scope = { type: "library" };
       if (freeFallback) body.free_fallback = true;
+      // Stage F10 (session context): the thread's recent
+      // user messages ride along so /qa/ask answers in the
+      // session's language (F9's language.py), not the
+      // current question's script alone.
+      body.session_messages = sessionUserMessages();
       // Perf §3.4a: stream the answer like /agent/chat above
       // — token deltas into the pending bubble, the `done`
       // payload processed exactly like the non-stream response
       // below; ANY stream failure falls back to /qa/ask.
       let d = null;
       const acc = { text: "", threadId: tid, mode: threadMode };
+      let streamFailed = false;
       try {
         d = await streamJsonEvents("/qa/ask/stream", body, (type, data) => { if (type === "progress") sseChatProgress(acc, tid, type, data); else sseChatToken(acc, tid, type, data); });
       } catch (e) {
-        // Perf §106 (F-106-4): see askAgentChat — the fallback
-        // must leave a trace, or a broken stream is invisible.
-        try { console.warn("[stream] /qa/ask/stream failed, falling back to /qa/ask:", e && e.message ? e.message : e); } catch (warnErr) {}
+        // Perf §106 (F-106-4) + Stage F10: see askAgentChat
+        // — the fallback must leave a trace, and the reply
+        // is stamped streamFallback so the bubble notes it.
+        streamFailed = true;
+        noteStreamFailure("/qa/ask/stream", e);
         try {
           d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body) });
@@ -711,7 +791,7 @@ async function routeDocuments(text, opts) {
       // marker in the answer text — render it as-is, with no
       // abstention check (a free answer is never an abstention).
       if (d && d.free_fallback === true) {
-        addChatMsg("bot", d.answer, { source: "free", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
+        addChatMsg("bot", d.answer, { source: "free", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true, streamFallback: streamFailed });
         maybeExtractMemories(text);
         return d.answer;
       }
@@ -723,7 +803,7 @@ async function routeDocuments(text, opts) {
         // marked — it is labelled model knowledge, not a
         // grounded answer.
         const marked = markUnsourcedNumbers(d.answer, d.retrieved);
-        addChatMsg("bot", marked, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true });
+        addChatMsg("bot", marked, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, staleContext: d.stale_context === true, streamFallback: streamFailed });
         maybeExtractMemories(text);
         return marked;
       }
@@ -742,17 +822,21 @@ async function routeDocuments(text, opts) {
         // a second call; the retry in askAgentChat is only the
         // safety net for callers that forget this flag).
         // §94 (item 7): sent as free, stamped with the
-        // thread's mode (see threadMode above).
-        const fb = await askAgentChat(text, { mode: threadMode, toolMode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, freeFallbackMarker: true, threadId: tid, noDocuments: true });
+        // thread's mode (see threadMode above). Stage F10:
+        // opts.materialContext (an attached file's text) is
+        // working material — it rides UNGATED; only when
+        // there is none does the relevance gate decide
+        // whether the retrieved chunks ride along.
+        const fb = await askAgentChat(text, { mode: threadMode, toolMode: "free", context: opts.materialContext || (docContextRelevant(text, d) ? ragContext(d) : null), freeFallbackMarker: true, threadId: tid, noDocuments: true });
         return (fb && fb.reply) || null;
       }
       if (noFallback) {
-        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid });
+        addChatMsg("bot", d.answer, { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: threadMode, threadId: tid, streamFallback: streamFailed });
         return d.answer;
       }
       // §94 (item 7): sent as free, stamped with the
       // thread's mode (see threadMode above).
-      const fb2 = await askAgentChat(text, { mode: threadMode, toolMode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId: tid, noDocuments: true });
+      const fb2 = await askAgentChat(text, { mode: threadMode, toolMode: "free", context: opts.materialContext || (docContextRelevant(text, d) ? ragContext(d) : null), threadId: tid, noDocuments: true });
       return (fb2 && fb2.reply) || null;
     } catch (e) {
       if (noFallback) {
@@ -861,43 +945,36 @@ async function sendChat() {
       try { up = await api("/qa/upload", { method: "POST", body: fd }); }
       catch (e) { typing.remove(); addChatMsg("bot", (e && e.signedOut) ? t("auth_need_sign_in") : t("tut_error") + (e.message || String(e)), { threadId }); return; }
       typing.remove();
+      // Stage F10 (attachments as working material): the
+      // upload returns the file's extracted text
+      // (up.text, capped 12,000 chars) — cache it per
+      // thread so this turn AND its follow-ups carry the
+      // file as working material. The library snapshot is
+      // stale after an upload: force the re-fetch so the
+      // RAG path below sees the new document.
+      _lastDocs = null;
+      const material = (up && up.text) ? { text: up.text, source: file.name } : null;
+      if (material) rememberAttachedMaterial(threadId, material.text, material.source);
       if (!text) {
         addChatMsg("bot", t("chat_uploaded_noq", { name: file.name, c: up.chunks_indexed }), { threadId });
         return;
       }
       const t2 = addChatTyping(threadId);
       try {
-        // Perf §3.4a: stream the RAG answer like routeDocuments
-        // above; ANY stream failure falls back to /qa/ask.
-        let d = null;
-        const acc = { text: "", threadId, mode: currentMode };
-        try {
-          d = await streamJsonEvents("/qa/ask/stream", { question: text }, (type, data) => { if (type === "progress") sseChatProgress(acc, threadId, type, data); else sseChatToken(acc, threadId, type, data); });
-        } catch (e) {
-          // Perf §106 (F-106-4): see askAgentChat — the fallback
-          // must leave a trace, or a broken stream is invisible.
-          try { console.warn("[stream] /qa/ask/stream failed, falling back to /qa/ask:", e && e.message ? e.message : e); } catch (warnErr) {}
-          try {
-            d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ question: text }) });
-          } finally {
-            hideStreamBubble();
-          }
-        }
-        hideStreamBubble();
-        if (!isRagAbstention(d)) {
-          // §100 (F-07): see routeDocuments — a derived
-          // number in a grounded answer carries the
-          // "unsourced" mark.
-          addChatMsg("bot", markUnsourcedNumbers(d.answer, d.retrieved), { source: "rag", citations: d.citations || [], meta: d.mode || null, mode: currentMode, threadId });
+        // Stage F10: the file is MATERIAL, not only a
+        // document to ask questions about. A generative
+        // task (write / explain / code / ...) gets the
+        // file's text as the agent's working material
+        // with NO relevance gate — the attachment itself
+        // is the relevance signal — so a CV attached in
+        // Writing mode produces a letter from the CV's
+        // facts, never a [Your Name] template. The RAG
+        // path stays for questions ABOUT the document
+        // (documents / free / research / ... modes).
+        if (material && ["writing", "tutor", "coding", "voice", "summarize", "translate", "quiz", "study_plan", "socratic"].includes(currentMode)) {
+          await askAgentChat(text, { mode: currentMode, context: material, threadId, noDocuments: true });
         } else {
-          // §91: plain free fallback after a documents attempt
-          // — no use_documents (see routeDocuments).
-          // §94 (item 7): sent as free, stamped with the mode
-          // the user message was sent in (currentMode), so a
-          // file+question fallback in a documents thread does
-          // not flip the thread's badge to Free chat.
-          await askAgentChat(text, { mode: currentMode, toolMode: "free", context: docContextRelevant(text, d) ? ragContext(d) : null, threadId, noDocuments: true });
+          await routeDocuments(text, { mode: currentMode, freeFallback: currentMode === "documents" ? true : pillDocuments, forceLibrary: true, threadId, materialContext: material });
         }
       } catch (e) { addChatMsg("bot", t("tut_error") + (e.message || String(e)), { threadId }); }
       finally { t2.remove(); }

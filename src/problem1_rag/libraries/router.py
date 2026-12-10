@@ -18,11 +18,17 @@ working provider's results are returned.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import queue
+import threading
 import uuid
+from collections.abc import Iterator
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import get_settings
@@ -275,6 +281,11 @@ class CompareRequest(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=20)
     deepthink: bool = False
     deepthink_effort: str | None = None
+    # Stage F10 (session context): the thread's recent user
+    # messages, sent by the client — the comparison's language
+    # follows the whole session, never the hard Arabic rule
+    # alone. Absent = the question alone decides.
+    session_messages: list[str] | None = None
 
 
 class CompareResponse(BaseModel):
@@ -317,6 +328,8 @@ class ResearchRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=256, le=4000)
     deepthink: bool = False
     deepthink_effort: str | None = None
+    # Stage F10 (session context): see CompareRequest.
+    session_messages: list[str] | None = None
 
 
 class ThemeOut(BaseModel):
@@ -397,7 +410,8 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
             limit=body.limit, service=get_service(),
             chat=chat, chat_available=chat_available,
             deepthink=body.deepthink,
-            deepthink_effort=body.deepthink_effort)
+            deepthink_effort=body.deepthink_effort,
+            session_messages=body.session_messages)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(
@@ -407,6 +421,14 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
         out["disagreement_found"],
         {n: r["status"] for n, r in out["providers"].items()},
         extra={"event": "libraries_compare", "request_id": request_id})
+    return _compare_response(request_id, body, out)
+
+
+def _compare_response(request_id: str, body: CompareRequest,
+                      out: dict) -> CompareResponse:
+    """The CompareResponse shape, shared by the plain and the
+    streaming endpoint — the `done` payload is exactly what
+    POST /libraries/compare returns."""
     return CompareResponse(
         request_id=request_id, question=body.question.strip(),
         source_scope=body.source_scope,
@@ -426,6 +448,91 @@ async def compare_libraries(body: CompareRequest) -> CompareResponse:
         deepthink_effort=out.get("deepthink_effort"))
 
 
+def _sse_event(event: str, data: str) -> str:
+    """One SSE frame (same contract as /qa/ask/stream):
+    `event: <name>` + a single-line JSON `data:` + a blank
+    line. json.dumps never emits a literal newline, so one
+    frame is always exactly three lines."""
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+def _stream_response(events: "queue.Queue") -> StreamingResponse:
+    """Drain a (kind, payload) queue as SSE: `token`
+    {"text": ...} deltas in order, then one `done` with the
+    full payload, or one `error` {"message": ...}."""
+    def _generate() -> Iterator[str]:
+        while True:
+            kind, payload = events.get()
+            if kind == "token":
+                yield _sse_event(
+                    "token",
+                    json.dumps({"text": payload}, ensure_ascii=False))
+            elif kind == "done":
+                yield _sse_event(
+                    "done", json.dumps(payload, ensure_ascii=False))
+                return
+            else:  # error
+                yield _sse_event(
+                    "error", json.dumps(payload, ensure_ascii=False))
+                return
+
+    return StreamingResponse(
+        _generate(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache",
+                 "X-Accel-Buffering": "no"})
+
+
+@router.post("/compare/stream")
+def compare_libraries_stream(body: CompareRequest):
+    """Streaming twin of POST /libraries/compare (Stage F10):
+    the same request body, the same turn — but the
+    comparison arrives as Server-Sent Events with the same
+    contract as /qa/ask/stream: `token` {"text": ...}
+    deltas from the comparison generation call, then `done`
+    with the FULL CompareResponse payload exactly as
+    /libraries/compare returns it (sections, groups,
+    citations), or `error` {"message": ...}. The client
+    renders the structured payload from `done`, never from
+    the token stream — the token text is progressive display
+    only. A DeepThink turn streams no tokens (the reasoning
+    path takes no token callback) and its answer rides in
+    `done`. The turn runs in a worker thread (asyncio.run)
+    and pushes into a queue the generator drains. A
+    ValueError inside the turn (bad input) surfaces as an
+    `error` event; the client's fallback to the plain call
+    then returns the real 400."""
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=400,
+                            detail="question must not be empty.")
+    events: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        try:
+            from .research import compare_from_libraries
+            chat, chat_available = _llm_for_request()
+            out = asyncio.run(compare_from_libraries(
+                question=question, source_scope=body.source_scope,
+                book_id=body.book_id, limit=body.limit,
+                service=get_service(), chat=chat,
+                chat_available=chat_available,
+                deepthink=body.deepthink,
+                deepthink_effort=body.deepthink_effort,
+                session_messages=body.session_messages,
+                on_token=lambda text: events.put(("token", text))))
+            events.put(("done", _compare_response(
+                request_id, body, out).model_dump()))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+    return _stream_response(events)
+
+
 @router.post("/research", response_model=ResearchResponse)
 async def research_libraries(body: ResearchRequest) -> ResearchResponse:
     request_id = _request_id()
@@ -441,7 +548,8 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
             max_tokens=body.max_tokens, service=get_service(),
             chat=chat, chat_available=chat_available,
             deepthink=body.deepthink,
-            deepthink_effort=body.deepthink_effort)
+            deepthink_effort=body.deepthink_effort,
+            session_messages=body.session_messages)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(
@@ -451,6 +559,14 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
         len(out["themes"]),
         {n: r["status"] for n, r in out["providers"].items()},
         extra={"event": "libraries_research", "request_id": request_id})
+    return _research_response(request_id, body, out)
+
+
+def _research_response(request_id: str, body: ResearchRequest,
+                       out: dict) -> ResearchResponse:
+    """The ResearchResponse shape, shared by the plain and
+    the streaming endpoint — the `done` payload is exactly
+    what POST /libraries/research returns."""
     return ResearchResponse(
         request_id=request_id, topic=body.topic.strip(),
         source_scope=body.source_scope,
@@ -469,3 +585,46 @@ async def research_libraries(body: ResearchRequest) -> ResearchResponse:
         thinking=out.get("thinking"),
         deepthink_status=out.get("deepthink_status"),
         deepthink_effort=out.get("deepthink_effort"))
+
+
+@router.post("/research/stream")
+def research_libraries_stream(body: ResearchRequest):
+    """Streaming twin of POST /libraries/research (Stage
+    F10): same contract as /compare/stream above — `token`
+    deltas from the summary generation call, then `done`
+    with the FULL ResearchResponse payload exactly as
+    /libraries/research returns it (themes, bibliography,
+    groups, citations). A DeepThink turn streams no tokens
+    and its answer rides in `done`."""
+    request_id = _request_id()
+    _validate_deepthink_effort(body.deepthink_effort)
+    topic = body.topic.strip()
+    if not topic:
+        raise HTTPException(status_code=400,
+                            detail="topic must not be empty.")
+    events: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        try:
+            from .research import research_from_libraries
+            chat, chat_available = _llm_for_request()
+            out = asyncio.run(research_from_libraries(
+                topic=topic, source_scope=body.source_scope,
+                book_id=body.book_id,
+                max_searches=body.max_searches,
+                max_candidates=body.max_candidates,
+                max_tokens=body.max_tokens, service=get_service(),
+                chat=chat, chat_available=chat_available,
+                deepthink=body.deepthink,
+                deepthink_effort=body.deepthink_effort,
+                session_messages=body.session_messages,
+                on_token=lambda text: events.put(("token", text))))
+            events.put(("done", _research_response(
+                request_id, body, out).model_dump()))
+        except HTTPException as exc:
+            events.put(("error", {"message": str(exc.detail)}))
+        except Exception as exc:  # noqa: BLE001 - error event
+            events.put(("error", {"message": str(exc)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+    return _stream_response(events)

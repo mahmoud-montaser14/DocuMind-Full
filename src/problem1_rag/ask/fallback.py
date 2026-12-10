@@ -34,11 +34,14 @@ ABSTENTION_TEXT_AR = "لم أجد هذا في المستندات المرفوع�
 
 
 
-def _abstention_text(question: str) -> str:
+def _abstention_text(question: str, lang: str | None = None) -> str:
     """The user-facing abstention in the question's language
-    (Arabic-script presence decides, as everywhere else)."""
+    (Arabic-script presence decides, as everywhere else).
+    Stage F10: `lang` ("ar" / "en") is the session language
+    when the caller resolved it; without it the question's
+    language decides, as before."""
     return (ABSTENTION_TEXT_AR
-            if _question_language(question) == "ar"
+            if (lang or _question_language(question)) == "ar"
             else ABSTENTION_TEXT)
 
 
@@ -58,17 +61,22 @@ FREE_FALLBACK_MARKER_AR = ("المستندات لم تغطِّ هذا — إجا
 
 
 
-def _free_fallback_marker(question: str) -> str:
-    """The free-fallback marker in the question's language."""
+def _free_fallback_marker(question: str,
+                          lang: str | None = None) -> str:
+    """The free-fallback marker in the question's language.
+    Stage F10: `lang` is the session language when the caller
+    resolved it; without it the question's language decides,
+    as before."""
     return (FREE_FALLBACK_MARKER_AR
-            if _question_language(question) == "ar"
+            if (lang or _question_language(question)) == "ar"
             else FREE_FALLBACK_MARKER)
 
 
 
 def _free_fallback_answer(question: str,
                           inventory: str = "",
-                          deadline: float | None = None) -> str | None:
+                          deadline: float | None = None,
+                          lang: str | None = None) -> str | None:
     """A free answer from general knowledge for a question the
     documents do not cover (§86, Documents pill ON).
 
@@ -105,6 +113,16 @@ def _free_fallback_answer(question: str,
     if not llm.available():
         return None
     system = FREE_FALLBACK_SYSTEM_PROMPT
+    # Stage F10: the session language overrides the prompt's
+    # "same language as the question" rule when they differ —
+    # an Arabic session whose latest question is English words
+    # still gets an Arabic free answer.
+    if lang is not None and lang != _question_language(question):
+        system += ("\nAnswer in "
+                   + ("Arabic" if lang == "ar" else "English")
+                   + " — the conversation has been in that "
+                   "language, even though this question may be "
+                   "worded in the other language.")
     if inventory:
         system += (
             "\nThe user's document library contains these "
@@ -154,7 +172,7 @@ def _free_fallback_answer(question: str,
         if not answer or answer.strip() == ABSTENTION_TEXT:
             return None
         if _is_access_refusal(answer):
-            return _free_fallback_declined_text(question)
+            return _free_fallback_declined_text(question, lang=lang)
     return answer
 
 
@@ -220,12 +238,15 @@ def _is_access_refusal(answer: str) -> bool:
 
 
 
-def _generation_failed_text(question: str, timed_out: bool = False) -> str:
+def _generation_failed_text(question: str, timed_out: bool = False,
+                            lang: str | None = None) -> str:
     """Honest note when answerable retrieval could not be turned
     into an answer (§96, P1-4/P0-2): the model failed or the
     request deadline ran out. Localised like the abstention
-    text; never the bare 500 the generation call used to raise."""
-    if _question_language(question) == "ar":
+    text; never the bare 500 the generation call used to raise.
+    Stage F10: `lang` is the session language when the caller
+    resolved it."""
+    if (lang or _question_language(question)) == "ar":
         if timed_out:
             return ("وجدت مستندات ذات صلة بسؤالك، لكن النموذج لم "
                     "يرد في الوقت المتاح — جرّب مرة أخرى.")
@@ -240,23 +261,28 @@ def _generation_failed_text(question: str, timed_out: bool = False) -> str:
 
 
 
-def _free_fallback_declined_text(question: str) -> str:
+def _free_fallback_declined_text(question: str,
+                                 lang: str | None = None) -> str:
     """The free-fallback reply when the model declines twice
     (§88): an honest note that it declined to answer freely,
     in the question's language — the marker heads this, never
     a refusal, and the reply still carries no abstention
-    sentence."""
-    if _question_language(question) == "ar":
+    sentence. Stage F10: `lang` is the session language when
+    the caller resolved it."""
+    if (lang or _question_language(question)) == "ar":
         return "النموذج رفض الإجابة بحرية عن هذا السؤال."
     return "The model declined to answer this question freely."
 
 
 
-def _free_fallback_no_model_text(question: str) -> str:
+def _free_fallback_no_model_text(question: str,
+                                 lang: str | None = None) -> str:
     """The free-fallback reply when no model can answer (§86):
     the marker plus a short honest note, in the question's
-    language — still no abstention sentence anywhere."""
-    if _question_language(question) == "ar":
+    language — still no abstention sentence anywhere.
+    Stage F10: `lang` is the session language when the caller
+    resolved it."""
+    if (lang or _question_language(question)) == "ar":
         return "لا يتوفر نموذج لغوي حالياً للإجابة بحرية."
     return ("No language model is available right now to answer "
             "freely.")

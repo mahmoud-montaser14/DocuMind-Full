@@ -330,8 +330,13 @@ function libMessageHtml(lib, answerText) {
     html += libGroupsHtml(lib.groups);
     const bib = Array.isArray(lib.bibliography) ? lib.bibliography : [];
     if (bib.length) {
-      html += '<div class="lib-subhead">' + esc(t("lib_bibliography")) + ' (' + bib.length + ')</div>';
-      bib.forEach((c, i) => { html += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+      // Stage F10 (sources pill): the bibliography opens
+      // from the same "المصادر (N)" pill as every other
+      // sources list — the citation cards ride inside the
+      // panel, unchanged.
+      let items = "";
+      bib.forEach((c, i) => { items += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+      html += sourcesPillHtml(items, bib.length);
     } else if (!lib.error) {
       html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
     }
@@ -339,8 +344,10 @@ function libMessageHtml(lib, answerText) {
   } else {
     const citations = Array.isArray(lib.citations) ? lib.citations : [];
     if (citations.length) {
-      html += '<div class="lib-subhead">' + esc(t("lib_sources")) + ' (' + citations.length + ')</div>';
-      citations.forEach((c, i) => { html += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+      // Stage F10 (sources pill): see the research branch.
+      let items = "";
+      citations.forEach((c, i) => { items += libCitationHtml(c, i, libExcerptFor(lib, c.evidence_id)); });
+      html += sourcesPillHtml(items, citations.length);
     } else if (!lib.error) {
       html += '<div class="lib-note">' + esc(t("lib_empty")) + '</div>';
     }
@@ -363,6 +370,29 @@ async function sendLibraries(text, opts) {
   // the user happens to be looking at now.
   const deepthinkSent = pillDeepthink && pillEnabled(threadMode, "deepthink");
   const typing = addChatTyping(tid);
+  // Stage F10 (streaming everywhere): try the stream first —
+  // token deltas paint the bubble word by word; ANY failure
+  // falls back to the plain POST and stamps streamFallback
+  // so the reply carries an honest note. DeepThink answers
+  // ride in `done` (no tokens), so the bubble stays up
+  // silently until then — the typing indicator was already
+  // removed by the first token or by the fallback.
+  async function streamOrFetch(path, body, fallbackPath) {
+    const acc = { text: "", threadId: tid, mode: threadMode };
+    try {
+      const d = await streamJsonEvents(path, body, (type, data) => { if (type === "progress") sseChatProgress(acc, tid, type, data); else sseChatToken(acc, tid, type, data); });
+      hideStreamBubble();
+      return { d, streamFailed: false };
+    } catch (e) {
+      noteStreamFailure(path, e);
+      try {
+        const d = await api(fallbackPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        return { d, streamFailed: true };
+      } finally {
+        hideStreamBubble();
+      }
+    }
+  }
   try {
     if (lm === "compare") {
       // Stage C (item 1): no client-side limit — the server
@@ -371,7 +401,12 @@ async function sendLibraries(text, opts) {
       const body = { question: text, source_scope: scope };
       if (bookId) body.book_id = bookId;
       if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
-      const d = await api("/libraries/compare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      // Stage F10 (session context): the thread's recent
+      // user messages ride along so the answer follows the
+      // session's language (F9's language.py), never the
+      // question's script alone.
+      body.session_messages = sessionUserMessages();
+      const { d, streamFailed } = await streamOrFetch("/libraries/compare/stream", body, "/libraries/compare");
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
       // Stage C (item 3): the flat comparison text carries
@@ -393,6 +428,7 @@ async function sendLibraries(text, opts) {
         // for a server that reports no status at all.
         deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.single_source && !d.deepthink_status)
           ? t("deepthink_no_thinking") : null,
+        streamFallback: streamFailed,
         lib: { kind: "compare", sections: cmpSections, groups: d.groups || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, disagreement_found: (d.disagreement_found === undefined ? null : d.disagreement_found), single_source: !!d.single_source, empty: !(d.comparison && d.comparison.trim()) } });
       maybeExtractMemories(text);
       return;
@@ -401,7 +437,8 @@ async function sendLibraries(text, opts) {
       const body = { topic: text, source_scope: scope, max_searches: 5, max_candidates: 20 };
       if (bookId) body.book_id = bookId;
       if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
-      const d = await api("/libraries/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      body.session_messages = sessionUserMessages();
+      const { d, streamFailed } = await streamOrFetch("/libraries/research/stream", body, "/libraries/research");
       typing.remove();
       updateLibProvidersFromResponse(d.providers);
       // Stage C (item 3): render the summary as lead prose
@@ -420,13 +457,15 @@ async function sendLibraries(text, opts) {
         // server reports no status at all.
         deepthinkNote: (!d.thinking && deepthinkSent && !d.insufficient_evidence && !d.deepthink_status)
           ? t("deepthink_no_thinking") : null,
+        streamFallback: streamFailed,
         lib: { kind: "research", themes: resThemes, groups: d.groups || [], bibliography: d.bibliography || [], citations: d.citations || [], retrieved: d.retrieved || [], providers: d.providers || {}, partial_failure: !!d.partial_failure, insufficient_evidence: !!d.insufficient_evidence, coverage_note: d.coverage_note || "", empty: !(d.summary && d.summary.trim()) } });
       maybeExtractMemories(text);
       return;
     }
     const body = { question: text, scope: { type: "libraries", source_scope: scope, book_id: bookId } };
     if (deepthinkSent) { body.deepthink = true; body.deepthink_effort = pillEffort; }
-    const d = await api("/qa/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    body.session_messages = sessionUserMessages();
+    const { d, streamFailed } = await streamOrFetch("/qa/ask/stream", body, "/qa/ask");
     typing.remove();
     const libProviders = (d.libraries && d.libraries.providers) || {};
     updateLibProvidersFromResponse(libProviders);
@@ -440,6 +479,7 @@ async function sendLibraries(text, opts) {
       // server reports no status at all.
       deepthinkNote: (!d.thinking && deepthinkSent && !d.abstained && !d.insufficient_evidence && !d.deepthink_status)
         ? t("deepthink_no_thinking") : null,
+      streamFallback: streamFailed,
       lib: { kind: "question", citations: d.citations || [], retrieved: d.retrieved || [], providers: libProviders, partial_failure: !!(d.libraries && d.libraries.partial_failure), insufficient_evidence: !!d.insufficient_evidence, abstained: !!d.abstained, empty: !(d.citations && d.citations.length) } });
     maybeExtractMemories(text);
   } catch (e) {
