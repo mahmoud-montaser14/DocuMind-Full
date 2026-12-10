@@ -203,6 +203,31 @@ function buildMindmapTree(tree) {
   addNode(tree, ul, 0);
   return ul;
 }
+// Studio round: the print deck for the PDF export — one
+// section per slide, in deck order, each on its own printed
+// page (see the @media print rules in css/app.css). Built
+// from the slide DATA, not from the viewer DOM, so every
+// slide prints even though the viewer only ever renders one
+// at a time. display:none on screen; removed after printing.
+function buildPrintDeck(slides) {
+  const deck = document.createElement("div");
+  deck.className = "nb-print-deck";
+  deck.setAttribute("aria-hidden", "true");
+  (slides || []).forEach((s) => {
+    const sec = document.createElement("section");
+    sec.className = "nb-print-slide";
+    sec.dir = isArabicText(((s.title || "") + " " + (s.bullets || []).join(" "))) ? "rtl" : "ltr";
+    const title = document.createElement("h2");
+    title.className = "nb-print-slide-title";
+    title.textContent = s.title || "";
+    sec.appendChild(title);
+    const ul = document.createElement("ul");
+    (s.bullets || []).forEach((b) => { const li = document.createElement("li"); li.textContent = b; ul.appendChild(li); });
+    sec.appendChild(ul);
+    deck.appendChild(sec);
+  });
+  return deck;
+}
 function buildSlideViewer(m) {
   const slides = m.slides || [];
   const wrap = document.createElement("div");
@@ -253,10 +278,19 @@ function buildSlideViewer(m) {
   next.addEventListener("click", () => { if (idx < slides.length - 1) { idx++; render(); } });
   fs.addEventListener("click", () => { try { if (wrap.requestFullscreen) wrap.requestFullscreen(); } catch (e) {} });
   printBtn.addEventListener("click", () => {
-    wrap.classList.add("nb-printing");
-    const done = () => { wrap.classList.remove("nb-printing"); window.removeEventListener("afterprint", done); };
+    // Studio round: the viewer renders ONE slide at a time, so
+    // printing the viewer could only ever print that slide —
+    // and the old print CSS hid the rest with visibility:hidden,
+    // which keeps layout space, so the PDF was slide 1 + blank
+    // pages. Instead, build a print-only deck with EVERY slide
+    // (one section per slide, page break between them) and print
+    // that; the deck is display:none on screen and removed
+    // after printing.
+    const deck = buildPrintDeck(slides);
+    document.body.appendChild(deck);
+    const done = () => { deck.remove(); window.removeEventListener("afterprint", done); };
     window.addEventListener("afterprint", done);
-    window.print();
+    try { window.print(); } catch (e) { done(); }
   });
   controls.appendChild(prev);
   controls.appendChild(counter);

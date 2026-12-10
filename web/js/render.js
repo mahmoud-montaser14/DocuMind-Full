@@ -607,7 +607,14 @@ function buildMessageNode(m, opts) {
   // §97 (item 11): the new Studio kinds render their
   // structured data (tree / slides / tables+charts) from
   // the message, like the deck above.
-  if (m.who === "bot" && m.kind === "mindmap" && m.tree) div.appendChild(buildMindmapTree(m.tree));
+  if (m.who === "bot" && m.kind === "mindmap" && m.tree) {
+    // Studio round: the graphical node-link map replaces the
+    // old collapsible tree; the tree stays only as the fallback
+    // when the graph cannot render (empty tree) or the module
+    // failed to load.
+    const graph = (typeof buildMindmapGraph === "function") ? buildMindmapGraph(m.tree) : null;
+    div.appendChild(graph || buildMindmapTree(m.tree));
+  }
   if (m.who === "bot" && m.kind === "slides" && Array.isArray(m.slides) && m.slides.length) div.appendChild(buildSlideViewer(m));
   if (m.who === "bot" && m.kind === "datatable" && ((Array.isArray(m.tables) && m.tables.length) || (Array.isArray(m.charts) && m.charts.length))) div.appendChild(buildDatatableView(m));
   // Decision 76: an audio-overview message carries the player
