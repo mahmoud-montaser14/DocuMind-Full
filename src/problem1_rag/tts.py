@@ -215,8 +215,11 @@ def speak_short(req: SpeakRequest,
     if not isinstance(user, Principal):
         user = Principal()
     if user.anonymous:
+        # F16: the old detail ("Speech is not configured.")
+        # masked the real cause — anonymous callers must sign
+        # in; speech itself may be perfectly configured.
         raise HTTPException(status_code=503,
-                            detail="Speech is not configured.")
+                            detail="Sign in to use server speech.")
     text = " ".join((req.text or "").split())
     if not text:
         raise HTTPException(status_code=400,

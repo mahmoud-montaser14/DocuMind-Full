@@ -6,7 +6,12 @@
 
 
 async function api(path, options) {
-  const isAuthed = /^\/(qa|chat|memory|notebooks|quota|agent)(\/|$)/.test(path);
+  // F16: /tts and /audio/* are account-only server-side
+  // (require_account_user) but were missing here, so no
+  // Bearer token ever rode along — even signed-in users hit
+  // the anonymous 401/503 and the voice note blamed the
+  // server generically (phone screenshot 2026-12-11).
+  const isAuthed = /^\/(qa|chat|memory|notebooks|quota|agent|tts|audio)(\/|$)/.test(path);
   // §94 (item 6): whether a session was live when this call
   // started. A 401 for a user who was ALREADY signed out (no
   // session at all) must not wipe the open thread — there is
@@ -44,7 +49,11 @@ async function api(path, options) {
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok) {
     const detail = data && data.detail ? data.detail : t("api_error", { status: res.status });
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    // F16: carry the HTTP status so callers can name the real
+    // cause (401/503 on /tts = sign in, not "server failed").
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -107,7 +116,7 @@ function fetchWithAuth(path, options) {
   // the HTTP cache — a stale cached GET /memory made a deleted
   // memory reappear in the UI until a fresh app load.
   opts.cache = "no-store";
-  if (/^\/(qa|chat|memory|notebooks|quota|agent)(\/|$)/.test(path)) {
+  if (/^\/(qa|chat|memory|notebooks|quota|agent|tts|audio)(\/|$)/.test(path)) {
     const s = authSession();
     if (s && s.access_token) {
       opts.headers = Object.assign({}, opts.headers, { "Authorization": "Bearer " + s.access_token });
@@ -180,7 +189,7 @@ window.__perfCacheClearAll = () => { for (const k of Object.keys(PERF_CACHE_TTL_
 // event, the stream ending with no `done`) throws, and the
 // caller falls back to the existing non-stream call.
 async function fetchStream(path, options) {
-  const isAuthed = /^\/(qa|chat|memory|notebooks|quota|agent)(\/|$)/.test(path);
+  const isAuthed = /^\/(qa|chat|memory|notebooks|quota|agent|tts|audio)(\/|$)/.test(path);
   if (isAuthed) {
     const s = authSession();
     if (s && s.access_token && s.expires_at && s.expires_at - Date.now() < 60000) {

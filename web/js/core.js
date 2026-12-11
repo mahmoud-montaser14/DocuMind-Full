@@ -474,6 +474,22 @@ function md(text) {
 
 let uiLang = "en";
 let uiTheme = "light";
+// F16 (phone screenshot 2026-12-11): a fresh origin (the
+// branch preview) has no stored language, and the UI
+// defaulted to English on an Arabic phone — which also
+// poisoned the STT hint. First visit now follows the
+// browser's language list: any Arabic preference (ar, ar-EG,
+// ...) opens Arabic; anything else English. A stored
+// preference always wins (boot.js). Pure, harness-tested.
+function browserDefaultLang(langs) {
+  const list = Array.isArray(langs) ? langs : [langs];
+  for (const tag of list) {
+    const base = String(tag || "").toLowerCase().split("-")[0];
+    if (base === "ar") return "ar";
+    if (base) return "en";
+  }
+  return "en";
+}
 // Unified modes: the current mode + document scope are declared
 // EARLY (not in the modes block below) because loadConfig() runs
 // during initial load, before that block executes.

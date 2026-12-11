@@ -129,7 +129,9 @@ def test_step_tag_wiring_present():
     assert "tvFailStep" in tts, "live-voice note must name the failing step"
     assert "window.__tinyVocaLastError" in tts
     espeak = ESPEAK_JS.read_text(encoding="utf-8")
-    assert "DATA_TIMEOUT_MS" in espeak
+    # F16: fixed total cap → stall timeout (slow-but-alive
+    # downloads must complete; Cache Storage after).
+    assert "DATA_STALL_MS" in espeak
     assert "AbortController" in espeak
 
 
@@ -337,6 +339,10 @@ def test_diagnose_reports_espeak_step():
 
 
 def test_failed_session_does_not_poison_retry():
+    # F16: session creation retries ONCE internally, so a
+    # single transient create failure now resolves on the
+    # first call; the no-poison property (a later call still
+    # works) is unchanged.
     r = _run_node({"action": "retry-session", "sessionCreate": "fail-once"})
-    assert (r.get("first") or {}).get("rejected") is True, r
+    assert (r.get("first") or {}).get("resolved") is True, r
     assert (r.get("second") or {}).get("resolved") is True, r

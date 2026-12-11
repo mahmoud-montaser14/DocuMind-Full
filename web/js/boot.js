@@ -60,6 +60,13 @@ applyPills();
     storedLang = localStorage.getItem("documind-lang");
     storedTheme = localStorage.getItem("documind-theme");
   } catch (e) {}
-  applyLang(storedLang === "ar" ? "ar" : "en");
+  // F16: stored preference wins; first visit follows the
+  // browser language (Arabic phone → Arabic UI) instead of
+  // always English.
+  applyLang(storedLang === "ar" || storedLang === "en"
+    ? storedLang
+    : browserDefaultLang(
+        (navigator.languages && navigator.languages.length)
+          ? navigator.languages : [navigator.language]));
   applyTheme(storedTheme === "dark" ? "dark" : "light");
 })();

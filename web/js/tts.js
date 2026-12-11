@@ -304,6 +304,9 @@ window.__voiceLive = voiceLive;
 // turn. Opt-in per session — every session starts on Orpheus.
 let voiceLiveTinyVoca = false;
 function syncTinyVocaToggle() {
+  // F16: mirror on window so composer.js (STT hint priority)
+  // can read the toggle without a TDZ hazard on this let.
+  try { window.__voiceLiveTinyVoca = voiceLiveTinyVoca; } catch (e) {}
   const b = $("voice-tinyvoca-btn");
   if (!b) return;
   b.setAttribute("aria-pressed", voiceLiveTinyVoca ? "true" : "false");
@@ -499,7 +502,7 @@ async function voiceLiveOnRecording(blob) {
   try {
     const wav = await blobToWav16k(blob);
     if (!voiceLive.active || session !== voiceLiveSession) return;
-    const job = await transcribeAudioFile(new File([wav], "recording.wav", { type: "audio/wav" }));
+    const job = await transcribeAudioFile(new File([wav], "recording.wav", { type: "audio/wav" }), { retryGarbage: true });
     transcript = ((job.result && job.result.transcript) || "").trim();
   } catch (e) {
     if (!voiceLive.active || session !== voiceLiveSession) return;
@@ -701,6 +704,17 @@ function voiceSpeakableExcerpt(text) {
 // {engine, voice} the moment playback STARTS, so a caller
 // can label the voice that is actually speaking instead of
 // waiting for the turn to end (§97 3e).
+// F16: name the REAL /tts failure cause. Anonymous /tts
+// answers 401 (auth configured, no token) or 503 (auth
+// unconfigured) — both mean "sign in", and the old note
+// ("server speech request failed") hid that completely on
+// the phone. Pure mapping, harness-tested.
+function ttsFailureStep(err) {
+  if (err && (err.signedOut || err.status === 401 || err.status === 503)) {
+    return "tts-signin";
+  }
+  return "tts-request";
+}
 function speakReplyAwait(text, lang, onEngine) {
   stopShortSpeech();
   pauseLogAudio();
@@ -752,7 +766,7 @@ function speakReplyAwait(text, lang, onEngine) {
         finish(okResult);
       }
     });
-  }).catch((e) => fail("tts-request", (e && e.message) || ""));
+  }).catch((e) => fail(ttsFailureStep(e), (e && e.message) || ""));
 }
 $("voice-end-btn").addEventListener("click", () => closeVoiceLive());
 $("voice-tinyvoca-btn").addEventListener("click", () => {
@@ -770,7 +784,17 @@ $("voice-tinyvoca-btn").addEventListener("click", () => {
   // turn it on never pay the downloads.
   if (voiceLiveTinyVoca && window.TinyVoca && typeof window.TinyVoca.init === "function") {
     try {
-      const r = window.TinyVoca.init();
+      // F16: first download shows honest progress in the
+      // note (model + pronunciation data, cached after) —
+      // on a slow connection the old silent wait read as a
+      // hang, then a hard failure at the 60 s timeout.
+      const r = window.TinyVoca.init((p) => {
+        if (!voiceLive.active || !voiceLiveTinyVoca) return;
+        if (p && p.phase === "download") {
+          voiceLiveNote(t("voice_downloading_voice",
+            { pct: Math.round((p.fraction || 0) * 100) }));
+        }
+      });
       if (r && typeof r.then === "function") r.then((ok) => {
         if (!ok && voiceLive.active) {
           const last = (window.TinyVoca && window.TinyVoca.lastError) || null;

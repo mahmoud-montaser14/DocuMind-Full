@@ -104,7 +104,19 @@
   var TOKEN_PUNCT_MIN = 5;
   var TOKEN_PUNCT_MAX = 11;
   var LOAD_TIMEOUT_MS = 20000;
-  var SESSION_TIMEOUT_MS = 60000;
+  // F16: session creation from cached bytes is fast; the old
+  // 60 s cap covered the 23 MB model DOWNLOAD too, which at
+  // the observed ~71 KB/s phone connection needs ~5-6 min —
+  // it hard-failed with "تعذّر تحميل نموذج الصوت" every time.
+  // Downloads now run through the asset cache below with
+  // progress + stall detection; this timeout only bounds
+  // ORT session creation itself (URL fallback path included).
+  var SESSION_TIMEOUT_MS = 600000;
+  var ORT_WASM_FILE = "ort-wasm-simd.wasm";
+  var ASSET_CACHE_NAME = "documind-tinyvoca-v1";
+  // A download that moves no bytes for this long is stalled,
+  // however slow-but-alive it was before (71 KB/s is alive).
+  var DOWNLOAD_STALL_MS = 60000;
 
   // §106 step tags: every pipeline failure carries a `step` so the
   // caller (and the console) can say WHICH stage failed instead of a
@@ -133,8 +145,120 @@
   var _supportedCache = null; // null = unchecked, else boolean
   var _sessionPromise = null;
   var _diacritizeCache = new Map();
+  var _progressListener = null;
 
   function _isFn(v) { return typeof v === "function"; }
+
+  // F16 asset persistence (phone screenshot 2026-12-11): the
+  // model (23 MB, Hugging Face), the ORT wasm and the espeak
+  // data (41 MB arz_dict) relied on the HTTP cache — the HF
+  // resolve 302 to a signed CDN URL is cache-unfriendly, so
+  // slow connections re-downloaded and timed out. Assets now
+  // fetch ONCE through Cache Storage and serve from disk
+  // after, with download progress reported to the page
+  // (init(onProgress) / setProgressListener) instead of a
+  // silent wait ending in a hard failure. No Cache Storage
+  // (old browser, node harness) → null, and callers keep
+  // their previous URL/fetch path unchanged.
+  function setProgressListener(fn) {
+    _progressListener = _isFn(fn) ? fn : null;
+  }
+  function _reportProgress(label, loaded, total, cached) {
+    if (!_progressListener) return;
+    try {
+      _progressListener({
+        phase: cached ? "cached" : "download",
+        label: label,
+        loaded: loaded,
+        total: total || 0,
+        fraction: total ? Math.min(1, loaded / total) : 0,
+      });
+    } catch (e) { /* a listener must never fail a download */ }
+  }
+  function _assetCacheAvailable() {
+    return typeof caches !== "undefined" && caches &&
+      _isFn(caches.open) && typeof fetch === "function";
+  }
+  async function _fetchWithProgress(url, label) {
+    var ctrl = (typeof AbortController !== "undefined")
+      ? new AbortController() : null;
+    var stallTimer = null;
+    var armStall = function () {
+      if (!ctrl) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(function () { ctrl.abort(); },
+        DOWNLOAD_STALL_MS);
+    };
+    try {
+      armStall();
+      var res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      if (!res.ok) throw new Error("HTTP " + res.status + " for " + url);
+      var total = parseInt(
+        (res.headers && res.headers.get &&
+          res.headers.get("content-length")) || "0", 10) || 0;
+      if (!res.body || !_isFn(res.body.getReader)) {
+        var buf0 = await res.arrayBuffer();
+        _reportProgress(label, buf0.byteLength, total || buf0.byteLength);
+        return buf0;
+      }
+      var reader = res.body.getReader();
+      var chunks = [];
+      var loaded = 0;
+      for (;;) {
+        var part = await reader.read();
+        if (part.done) break;
+        armStall(); // bytes moved — slow is alive, stalled is not
+        chunks.push(part.value);
+        loaded += part.value.byteLength;
+        _reportProgress(label, loaded, total);
+      }
+      var out = new Uint8Array(loaded);
+      var off = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], off);
+        off += chunks[i].byteLength;
+      }
+      return out.buffer;
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+    }
+  }
+  // Bytes for an immutable asset URL, Cache Storage first.
+  // One retry on a failed download (transient network), then
+  // null so the caller falls back to its old path — a cache
+  // problem must never break the voice outright.
+  async function _fetchCachedBytes(url, label) {
+    if (!_assetCacheAvailable()) return null;
+    var cache = null;
+    try {
+      cache = await caches.open(ASSET_CACHE_NAME);
+      var hit = await cache.match(url);
+      if (hit) {
+        var hitBuf = await hit.arrayBuffer();
+        _reportProgress(label, hitBuf.byteLength, hitBuf.byteLength, true);
+        return hitBuf;
+      }
+    } catch (e) { cache = null; }
+    var lastErr = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var buf = await _fetchWithProgress(url, label);
+        if (cache) {
+          try {
+            await cache.put(url, new Response(buf.slice(0)));
+          } catch (e) { /* quota: serve uncached this time */ }
+        }
+        return buf;
+      } catch (e) { lastErr = e; }
+    }
+    try {
+      if (typeof console !== "undefined" && console.error) {
+        console.error("[tiny-voca] asset download failed " + url +
+          ": " + ((lastErr && lastErr.message) || lastErr));
+      }
+    } catch (e) {}
+    return null;
+  }
 
   function _loadScript(url) {
     if (_scriptCache[url]) return _scriptCache[url];
@@ -341,7 +465,11 @@
     var es = global.__tinyVocaEspeak;
     if (es && _isFn(es.verifyArzVoice)) {
       try {
-        await _withTimeout(es.verifyArzVoice(), 180000,
+        // F16: 41 MB arz_dict at ~71 KB/s needs ~10 min on
+        // first download (cached after); the old 180 s cap
+        // failed slow connections that were still alive.
+        // Stall detection inside the fetch is the real guard.
+        await _withTimeout(es.verifyArzVoice(), 900000,
           "tiny-voca: timed out verifying the espeak voice");
       } catch (e) { throw _tag("espeak", e); }
     }
@@ -355,7 +483,8 @@
   // 41 MB dict fetch landed mid-voice-turn; warming it here
   // (opt-in: Egyptian toggle ON) moves that cost to the
   // toggle tap, in parallel with the model session.
-  async function init() {
+  async function init(onProgress) {
+    if (_isFn(onProgress)) setProgressListener(onProgress);
     try {
       if (!(await supported())) return false;
       await Promise.all([_ensureSession(), _warmEspeak()]);
@@ -389,15 +518,44 @@
     if (_sessionPromise) return _sessionPromise;
     _sessionPromise = (async function () {
       var ort = await _ensureOrt();
-      var session;
-      try {
-        session = await _withTimeout(
-          ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"] }),
+      // F16: model + ORT wasm through the asset cache
+      // (progress + disk persistence), in parallel. Either
+      // coming back null (no Cache Storage / download
+      // failed) keeps the previous URL path for that piece.
+      var fetched = await Promise.all([
+        _fetchCachedBytes(MODEL_URL, "model"),
+        _fetchCachedBytes(ORT_WASM_PATH + ORT_WASM_FILE, "ort-wasm"),
+      ]);
+      var modelBytes = fetched[0];
+      var wasmBytes = fetched[1];
+      if (wasmBytes && ort.env && ort.env.wasm &&
+          typeof URL !== "undefined" && _isFn(URL.createObjectURL)) {
+        try {
+          var wasmUrl = URL.createObjectURL(
+            new Blob([wasmBytes], { type: "application/wasm" }));
+          var paths = {};
+          paths[ORT_WASM_FILE] = wasmUrl;
+          ort.env.wasm.wasmPaths = paths;
+        } catch (e) { /* string path hint stays */ }
+      }
+      var create = function () {
+        return _withTimeout(
+          ort.InferenceSession.create(
+            modelBytes || MODEL_URL, { executionProviders: ["wasm"] }),
           SESSION_TIMEOUT_MS,
           "tiny-voca: timed out loading the model"
         );
-      } catch (e) { throw _tag("ort-session", e); }
-      return session;
+      };
+      try {
+        return await create();
+      } catch (firstErr) {
+        // F16 session-creation retry: one fresh attempt
+        // (transient wasm compile / memory pressure on the
+        // phone) before the failure surfaces as ort-session.
+        try {
+          return await create();
+        } catch (e) { throw _tag("ort-session", e); }
+      }
     })();
     _sessionPromise.catch(function () { _sessionPromise = null; });
     return _sessionPromise;
@@ -657,6 +815,8 @@
     synthesizeChunks: synthesizeChunks,
     splitText: splitText,
     _diacritizeChunk: _diacritizeChunk,
+    _fetchCachedBytes: _fetchCachedBytes,
+    setProgressListener: setProgressListener,
     _resetCache: _resetCache,
     MODEL_URL: MODEL_URL,
     JSDELIVR_BASE: JSDELIVR_BASE,

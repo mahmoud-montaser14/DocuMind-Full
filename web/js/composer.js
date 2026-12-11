@@ -206,7 +206,7 @@ async function onMicStopped() {
   }
   const typing = addChatTyping();
   try {
-    const job = await transcribeAudioFile(new File([wav], "recording.wav", { type: "audio/wav" }));
+    const job = await transcribeAudioFile(new File([wav], "recording.wav", { type: "audio/wav" }), { retryGarbage: true });
     typing.remove();
     const transcript = (job.result && job.result.transcript) || "";
     $("chat-input").value = transcript;
@@ -219,24 +219,115 @@ async function onMicStopped() {
   }
 }
 
-async function transcribeAudioFile(file) {
-  const fd = new FormData();
-  fd.append("file", file);
-  // §97 (Task 2): the UI language rides as a hint so Arabic
-  // speech is transcribed in Arabic script, never Latin
-  // transliteration ("Salaamu alaikum..."). The transcript is
-  // never relabelled or post-edited client-side — the hint
-  // only. A non-2-letter value sends nothing: the server
-  // fails open to auto-detect.
-  if (/^[a-z]{2}$/i.test(uiLang || "")) fd.append("language", String(uiLang).toLowerCase());
-  let job = await api("/audio/jobs", { method: "POST", body: fd });
-  const t0 = Date.now();
-  while (job.status !== "done" && job.status !== "failed") {
-    if (Date.now() - t0 > 300000) throw new Error(t("aud_job_failed"));
-    await new Promise((r) => setTimeout(r, 2000));
-    job = await api("/audio/jobs/" + job.job_id);
+// F16 (phone screenshot 2026-12-11): the STT hint was the UI
+// language alone — a fresh preview origin defaulted the UI to
+// English, so Arabic speech was force-decoded as English and
+// came back as Latin gibberish with stray diacritics. The hint
+// now follows the strongest signal of what the user is
+// SPEAKING: (1) the Egyptian-voice toggle (on = Arabic speech
+// expected), (2) the session language (script of the user's
+// own recent messages in this thread), (3) the UI language.
+// Pure helpers, harness-tested with unlisted cases.
+function sessionLangFromMsgs(msgs) {
+  const userTexts = (msgs || [])
+    .filter((m) => m && m.who === "user" && (m.text || "").trim())
+    .slice(-5)
+    .map((m) => m.text)
+    .join(" ");
+  if (!userTexts) return null;
+  let ar = 0, lat = 0;
+  for (const ch of userTexts) {
+    if (/[\u0600-\u06FF]/.test(ch)) ar++;
+    else if (/[A-Za-z]/.test(ch)) lat++;
   }
-  if (job.status === "failed") throw new Error(job.error || t("aud_job_failed"));
+  if (!ar && !lat) return null;
+  return ar >= lat ? "ar" : "en";
+}
+function sttHintLang() {
+  if (window.__voiceLiveTinyVoca) return "ar";
+  const session = sessionLangFromMsgs(
+    typeof chatMsgs !== "undefined" ? chatMsgs : []);
+  if (session) return session;
+  return /^[a-z]{2}$/i.test(uiLang || "")
+    ? String(uiLang).toLowerCase() : null;
+}
+// F16 garbage detection, principled (script statistics, no
+// word list): when Whisper is forced into the wrong language
+// it still emits text, but in the wrong SCRIPT or with a
+// density of Latin-extended diacritics no real utterance in
+// the hinted language carries (Arabic forced through English
+// decode: "í zeyja kastu aõ meõ liõa aõ hvāra" — ~11% of
+// letters are Latin Extended; real English with a café or a
+// naïve sits near 1-2%). Score 0 = clean for the hinted
+// language, 1 = certainly wrong-script garbage:
+//  - hint "ar": Arabic speech must come back mostly in
+//    Arabic script; the Latin-letter share is the score
+//    (clean English under an Arabic hint scores 1 — retrying
+//    in English and keeping the cleaner transcript decides).
+//  - hint "en": the Latin-extended/combining-diacritic share
+//    of letters, scaled so ~15% density saturates at 1.
+// Short transcripts (<8 letters) never score — too little
+// evidence to spend a second STT call.
+function transcriptGarbageScore(text, lang) {
+  const s = String(text || "");
+  let ar = 0, lat = 0, exotic = 0;
+  for (const ch of s) {
+    if (/[\u0600-\u06FF]/.test(ch)) ar++;
+    else if (/[A-Za-z]/.test(ch)) lat++;
+    else if (/[\u00C0-\u024F\u0300-\u036F]/.test(ch)) { lat++; exotic++; }
+  }
+  const letters = ar + lat;
+  if (letters < 8) return 0;
+  if (lang === "ar") return lat / letters;
+  // Saturates at 15% exotic density; the retry threshold
+  // (0.5) trips above ~7.5% — above even accent-heavy real
+  // English (~6% with café/naïve/façade in one sentence),
+  // below forced-decode transliteration (~11%).
+  return Math.min(1, (exotic / letters) / 0.15);
+}
+const STT_GARBAGE_THRESHOLD = 0.5;
+
+async function transcribeAudioFile(file, opts) {
+  opts = opts || {};
+  const hint = opts.language || sttHintLang();
+  const runJob = async (lang) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    // The hint only — the transcript is never relabelled or
+    // post-edited client-side. No hint sends nothing: the
+    // server fails open to auto-detect.
+    if (lang) fd.append("language", lang);
+    let job = await api("/audio/jobs", { method: "POST", body: fd });
+    const t0 = Date.now();
+    while (job.status !== "done" && job.status !== "failed") {
+      if (Date.now() - t0 > 300000) throw new Error(t("aud_job_failed"));
+      await new Promise((r) => setTimeout(r, 2000));
+      job = await api("/audio/jobs/" + job.job_id);
+    }
+    if (job.status === "failed") throw new Error(job.error || t("aud_job_failed"));
+    return job;
+  };
+  const job = await runJob(hint);
+  // F16: one retry in the other language when the transcript
+  // looks like wrong-language garbage (mic paths opt in via
+  // retryGarbage — file uploads stay single-pass for cost).
+  // Keep whichever transcript scores cleaner for ITS hint;
+  // a failed retry keeps the first transcript, never an error.
+  if (opts.retryGarbage && (hint === "ar" || hint === "en")) {
+    const transcript = (job.result && job.result.transcript) || "";
+    const score = transcriptGarbageScore(transcript, hint);
+    if (score >= STT_GARBAGE_THRESHOLD) {
+      const other = hint === "ar" ? "en" : "ar";
+      try {
+        const retry = await runJob(other);
+        const retryText = (retry.result && retry.result.transcript) || "";
+        if (retryText &&
+            transcriptGarbageScore(retryText, other) < score) {
+          return retry;
+        }
+      } catch (e) { /* first transcript stands */ }
+    }
+  }
   return job;
 }
 
