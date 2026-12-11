@@ -30193,7 +30193,7 @@
                 throw A.wrapException(A.ArgumentError$value(voice, "voice", "expected arzcs_female or arzcs_male"));
               t1 = $._loading;
               $async$goto = 4;
-              return A._asyncAwait(t1 == null ? $._loading = A.TextFrontend_load(new A.FetchAssetLoader("https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/frontend"), new A.WasmEspeakBridge()) : t1, $async$call$2);
+              return A._asyncAwait(t1 == null ? $._loading = A.TextFrontend_load(new A.FetchAssetLoader("https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d/assets/frontend"), new A.WasmEspeakBridge()) : t1, $async$call$2);
             case 4:
               // returning from await.
               $async$goto = 3;

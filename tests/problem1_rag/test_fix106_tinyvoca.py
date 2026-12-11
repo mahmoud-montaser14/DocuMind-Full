@@ -108,8 +108,10 @@ def test_ort_loader_pins_single_thread():
     assert re.search(r"numThreads\s*=\s*1", text), "numThreads must be pinned to 1"
     assert "ort-wasm-simd-threaded" not in text, (
         "the loader must never reference the threaded binary")
-    # Loader URLs unchanged (harness check 481 pins them).
-    assert "@tts-assets/ort/ort.min.js" in text
+    # Loader URLs unchanged (harness check 481 pins them) — F13: the
+    # jsDelivr URLs pin the tts-assets commit hash, not the branch ref
+    # (the branch ref intermittently 403s on jsDelivr).
+    assert "@cf283637da47513cf5841260ce0208c06bb5216d/ort/ort.min.js" in text
     assert 'executionProviders: ["wasm"]' in text
 
 
@@ -321,7 +323,7 @@ def test_happy_path_plays_first_chunk_first():
 
 def test_ort_script_failure_reports_step():
     ort_url = ("https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full"
-               "@tts-assets/ort/ort.min.js")
+               "@cf283637da47513cf5841260ce0208c06bb5216d/ort/ort.min.js")
     r = _run_node({"action": "supported", "scriptFail": [ort_url]})
     assert r.get("ok") is False, r
     assert (r.get("lastError") or {}).get("step") == "ort-script", r

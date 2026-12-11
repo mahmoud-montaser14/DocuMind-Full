@@ -23,8 +23,10 @@ import 'wasm_bridge.dart';
 
 /// Base URL of the frontend tables — jsDelivr serving the orphan branch
 /// `tts-assets` (2026-12-08 asset move; the in-repo tables made the Vercel
-/// function bundle exceed 500 MB).
-const String _frontendBase = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/frontend';
+/// function bundle exceed 500 MB). F13 (2026-12-11): pinned to the
+/// branch's commit — the `@tts-assets` branch ref intermittently 403s on
+/// jsDelivr, so the compiled frontend.js must carry this same hash.
+const String _frontendBase = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d/assets/frontend';
 
 /// Voice name -> ONNX voice index (PHASE_B_REPORT.md §5):
 /// 0 = `arzcs_male`, 1 = `arzcs_female`. Token ids / stress do NOT depend

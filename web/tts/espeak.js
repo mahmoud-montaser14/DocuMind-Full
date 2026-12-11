@@ -41,9 +41,11 @@
   'use strict';
 
   // Hybrid hosts (2026-12-08 asset move): the 5 small files come from
-  // jsDelivr (@tts-assets branch); arz_dict (41 MB) exceeds jsDelivr's
-  // 20 MB/file cap and comes from raw.githubusercontent.com instead.
-  var DATA_BASE = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/espeak';
+  // jsDelivr pinned to commit cf283637da47513cf5841260ce0208c06bb5216d
+  // (F13: the @tts-assets branch ref intermittently 403s on jsDelivr);
+  // arz_dict (41 MB) exceeds jsDelivr's 20 MB/file cap and comes from
+  // raw.githubusercontent.com instead.
+  var DATA_BASE = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d/assets/espeak';
   var DATA_URLS = {
     'arz_dict': 'https://raw.githubusercontent.com/mahmoud-montaser14/DocuMind-Full/tts-assets/assets/espeak/arz_dict',
   };

@@ -11,6 +11,19 @@ built and passed its golden checks. What remains is a real BROWSER run
 (phonemize + ONNX inference) and the client worker's `web/index.html`
 wiring; nothing in this round is left unbuilt.
 
+**Status 2026-12-11 (F13 asset fix):** the jsDelivr URLs in the loader
+now pin the `tts-assets` branch's commit
+`cf283637da47513cf5841260ce0208c06bb5216d` instead of the branch name
+(`@tts-assets`). The branch ref intermittently 403s on jsDelivr for
+`ort/ort.min.js` (403 three times 2026-12-11 ~06:10 EET, 200 minutes
+later, same URL) — so the branch-name lookup is unreliable and the
+ORT engine sometimes never loads, which is why browser tiny-voca
+failed on every phone/cloud test while Python/Flutter worked. All
+asset URLs verified live 2026-12-11 under the pinned hash (200/206).
+The assets are immutable, so pinning is correct — if they ever change,
+update the hash in `web/tts/tiny-voca.js`, `web/tts/espeak.js`,
+`web/tts/frontend.js` AND `web/tts/frontend-dart/web_entry.dart` together.
+
 **Status 2026-12-08 ~06:00 EET (asset move, attempt 3 — hybrid):** the
 in-repo verdict in §1 below is SUPERSEDED — the first push carrying
 `web/tts/` FAILED to deploy on Vercel with `[LAMBDA_SIZE_EXCEEDED]

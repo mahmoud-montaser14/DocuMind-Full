@@ -36,9 +36,10 @@
 //     preferred over the token-id path (the assets worker owns
 //     that choice); its return is normalised to a WAV Blob.
 //   - Model file: Hugging Face Hub (see MODEL_URL below).
-//     ort: jsDelivr @tts-assets branch (see ORT_SCRIPT_URL);
-//     gunzip.js loads before frontend.js (required).
-//     espeak data: jsDelivr @tts-assets, except arz_dict from
+//     ort: jsDelivr pinned to commit cf283637da47513cf5841260ce0208c06bb5216d
+//     (F13: the @tts-assets branch ref intermittently 403s — see
+//     JSDELIVR_BASE below); gunzip.js loads before frontend.js (required).
+//     espeak data: jsDelivr (same pinned commit), except arz_dict from
 //     raw.githubusercontent.com (see web/tts/espeak.js).
 //
 // Chunking mirrors the server rule (problem1_rag/diacritize.py
@@ -55,13 +56,22 @@
   // the Vercel function bundle exceed 500 MB; see web/tts/README.md):
   //   - ONNX model: Hugging Face Hub (byte-identical, CORS *).
   //   - ORT + frontend tables + espeak data (except arz_dict):
-  //     jsDelivr serving the orphan branch `tts-assets`.
+  //     jsDelivr serving the orphan branch `tts-assets`, PINNED to
+  //     the branch's commit cf283637da47513cf5841260ce0208c06bb5216d.
+  //     F13 (2026-12-11): the branch ref `@tts-assets` intermittently
+  //     403s on jsDelivr for ort.min.js (403 three times ~06:10 EET,
+  //     200 minutes later, same URL) — the branch-name lookup is
+  //     unreliable, so every jsDelivr asset URL pins the full commit
+  //     hash, verified live 2026-12-11 (all assets 200/206 under the
+  //     hash; the hash URL also returned 200 when the branch URL 403d).
+  //     The assets are immutable, so pinning is correct — but if the
+  //     assets ever change, update this hash to the new commit.
   //   - arz_dict (41 MB, over jsDelivr's 20 MB/file cap):
   //     raw.githubusercontent.com on the same branch (CORS *).
   // The small loader scripts (gunzip/espeak/frontend) stay in-repo.
-  var JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets";
+  var JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d";
   var MODEL_URL = "https://huggingface.co/oddadmix/tiny-voca-neural-egyptian-code-switching/resolve/main/tiny-voca-neural-egyptian-fp32.onnx";
-  var ORT_SCRIPT_URL = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/ort/ort.min.js";
+  var ORT_SCRIPT_URL = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d/ort/ort.min.js";
   var ORT_WASM_PATH = JSDELIVR_BASE + "/ort/";
   var GUNZIP_SCRIPT_URL = "/tts/gunzip.js";
   var ESPEAK_SCRIPT_URL = "/tts/espeak.js";
