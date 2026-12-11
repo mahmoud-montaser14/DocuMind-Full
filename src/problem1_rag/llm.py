@@ -220,7 +220,8 @@ def _call_provider(provider: dict, messages: list[dict],
                    timeout_s: float | None = None,
                    max_attempts: int | None = None,
                    throttle: bool = True,
-                   min_interval: float | None = None) -> str:
+                   min_interval: float | None = None,
+                   max_429_wait_s: float | None = None) -> str:
     """One provider, with the existing bounded retries. Returns the
     reply content; raises on failure. A 429 (rate limit) gets a much
     longer backoff than other errors. A None/blank reply counts as
@@ -250,6 +251,7 @@ def _call_provider(provider: dict, messages: list[dict],
         provider, messages, temperature, max_tokens,
         timeout_s=timeout_s, max_attempts=max_attempts,
         throttle=throttle, min_interval=min_interval,
+        max_429_wait_s=max_429_wait_s,
         throttle_fn=_throttle, logger=logger)
 
 
@@ -295,7 +297,9 @@ def chat(messages: list[dict], temperature: float = 0.0,
          deadline: float | None = None,
          on_token: Callable[[str], None] | None = None,
          exclude: set[str] | frozenset | None = None,
-         per_model_throttle: bool = False) -> str:
+         per_model_throttle: bool = False,
+         prefer_provider: str | None = None,
+         max_429_wait_s: float | None = None) -> str:
     """Call the chat API, failing over the provider chain (decision
     66): the primary first, then NVIDIA, Gemini, OpenAI — each with
     the existing bounded retries. A provider that returns a
@@ -343,17 +347,47 @@ def chat(messages: list[dict], temperature: float = 0.0,
     `per_model_throttle` (§perf): when
     True, the throttle wait is keyed per (provider, model)
     instead of the process-global last call.
+
+    `prefer_provider` (F15): a provider NAME ("gemini",
+    "nvidia", ...) to try FIRST for this call only — the
+    resolved chain is stable-partitioned so entries with
+    that name lead and every other entry keeps its normal
+    relative order as fallback. The diacritize endpoint
+    passes "gemini" (best Arabic tashkeel, ~1 s/call
+    measured); when no such entry is configured (no
+    GEMINI_API_KEY, or the primary already IS Gemini and the
+    duplicate was deduped) the chain is unchanged — the
+    primary already leads. None (the default) keeps the
+    normal order exactly for every other caller.
+
+    `max_429_wait_s` (F15): forwarded to each provider call
+    (see shared_llm.call_provider) — 0 means a plain 429
+    fails over immediately, never the §88 10 s wait. Only
+    included in the per-provider kwargs when set, so the
+    default call shape is unchanged. None (the default)
+    keeps §88 behaviour for every other caller.
     """
     global _last_provider
+    chain = resolve_llm_chain()
+    if prefer_provider:
+        chain = ([p for p in chain if p["name"] == prefer_provider]
+                 + [p for p in chain if p["name"] != prefer_provider])
+
+    def _call_kwargs(i, attempted):
+        kwargs = {"throttle": i == 0}
+        if max_429_wait_s is not None:
+            kwargs["max_429_wait_s"] = max_429_wait_s
+        return kwargs
+
     content, name = _client.chat(
         messages, call_fn=_call_provider, guard_fn=_guard_prompt_size,
-        chain=resolve_llm_chain(), temperature=temperature,
+        chain=chain, temperature=temperature,
         max_tokens=max_tokens, timeout_s=timeout_s,
         deadline=deadline, on_token=on_token,
         exclude=exclude,
         per_model_throttle=per_model_throttle,
         max_attempts=max_attempts, min_interval=min_interval,
-        call_kwargs_for=lambda i, attempted: {"throttle": i == 0},
+        call_kwargs_for=_call_kwargs,
         logger=logger)
     _last_provider = name
     return content

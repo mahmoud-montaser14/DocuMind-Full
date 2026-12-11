@@ -42,14 +42,17 @@ def fake_llm(monkeypatch):
 
     def _chat(messages, temperature=0.0, max_tokens=None,
               timeout_s=None, max_attempts=None, min_interval=None,
-              deadline=None):
+              deadline=None, **kwargs):
+        # F15: prefer_provider / max_429_wait_s / exclude ride
+        # in kwargs — recorded so tests can assert the routing.
         calls.append({"messages": messages,
                       "temperature": temperature,
                       "max_tokens": max_tokens,
                       "timeout_s": timeout_s,
                       "max_attempts": max_attempts,
                       "min_interval": min_interval,
-                      "deadline": deadline})
+                      "deadline": deadline,
+                      **kwargs})
         return FAKE_DIACRITIZED
 
     monkeypatch.setattr(diacritize.llm, "chat", _chat)

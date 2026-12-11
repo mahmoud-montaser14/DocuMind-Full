@@ -561,6 +561,7 @@ def call_provider(provider: dict, messages: list[dict],
                   otp_mode: str = "failover",
                   capture_reasoning: bool = False,
                   per_model_throttle: bool = False,
+                  max_429_wait_s: float | None = None,
                   logger=None, sleep=None):
     """One provider, with the existing bounded retries. Returns
     the reply content — or (content, reasoning_content-or-None)
@@ -607,7 +608,20 @@ def call_provider(provider: dict, messages: list[dict],
     when False (the default) the behaviour above is
     byte-identical — throttle_fn with the same attempt
     gating. A same-model repeat still waits; a different
-    model never waits on this provider's clock."""
+    model never waits on this provider's clock.
+
+    max_429_wait_s (F15, latency-critical callers): caps the
+    plain-429 wait in otp_mode="failover". None (the default)
+    keeps the §88 behaviour exactly (Retry-After capped at
+    MAX_429_WAIT_S, else 10 s, then one same-provider retry).
+    0 (or negative) means NEVER wait and never retry this
+    provider on a plain 429 — break at once so run_chain
+    fails over to the next provider immediately (the
+    diacritize endpoint passes 0: a 10 s wait inside a voice
+    turn is the delay the user hears). A positive value caps
+    the wait at that many seconds, then the same-provider
+    retry proceeds as today. The legacy otp_mode branch is
+    untouched — its callers never pass this."""
     attempts = MAX_RETRIES + 1 if max_attempts is None else max_attempts
     timeout = TIMEOUT_S if timeout_s is None else timeout_s
     last_exc: Exception | None = None
@@ -674,9 +688,17 @@ def call_provider(provider: dict, messages: list[dict],
                         # Second 429 on this provider: fail over
                         # now instead of waiting 20 s more.
                         break
+                    if (max_429_wait_s is not None
+                            and max_429_wait_s <= 0):
+                        # F15 fail-fast: latency-critical caller
+                        # — no wait, no same-provider retry; the
+                        # next provider answers now.
+                        break
                     retry_after = retry_after_seconds(exc)
                     wait = (min(retry_after, MAX_429_WAIT_S)
                             if retry_after is not None else 10.0)
+                    if max_429_wait_s is not None:
+                        wait = min(wait, max_429_wait_s)
                     sleep_fn(wait)
                 else:
                     sleep_fn(2 ** attempt)
@@ -1085,6 +1107,7 @@ class LLMClient:
                       min_interval: float | None = None,
                       per_model_throttle: bool = False,
                       capture_reasoning: bool = False,
+                      max_429_wait_s: float | None = None,
                       throttle_fn=None, logger=None):
         """One provider, with this copy's retry/throttle modes
         (see call_provider). Returns the reply content — or
@@ -1097,7 +1120,8 @@ class LLMClient:
             throttle=throttle, throttle_mode=self.throttle_mode,
             otp_mode=self.otp_mode,
             capture_reasoning=capture_reasoning,
-            per_model_throttle=per_model_throttle, logger=logger)
+            per_model_throttle=per_model_throttle,
+            max_429_wait_s=max_429_wait_s, logger=logger)
 
     def chat(self, messages: list[dict], *,
              call_fn, guard_fn, chain: list[dict],

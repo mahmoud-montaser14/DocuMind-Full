@@ -13,13 +13,23 @@ called directly. No auth: /agent/* stays open (decision
 N-14). Max input 800 chars — over that is a 400 and the
 client chunks (never silently truncated).
 
-Latency is the #1 requirement here (Mahmoud 2026-12-07):
-direct single call, fastest provider first (Groq Qwen via
-the shared failover chain), temperature 0, minimal prompt
-(output = diacritized text only), plus an in-memory cache
-(keyed by sha256(text), cap 200 entries, oldest evicted)
-so repeated texts (same notebook overview) cost no LLM
-call at all.
+Latency is the #1 requirement here (Mahmoud 2026-12-07,
+F15 2026-12-11 — "الصوت بيوصل متاخر قوي"): direct single
+call, temperature 0, output = diacritized text only, plus
+an in-memory cache (keyed by sha256(text), cap 200 entries,
+oldest evicted) so repeated texts (same notebook overview)
+cost no LLM call at all. F15 routing: the Gemini chain
+entry is tried FIRST when configured (best Arabic tashkeel
+quality and 0.9-1.4 s/call measured live 2026-12-11; Groq
+Qwen was both slower under its TPM caps and worse at
+tashkeel), the rest of the chain follows in normal order
+as fallback, and a plain 429 fails over immediately —
+never the §88 10 s wait inside a voice turn
+(max_429_wait_s=0). A reply that is clearly incomplete
+(diacritic density near zero, or drastically shorter than
+the input) is retried ONCE on the next provider inside
+the same deadline; the better of the two replies is
+served rather than erroring.
 
 Chunking contract (THE contract the client mirrors in JS —
 keep the two implementations in lockstep):
@@ -218,6 +228,64 @@ def _cache_key(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# F15 completeness validation. A good reply carries a
+# diacritic on nearly every Arabic letter (measured on the
+# F14 live outputs, ~/workspace/stageF14_live/: density
+# 0.72-0.92 diacritics per Arabic letter); an undiacritized
+# or barely-touched reply sits near 0, and a truncated one
+# loses base letters. The thresholds sit far below every
+# good output measured, so a good reply never triggers the
+# retry — only a clearly incomplete one does.
+_DIACRITIC_RE = re.compile(r"[\u064b-\u0652\u0670]")
+_ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u066e-\u06d3]")
+_MIN_DENSITY = 0.30
+_MIN_LETTERS_FOR_DENSITY = 8
+_MIN_LENGTH_RATIO = 0.6
+
+
+def _diacritic_density(text: str) -> float:
+    """Diacritics per Arabic letter (0.0 when no Arabic)."""
+    letters = len(_ARABIC_LETTER_RE.findall(text or ""))
+    if not letters:
+        return 0.0
+    return len(_DIACRITIC_RE.findall(text)) / letters
+
+
+def _looks_complete(source: str, reply: str) -> bool:
+    """True unless the reply is CLEARLY incomplete: near-zero
+    diacritic density on Arabic text, or base letters
+    drastically fewer than the input's (truncation). Short
+    or non-Arabic inputs skip the density check (nothing to
+    judge); the length check still applies."""
+    if not reply or not reply.strip():
+        return False
+    src_letters = len(_ARABIC_LETTER_RE.findall(source))
+    out_letters = len(_ARABIC_LETTER_RE.findall(reply))
+    if src_letters >= _MIN_LETTERS_FOR_DENSITY:
+        if _diacritic_density(reply) < _MIN_DENSITY:
+            return False
+        if out_letters < _MIN_LENGTH_RATIO * src_letters:
+            return False
+    return True
+
+
+def _diacritize_once(text: str, deadline: float,
+                     exclude: set[str] | None = None,
+                     prefer_gemini: bool = True) -> str:
+    """One diacritization walk: Gemini first when configured
+    (F15), plain-429 fail-fast, one attempt per provider,
+    bounded by the caller's overall deadline."""
+    return llm.chat(
+        [{"role": "system", "content": PROMPT},
+         {"role": "user", "content": f"النص: {text}"}],
+        temperature=0.0, max_tokens=MAX_OUTPUT_TOKENS,
+        timeout_s=DEADLINE_S, max_attempts=1, min_interval=0.0,
+        deadline=deadline,
+        prefer_provider="gemini" if prefer_gemini else None,
+        max_429_wait_s=0.0,
+        exclude=exclude)
+
+
 @router.post("/diacritize", response_model=DiacritizeResponse)
 def diacritize(req: DiacritizeRequest):
     """Diacritize one chunk of Egyptian Arabic text.
@@ -259,15 +327,36 @@ def diacritize(req: DiacritizeRequest):
             detail="No LLM API key is set "
                    "(LLM_API_KEY or OPENAI_API_KEY).")
     llm_start = time.monotonic()
+    deadline = llm_start + DEADLINE_S
     try:
-        reply = llm.chat(
-            [{"role": "system", "content": PROMPT},
-             {"role": "user", "content": f"النص: {text}"}],
-            temperature=0.0, max_tokens=MAX_OUTPUT_TOKENS,
-            timeout_s=DEADLINE_S, max_attempts=1, min_interval=0.0,
-            deadline=time.monotonic() + DEADLINE_S)
+        reply = _diacritize_once(text, deadline)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    provider = llm.last_provider_name() or "unknown"
+    if reply and reply.strip() and not _looks_complete(text, reply):
+        # F15: clearly incomplete (near-zero tashkeel or
+        # truncated) — ONE retry on the NEXT provider (the
+        # one that just answered is excluded; normal chain
+        # order), inside the same overall deadline. The
+        # better of the two replies is served; a retry that
+        # errors or runs out of deadline keeps the first.
+        if deadline - time.monotonic() >= 3.0:
+            try:
+                retry = _diacritize_once(
+                    text, deadline,
+                    exclude={provider} if provider != "unknown"
+                    else None,
+                    prefer_gemini=False)
+            except RuntimeError:
+                retry = None
+            if retry and retry.strip() and (
+                    _looks_complete(text, retry)
+                    or _diacritic_density(retry)
+                    > _diacritic_density(reply)):
+                # A complete retry always wins; between two
+                # incomplete replies the denser tashkeel wins.
+                reply = retry
+                provider = llm.last_provider_name() or provider
     llm_ms = (time.monotonic() - llm_start) * 1000.0
     if not reply or not reply.strip():
         raise HTTPException(
@@ -281,6 +370,6 @@ def diacritize(req: DiacritizeRequest):
     total_ms = (time.monotonic() - total_start) * 1000.0
     return DiacritizeResponse(
         diacritized=reply, cached=False,
-        provider=llm.last_provider_name() or "unknown",
+        provider=provider,
         timings_ms={"llm": llm_ms, "total": total_ms},
         chars_in=len(text), chars_out=len(reply))

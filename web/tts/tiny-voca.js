@@ -7,14 +7,19 @@
 // rejection so the caller can fall back to the server audio path
 // (Orpheus -> gTTS) — never silence, never a crash.
 //
-// Pipeline (Mahmoud's spec, WEBSITE_TTS_PLAN.md):
-//   raw text -> splitText() -> POST /agent/diacritize per chunk
-//   -> TinyVocaFrontend.textToTokenIds(diacritized, voice)
-//   -> ONNX session (tokens/stress/voice/speed -> audio)
-//   -> WAV Blob, played in order. onFirstAudio fires when the
-//   first chunk's audio is ready (time-to-first-audio is the
-//   #1 requirement: diacritize + synthesize chunk 1 first,
-//   the rest streams after it).
+// Pipeline (Mahmoud's spec, WEBSITE_TTS_PLAN.md; F15 latency
+// round 2026-12-11 — "الصوت بيوصل متاخر قوي"):
+//   raw text -> splitText() (SMALL first chunk, <=80 chars,
+//   so first audio needs only a short diacritize+synthesize;
+//   the rest in <=300-char chunks) -> POST /agent/diacritize
+//   for EVERY chunk in PARALLEL -> synthesize in order while
+//   earlier audio plays -> WAV Blobs queued in order.
+//   onFirstAudio fires when chunk 1's audio is ready;
+//   onChunk(blob, i) fires per chunk so the caller queues
+//   gaplessly. Per-stage timings land on
+//   window.__tinyVocaTimings (diacritize ms, synthesize ms,
+//   time-to-first-audio) — his phone test reports numbers,
+//   not impressions.
 //
 // Contracts (grounded in the Flutter demo's verified reports,
 // ~/workspace/flutter-tiny-voca/docs/PHASE_B_REPORT.md and
@@ -42,13 +47,18 @@
 //     espeak data: jsDelivr (same pinned commit), except arz_dict from
 //     raw.githubusercontent.com (see web/tts/espeak.js).
 //
-// Chunking mirrors the server rule (problem1_rag/diacritize.py
-// split_diacritize_chunks — the file did not exist in the tree
-// when this was written; this implementation IS the reference
-// the server worker should match): sentence boundaries,
-// <=600 chars, never mid-word. A single sentence over 600
-// chars splits at word (space) boundaries; a single word over
-// 600 chars is the only case ever cut mid-word.
+// Chunking: sentence boundaries first; the FIRST chunk is
+// capped small (FIRST_CHUNK_MAX_CHARS) for time-to-first-
+// audio, the rest at REST_CHUNK_MAX_CHARS (F15 — a 600-char
+// chunk made a <=200-char live-voice reply ONE chunk, so no
+// sound came out until the whole reply was diacritized AND
+// synthesized on the phone). A sentence over its cap cuts
+// at an Arabic-comma clause when one sits in range, else at
+// a word boundary — never mid-word, except a single word
+// longer than the cap. Every chunk stays well under the
+// /agent/diacritize 800-char input cap; the server chunker
+// (problem1_rag/diacritize.py split_diacritize_chunks,
+// <=600) remains the contract for server-side callers.
 (function (global) {
   "use strict";
 
@@ -78,6 +88,12 @@
   var FRONTEND_SCRIPT_URL = "/tts/frontend.js";
   var SAMPLE_RATE = 24000;
   var MAX_CHUNK_CHARS = 600;
+  // F15 latency: the first chunk is small so first audio
+  // waits on a short diacritize+synthesize only; the rest
+  // stay large so a long overview does not explode into
+  // dozens of diacritize calls against the LLM quota.
+  var FIRST_CHUNK_MAX_CHARS = 80;
+  var REST_CHUNK_MAX_CHARS = 300;
   var MAX_TOKENS = 512;
   var DEFAULT_VOICE = "arzcs_female";
   var VOICE_INDEX = { arzcs_male: 0, arzcs_female: 1 };
@@ -154,11 +170,34 @@
     ]);
   }
 
-  // Split raw text into synthesis chunks. Sentence boundaries
-  // first (Arabic + Latin terminators, plus newlines); a long
-  // sentence then splits at word boundaries. Every chunk is
-  // <= MAX_CHUNK_CHARS and never ends mid-word, except a
-  // single word longer than the cap (uncuttable by definition).
+  // Cut ONE over-cap string into [head, tail]: head <= cap,
+  // cut after an Arabic comma when one sits in [30, cap]
+  // (a clause pause sounds natural and starts fast), else
+  // at the last word boundary within the cap. A single word
+  // longer than the cap is hard-cut (the only mid-word cut).
+  function _cutPiece(str, cap) {
+    if (str.length <= cap) return [str, ""];
+    var window = str.slice(0, cap + 1);
+    var comma = window.lastIndexOf("،");
+    if (comma >= 30) {
+      return [str.slice(0, comma + 1).trim(),
+              str.slice(comma + 1).trim()];
+    }
+    var space = window.lastIndexOf(" ");
+    if (space > 0) {
+      return [str.slice(0, space).trim(),
+              str.slice(space + 1).trim()];
+    }
+    return [str.slice(0, cap), str.slice(cap).trim()];
+  }
+
+  // Split raw text into synthesis chunks (F15): the FIRST
+  // chunk packs whole sentences up to FIRST_CHUNK_MAX_CHARS
+  // (a longer first sentence is clause/word-cut), the rest
+  // pack up to REST_CHUNK_MAX_CHARS. Sentence boundaries
+  // first (Arabic + Latin terminators); never mid-word
+  // except a single word over the cap. Chunks joined with
+  // single spaces reconstruct the normalised text.
   function splitText(text) {
     var s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
     if (!s) return [];
@@ -167,38 +206,44 @@
     var sentences = s.match(/[^.!?؟۔…]+[.!?؟۔…]*/g) || [s];
     var chunks = [];
     var cur = "";
+    var cap = FIRST_CHUNK_MAX_CHARS;
     function flush() {
       var t = cur.trim();
-      if (t) chunks.push(t);
+      if (t) {
+        chunks.push(t);
+        cap = REST_CHUNK_MAX_CHARS;
+      }
       cur = "";
     }
-    function pushSentence(sentence) {
-      sentence = sentence.trim();
-      if (!sentence) return;
-      if (sentence.length <= MAX_CHUNK_CHARS) {
-        if (cur && (cur + " " + sentence).length > MAX_CHUNK_CHARS) flush();
-        cur = cur ? cur + " " + sentence : sentence;
-        return;
-      }
-      // One long sentence: split at word boundaries.
-      flush();
-      var words = sentence.split(" ");
-      var piece = "";
-      for (var i = 0; i < words.length; i++) {
-        var w = words[i];
-        if (!w) continue;
-        if (!piece) {
-          // A single word over the cap: cut it (only case).
-          while (w.length > MAX_CHUNK_CHARS) { chunks.push(w.slice(0, MAX_CHUNK_CHARS)); w = w.slice(MAX_CHUNK_CHARS); }
-          piece = w;
+    for (var i = 0; i < sentences.length; i++) {
+      var sentence = sentences[i].trim();
+      if (!sentence) continue;
+      while (sentence.length > cap) {
+        if (cur) {
+          // Fill the current chunk with the head of this
+          // sentence instead of flushing a tiny chunk alone
+          // ("تمام." + a long sentence must not make chunk 1
+          // four chars of audio and then a gap).
+          var room = cap - cur.length - 1;
+          if (room >= 30) {
+            var fill = _cutPiece(sentence, room);
+            cur = cur + " " + fill[0];
+            sentence = fill[1];
+            flush();
+          } else {
+            flush();
+          }
           continue;
         }
-        if ((piece + " " + w).length > MAX_CHUNK_CHARS) { chunks.push(piece); piece = w; }
-        else piece = piece + " " + w;
+        var cut = _cutPiece(sentence, cap);
+        chunks.push(cut[0]);
+        cap = REST_CHUNK_MAX_CHARS;
+        sentence = cut[1];
       }
-      if (piece) chunks.push(piece);
+      if (!sentence) continue;
+      if (cur && (cur + " " + sentence).length > cap) flush();
+      cur = cur ? cur + " " + sentence : sentence;
     }
-    for (var i = 0; i < sentences.length; i++) pushSentence(sentences[i]);
     flush();
     return chunks;
   }
@@ -288,12 +333,32 @@
     _lastError = null;
   }
 
-  // Warm the pieces (scripts + model session) without speaking.
-  // Returns true when synthesis is ready, false otherwise.
+  // Warm espeak (module load + 41 MB arz_dict fetch + init)
+  // without speaking. Idempotent — espeak.js caches its
+  // ready promise, so a warm-up and the first real
+  // synthesize share one load. Failures tag step "espeak".
+  async function _warmEspeak() {
+    var es = global.__tinyVocaEspeak;
+    if (es && _isFn(es.verifyArzVoice)) {
+      try {
+        await _withTimeout(es.verifyArzVoice(), 180000,
+          "tiny-voca: timed out verifying the espeak voice");
+      } catch (e) { throw _tag("espeak", e); }
+    }
+  }
+
+  // Warm EVERYTHING synthesis needs (scripts + espeak data
+  // + model session) without speaking. Returns true when
+  // synthesis is ready, false otherwise (the failing step
+  // is on TinyVoca.lastError). F15: espeak used to load
+  // lazily on the first synthesize of a page load — the
+  // 41 MB dict fetch landed mid-voice-turn; warming it here
+  // (opt-in: Egyptian toggle ON) moves that cost to the
+  // toggle tap, in parallel with the model session.
   async function init() {
     try {
       if (!(await supported())) return false;
-      await _ensureSession();
+      await Promise.all([_ensureSession(), _warmEspeak()]);
       return true;
     } catch (e) {
       return false;
@@ -311,12 +376,7 @@
       if (!(await supported())) {
         return { ok: false, step: (_lastError && _lastError.step) || "unknown", message: (_lastError && _lastError.message) || "" };
       }
-      var es = global.__tinyVocaEspeak;
-      if (es && _isFn(es.verifyArzVoice)) {
-        try {
-          await _withTimeout(es.verifyArzVoice(), 180000, "tiny-voca: timed out verifying the espeak voice");
-        } catch (e) { throw _tag("espeak", e); }
-      }
+      await _warmEspeak();
       await _ensureSession();
       return { ok: true };
     } catch (e) {
@@ -514,30 +574,78 @@
     } catch (e) { throw _tag("ort-run", e); }
   }
 
-  // Full pipeline for raw text: split -> diacritize each chunk
-  // (in order, so chunk 1 is ready first) -> synthesize each
-  // chunk as its diacritized text returns -> queue the audio
-  // in order. onFirstAudio(firstBlob) fires as soon as the
-  // first chunk's audio exists, so playback starts while the
-  // rest is still synthesising. Resolves to all blobs in
-  // order. Rejects on the FIRST failure (diacritize or
-  // synthesis) — the caller then falls back to server audio
-  // for the whole request; partial audio already handed to
-  // onFirstAudio keeps playing.
-  async function synthesizeChunks(chunks, voice, onFirstAudio) {
+  function _nowMs() {
+    return (typeof performance !== "undefined" && performance.now)
+      ? performance.now() : Date.now();
+  }
+
+  // Full pipeline for raw text (F15 latency): fire EVERY
+  // chunk's diacritize POST in parallel up front, then
+  // synthesize in order — chunk 1 (small, see splitText)
+  // plays via onFirstAudio as soon as it exists while the
+  // rest are still diacritizing/synthesising, and onChunk
+  // hands each later blob to the caller the moment it is
+  // ready so playback queues gaplessly. Resolves to all
+  // blobs in order. Rejects on the FIRST failure in chunk
+  // order (diacritize or synthesis) — blobs already handed
+  // to onFirstAudio/onChunk keep playing (partial); a
+  // first-chunk failure rejects with nothing played.
+  // Per-stage timings are recorded on
+  // window.__tinyVocaTimings and logged, success or failure.
+  async function synthesizeChunks(chunks, voice, onFirstAudio, onChunk) {
     var list = Array.isArray(chunks) ? chunks.slice() : splitText(chunks);
     if (!list.length) throw new Error("tiny-voca: nothing to synthesize");
     var v = voice || DEFAULT_VOICE;
+    var t0 = _nowMs();
+    var timings = {
+      startedAt: Date.now(),
+      chunks: list.map(function (c) {
+        return { chars: c.length, diacritizeMs: null, synthesizeMs: null };
+      }),
+      timeToFirstAudioMs: null,
+      totalMs: null,
+    };
+    // Parallel diacritize: chunk N's LLM call no longer waits
+    // for chunk N-1's synthesis. The no-op catch marks each
+    // promise handled; awaiting it below still throws in
+    // chunk order, so failure semantics are unchanged.
+    var diaPromises = list.map(function (chunk, i) {
+      var started = _nowMs();
+      var p = _diacritizeChunk(chunk).then(function (dia) {
+        timings.chunks[i].diacritizeMs = Math.round(_nowMs() - started);
+        return dia;
+      });
+      p.catch(function () {});
+      return p;
+    });
     var blobs = [];
-    for (var i = 0; i < list.length; i++) {
-      var dia = await _diacritizeChunk(list[i]);
-      var blob = await synthesize(dia, v);
-      blobs.push(blob);
-      if (i === 0 && _isFn(onFirstAudio)) {
-        try { onFirstAudio(blob); } catch (e) { /* a listener must never fail synthesis */ }
+    try {
+      for (var i = 0; i < list.length; i++) {
+        var dia = await diaPromises[i];
+        var synthStart = _nowMs();
+        var blob = await synthesize(dia, v);
+        timings.chunks[i].synthesizeMs = Math.round(_nowMs() - synthStart);
+        blobs.push(blob);
+        if (i === 0) {
+          timings.timeToFirstAudioMs = Math.round(_nowMs() - t0);
+          if (_isFn(onFirstAudio)) {
+            try { onFirstAudio(blob); } catch (e) { /* a listener must never fail synthesis */ }
+          }
+        }
+        if (_isFn(onChunk)) {
+          try { onChunk(blob, i); } catch (e) { /* a listener must never fail synthesis */ }
+        }
       }
+      return blobs;
+    } finally {
+      timings.totalMs = Math.round(_nowMs() - t0);
+      try { global.__tinyVocaTimings = timings; } catch (e) {}
+      try {
+        if (typeof console !== "undefined" && console.info) {
+          console.info("[tiny-voca] timings " + JSON.stringify(timings));
+        }
+      } catch (e) {}
     }
-    return blobs;
   }
 
   global.TinyVoca = {
@@ -558,6 +666,8 @@
     FRONTEND_SCRIPT_URL: FRONTEND_SCRIPT_URL,
     SAMPLE_RATE: SAMPLE_RATE,
     MAX_CHUNK_CHARS: MAX_CHUNK_CHARS,
+    FIRST_CHUNK_MAX_CHARS: FIRST_CHUNK_MAX_CHARS,
+    REST_CHUNK_MAX_CHARS: REST_CHUNK_MAX_CHARS,
     MAX_TOKENS: MAX_TOKENS,
     DEFAULT_VOICE: DEFAULT_VOICE,
     VOICES: ["arzcs_female", "arzcs_male"],

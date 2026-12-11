@@ -230,12 +230,25 @@ function tinyVocaSpeak(text, lang, opts) {
     // Else: waiting on later chunks — the resolve handler
     // pumps again when they arrive.
   };
-  return tv.synthesizeChunks(chunks, TINY_VOCA_VOICE, (firstBlob) => {
-    queue.push(firstBlob);
-    if (!started) { started = true; pump(); }
-  }).then((blobs) => {
-    // blobs[0] already went through onFirstAudio; queue the rest.
-    for (let i = 1; i < blobs.length; i++) queue.push(blobs[i]);
+  // F15: queue each chunk the moment it is ready (onChunk),
+  // not when the whole synthesis resolves — with a small
+  // first chunk, waiting for all blobs would leave a gap
+  // after chunk 1. queuedUpTo dedupes onFirstAudio vs
+  // onChunk for chunk 0 and covers orchestrators that only
+  // fire onFirstAudio (the rest queue on resolve, as before).
+  let queuedUpTo = 0;
+  const enqueue = (blob, i) => {
+    if (i < queuedUpTo) return;
+    queue.push(blob);
+    queuedUpTo = i + 1;
+    if (!started) started = true;
+    pump();
+  };
+  return tv.synthesizeChunks(chunks, TINY_VOCA_VOICE,
+    (firstBlob) => enqueue(firstBlob, 0),
+    (blob, i) => enqueue(blob, i)
+  ).then((blobs) => {
+    for (let i = queuedUpTo; i < blobs.length; i++) queue.push(blobs[i]);
     synthDone = true;
     if (!started) return finish({ ok: false, partial: false, step: "no-audio", message: "" });
     pump();
@@ -595,8 +608,21 @@ async function voiceLiveOnRecording(blob) {
     // A partial tiny-voca turn (playback started, a later
     // chunk failed) is noted like a truncation — the full
     // reply text stays visible in the transcript.
+    // F15: a tiny-voca turn also reports its measured
+    // time-to-first-audio in the note (window.__tinyVocaTimings
+    // carries the per-stage breakdown) — latency he can see
+    // and quote, not impressions.
     const cutShort = ex.truncated || !!spoken.partial;
-    voiceLiveNote(cutShort ? t("voice_truncated") : "");
+    let noteText = cutShort ? t("voice_truncated") : "";
+    if (spoken.via === "tiny-voca") {
+      const tm = window.__tinyVocaTimings;
+      if (tm && typeof tm.timeToFirstAudioMs === "number") {
+        const timingNote = t("voice_first_audio",
+          { s: (tm.timeToFirstAudioMs / 1000).toFixed(1) });
+        noteText = noteText ? noteText + " " + timingNote : timingNote;
+      }
+    }
+    voiceLiveNote(noteText);
   } else {
     // TTS failed: the text reply stays visible; no browser
     // voice, ever — note it honestly and re-arm.
@@ -733,16 +759,15 @@ $("voice-tinyvoca-btn").addEventListener("click", () => {
   if (!voiceLive.active) return;
   voiceLiveTinyVoca = !voiceLiveTinyVoca;
   syncTinyVocaToggle();
-  // §107: turning the Egyptian voice on warms the ONNX
-  // session in the background (the 23 MB model download) so
-  // the first spoken turn does not pay it mid-turn — the
-  // support check only loads scripts, never the model, so a
-  // first turn used to download model + espeak data + run
-  // diacritize all at once on mobile data. A warm-up failure
-  // is noted with its step right away, so the user sees the
-  // cause before speaking instead of after a silent turn.
-  // Warming only on opt-in: users who never turn it on never
-  // pay the download.
+  // §107 + F15: turning the Egyptian voice on warms the
+  // whole synthesis chain in the background — ONNX session
+  // (the 23 MB model download) AND espeak (41 MB arz_dict
+  // fetch + init, which used to land on the first spoken
+  // turn) — so the first turn does not pay them mid-turn.
+  // A warm-up failure is noted with its step right away, so
+  // the user sees the cause before speaking instead of after
+  // a silent turn. Warming only on opt-in: users who never
+  // turn it on never pay the downloads.
   if (voiceLiveTinyVoca && window.TinyVoca && typeof window.TinyVoca.init === "function") {
     try {
       const r = window.TinyVoca.init();
