@@ -52,21 +52,28 @@ overviews**, and summaries — in Arabic or English.
 ### Voice
 
 - **Live voice** — turn-based spoken conversation: speak, get a spoken
-  reply, mic re-arms. Arabic speech is understood even with an English UI.
+  reply, mic re-arms. Speech recognition follows a language priority —
+  Egyptian voice on means Arabic, else the session's language, else the
+  UI language — so Arabic speech is understood even with an English UI,
+  and a garbled transcript automatically retries once in the other
+  language.
 - **Egyptian Arabic TTS (tiny-voca)** — a small neural voice that runs
   on-device in the browser via ONNX Runtime Web, with LLM diacritization
-  for correct Egyptian pronunciation, chunked pipelining for fast
-  time-to-first-audio, and assets cached on disk after the first download.
-- **Server voice** — Orpheus TTS (Arabic/English) for signed-in users,
-  plus dictation that drops the transcript into the composer without
+  for correct Egyptian pronunciation and chunked pipelining for fast
+  time-to-first-audio. Model assets download once with visible progress
+  (slow connections included), persist in Cache Storage, and load from
+  disk on every later visit.
+- **Server voice** — Orpheus TTS (Arabic/English) for signed-in users;
+  signed-out requests get a clear sign-in note instead of a generic
+  failure. Dictation drops the transcript into the composer without
   auto-sending.
 
 ### Also included
 
 Google sign-in, chat history with soft-delete/restore, share links,
 document extraction to structured JSON (missing values stay `null`, never
-guessed), YouTube transcript sources, and a fully RTL Arabic interface
-that defaults from your browser language.
+guessed), YouTube transcript sources, and a fully RTL interface that
+opens in Arabic for Arabic browsers (your saved choice always wins).
 
 ## Tech stack
 
@@ -96,7 +103,7 @@ src/
   shared_llm.py          # shared LLM client core (failover, deadlines)
 web/
   index.html             # app shell
-  js/                    # 16 JS modules (core, modes, composer, tts, …)
+  js/                    # 17 JS modules (core, modes, composer, tts, …)
   css/                   # design tokens, RTL layout
   tts/                   # in-browser tiny-voca (ONNX + espeak-ng WASM)
 tests/                   # pytest suites + JS UI harnesses
@@ -152,8 +159,9 @@ offline by default; live-provider checks are opt-in.
 
 ## Deployment
 
-Deployed on **Vercel** as a Python serverless app (`vercel.json`); all
-secrets are configured as Vercel environment variables. Note: there is
+Deployed on **Vercel** as a Python serverless app (`vercel.json`),
+continuously from the `main` branch; all secrets are configured as
+Vercel environment variables. Note: there is
 deliberately **no `pyproject.toml`** — with one present, Vercel's Python
 runtime installs the project with zero dependencies and ignores
 `requirements.txt`. Database schema lives in `migrations/` and is applied
