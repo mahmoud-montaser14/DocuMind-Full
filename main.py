@@ -19,9 +19,17 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import sys
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# src/ layout (restructure 2026-12-09): the five problem packages,
+# shared_llm and tools live under src/. Import names are unchanged
+# (``import problem1_rag``), so src/ must be on sys.path before
+# the problem imports below. Vercel runs main.py from the repo
+# root, where src/ is NOT on sys.path by default.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 # Load .env (repo root) if python-dotenv is installed. Real
 # environment variables always win (override=False). No-op if
@@ -119,6 +127,10 @@ _configure_json_logging()
 # served same-origin and the API takes no cross-origin calls,
 # so the browser default (deny) applies. That is the explicit
 # config: default deny, no allowed origin.
+# F16: blob: in connect-src — the tiny-voca asset cache hands
+# ORT its wasm binary as a blob: URL from Cache Storage bytes
+# and ORT fetches it; without blob: the CSP would block the
+# cached path and force re-downloads.
 CSP_VALUE = (
     "default-src 'self'; "
     "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
@@ -127,7 +139,7 @@ CSP_VALUE = (
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' data: blob:; "
     "media-src 'self' blob: data:; "
-    "connect-src 'self' https://*.supabase.co https://cdn.jsdelivr.net https://huggingface.co https://*.hf.co https://raw.githubusercontent.com; "
+    "connect-src 'self' blob: https://*.supabase.co https://cdn.jsdelivr.net https://huggingface.co https://*.hf.co https://raw.githubusercontent.com; "
     "object-src 'none'; base-uri 'self'; "
     "frame-ancestors 'self'; form-action 'self'"
 )

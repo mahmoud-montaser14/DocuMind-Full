@@ -41,9 +41,11 @@
   'use strict';
 
   // Hybrid hosts (2026-12-08 asset move): the 5 small files come from
-  // jsDelivr (@tts-assets branch); arz_dict (41 MB) exceeds jsDelivr's
-  // 20 MB/file cap and comes from raw.githubusercontent.com instead.
-  var DATA_BASE = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/assets/espeak';
+  // jsDelivr pinned to commit cf283637da47513cf5841260ce0208c06bb5216d
+  // (F13: the @tts-assets branch ref intermittently 403s on jsDelivr);
+  // arz_dict (41 MB) exceeds jsDelivr's 20 MB/file cap and comes from
+  // raw.githubusercontent.com instead.
+  var DATA_BASE = 'https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d/assets/espeak';
   var DATA_URLS = {
     'arz_dict': 'https://raw.githubusercontent.com/mahmoud-montaser14/DocuMind-Full/tts-assets/assets/espeak/arz_dict',
   };
@@ -72,10 +74,68 @@
     });
   }
 
-  // Per-file fetch timeout: the 41 MB arz_dict on a mobile network
-  // must fail loudly instead of hanging first synthesis forever
-  // (script loads have a 20 s timeout; data fetches had none).
-  var DATA_TIMEOUT_MS = 120000;
+  // Per-file fetch guard: the 41 MB arz_dict on a mobile
+  // network must fail loudly instead of hanging first
+  // synthesis forever (script loads have a 20 s timeout;
+  // data fetches had none). F16: this is a STALL timeout
+  // (no bytes for this long), not a total cap — at the
+  // observed ~71 KB/s the dict legitimately needs ~10 min
+  // on first download, and Cache Storage (via
+  // TinyVoca._fetchCachedBytes, when present) makes it a
+  // one-time cost with progress reported to the page.
+  var DATA_STALL_MS = 60000;
+
+  async function fetchDataFile(name, url) {
+    var tv = window.TinyVoca;
+    if (tv && typeof tv._fetchCachedBytes === 'function') {
+      var cached = await tv._fetchCachedBytes(url, 'espeak:' + name);
+      if (cached) return new Uint8Array(cached);
+      // null = no Cache Storage or download failed after
+      // retry — fall through to the direct fetch below.
+    }
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = null;
+    var armStall = function () {
+      if (!ctrl) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () { ctrl.abort(); }, DATA_STALL_MS);
+    };
+    try {
+      armStall();
+      var res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      if (!res.ok) {
+        throw new Error('failed to fetch espeak data ' + name + ': HTTP ' + res.status);
+      }
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        return new Uint8Array(await res.arrayBuffer());
+      }
+      var reader = res.body.getReader();
+      var chunks = [];
+      var loaded = 0;
+      for (;;) {
+        var part = await reader.read();
+        if (part.done) break;
+        armStall();
+        chunks.push(part.value);
+        loaded += part.value.byteLength;
+      }
+      var out = new Uint8Array(loaded);
+      var off = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], off);
+        off += chunks[i].byteLength;
+      }
+      return out;
+    } catch (e) {
+      if (e && /^failed to fetch espeak data/.test(e.message || '')) throw e;
+      throw new Error('failed to fetch espeak data ' + name + ': ' +
+        ((e && e.name === 'AbortError')
+          ? ('stalled (no bytes for ' + DATA_STALL_MS + ' ms)')
+          : ((e && e.message) || e)));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
   async function stageData(Module) {
     Module.FS.mkdir(DATA_DIR);
@@ -84,22 +144,7 @@
     for (var i = 0; i < DATA_FILES.length; i++) {
       var name = DATA_FILES[i];
       var url = DATA_URLS[name] || (DATA_BASE + '/' + name);
-      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      var timer = null;
-      if (ctrl) timer = setTimeout(function () { ctrl.abort(); }, DATA_TIMEOUT_MS);
-      var res;
-      try {
-        res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
-      } catch (e) {
-        throw new Error('failed to fetch espeak data ' + name + ': ' +
-          ((e && e.name === 'AbortError') ? ('timed out after ' + DATA_TIMEOUT_MS + ' ms') : ((e && e.message) || e)));
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-      if (!res.ok) {
-        throw new Error('failed to fetch espeak data ' + name + ': HTTP ' + res.status);
-      }
-      var buf = new Uint8Array(await res.arrayBuffer());
+      var buf = await fetchDataFile(name, url);
       Module.FS.writeFile(DATA_DIR + '/' + name, buf);
     }
   }

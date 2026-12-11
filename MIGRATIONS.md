@@ -41,6 +41,10 @@ Order is filename order (DEPLOY.md §5), with the dated fix files
 in chronological order after the numbered ones, and the §98
 files last. **Never run a file out of order.**
 
+All files live in `migrations/` at the repo root (moved there by the
+2026-12-09 restructure from `problem1_rag/`; contents untouched —
+applied migrations are records, never edited).
+
 | # | File | What it creates | Status (2026-12-07) | Evidence / note |
 |---|---|---|---|---|
 | 1 | `supabase_schema.sql` (§69) | `documents`, `chunks`, `ingest_document` RPC, bucket | **APPLIED** | Live library exists; decision 69. |
@@ -226,7 +230,7 @@ PGRST204 / "column … does not exist"), synthesises the typed
 fields to their legacy defaults (`memory_type='general'`,
 `is_active=true`), and never masks a permissions failure —
 and it is pinned by a regression test
-(`problem1_rag/tests/test_fix98_data.py`). But typed writes
+(`tests/problem1_rag/test_fix98_data.py`). But typed writes
 (extraction, profile saves via `add_memory_typed`) need the
 real columns, and the fallback hides the problem from the
 Memory screen. **Live run owed; record the result here when
@@ -353,7 +357,7 @@ That is by design (the tables are reachable only via the
 service key or a SECURITY DEFINER RPC), and any code path
 that reads them must use the service role explicitly.
 
-Audit of the code paths in `problem1_rag/supabase_store.py`
+Audit of the code paths in `src/problem1_rag/supabase_store.py`
 (2026-12-07, §98): **no path reads these tables with a user
 token expecting rows.**
 
@@ -372,7 +376,7 @@ token expecting rows.**
   check `auth.uid() = p_user_id` inside — never a direct
   table read.
 - `tutor_sessions` is read/written only by
-  `problem3_agent/tutor_store.py` with the service key
+  `src/problem3_agent/tutor_store.py` with the service key
   (F-04: the §88 migration must run before that path is
   durable).
 - If a future path needs to read one of these tables with a
@@ -386,7 +390,7 @@ token expecting rows.**
 Every method defaults `token=None`, so the audit question
 is: which call sites actually reach user data without a
 user token? (Audited 2026-12-07, §98, against the callers
-in `problem1_rag/app.py`, `notebooks.py`, `memory.py`,
+in `src/problem1_rag/app.py`, `notebooks.py`, `memory.py`,
 `export_share.py`, `flashcards.py`, `chat_sync.py`.)
 
 | Call site | What it can reach | Verdict |
@@ -399,7 +403,7 @@ in `problem1_rag/app.py`, `notebooks.py`, `memory.py`,
 | `notebooks.py` / `flashcards.py` | The caller's notebooks/cards | **SAFE** — `user.token` passed on every call |
 | `export_share.py` `get_share_link(token)` (no user token) | Exactly the one row the token names | **SAFE BY DESIGN** — public lookup; the token IS the credential, the RPC checks nothing about the caller by design |
 | `export_share.py` `get_notebook` / `notebook_document_ids` (explicit `token=None`, `owner_id` from the share row) | That owner's notebook + its doc ids | **SAFE BY DESIGN** — public share view; reads are scoped by the share row's owner id (see §6) |
-| `problem3_agent/tutor_store.py` (service key, no user binding) | Any tutor session by `session_id` | **NEEDS DECISION (N-14)** — sessions are not bound to a user id; anyone who guesses a `session_id` can read it. Deferred by decision ("signed-out free chat is deliberate product behaviour"); cannot be made safe from code alone without the auth decision. Out of this file's scope — server worker owns `tutor_store.py` |
+| `src/problem3_agent/tutor_store.py` (service key, no user binding) | Any tutor session by `session_id` | **NEEDS DECISION (N-14)** — sessions are not bound to a user id; anyone who guesses a `session_id` can read it. Deferred by decision ("signed-out free chat is deliberate product behaviour"); cannot be made safe from code alone without the auth decision. Out of this file's scope — server worker owns `tutor_store.py` |
 | `supabase_store.log_audit_event` (fail-open hook) | Appends one audit row | **SAFE** — the RPC checks `auth.uid() = p_user_id` inside; a service-key call may only log anonymous events |
 
 No site in `supabase_store.py` was found reaching user data

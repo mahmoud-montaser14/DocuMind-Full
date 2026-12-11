@@ -34,9 +34,9 @@ services:
     volumes:
       - ./uploads:/app/uploads
       - documind-data:/app/data
-      - ./problem2_audio/job_store:/app/problem2_audio/job_store
-      - ./problem2_audio/voiceprints:/app/problem2_audio/voiceprints
-      - ./problem3_agent/sessions:/app/problem3_agent/sessions
+      - ./src/problem2_audio/job_store:/app/src/problem2_audio/job_store
+      - ./src/problem2_audio/voiceprints:/app/src/problem2_audio/voiceprints
+      - ./src/problem3_agent/sessions:/app/src/problem3_agent/sessions
     depends_on:
       - omniroute
 

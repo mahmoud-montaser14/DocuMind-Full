@@ -7,14 +7,19 @@
 // rejection so the caller can fall back to the server audio path
 // (Orpheus -> gTTS) — never silence, never a crash.
 //
-// Pipeline (Mahmoud's spec, WEBSITE_TTS_PLAN.md):
-//   raw text -> splitText() -> POST /agent/diacritize per chunk
-//   -> TinyVocaFrontend.textToTokenIds(diacritized, voice)
-//   -> ONNX session (tokens/stress/voice/speed -> audio)
-//   -> WAV Blob, played in order. onFirstAudio fires when the
-//   first chunk's audio is ready (time-to-first-audio is the
-//   #1 requirement: diacritize + synthesize chunk 1 first,
-//   the rest streams after it).
+// Pipeline (Mahmoud's spec, WEBSITE_TTS_PLAN.md; F15 latency
+// round 2026-12-11 — "الصوت بيوصل متاخر قوي"):
+//   raw text -> splitText() (SMALL first chunk, <=80 chars,
+//   so first audio needs only a short diacritize+synthesize;
+//   the rest in <=300-char chunks) -> POST /agent/diacritize
+//   for EVERY chunk in PARALLEL -> synthesize in order while
+//   earlier audio plays -> WAV Blobs queued in order.
+//   onFirstAudio fires when chunk 1's audio is ready;
+//   onChunk(blob, i) fires per chunk so the caller queues
+//   gaplessly. Per-stage timings land on
+//   window.__tinyVocaTimings (diacritize ms, synthesize ms,
+//   time-to-first-audio) — his phone test reports numbers,
+//   not impressions.
 //
 // Contracts (grounded in the Flutter demo's verified reports,
 // ~/workspace/flutter-tiny-voca/docs/PHASE_B_REPORT.md and
@@ -36,18 +41,24 @@
 //     preferred over the token-id path (the assets worker owns
 //     that choice); its return is normalised to a WAV Blob.
 //   - Model file: Hugging Face Hub (see MODEL_URL below).
-//     ort: jsDelivr @tts-assets branch (see ORT_SCRIPT_URL);
-//     gunzip.js loads before frontend.js (required).
-//     espeak data: jsDelivr @tts-assets, except arz_dict from
+//     ort: jsDelivr pinned to commit cf283637da47513cf5841260ce0208c06bb5216d
+//     (F13: the @tts-assets branch ref intermittently 403s — see
+//     JSDELIVR_BASE below); gunzip.js loads before frontend.js (required).
+//     espeak data: jsDelivr (same pinned commit), except arz_dict from
 //     raw.githubusercontent.com (see web/tts/espeak.js).
 //
-// Chunking mirrors the server rule (problem1_rag/diacritize.py
-// split_diacritize_chunks — the file did not exist in the tree
-// when this was written; this implementation IS the reference
-// the server worker should match): sentence boundaries,
-// <=600 chars, never mid-word. A single sentence over 600
-// chars splits at word (space) boundaries; a single word over
-// 600 chars is the only case ever cut mid-word.
+// Chunking: sentence boundaries first; the FIRST chunk is
+// capped small (FIRST_CHUNK_MAX_CHARS) for time-to-first-
+// audio, the rest at REST_CHUNK_MAX_CHARS (F15 — a 600-char
+// chunk made a <=200-char live-voice reply ONE chunk, so no
+// sound came out until the whole reply was diacritized AND
+// synthesized on the phone). A sentence over its cap cuts
+// at an Arabic-comma clause when one sits in range, else at
+// a word boundary — never mid-word, except a single word
+// longer than the cap. Every chunk stays well under the
+// /agent/diacritize 800-char input cap; the server chunker
+// (problem1_rag/diacritize.py split_diacritize_chunks,
+// <=600) remains the contract for server-side callers.
 (function (global) {
   "use strict";
 
@@ -55,19 +66,34 @@
   // the Vercel function bundle exceed 500 MB; see web/tts/README.md):
   //   - ONNX model: Hugging Face Hub (byte-identical, CORS *).
   //   - ORT + frontend tables + espeak data (except arz_dict):
-  //     jsDelivr serving the orphan branch `tts-assets`.
+  //     jsDelivr serving the orphan branch `tts-assets`, PINNED to
+  //     the branch's commit cf283637da47513cf5841260ce0208c06bb5216d.
+  //     F13 (2026-12-11): the branch ref `@tts-assets` intermittently
+  //     403s on jsDelivr for ort.min.js (403 three times ~06:10 EET,
+  //     200 minutes later, same URL) — the branch-name lookup is
+  //     unreliable, so every jsDelivr asset URL pins the full commit
+  //     hash, verified live 2026-12-11 (all assets 200/206 under the
+  //     hash; the hash URL also returned 200 when the branch URL 403d).
+  //     The assets are immutable, so pinning is correct — but if the
+  //     assets ever change, update this hash to the new commit.
   //   - arz_dict (41 MB, over jsDelivr's 20 MB/file cap):
   //     raw.githubusercontent.com on the same branch (CORS *).
   // The small loader scripts (gunzip/espeak/frontend) stay in-repo.
-  var JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets";
+  var JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d";
   var MODEL_URL = "https://huggingface.co/oddadmix/tiny-voca-neural-egyptian-code-switching/resolve/main/tiny-voca-neural-egyptian-fp32.onnx";
-  var ORT_SCRIPT_URL = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@tts-assets/ort/ort.min.js";
+  var ORT_SCRIPT_URL = "https://cdn.jsdelivr.net/gh/mahmoud-montaser14/DocuMind-Full@cf283637da47513cf5841260ce0208c06bb5216d/ort/ort.min.js";
   var ORT_WASM_PATH = JSDELIVR_BASE + "/ort/";
   var GUNZIP_SCRIPT_URL = "/tts/gunzip.js";
   var ESPEAK_SCRIPT_URL = "/tts/espeak.js";
   var FRONTEND_SCRIPT_URL = "/tts/frontend.js";
   var SAMPLE_RATE = 24000;
   var MAX_CHUNK_CHARS = 600;
+  // F15 latency: the first chunk is small so first audio
+  // waits on a short diacritize+synthesize only; the rest
+  // stay large so a long overview does not explode into
+  // dozens of diacritize calls against the LLM quota.
+  var FIRST_CHUNK_MAX_CHARS = 80;
+  var REST_CHUNK_MAX_CHARS = 300;
   var MAX_TOKENS = 512;
   var DEFAULT_VOICE = "arzcs_female";
   var VOICE_INDEX = { arzcs_male: 0, arzcs_female: 1 };
@@ -78,7 +104,19 @@
   var TOKEN_PUNCT_MIN = 5;
   var TOKEN_PUNCT_MAX = 11;
   var LOAD_TIMEOUT_MS = 20000;
-  var SESSION_TIMEOUT_MS = 60000;
+  // F16: session creation from cached bytes is fast; the old
+  // 60 s cap covered the 23 MB model DOWNLOAD too, which at
+  // the observed ~71 KB/s phone connection needs ~5-6 min —
+  // it hard-failed with "تعذّر تحميل نموذج الصوت" every time.
+  // Downloads now run through the asset cache below with
+  // progress + stall detection; this timeout only bounds
+  // ORT session creation itself (URL fallback path included).
+  var SESSION_TIMEOUT_MS = 600000;
+  var ORT_WASM_FILE = "ort-wasm-simd.wasm";
+  var ASSET_CACHE_NAME = "documind-tinyvoca-v1";
+  // A download that moves no bytes for this long is stalled,
+  // however slow-but-alive it was before (71 KB/s is alive).
+  var DOWNLOAD_STALL_MS = 60000;
 
   // §106 step tags: every pipeline failure carries a `step` so the
   // caller (and the console) can say WHICH stage failed instead of a
@@ -107,8 +145,120 @@
   var _supportedCache = null; // null = unchecked, else boolean
   var _sessionPromise = null;
   var _diacritizeCache = new Map();
+  var _progressListener = null;
 
   function _isFn(v) { return typeof v === "function"; }
+
+  // F16 asset persistence (phone screenshot 2026-12-11): the
+  // model (23 MB, Hugging Face), the ORT wasm and the espeak
+  // data (41 MB arz_dict) relied on the HTTP cache — the HF
+  // resolve 302 to a signed CDN URL is cache-unfriendly, so
+  // slow connections re-downloaded and timed out. Assets now
+  // fetch ONCE through Cache Storage and serve from disk
+  // after, with download progress reported to the page
+  // (init(onProgress) / setProgressListener) instead of a
+  // silent wait ending in a hard failure. No Cache Storage
+  // (old browser, node harness) → null, and callers keep
+  // their previous URL/fetch path unchanged.
+  function setProgressListener(fn) {
+    _progressListener = _isFn(fn) ? fn : null;
+  }
+  function _reportProgress(label, loaded, total, cached) {
+    if (!_progressListener) return;
+    try {
+      _progressListener({
+        phase: cached ? "cached" : "download",
+        label: label,
+        loaded: loaded,
+        total: total || 0,
+        fraction: total ? Math.min(1, loaded / total) : 0,
+      });
+    } catch (e) { /* a listener must never fail a download */ }
+  }
+  function _assetCacheAvailable() {
+    return typeof caches !== "undefined" && caches &&
+      _isFn(caches.open) && typeof fetch === "function";
+  }
+  async function _fetchWithProgress(url, label) {
+    var ctrl = (typeof AbortController !== "undefined")
+      ? new AbortController() : null;
+    var stallTimer = null;
+    var armStall = function () {
+      if (!ctrl) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(function () { ctrl.abort(); },
+        DOWNLOAD_STALL_MS);
+    };
+    try {
+      armStall();
+      var res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      if (!res.ok) throw new Error("HTTP " + res.status + " for " + url);
+      var total = parseInt(
+        (res.headers && res.headers.get &&
+          res.headers.get("content-length")) || "0", 10) || 0;
+      if (!res.body || !_isFn(res.body.getReader)) {
+        var buf0 = await res.arrayBuffer();
+        _reportProgress(label, buf0.byteLength, total || buf0.byteLength);
+        return buf0;
+      }
+      var reader = res.body.getReader();
+      var chunks = [];
+      var loaded = 0;
+      for (;;) {
+        var part = await reader.read();
+        if (part.done) break;
+        armStall(); // bytes moved — slow is alive, stalled is not
+        chunks.push(part.value);
+        loaded += part.value.byteLength;
+        _reportProgress(label, loaded, total);
+      }
+      var out = new Uint8Array(loaded);
+      var off = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], off);
+        off += chunks[i].byteLength;
+      }
+      return out.buffer;
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+    }
+  }
+  // Bytes for an immutable asset URL, Cache Storage first.
+  // One retry on a failed download (transient network), then
+  // null so the caller falls back to its old path — a cache
+  // problem must never break the voice outright.
+  async function _fetchCachedBytes(url, label) {
+    if (!_assetCacheAvailable()) return null;
+    var cache = null;
+    try {
+      cache = await caches.open(ASSET_CACHE_NAME);
+      var hit = await cache.match(url);
+      if (hit) {
+        var hitBuf = await hit.arrayBuffer();
+        _reportProgress(label, hitBuf.byteLength, hitBuf.byteLength, true);
+        return hitBuf;
+      }
+    } catch (e) { cache = null; }
+    var lastErr = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var buf = await _fetchWithProgress(url, label);
+        if (cache) {
+          try {
+            await cache.put(url, new Response(buf.slice(0)));
+          } catch (e) { /* quota: serve uncached this time */ }
+        }
+        return buf;
+      } catch (e) { lastErr = e; }
+    }
+    try {
+      if (typeof console !== "undefined" && console.error) {
+        console.error("[tiny-voca] asset download failed " + url +
+          ": " + ((lastErr && lastErr.message) || lastErr));
+      }
+    } catch (e) {}
+    return null;
+  }
 
   function _loadScript(url) {
     if (_scriptCache[url]) return _scriptCache[url];
@@ -144,11 +294,34 @@
     ]);
   }
 
-  // Split raw text into synthesis chunks. Sentence boundaries
-  // first (Arabic + Latin terminators, plus newlines); a long
-  // sentence then splits at word boundaries. Every chunk is
-  // <= MAX_CHUNK_CHARS and never ends mid-word, except a
-  // single word longer than the cap (uncuttable by definition).
+  // Cut ONE over-cap string into [head, tail]: head <= cap,
+  // cut after an Arabic comma when one sits in [30, cap]
+  // (a clause pause sounds natural and starts fast), else
+  // at the last word boundary within the cap. A single word
+  // longer than the cap is hard-cut (the only mid-word cut).
+  function _cutPiece(str, cap) {
+    if (str.length <= cap) return [str, ""];
+    var window = str.slice(0, cap + 1);
+    var comma = window.lastIndexOf("،");
+    if (comma >= 30) {
+      return [str.slice(0, comma + 1).trim(),
+              str.slice(comma + 1).trim()];
+    }
+    var space = window.lastIndexOf(" ");
+    if (space > 0) {
+      return [str.slice(0, space).trim(),
+              str.slice(space + 1).trim()];
+    }
+    return [str.slice(0, cap), str.slice(cap).trim()];
+  }
+
+  // Split raw text into synthesis chunks (F15): the FIRST
+  // chunk packs whole sentences up to FIRST_CHUNK_MAX_CHARS
+  // (a longer first sentence is clause/word-cut), the rest
+  // pack up to REST_CHUNK_MAX_CHARS. Sentence boundaries
+  // first (Arabic + Latin terminators); never mid-word
+  // except a single word over the cap. Chunks joined with
+  // single spaces reconstruct the normalised text.
   function splitText(text) {
     var s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
     if (!s) return [];
@@ -157,38 +330,44 @@
     var sentences = s.match(/[^.!?؟۔…]+[.!?؟۔…]*/g) || [s];
     var chunks = [];
     var cur = "";
+    var cap = FIRST_CHUNK_MAX_CHARS;
     function flush() {
       var t = cur.trim();
-      if (t) chunks.push(t);
+      if (t) {
+        chunks.push(t);
+        cap = REST_CHUNK_MAX_CHARS;
+      }
       cur = "";
     }
-    function pushSentence(sentence) {
-      sentence = sentence.trim();
-      if (!sentence) return;
-      if (sentence.length <= MAX_CHUNK_CHARS) {
-        if (cur && (cur + " " + sentence).length > MAX_CHUNK_CHARS) flush();
-        cur = cur ? cur + " " + sentence : sentence;
-        return;
-      }
-      // One long sentence: split at word boundaries.
-      flush();
-      var words = sentence.split(" ");
-      var piece = "";
-      for (var i = 0; i < words.length; i++) {
-        var w = words[i];
-        if (!w) continue;
-        if (!piece) {
-          // A single word over the cap: cut it (only case).
-          while (w.length > MAX_CHUNK_CHARS) { chunks.push(w.slice(0, MAX_CHUNK_CHARS)); w = w.slice(MAX_CHUNK_CHARS); }
-          piece = w;
+    for (var i = 0; i < sentences.length; i++) {
+      var sentence = sentences[i].trim();
+      if (!sentence) continue;
+      while (sentence.length > cap) {
+        if (cur) {
+          // Fill the current chunk with the head of this
+          // sentence instead of flushing a tiny chunk alone
+          // ("تمام." + a long sentence must not make chunk 1
+          // four chars of audio and then a gap).
+          var room = cap - cur.length - 1;
+          if (room >= 30) {
+            var fill = _cutPiece(sentence, room);
+            cur = cur + " " + fill[0];
+            sentence = fill[1];
+            flush();
+          } else {
+            flush();
+          }
           continue;
         }
-        if ((piece + " " + w).length > MAX_CHUNK_CHARS) { chunks.push(piece); piece = w; }
-        else piece = piece + " " + w;
+        var cut = _cutPiece(sentence, cap);
+        chunks.push(cut[0]);
+        cap = REST_CHUNK_MAX_CHARS;
+        sentence = cut[1];
       }
-      if (piece) chunks.push(piece);
+      if (!sentence) continue;
+      if (cur && (cur + " " + sentence).length > cap) flush();
+      cur = cur ? cur + " " + sentence : sentence;
     }
-    for (var i = 0; i < sentences.length; i++) pushSentence(sentences[i]);
     flush();
     return chunks;
   }
@@ -278,12 +457,37 @@
     _lastError = null;
   }
 
-  // Warm the pieces (scripts + model session) without speaking.
-  // Returns true when synthesis is ready, false otherwise.
-  async function init() {
+  // Warm espeak (module load + 41 MB arz_dict fetch + init)
+  // without speaking. Idempotent — espeak.js caches its
+  // ready promise, so a warm-up and the first real
+  // synthesize share one load. Failures tag step "espeak".
+  async function _warmEspeak() {
+    var es = global.__tinyVocaEspeak;
+    if (es && _isFn(es.verifyArzVoice)) {
+      try {
+        // F16: 41 MB arz_dict at ~71 KB/s needs ~10 min on
+        // first download (cached after); the old 180 s cap
+        // failed slow connections that were still alive.
+        // Stall detection inside the fetch is the real guard.
+        await _withTimeout(es.verifyArzVoice(), 900000,
+          "tiny-voca: timed out verifying the espeak voice");
+      } catch (e) { throw _tag("espeak", e); }
+    }
+  }
+
+  // Warm EVERYTHING synthesis needs (scripts + espeak data
+  // + model session) without speaking. Returns true when
+  // synthesis is ready, false otherwise (the failing step
+  // is on TinyVoca.lastError). F15: espeak used to load
+  // lazily on the first synthesize of a page load — the
+  // 41 MB dict fetch landed mid-voice-turn; warming it here
+  // (opt-in: Egyptian toggle ON) moves that cost to the
+  // toggle tap, in parallel with the model session.
+  async function init(onProgress) {
+    if (_isFn(onProgress)) setProgressListener(onProgress);
     try {
       if (!(await supported())) return false;
-      await _ensureSession();
+      await Promise.all([_ensureSession(), _warmEspeak()]);
       return true;
     } catch (e) {
       return false;
@@ -301,12 +505,7 @@
       if (!(await supported())) {
         return { ok: false, step: (_lastError && _lastError.step) || "unknown", message: (_lastError && _lastError.message) || "" };
       }
-      var es = global.__tinyVocaEspeak;
-      if (es && _isFn(es.verifyArzVoice)) {
-        try {
-          await _withTimeout(es.verifyArzVoice(), 180000, "tiny-voca: timed out verifying the espeak voice");
-        } catch (e) { throw _tag("espeak", e); }
-      }
+      await _warmEspeak();
       await _ensureSession();
       return { ok: true };
     } catch (e) {
@@ -319,15 +518,44 @@
     if (_sessionPromise) return _sessionPromise;
     _sessionPromise = (async function () {
       var ort = await _ensureOrt();
-      var session;
-      try {
-        session = await _withTimeout(
-          ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"] }),
+      // F16: model + ORT wasm through the asset cache
+      // (progress + disk persistence), in parallel. Either
+      // coming back null (no Cache Storage / download
+      // failed) keeps the previous URL path for that piece.
+      var fetched = await Promise.all([
+        _fetchCachedBytes(MODEL_URL, "model"),
+        _fetchCachedBytes(ORT_WASM_PATH + ORT_WASM_FILE, "ort-wasm"),
+      ]);
+      var modelBytes = fetched[0];
+      var wasmBytes = fetched[1];
+      if (wasmBytes && ort.env && ort.env.wasm &&
+          typeof URL !== "undefined" && _isFn(URL.createObjectURL)) {
+        try {
+          var wasmUrl = URL.createObjectURL(
+            new Blob([wasmBytes], { type: "application/wasm" }));
+          var paths = {};
+          paths[ORT_WASM_FILE] = wasmUrl;
+          ort.env.wasm.wasmPaths = paths;
+        } catch (e) { /* string path hint stays */ }
+      }
+      var create = function () {
+        return _withTimeout(
+          ort.InferenceSession.create(
+            modelBytes || MODEL_URL, { executionProviders: ["wasm"] }),
           SESSION_TIMEOUT_MS,
           "tiny-voca: timed out loading the model"
         );
-      } catch (e) { throw _tag("ort-session", e); }
-      return session;
+      };
+      try {
+        return await create();
+      } catch (firstErr) {
+        // F16 session-creation retry: one fresh attempt
+        // (transient wasm compile / memory pressure on the
+        // phone) before the failure surfaces as ort-session.
+        try {
+          return await create();
+        } catch (e) { throw _tag("ort-session", e); }
+      }
     })();
     _sessionPromise.catch(function () { _sessionPromise = null; });
     return _sessionPromise;
@@ -504,30 +732,78 @@
     } catch (e) { throw _tag("ort-run", e); }
   }
 
-  // Full pipeline for raw text: split -> diacritize each chunk
-  // (in order, so chunk 1 is ready first) -> synthesize each
-  // chunk as its diacritized text returns -> queue the audio
-  // in order. onFirstAudio(firstBlob) fires as soon as the
-  // first chunk's audio exists, so playback starts while the
-  // rest is still synthesising. Resolves to all blobs in
-  // order. Rejects on the FIRST failure (diacritize or
-  // synthesis) — the caller then falls back to server audio
-  // for the whole request; partial audio already handed to
-  // onFirstAudio keeps playing.
-  async function synthesizeChunks(chunks, voice, onFirstAudio) {
+  function _nowMs() {
+    return (typeof performance !== "undefined" && performance.now)
+      ? performance.now() : Date.now();
+  }
+
+  // Full pipeline for raw text (F15 latency): fire EVERY
+  // chunk's diacritize POST in parallel up front, then
+  // synthesize in order — chunk 1 (small, see splitText)
+  // plays via onFirstAudio as soon as it exists while the
+  // rest are still diacritizing/synthesising, and onChunk
+  // hands each later blob to the caller the moment it is
+  // ready so playback queues gaplessly. Resolves to all
+  // blobs in order. Rejects on the FIRST failure in chunk
+  // order (diacritize or synthesis) — blobs already handed
+  // to onFirstAudio/onChunk keep playing (partial); a
+  // first-chunk failure rejects with nothing played.
+  // Per-stage timings are recorded on
+  // window.__tinyVocaTimings and logged, success or failure.
+  async function synthesizeChunks(chunks, voice, onFirstAudio, onChunk) {
     var list = Array.isArray(chunks) ? chunks.slice() : splitText(chunks);
     if (!list.length) throw new Error("tiny-voca: nothing to synthesize");
     var v = voice || DEFAULT_VOICE;
+    var t0 = _nowMs();
+    var timings = {
+      startedAt: Date.now(),
+      chunks: list.map(function (c) {
+        return { chars: c.length, diacritizeMs: null, synthesizeMs: null };
+      }),
+      timeToFirstAudioMs: null,
+      totalMs: null,
+    };
+    // Parallel diacritize: chunk N's LLM call no longer waits
+    // for chunk N-1's synthesis. The no-op catch marks each
+    // promise handled; awaiting it below still throws in
+    // chunk order, so failure semantics are unchanged.
+    var diaPromises = list.map(function (chunk, i) {
+      var started = _nowMs();
+      var p = _diacritizeChunk(chunk).then(function (dia) {
+        timings.chunks[i].diacritizeMs = Math.round(_nowMs() - started);
+        return dia;
+      });
+      p.catch(function () {});
+      return p;
+    });
     var blobs = [];
-    for (var i = 0; i < list.length; i++) {
-      var dia = await _diacritizeChunk(list[i]);
-      var blob = await synthesize(dia, v);
-      blobs.push(blob);
-      if (i === 0 && _isFn(onFirstAudio)) {
-        try { onFirstAudio(blob); } catch (e) { /* a listener must never fail synthesis */ }
+    try {
+      for (var i = 0; i < list.length; i++) {
+        var dia = await diaPromises[i];
+        var synthStart = _nowMs();
+        var blob = await synthesize(dia, v);
+        timings.chunks[i].synthesizeMs = Math.round(_nowMs() - synthStart);
+        blobs.push(blob);
+        if (i === 0) {
+          timings.timeToFirstAudioMs = Math.round(_nowMs() - t0);
+          if (_isFn(onFirstAudio)) {
+            try { onFirstAudio(blob); } catch (e) { /* a listener must never fail synthesis */ }
+          }
+        }
+        if (_isFn(onChunk)) {
+          try { onChunk(blob, i); } catch (e) { /* a listener must never fail synthesis */ }
+        }
       }
+      return blobs;
+    } finally {
+      timings.totalMs = Math.round(_nowMs() - t0);
+      try { global.__tinyVocaTimings = timings; } catch (e) {}
+      try {
+        if (typeof console !== "undefined" && console.info) {
+          console.info("[tiny-voca] timings " + JSON.stringify(timings));
+        }
+      } catch (e) {}
     }
-    return blobs;
   }
 
   global.TinyVoca = {
@@ -539,6 +815,8 @@
     synthesizeChunks: synthesizeChunks,
     splitText: splitText,
     _diacritizeChunk: _diacritizeChunk,
+    _fetchCachedBytes: _fetchCachedBytes,
+    setProgressListener: setProgressListener,
     _resetCache: _resetCache,
     MODEL_URL: MODEL_URL,
     JSDELIVR_BASE: JSDELIVR_BASE,
@@ -548,6 +826,8 @@
     FRONTEND_SCRIPT_URL: FRONTEND_SCRIPT_URL,
     SAMPLE_RATE: SAMPLE_RATE,
     MAX_CHUNK_CHARS: MAX_CHUNK_CHARS,
+    FIRST_CHUNK_MAX_CHARS: FIRST_CHUNK_MAX_CHARS,
+    REST_CHUNK_MAX_CHARS: REST_CHUNK_MAX_CHARS,
     MAX_TOKENS: MAX_TOKENS,
     DEFAULT_VOICE: DEFAULT_VOICE,
     VOICES: ["arzcs_female", "arzcs_male"],

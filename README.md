@@ -19,37 +19,59 @@ Requires Python 3.10 or newer.
 
 ## Repo layout
 
-problem1_rag/            # standalone RAG / Document QA
-  app.py, retrieval.py, prompts.py
-  chunking.py, embeddings.py, llm.py, pdf_loader.py, logging_config.py
-  sample_docs/ (5: 4 English + 1 Arabic), evaluation.md, tests/test_problem1.py
-  run.py, requirements.txt, README.md
-problem2_audio/          # standalone Audio Intelligence
-  app.py, audio.py, notes.py
-  llm.py, logging_config.py
-  sample_audio/ (clear / noisy / unclear / silence / corrupted), evaluation.md, tests/test_problem2.py
-  run.py, requirements.txt, README.md
-problem3_agent/          # standalone Agentic Study Assistant
-  app.py, agent.py, tools.py
-  llm.py, logging_config.py
-  evaluation.md, tests/test_problem3.py
-  run.py, requirements.txt, README.md
-problem4_inclusive/      # standalone Inclusive Learning (reading support)
-  app.py, simplify.py
-  llm.py, logging_config.py
-  sample_passages/ (4), evaluation.md, tests/test_problem4.py
-  run.py, requirements.txt, README.md
-problem5_extraction/     # standalone Document Extraction
-  app.py, extraction.py, schemas.py
-  llm.py, pdf_loader.py, logging_config.py
-  sample_docs/ (11 invoices: 10 English + 1 Arabic), evaluation.md, tests/test_problem5.py
-  run.py, requirements.txt, README.md
+Standard GitHub project layout (restructure 2026-12-09; see
+`docs/refactor-20261209.md`). Python lives under `src/`; import names
+are unchanged (`import problem1_rag`), with `src/` on `sys.path` via
+`main.py` and via `pythonpath` in `pytest.ini`.
+
+src/                     # Python packages
+  problem1_rag/          # standalone RAG / Document QA
+    app.py, retrieval.py, prompts.py
+    chunking.py, embeddings.py, llm.py, pdf_loader.py, logging_config.py
+    sample_docs/ (5: 4 English + 1 Arabic), evaluation.md
+    run.py, requirements.txt, README.md
+  problem2_audio/        # standalone Audio Intelligence
+    app.py, audio.py, notes.py
+    llm.py, logging_config.py
+    sample_audio/ (clear / noisy / unclear / silence / corrupted), evaluation.md
+    run.py, requirements.txt, README.md
+  problem3_agent/        # standalone Agentic Study Assistant
+    app.py, agent.py, tools.py
+    llm.py, logging_config.py
+    evaluation.md
+    run.py, requirements.txt, README.md
+  problem4_inclusive/    # standalone Inclusive Learning (reading support)
+    app.py, simplify.py
+    llm.py, logging_config.py
+    sample_passages/ (4), evaluation.md
+    run.py, requirements.txt, README.md
+  problem5_extraction/   # standalone Document Extraction
+    app.py, extraction.py, schemas.py
+    llm.py, pdf_loader.py, logging_config.py
+    sample_docs/ (11 invoices: 10 English + 1 Arabic), evaluation.md
+    run.py, requirements.txt, README.md
+  shared_llm.py          # shared LLM client core (single source of truth, §98)
+  tools/                 # run_evaluations.py, run_llm_evaluations.py
+tests/                   # all pytest suites, one dir per problem
+  problem1_rag/ … test_problem1.py (+ fix-round suites)
+  problem2_audio/ … test_problem2.py
+  problem3_agent/ … test_problem3.py
+  problem4_inclusive/ … test_problem4.py
+  problem5_extraction/ … test_problem5.py
+  test-libraries-ui.js   # jsdom branch harness (125 checks)
+migrations/              # Supabase SQL, applied by hand in order (see MIGRATIONS.md)
+web/                     # single-page frontend (index.html + tts/ assets)
+                         # kept as `web/` (not `frontend/`): main.py mounts it,
+                         # vercel.json, both jsdom harnesses and the docs all
+                         # reference it, and the served /tts/* URLs must not move
+main.py                  # thin launcher mounting all routers (demo only)
+pytest.ini               # pytest config (testpaths, pythonpath, markers)
+.github/workflows/ci.yml # CI: full pytest suite + jsdom harnesses
+CONTRIBUTING.md          # how to run the suite and contribute
+requirements.txt         # Vercel runtime deps (also copied into each problem folder)
+.env.example             # copy to .env and fill in your Gemini key
 think-like-a-genai-engineer/   # mandatory challenge document + README
 docs/                    # architecture.md, decisions.md, demo-script.md
-tools/                   # run_evaluations.py, run_llm_evaluations.py
-main.py                  # thin launcher mounting both routers (demo only)
-requirements.txt         # also copied into each problem folder
-.env.example             # copy to .env and fill in your Gemini key
 uploads/                 # ONE shared uploads folder for Problems 1, 2 and 5
                          # (created on first upload; local-only, gitignored;
                          # Problems 3 and 4 take no uploads)
@@ -61,7 +83,7 @@ I made the project run on Windows, Linux, and macOS.
 
 ### 1. Navigate to the problem folder
 
-cd problem1_rag        # or: cd problem2_audio, problem3_agent, problem4_inclusive, problem5_extraction
+cd src/problem1_rag        # or: cd src/problem2_audio, src/problem3_agent, src/problem4_inclusive, src/problem5_extraction
 
 
 ### 2. Create and activate a virtual environment
@@ -173,7 +195,7 @@ mode (see "Without an LLM key" below).
 ### 3. Run one problem and open the docs
 
 ```bash
-cd problem1_rag        # or: cd problem2_audio, problem3_agent, problem4_inclusive, problem5_extraction
+cd src/problem1_rag        # or: cd src/problem2_audio, src/problem3_agent, src/problem4_inclusive, src/problem5_extraction
 python run.py
 ```
 
@@ -183,7 +205,7 @@ endpoint below can be tried there (Try it out), or in Postman.
 ### 4. Test Problem 1 (RAG)
 
 1. `POST /qa/upload` — upload the 5 files in
-   `problem1_rag/sample_docs/` (`leave-policy.txt`,
+   `src/problem1_rag/sample_docs/` (`leave-policy.txt`,
    `assessment-info.txt`, `product-manual.txt`, `hr-update.txt`,
    `arabic-leave-policy.txt`).
    Expect `200` and `chunks_indexed` greater than 0. Each file is
@@ -228,7 +250,7 @@ endpoint below can be tried there (Try it out), or in Postman.
    `{"question": "وماذا عن الجزء الثاني؟"}` and expect the follow-up
    rewritten and answered (the rest is forfeited / تفقد). My retrieval
    tokenises Arabic, removes Arabic stopwords and normalises Arabic
-   spelling — see `problem1_rag/README.md` ("Arabic support") for
+   spelling — see `src/problem1_rag/README.md` ("Arabic support") for
    the remaining limitation (exact-token matching: attached prefixes
    and inflected forms only match when the same form is in the
    document).
@@ -236,7 +258,7 @@ endpoint below can be tried there (Try it out), or in Postman.
 ### 5. Test Problem 5 (Document Extraction)
 
 1. `POST /extract/upload` — upload
-   `problem5_extraction/sample_docs/invoice-001-clean.txt`.
+   `src/problem5_extraction/sample_docs/invoice-001-clean.txt`.
    Expect structured JSON with `total_amount` **1750.00** and the
    seller/buyer/date fields filled in. The invoice is also saved to
    disk in the ONE shared `uploads/` folder at the repo root as
@@ -252,20 +274,20 @@ endpoint below can be tried there (Try it out), or in Postman.
 3. Try `invoice-009-scanned.pdf` or `invoice-010-corrupted.pdf` —
    expect HTTP `400` (scanned/corrupted files are rejected).
 4. Arabic invoice — upload
-   `problem5_extraction/sample_docs/invoice-arabic-001.txt` **with
+   `src/problem5_extraction/sample_docs/invoice-arabic-001.txt` **with
    a key set** (LLM mode): expect structured JSON with
    `invoice_number` **INV-2026-101**, `total_amount` **1750.00**,
    currency **EGP** and 2 line items. Without a key my rule-based
    fallback is English-only and returns every field `null` — that is
    the documented limitation, not a bug (see
-   `problem5_extraction/README.md`).
+   `src/problem5_extraction/README.md`).
 
 ### 6. Test Problem 2 (Audio Intelligence)
 
-Run `problem2_audio/run.py` and open the docs.
+Run `src/problem2_audio/run.py` and open the docs.
 
 1. `POST /audio/upload` — upload
-   `problem2_audio/sample_audio/meeting-clear.wav` (form-data, key
+   `src/problem2_audio/sample_audio/meeting-clear.wav` (form-data, key
    **must** be `file`, type `File`).
    Expect `200`, `duration_s` **93.4**, `mode`
    `faster-whisper-small + rule-based-fallback`, 29 transcript
@@ -293,11 +315,11 @@ Run `problem2_audio/run.py` and open the docs.
    human LibriSpeech clips for recognition), and the script
    in `meeting-clear.txt` is the ground truth for WER scoring, not
    a transcript source. I say so in the response `mode`, the README
-   and `problem2_audio/evaluation.md` (decision 11).
+   and `src/problem2_audio/evaluation.md` (decision 11).
 
 ### 7. Test Problem 3 (Agentic Study Assistant)
 
-Run `problem3_agent/run.py` and open the docs. No uploads here —
+Run `src/problem3_agent/run.py` and open the docs. No uploads here —
 everything is `POST /agent/chat` with JSON.
 
 1. First turn:
@@ -331,7 +353,7 @@ everything is `POST /agent/chat` with JSON.
 
 ### 8. Test Problem 4 (Inclusive Learning — reading support)
 
-Run `problem4_inclusive/run.py` and open the docs. No uploads here.
+Run `src/problem4_inclusive/run.py` and open the docs. No uploads here.
 
 1. `POST /learn/simplify` with:
    ```json
@@ -348,7 +370,7 @@ Run `problem4_inclusive/run.py` and open the docs. No uploads here.
    HTTP `400`.
 4. This is reading support for children with reading difficulties,
    not a diagnosis or a treatment — I state that in the README and
-   `problem4_inclusive/evaluation.md` (decision 13). No child data
+   `src/problem4_inclusive/evaluation.md` (decision 13). No child data
    is stored: the endpoint is stateless, no accounts, no PII.
 
 ### 9. Run the tests and the evaluations
@@ -357,8 +379,8 @@ From the repository root (no key needed):
 
 ```bash
 python -m pytest -q                  # all tests
-python tools/run_evaluations.py       # fallback evaluations, writes eval-results/*.json
-python tools/run_llm_evaluations.py   # same, with the real Gemini LLM (needs a key)
+python src/tools/run_evaluations.py       # fallback evaluations, writes eval-results/*.json
+python src/tools/run_llm_evaluations.py   # same, with the real Gemini LLM (needs a key)
 ```
 
 Expected results (see each problem's `evaluation.md` for the full
@@ -413,7 +435,7 @@ http://127.0.0.1:8000).
 | Request | Method + URL | Body | Expected response |
 |---|---|---|---|
 | Health check | `GET http://127.0.0.1:8000/health` | — | `{"status": "ok", "llm_available": true/false, ...}` |
-| Upload documents (P1) | `POST http://127.0.0.1:8000/qa/upload` | `form-data`, key **must** be `files`, type `File`, select one or more files from `problem1_rag/sample_docs/` | `200`, `chunks_indexed` > 0, `saved_files` lists the saved names (`<8-digit-random>_<name>`) |
+| Upload documents (P1) | `POST http://127.0.0.1:8000/qa/upload` | `form-data`, key **must** be `files`, type `File`, select one or more files from `src/problem1_rag/sample_docs/` | `200`, `chunks_indexed` > 0, `saved_files` lists the saved names (`<8-digit-random>_<name>`) |
 | Ask a question (P1) | `POST http://127.0.0.1:8000/qa/ask` | `raw` + `JSON`: `{"question": "What is the maximum annual leave that can be carried over?"}` | `200`, grounded `answer` with citations, `"abstained": false` |
 | Extract an invoice (P5) | `POST http://127.0.0.1:8000/extract/upload` | `form-data`, key **must** be `files`, type `File`, select `invoice-001-clean.txt` | `200`, structured JSON with `total_amount` 1750.00, `saved_as` with the saved filename |
 | Upload audio (P2) | `POST http://127.0.0.1:8000/audio/upload` | `form-data`, key **must** be `file`, type `File`, select `meeting-clear.wav` | `200`, `duration_s` 93.4, 27 segments, 3 action items, `total_time_s` around 11 s |
@@ -455,7 +477,7 @@ file, all with the same key `files`.
   (Problems 1/5) and 25 MB per file (Problem 2).
 - **Problem 2 `503` on upload** — faster-whisper is not installed
   or the model could not load. Install the requirements in
-  `problem2_audio/requirements.txt`; the first transcription
+  `src/problem2_audio/requirements.txt`; the first transcription
   downloads the Whisper `small` model (~500 MB) from Hugging Face
   and needs internet. See decision 11.
 - **Problem 3 quiz about the wrong topic** — if the quiz topic looks
@@ -478,7 +500,7 @@ file, all with the same key `files`.
   my retrieval tokenises Arabic letters/digits (U+0600–U+06FF),
   removes Arabic stopwords and normalises Arabic spelling, so an
   Arabic question retrieves the Arabic document (try
-  `problem1_rag/sample_docs/arabic-leave-policy.txt` with
+  `src/problem1_rag/sample_docs/arabic-leave-policy.txt` with
   `كم عدد أيام الإجازة السنوية التي يحصل عليها الموظفون؟` — expect
   25 days). Arabic follow-ups work too, including the attached
   conjunction و (`وماذا عن الجزء الثاني؟`). Since 2026-12-02 the
@@ -541,7 +563,7 @@ quota). I made the LLM client throttle to one call per 7 s (see each
 problem's llm.py) so the ~20-call evaluation burst does not 429.
 
 In this environment httpx also needs NO_PROXY=no_proxy=localhost,127.0.0.1
-(keep https_proxy as-is); see tools/run_llm_evaluations.py, which
+(keep https_proxy as-is); see src/tools/run_llm_evaluations.py, which
 fetches the stored custom.gemini credential and sets all of this.
 
 #### Option A — .env file (recommended)
@@ -626,12 +648,12 @@ Run these commands from the repository root after installing dependencies.
 
 Fallback evaluations:
 
-python tools/run_evaluations.py       # writes eval-results/*.json
+python src/tools/run_evaluations.py       # writes eval-results/*.json
 
 
 Real LLM evaluations:
 
-python tools/run_llm_evaluations.py   # same, with the real Gemini LLM
+python src/tools/run_llm_evaluations.py   # same, with the real Gemini LLM
 
 
 Run all tests:
@@ -643,7 +665,7 @@ On Linux/macOS, use python3 instead of python if needed.
 
 - Problem 1: 20-query golden set over 4 English sample docs (+ 1
   Arabic doc), expanded 2026-12-02 from 10 —
-  problem1_rag/evaluation.md (fallback: 15/20 correct, 1 partial,
+  src/problem1_rag/evaluation.md (fallback: 15/20 correct, 1 partial,
   recall@5 16/16; LLM, Gemini gemini-3.5-flash-lite, 2026-12-02:
   15/16 correct among answered, citation precision 15/15, functional
   abstention 4/4, recall@5 16/16 — 4 queries unmeasured, free-tier
@@ -654,7 +676,7 @@ On Linux/macOS, use python3 instead of python if needed.
   0.660, abstaining probes 2/12 -> 0/12; English scores byte-identical
   after the Arabic change).
 - Problem 2: 4 audio conditions + silence + failure cases —
-  problem2_audio/evaluation.md (fallback, 2026-12-01, real
+  src/problem2_audio/evaluation.md (fallback, 2026-12-01, real
   faster-whisper `small` ASR: clear meeting WER 0.046, 6/6 key
   points (8 sentences), 3/3 action items, 3 sentences covering
   4 decisions, 2/2 questions;
@@ -695,7 +717,7 @@ On Linux/macOS, use python3 instead of python if needed.
   no-op / slightly worse) — greedy decoding stays.
   Samples are Piper TTS voices reading two scripts in three acoustic conditions, plus real human LibriSpeech clips.
 - Problem 3: 3 multi-step scenarios + routing set —
-  problem3_agent/evaluation.md (fallback, 2026-11-30: routing 16/16;
+  src/problem3_agent/evaluation.md (fallback, 2026-11-30: routing 16/16;
   Scenario 1 plan then quiz, topic carried across turns; Scenario 2
   ambiguous request → clarifying question → completion; Scenario 3
   forced tool error → retry → graceful error in 5 steps; quiz
@@ -706,7 +728,7 @@ On Linux/macOS, use python3 instead of python if needed.
   Live proofs for the verification and cache are owed after the
   Gemini daily quota reset (~08:05 EET 2026-12-03).
 - Problem 4: 4 sample passages —
-  problem4_inclusive/evaluation.md (fallback, age 7–9, 2026-11-30:
+  src/problem4_inclusive/evaluation.md (fallback, age 7–9, 2026-11-30:
   26.50 → 6.31 words per sentence, long sentences 14/14 → 0/56,
   numbers 12/12 and names 23/23 preserved; key words 5 per passage,
   only 5/20 with a glossary definition; 2026-12-02: hard-word list
@@ -716,7 +738,7 @@ On Linux/macOS, use python3 instead of python if needed.
   the live LLM rate after these fixes is unmeasured — the shared
   Gemini daily quota was exhausted — and is owed after the reset
   ~08:05 EET 2026-12-03).
-- Problem 5: 10 English sample invoices + 1 Arabic invoice — problem5_extraction/evaluation.md
+- Problem 5: 10 English sample invoices + 1 Arabic invoice — src/problem5_extraction/evaluation.md
   (fallback: 85.4% of scalar fields correct; line_items 0/8 without an LLM;
   LLM: 48/48 scalar fields = 100%, line_items 13/13 correct; Arabic
   invoice: LLM 6/6 + 2/2 line items, and since 2026-12-02 the
@@ -736,8 +758,8 @@ of the documentation and the mandatory "Think Like a GenAI Engineer"
 document. I reviewed and edited all of it myself, ran the code and the
 evaluations myself, and rewrote the documentation in my own words.
 
-All evaluation numbers in problem1_rag/evaluation.md and
-problem5_extraction/evaluation.md come from real runs of the code —
+All evaluation numbers in src/problem1_rag/evaluation.md and
+src/problem5_extraction/evaluation.md come from real runs of the code —
 fallback mode first (no LLM key), then real-LLM re-runs on 2026-11-30
 with Gemini (gemini-3-flash-preview first, then gemini-3.5-flash-lite
 after the preview model's 20/day free-tier quota was exhausted and the
@@ -749,8 +771,8 @@ good. On 2026-11-30 I reorganised the repo into standalone
 per-problem folders (decision 7 in docs/decisions.md); the utility
 code is now duplicated per problem, and the evaluation numbers were
 not changed by the move. The same applies to the numbers in
-problem2_audio/evaluation.md, problem3_agent/evaluation.md and
-problem4_inclusive/evaluation.md: they come from real fallback runs
+src/problem2_audio/evaluation.md, src/problem3_agent/evaluation.md and
+src/problem4_inclusive/evaluation.md: they come from real fallback runs
 on 2026-11-30, including the failures found along the way (the
 unclear-meeting points that do not survive, the "quiz on it" topic
 bug I found in a live check and fixed, the Problem 4 sentence
