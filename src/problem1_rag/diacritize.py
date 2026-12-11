@@ -3,9 +3,9 @@
 POST /agent/diacritize -> {"diacritized", "cached", "provider",
   "timings_ms": {"llm", "total"}, "chars_in", "chars_out"}
 
-One chunk per call, one LLM call per chunk: the verbatim
-diacritization prompt (Mahmoud's exact text, see
-~/workspace/flutter-tiny-voca/docs/WEBSITE_TTS_PLAN.md),
+One chunk per call, one LLM call per chunk: Mahmoud's
+diacritization prompt (his exact text, replaced by his new
+prompt on 2026-12-11 — see the comment above PROMPT),
 temperature 0, deadline-bounded (overall ~20 s), no agent
 chain, no tools, no reasoning, no prompt-guard — this is a
 text transform, not a chat answer, so the chat wrapper is
@@ -54,30 +54,46 @@ from . import llm
 
 router = APIRouter(prefix="/agent", tags=["diacritize"])
 
-# Mahmoud's VERBATIM diacritization prompt (2026-12-07, from
-# ~/workspace/flutter-tiny-voca/docs/WEBSITE_TTS_PLAN.md).
-# Do NOT paraphrase, reorder, or "improve" it — the 7 numbered
-# instructions and the worked example are his exact spec, and
-# test_website_tts_diacritize.py asserts them byte-for-byte.
-PROMPT = """أنت متخصص في ضبط وتشكيل النصوص باللغة العربية، ومهمتك إضافة التشكيل الكامل والدقيق إلى النصوص العامية المصرية.
+# Mahmoud's diacritization prompt. Original 2026-12-07 (from
+# ~/workspace/flutter-tiny-voca/docs/WEBSITE_TTS_PLAN.md);
+# replaced 2026-12-11 (F14) by a new prompt Mahmoud wrote
+# himself and approved adopting instead of the old one
+# ("اعتمد البرومبت الجديد ده بدل القديم"), after he reported
+# the spoken diacritization was very bad — the old example
+# taught fusha case endings and mentioned tanween. This is
+# his exact text: do NOT paraphrase, reorder, or "improve"
+# any of it, and do not edit it without his approval.
+# test_website_tts_diacritize.py asserts it byte-for-byte.
+PROMPT = """أنت خبير لغوي متخصص في التشكيل الكامل والدقيق للنصوص المكتوبة باللهجة العامية المصرية، بما يعكس النطق الفعلي اليومي للمصريين، لا قواعد الفصحى.
 
-التزم بالتعليمات التالية:
+مهمتك: إضافة التشكيل (فتحة، ضمة، كسرة، سكون، شدة) لكل حرف في النص المُدخل بحيث يعكس نطق الكلمة كما يقولها متحدث مصري عادي.
 
-1. ضع التشكيل على كل حرف يحتاج إلى تشكيل، دون إهمال أي موضع.
-2. استخدم قواعد النطق العامي المصري، وليس النطق الفصحى.
-3. حافظ على الكلمات والتعبيرات العامية كما هي دون تحويلها إلى الفصحى.
-4. راعِ نطق الحروف والحركات والسكون والشدة والتنوين بدقة.
-5. لا تغيّر صياغة الجمل أو ترتيب الكلمات أو علامات الترقيم.
-6. لا تضف شرحًا أو تعليقًا أو مقدمة.
-7. أخرج النص بعد التشكيل فقط.
+قواعد التشكيل:
+
+1. شكّل كل حرف يحتاج حركة، بما في ذلك آخر حرف في كل كلمة. لا تترك أي حرف بلا تشكيل إلا الحروف الصامتة أصلاً (كألف التفريق).
+
+2. اعتمد النطق العامي المصري حصرًا:
+   - لا تضع حركات إعرابية نحوية في أواخر الكلمات كما في الفصحى. نهاية الكلمة تُشكَّل غالبًا بالسكون، إلا إذا كانت متبوعة بضمير متصل أو حرف يغيّر نطقها فعلاً.
+   - استثناء: الكلمات والتعبيرات الفصيحة الشائعة في الحديث العامي (مثل: طبعًا، فعلًا، أساسًا، نهائيًا) تُكتب بتنوين الفتح لأنها تُنطق كذلك فعلاً في العامية.
+   - لا تستخدم تنوين الضم أو الكسر إطلاقًا.
+
+3. حافظ على الكلمة كما هي تمامًا: لا تصحّح إملاءها، ولا تستبدلها بمرادفها الفصيح، ولا تغيّر ترتيب الكلمات.
+
+4. لا تضف ولا تحذف ولا تُبدّل أي علامة ترقيم أو مسافة أو فاصل سطر. شكل النص (بخلاف التشكيل) يجب أن يطابق الأصل حرفيًا 100%.
+
+5. اترك الأرقام والحروف اللاتينية والرموز بلا أي تشكيل.
+
+6. عند تكرار نفس الكلمة بنفس الحروف، شكّلها بنفس الطريقة في كل مرة ما لم يفرض السياق نطقًا مختلفًا فعلاً (كلمات متشابهة الرسم مختلفة المعنى والنطق).
+
+7. التزم بقاعدة "ال" الشمسية والقمرية: سكون على اللام مع تشديد الحرف الشمسي التالي، وفتح/سكون اللام مع الحروف القمرية حسب موقعها في الكلام.
+
+8. قبل تسليم الناتج، راجع التشكيل داخليًا: تأكد أنه لو قُرئ بصوت عالٍ هيطلع نطق عامي مصري طبيعي، مش نطق فصيح.
+
+9. أخرج النص المُشكَّل فقط، بدون أي شرح أو مقدمة أو تعليق أو تكرار لكلمة "الناتج" أو ما شابه.
 
 مثال:
-
 النص: ازيك يا زعيم اخبارك ايه؟
-
-الناتج: إِزَّيَّكَ يَا زَعِيم، أَخْبَارُكَ أَيْهْ؟
-
-الهدف: تشكيل جميع الحروف بأكبر قدر ممكن من الدقة، مع الحفاظ على طبيعة اللهجة المصرية."""
+الناتج: إِزَّيَّكْ يَا زَعِيمْ أَخْبَارَكْ إِيه؟"""
 
 # One chunk per call; the client chunks longer texts and calls
 # once per chunk (see split_diacritize_chunks below).

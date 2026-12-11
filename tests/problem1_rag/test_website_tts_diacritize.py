@@ -23,7 +23,7 @@ app = FastAPI()
 app.include_router(diacritize.router)
 client = TestClient(app)
 
-FAKE_DIACRITIZED = "إِزَّيَّكَ يَا زَعِيم، أَخْبَارُكَ أَيْهْ؟"
+FAKE_DIACRITIZED = "إِزَّيَّكْ يَا زَعِيمْ أَخْبَارَكْ إِيه؟"
 FAKE_PROVIDER = "groq"
 
 
@@ -59,18 +59,44 @@ def fake_llm(monkeypatch):
     return calls
 
 
-# (a) The module PROMPT is Mahmoud's verbatim prompt: all 7
-# numbered instructions + the exact example pair.
+# (a) The module PROMPT is Mahmoud's 2026-12-11 prompt,
+# byte-for-byte (he wrote it and approved adopting it
+# instead of the 2026-12-07 prompt — F14). Any edit to
+# either copy must be his approved text, in both places.
+EXPECTED_PROMPT = """أنت خبير لغوي متخصص في التشكيل الكامل والدقيق للنصوص المكتوبة باللهجة العامية المصرية، بما يعكس النطق الفعلي اليومي للمصريين، لا قواعد الفصحى.
+
+مهمتك: إضافة التشكيل (فتحة، ضمة، كسرة، سكون، شدة) لكل حرف في النص المُدخل بحيث يعكس نطق الكلمة كما يقولها متحدث مصري عادي.
+
+قواعد التشكيل:
+
+1. شكّل كل حرف يحتاج حركة، بما في ذلك آخر حرف في كل كلمة. لا تترك أي حرف بلا تشكيل إلا الحروف الصامتة أصلاً (كألف التفريق).
+
+2. اعتمد النطق العامي المصري حصرًا:
+   - لا تضع حركات إعرابية نحوية في أواخر الكلمات كما في الفصحى. نهاية الكلمة تُشكَّل غالبًا بالسكون، إلا إذا كانت متبوعة بضمير متصل أو حرف يغيّر نطقها فعلاً.
+   - استثناء: الكلمات والتعبيرات الفصيحة الشائعة في الحديث العامي (مثل: طبعًا، فعلًا، أساسًا، نهائيًا) تُكتب بتنوين الفتح لأنها تُنطق كذلك فعلاً في العامية.
+   - لا تستخدم تنوين الضم أو الكسر إطلاقًا.
+
+3. حافظ على الكلمة كما هي تمامًا: لا تصحّح إملاءها، ولا تستبدلها بمرادفها الفصيح، ولا تغيّر ترتيب الكلمات.
+
+4. لا تضف ولا تحذف ولا تُبدّل أي علامة ترقيم أو مسافة أو فاصل سطر. شكل النص (بخلاف التشكيل) يجب أن يطابق الأصل حرفيًا 100%.
+
+5. اترك الأرقام والحروف اللاتينية والرموز بلا أي تشكيل.
+
+6. عند تكرار نفس الكلمة بنفس الحروف، شكّلها بنفس الطريقة في كل مرة ما لم يفرض السياق نطقًا مختلفًا فعلاً (كلمات متشابهة الرسم مختلفة المعنى والنطق).
+
+7. التزم بقاعدة "ال" الشمسية والقمرية: سكون على اللام مع تشديد الحرف الشمسي التالي، وفتح/سكون اللام مع الحروف القمرية حسب موقعها في الكلام.
+
+8. قبل تسليم الناتج، راجع التشكيل داخليًا: تأكد أنه لو قُرئ بصوت عالٍ هيطلع نطق عامي مصري طبيعي، مش نطق فصيح.
+
+9. أخرج النص المُشكَّل فقط، بدون أي شرح أو مقدمة أو تعليق أو تكرار لكلمة "الناتج" أو ما شابه.
+
+مثال:
+النص: ازيك يا زعيم اخبارك ايه؟
+الناتج: إِزَّيَّكْ يَا زَعِيمْ أَخْبَارَكْ إِيه؟"""
+
+
 def test_prompt_is_verbatim():
-    assert "1. ضع التشكيل على كل حرف يحتاج إلى تشكيل، دون إهمال أي موضع." in diacritize.PROMPT
-    assert "2. استخدم قواعد النطق العامي المصري، وليس النطق الفصحى." in diacritize.PROMPT
-    assert "3. حافظ على الكلمات والتعبيرات العامية كما هي دون تحويلها إلى الفصحى." in diacritize.PROMPT
-    assert "4. راعِ نطق الحروف والحركات والسكون والشدة والتنوين بدقة." in diacritize.PROMPT
-    assert "5. لا تغيّر صياغة الجمل أو ترتيب الكلمات أو علامات الترقيم." in diacritize.PROMPT
-    assert "6. لا تضف شرحًا أو تعليقًا أو مقدمة." in diacritize.PROMPT
-    assert "7. أخرج النص بعد التشكيل فقط." in diacritize.PROMPT
-    assert "النص: ازيك يا زعيم اخبارك ايه؟" in diacritize.PROMPT
-    assert "الناتج: إِزَّيَّكَ يَا زَعِيم، أَخْبَارُكَ أَيْهْ؟" in diacritize.PROMPT
+    assert diacritize.PROMPT == EXPECTED_PROMPT
 
 
 def test_prompt_sent_to_llm_verbatim(fake_llm):
@@ -217,7 +243,7 @@ def test_empty_and_whitespace_are_400(fake_llm):
 # (g) A diacritized fake output passes through byte-identical
 # (no post-processing strips diacritics — or whitespace).
 def test_output_passes_through_byte_identical(monkeypatch):
-    exact = "  إِزَّيَّكَ يَا زَعِيم، أَخْبَارُكَ أَيْهْ؟  "
+    exact = "  إِزَّيَّكْ يَا زَعِيمْ أَخْبَارَكْ إِيه؟  "
     monkeypatch.setattr(diacritize.llm, "chat",
                         lambda *a, **k: exact)
     monkeypatch.setattr(diacritize.llm, "available", lambda: True)
